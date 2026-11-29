@@ -238,3 +238,15 @@ it.each([undefined, '0.25', '0.5', '2'])('HUSS MJ submits default 1 or explicit 
   fireEvent.click(screen.getByRole('button',{name:'开始生成图片'}));
   expect(vi.mocked(generateImage).mock.calls[0][0]).toMatchObject({model:HUSS_MJ_MODEL,quality:quality || '1'});
 });
+
+
+it.each(['processing','saving','review'])('old HUSS image retains backend phase %s',async phase=>{
+ vi.mocked(contentApi.getMyContents).mockResolvedValue({items:[{id:17039,status:'processing',modelId:'Midjourney V8.2',
+ createdAt:new Date(Date.now()-7200000).toISOString(),metadata:JSON.stringify({hussImage:true,upstreamTaskId:'imgtask_original',
+ requiresReview:phase==='review',upstreamGenerated:phase==='saving',upstreamStatus:phase==='saving'?'completed':'processing'})}],total:1} as any);
+ render(<ImageGenPage/>);
+ const label=phase==='saving'?'保存中':phase==='review'?'待核实':'生成中';
+ expect(await screen.findByText((phase==='review'?'图片 1 ':'#1 ')+label)).toBeTruthy();
+ expect(screen.queryByText('图片 1 核实中')).toBeNull();
+ expect(generateImage).not.toHaveBeenCalled();
+});

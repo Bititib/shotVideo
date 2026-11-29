@@ -111,3 +111,19 @@ it.each([false, true])('Image2Pro 图片等待超过半小时仍按后台记录�
   await within(table).findByRole('button', {name:'查看本地记录 16821 详情'});
   expect(Boolean(within(table).queryByText('待核实'))).toBe(review);
 });
+
+
+it.each([false, true])('HUSS image follows recorded review flag after two hours (%s)', async review => {
+ const item={id:17039,userId:1,type:'image',title:'MJ',modelId:'Midjourney V8.2',status:'processing',cost:.5,
+ createdAt:new Date(Date.now()-7200000).toISOString(),metadata:JSON.stringify({hussImage:true,upstreamTaskId:'imgtask_original',upstreamStatus:'processing',billingStatus:'reserved',requiresReview:review})};
+ vi.mocked(adminApi.getContents).mockResolvedValue({items:[item],total:1});
+ vi.mocked(adminApi.getContent).mockResolvedValue(item);
+ render(<MemoryRouter><ContentsPage/></MemoryRouter>);
+ const table=await screen.findByRole('table');
+ expect(Boolean(within(table).queryByText('待核实'))).toBe(review);
+ if(!review) expect(within(table).getAllByText('生成中').length).toBeGreaterThan(0);
+ fireEvent.click(within(table).getByRole('button',{name:'查看本地记录 17039 详情'}));
+ const dialog=screen.getByRole('dialog');
+ expect(Boolean(within(dialog).queryByText('结果待核实'))).toBe(review);
+ expect(adminApi.recoverContentUpstream).not.toHaveBeenCalled();
+});
