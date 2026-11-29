@@ -14,5 +14,5 @@ it('edits style controls without putting presentation labels or stale prompt int
  fireEvent.change(screen.getByLabelText('风格参考图直链'),{target:{value:'https://media.test/style.jpg'}});
  fireEvent.click(screen.getByLabelText('无缝平铺'));
  expect(JSON.parse(screen.getByTestId('values').textContent!)).toMatchObject({style:'raw',stylize:'250',seed:0,tile:true,sref:'https://media.test/style.jpg'});
- expect(hussMjOptions({prompt:'old prompt',model:'old',n:4,stylize:'500'})).toEqual({stylize:'500'});
+ expect(hussMjOptions({prompt:'old prompt',model:'old',n:4,stylize:'500'})).toEqual({quality:'1',stylize:'500'});
 });

@@ -223,3 +223,18 @@ it('restores all four V8.2 candidates even when request count is one', async () 
   expect(screen.getAllByRole('button',{name:/^预览.*图片/})).toHaveLength(4);
   expect(generateImage).not.toHaveBeenCalled();
 });
+
+
+it.each([undefined, '0.25', '0.5', '2'])('HUSS MJ submits default 1 or explicit quality %s', async quality => {
+  const {HUSS_MJ_MODEL,hussMjLimits}=await import('../shared/hussMidjourney');
+  const catalog=[{id:HUSS_MJ_MODEL,name:HUSS_MJ_MODEL,description:'',available:true,routingLimits:hussMjLimits()}];
+  vi.mocked(getCachedImageModels).mockReturnValue(catalog);
+  vi.mocked(fetchImageModels).mockResolvedValue(catalog);
+  render(<ImageGenPage/>);
+  const control=screen.getByRole('combobox',{name:'生成质量'}) as HTMLSelectElement;
+  expect(control.value).toBe('1');
+  if(quality) fireEvent.change(control,{target:{value:quality}});
+  fireEvent.change(screen.getAllByRole('textbox')[0],{target:{value:'castle'}});
+  fireEvent.click(screen.getByRole('button',{name:'开始生成图片'}));
+  expect(vi.mocked(generateImage).mock.calls[0][0]).toMatchObject({model:HUSS_MJ_MODEL,quality:quality || '1'});
+});

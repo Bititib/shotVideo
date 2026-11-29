@@ -1369,7 +1369,7 @@ describe('batch video references', () => {
   });
 });
 
-it('Midjourney canvas exposes style controls and submits them through the actual composer',async()=>{
+it.each([undefined,'0.5'])('Midjourney canvas default and explicit quality %s through actual composer',async quality=>{
  const {hussMjLimits,HUSS_MJ_MODEL}=await import('../shared/hussMidjourney');
  vi.mocked(fetchImageModels).mockResolvedValueOnce([{id:HUSS_MJ_MODEL,name:HUSS_MJ_MODEL,description:'',available:true,rate:2,routingLimits:hussMjLimits()}]);
  const node={...newNode('image',{x:0,y:0},'watercolor castle'),generator:true,model:HUSS_MJ_MODEL,title:'V82风格测试'};
@@ -1379,14 +1379,15 @@ it('Midjourney canvas exposes style controls and submits them through the actual
  fireEvent.click(screen.getByLabelText('生成参数'));fireEvent.click(screen.getByText('风格参数'));
  expect((screen.getByLabelText('随机种子') as HTMLInputElement).value).toBe('0');
  fireEvent.change(screen.getByLabelText('风格化强度'),{target:{value:'250'}});
- fireEvent.change(screen.getByLabelText('质量'),{target:{value:'0.5'}});
+ expect((screen.getByLabelText('质量') as HTMLSelectElement).value).toBe('1');
+ if(quality) fireEvent.change(screen.getByLabelText('质量'),{target:{value:quality}});
  fireEvent.change(screen.getByLabelText('风格参考图直链'),{target:{value:'https://example.com/style.png'}});
  fireEvent.click(screen.getByLabelText('无缝平铺'));
  vi.mocked(streamGeneration).mockImplementation(async(_kind,_params,_signal,cb)=>{cb({type:'content_id',contentId:4242});cb({type:'image_ready',imageUrl:'/uploads/first.png'});cb({type:'complete',imageUrls:['/uploads/first.png','/uploads/second.png']});});
  fireEvent.click(screen.getByRole('button',{name:'生成图像',exact:true}));
  await waitFor(()=>expect(board.current().nodes[0].job?.status).toBe('done'));
- expect(streamGeneration).toHaveBeenCalledWith('image',expect.objectContaining({model:HUSS_MJ_MODEL,n:1,quality:'0.5',stylize:'250',seed:0,style:'raw',tile:true,sref:'https://example.com/style.png'}),expect.anything(),expect.anything());
- expect(board.current().nodes[0].versions).toHaveLength(2);expect(board.current().drafts?.[node.id].mjOptions).toMatchObject({quality:'0.5',seed:0,tile:true});
+ expect(streamGeneration).toHaveBeenCalledWith('image',expect.objectContaining({model:HUSS_MJ_MODEL,n:1,quality:quality || '1',stylize:'250',seed:0,style:'raw',tile:true,sref:'https://example.com/style.png'}),expect.anything(),expect.anything());
+ expect(board.current().nodes[0].versions).toHaveLength(2);expect(board.current().drafts?.[node.id].mjOptions).toMatchObject({seed:0,tile:true});
 });
 
 it('Midjourney canvas continues original-task queries after review and recovers all saved candidates without resubmitting', async () => {

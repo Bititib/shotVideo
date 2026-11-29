@@ -1,5 +1,5 @@
 import { HussMidjourneySettings } from '../../components/HussMidjourneySettings';
-import { HUSS_MJ_MODEL, hussMjOptions, type HussMjOptions } from '../../../../shared/hussMidjourney';
+import { HUSS_MJ_MODEL, HUSS_MJ_DEFAULT_QUALITY, hussMjOptions, type HussMjOptions } from '../../../../shared/hussMidjourney';
 import { generationProblemSummary } from '../../../../shared/generationMessages';
 import { modelAvailabilityMessage } from '../../../../shared/upstreamAvailability';
 import { startPolling } from '../../utils/polling';
@@ -478,7 +478,7 @@ export default function ImageGenPage() {
 
   useEffect(() => {
     if (!managedLimits) return;
-    if (!managedLimits.qualities.includes(managedQuality)) setManagedQuality(managedLimits.qualities[0] || '');
+    if (!managedLimits.qualities.includes(managedQuality)) setManagedQuality(selectedModel === HUSS_MJ_MODEL ? HUSS_MJ_DEFAULT_QUALITY : managedLimits.qualities[0] || '');
     if (!managedLimits.resolutions.includes(mingFeiResolution)) setMingFeiResolution((managedLimits.resolutions[0] || '2K') as any);
     if (!managedLimits.ratios.includes(aspectRatio)) setAspectRatio(managedLimits.ratios[0] || '1:1');
     if (managedLimits.outputsPerTask) setImageCount(managedLimits.outputsPerTask);
@@ -516,7 +516,7 @@ export default function ImageGenPage() {
       resolution: managedLimits ? managedLimits.resolutions.length === 1 ? managedLimits.resolutions[0] as '1K' | '2K' | '4K' : mingFeiResolution : batchModel === 'gpt-image-2' ? (batchQuality === 'high' ? '4K' : '1K') : batchResolution,
       quality: batchQuality as ImageGenerateParams['quality'], n: batchCount,
       reference_images: batchReferences.length > 0 ? batchReferences : undefined,
-      ...(batchModel === HUSS_MJ_MODEL ? mjOptions : {}),
+      ...(batchModel === HUSS_MJ_MODEL ? {...mjOptions, quality:(batchQuality || HUSS_MJ_DEFAULT_QUALITY) as ImageGenerateParams['quality']} : {}),
     };
     setActiveBatches(previous => [...previous, {
       id: batchId,

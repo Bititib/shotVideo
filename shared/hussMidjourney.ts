@@ -1,4 +1,5 @@
 import { defaultRoutingLimits } from './modelRouting.js';
+export const HUSS_MJ_DEFAULT_QUALITY = '1';
 export const HUSS_MJ_MODEL = 'Midjourney V8.2';
 export const isHussMidjourney = (id: string) => id === HUSS_MJ_MODEL;
 export const hussMjLimits = () => ({ ...defaultRoutingLimits(), maxImages: 1, maxOutputs: 1,
@@ -7,7 +8,7 @@ export const hussMjFields = ['style','stylize','sref','sw','chaos','weird','seed
 export type HussMjOptions = Partial<Record<typeof hussMjFields[number], string | number | boolean>>;
 /** Only documented V8.2 controls; never silently truncate prompt or references. */
 export function hussMjOptions(body: Record<string, any>): HussMjOptions {
-  const out: Record<string, any> = {};
+  const out: Record<string, any> = {quality:HUSS_MJ_DEFAULT_QUALITY};
   for (const field of ['cref','cw','stop','draft','version','bot_type','extra']) {
     if (body[field] !== undefined) throw new Error('Midjourney V8.2 不支持参数 ' + field);
   }
