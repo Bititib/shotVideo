@@ -920,6 +920,34 @@ describe('reference order controls', () => {
 
 
 describe('composer popups', () => {
+  it('portals both menus outside the filtered composer and follows anchor movement', async () => {
+    const advance = controlledFrames();
+    render(<MemoryRouter><div className="studio-shell studio-node-first" data-theme="dark"><div className="studio-composer-anchor"><GeneratorPanel references={[]} busy={false} onClose={vi.fn()} onGenerate={vi.fn()} onConnect={vi.fn()} /></div></div></MemoryRouter>);
+    await waitFor(()=>expect(screen.getByText('Test Image',{exact:true})).toBeTruthy());
+    const trigger=screen.getByLabelText('生成参数');
+    let x=900, y=500;
+    vi.spyOn(trigger,'getBoundingClientRect').mockImplementation(()=>({left:x,top:y,bottom:y+30,right:x+100,width:100,height:30} as DOMRect));
+    fireEvent.click(trigger);
+    const panel=screen.getByRole('dialog',{name:'生成参数设置'});
+    expect(panel.parentElement).toBe(document.querySelector('.studio-shell'));
+    expect(panel.closest('.studio-inspector')).toBeNull();
+    expect(Number.parseFloat(panel.style.left)+Number.parseFloat(panel.style.width)).toBeLessThanOrEqual(window.innerWidth-12);
+    x=200; y=200; advance();
+    expect(panel.style.left).toBe('200px');
+    expect(panel.style.top).toBe('238px');
+    expect(panel.style.bottom).toBe('auto');
+    fireEvent.pointerDown(within(panel).getByLabelText('画面比例'));
+    fireEvent.change(within(panel).getByLabelText('画面比例'),{target:{value:'9:16'}});
+    expect(screen.getByRole('dialog',{name:'生成参数设置'})).toBe(panel);
+    fireEvent.click(screen.getByLabelText('生成模型'));
+    const menu=screen.getByRole('listbox').parentElement!;
+    expect(menu.parentElement).toBe(document.querySelector('.studio-shell'));
+    expect(menu.closest('.studio-inspector')).toBeNull();
+    fireEvent.keyDown(document,{key:'Escape'});
+    expect(screen.queryByRole('listbox')).toBeNull();
+    advance();
+  });
+
   it('shows two-line model prices with hover descriptions and selection', async () => {
     vi.mocked(fetchImageModels).mockResolvedValueOnce([
       {id:'price-a',name:'按张模型',description:'适合插画',available:true,rate:0.15},

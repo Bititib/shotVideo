@@ -667,6 +667,10 @@
   backdrop-filter:blur(22px) saturate(1.35); -webkit-backdrop-filter:blur(22px) saturate(1.35);
   box-shadow:0 20px 56px -10px rgba(20, 26, 18, 0.22), 0 4px 14px rgba(0,0,0,0.06)!important;
 }
+/* The expanded editor stays in-place to preserve its textarea selection. */
+.studio-node-first .studio-composer-anchor .studio-inspector:has(.studio-prompt-editor.is-expanded) {
+  backdrop-filter:none; -webkit-backdrop-filter:none;
+}
 .studio-dark.studio-node-first .studio-composer-anchor .studio-inspector {
   background:rgba(21, 23, 28, 0.94)!important; border-color:rgba(255,255,255,0.11)!important;
   box-shadow:0 24px 64px -12px rgba(0,0,0,0.72), inset 0 1px 0 rgba(255,255,255,0.06)!important;
