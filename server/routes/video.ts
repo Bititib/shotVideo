@@ -689,7 +689,7 @@ router.get('/models', optionalAuthMiddleware, (req: AuthRequest, res: Response) 
       ...videoCapabilities(m.id, managedSpec || null),
       maxSeconds: managedSpec?.limits.duration.max ?? (m.id === SNUMOM_MUSE_MODEL ? 10 : snumomOutputOnlySpec(m.id) ? 30 : preset?.maxSeconds),
       allowedSeconds: managedSpec ? managedSpec.limits.duration.mode === 'fixed' ? [managedSpec.limits.duration.min] : managedSpec.limits.duration.mode === 'options' ? managedSpec.limits.duration.values : Array.from({ length: Math.floor((managedSpec.limits.duration.max - managedSpec.limits.duration.min) / managedSpec.limits.duration.step) + 1 }, (_, index) => managedSpec.limits.duration.min + index * managedSpec.limits.duration.step) : meta?.allowedSeconds || null,
-      requireRef: meta?.requireRef || false,
+      requireRef: managedSpec ? managedSpec.limits.minImages > 0 : meta?.requireRef || false,
       series: meta?.series || 'legacy',
       rates: managedSpec ? Object.fromEntries(managedSpec.limits.resolutions.map(r => [r, quotePrice(m.id, { resolution: r }).rate])) : rates,
       billingType,

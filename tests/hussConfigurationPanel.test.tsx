@@ -1,3 +1,5 @@
+import {channelC} from './fixtures/hussChannelC';
+import {defaultRoutingLimits} from '../shared/modelRouting';
 // @vitest-environment jsdom
 import React from 'react';
 import '@testing-library/jest-dom/vitest';
@@ -37,4 +39,21 @@ it('shows the full account list including unsupported entries with reasons',asyn
  expect(screen.getByRole('option',{name:'other-protocol（暂不可配置）'})).toBeDisabled();
  expect(screen.getByText('other-protocol：未返回统一视频能力')).toBeInTheDocument();
  expect(screen.getByText('已授权 13 个型号，其中 12 个具备可配置协议。')).toBeInTheDocument();
+});
+
+
+it('channel C is selectable and fills the required minimum reference image',async()=>{
+ const config={models:[],canAdd:true,huss:true,version:'v1'};
+ const limits={...defaultRoutingLimits(),minImages:1,maxImages:30,maxVideos:10,maxAudios:10,maxReferences:50,resolutions:channelC.resolutions,ratios:channelC.ratios,duration:{mode:'range',min:4,max:30,step:1,values:[]},defaultSeconds:30};
+ api.list.mockResolvedValue(config);api.catalog.mockResolvedValue([{id:channelC.model,kind:'video',limits}]);api.save.mockResolvedValue(config);
+ render(<Panel channelId={22} channelName="HUSS" channelType="huss" onClose={vi.fn()} onSaved={vi.fn()} onManage={vi.fn()}/>);
+ fireEvent.click(await screen.findByText('添加新模型'));fireEvent.click(screen.getByText('读取已授权的上游型号'));
+ expect(await screen.findByRole('option',{name:channelC.model})).toBeEnabled();
+ fireEvent.change(screen.getByLabelText('上游模型 ID'),{target:{value:channelC.model}});
+ expect(screen.getByLabelText('最少参考图')).toHaveValue(1);
+ expect(screen.getByLabelText('可选分辨率')).toHaveValue('480p,720p,1080p');
+ fireEvent.change(screen.getByLabelText('本站 API 模型 ID'),{target:{value:'custom-channel-c'}});
+ fireEvent.submit(document.querySelector('#channel-model-form')!);
+ await waitFor(()=>expect(api.save).toHaveBeenCalled());
+ expect(api.save.mock.calls[0][1]).toMatchObject({upstreamModel:channelC.model,limits:{minImages:1}});
 });

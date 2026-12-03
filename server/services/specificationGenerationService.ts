@@ -1014,7 +1014,7 @@ export async function handleSpecificationGeneration(req: Request, res: Response,
     }
     if (nativeImageOutputs && body.n !== undefined && ![1, 4].includes(Number(body.n))) throw fail('MJ 每次仅提交一次任务，图片数量以上游实际结果为准');
     if (configuredSiYueTian) body.model = modelId;
-    const defaultSeconds = (v6kConfigured || configuredSiYueTian || spec.routes.some(r=>r.snumom) ? spec.limits.defaultSeconds : undefined)
+    const defaultSeconds = (v6kConfigured || configuredSiYueTian || spec.routes.some(r=>r.snumom || r.huss) ? spec.limits.defaultSeconds : undefined)
       ?? (model.provider === 'megaby' && !spec.routes.some(route => route.id.startsWith(MEGABY_MODEL_ROUTE_PREFIX)) ? 5
         : spec.limits.duration.mode === 'options' ? spec.limits.duration.values[0] : spec.limits.duration.min);
     const request = specificationRequest({ ...body, ...(nativeImageOutputs ? { n: nativeImageOutputs } : {}), resolution: body.resolution || body.output_resolution || spec.limits.resolutions[0], video_length: body.video_length ?? body.seconds ?? body.duration ?? (modelId === SNUMOM_WAN_NSFW_MODEL ? body.parameters?.duration ?? body.duration_seconds : undefined) ?? defaultSeconds }, kind, process.env.BACKEND_URL || req.protocol + '://' + req.get('host'), v6kConfigured, image2proConfigured, model.provider === 'apipath' ? spec.routes[0]?.upstreamModel : undefined);

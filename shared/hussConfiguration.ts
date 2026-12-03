@@ -22,9 +22,10 @@ export function validateHussConfiguration(draft: ChannelModelDraft, entry = huss
   const seconds = rule.mode === 'options' ? rule.values : rule.mode === 'fixed' ? [rule.min]
     : Array.from({length: Math.floor((rule.max-rule.min)/rule.step)+1},(_,i)=>rule.min+i*rule.step);
   const errors: string[] = [];
+  if (l.minImages<supported.minImages) errors.push(`至少需要 ${supported.minImages} 张参考图片，不能降低上游要求`);
   if (l.resolutions.some(v=>!supported.resolutions.includes(v))) errors.push('分辨率可选：'+supported.resolutions.join('、'));
   if (l.ratios.some(v=>!supported.ratios.includes(v))) errors.push('比例可选：'+supported.ratios.join('、'));
-  if (l.maxImages>supported.maxImages || l.maxVideos>supported.maxVideos || l.maxAudios>supported.maxAudios || l.minImages<supported.minImages) errors.push(`参考素材最多 ${supported.maxImages} 图、${supported.maxVideos} 视频、${supported.maxAudios} 音频`);
+  if (l.maxImages>supported.maxImages || l.maxVideos>supported.maxVideos || l.maxAudios>supported.maxAudios) errors.push(`参考素材最多 ${supported.maxImages} 图、${supported.maxVideos} 视频、${supported.maxAudios} 音频`);
   if (supported.maxReferences !== undefined && (l.maxReferences === undefined || l.maxReferences > supported.maxReferences)) errors.push('参考素材合计上限须不超过 '+supported.maxReferences);
   if (l.firstFrame || l.lastFrame) errors.push('不支持独立首尾帧');
   if (l.maxOutputs !== 1 || l.outputsPerTask !== undefined && l.outputsPerTask !== 1) errors.push('每次提交一份任务');

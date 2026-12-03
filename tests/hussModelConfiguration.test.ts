@@ -1,3 +1,6 @@
+import {videoCapabilities} from '../server/services/videoCapabilities';
+import {channelC} from './fixtures/hussChannelC';
+import {parseHussUnifiedLimits} from '../server/services/hussModelConfiguration';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 vi.mock('../server/db/index.js',async()=> (await import('./helpers/memoryDatabase.js')).createMemoryDatabase());
@@ -26,7 +29,7 @@ const catalog=()=>Response.json({data:[{id:A},{id:B},{id:MJ},{id:'unknown-video'
 const capabilityRows=()=>{
  const known=hussUnifiedModels.map(m=>({model:String(m.id),duration:m.duration,resolutions:m.resolutions,ratios:m.ratios,reference_limits:m.references,reference_transport:'public_https_url',requirements:{}}));
  const sample=known.find(m=>m.model==='GP-2.5-301010渠道A')!;
- return [...known,...Array.from({length:12},(_,i)=>({...sample,model:'account-video-'+i}))];
+ return [channelC,...known,...Array.from({length:12},(_,i)=>({...sample,model:'account-video-'+i}))];
 };
 const capabilities=()=>Response.json({contract:'unified-v1',models:capabilityRows()});
 const authorize=(ids:string[])=>vi.stubGlobal('fetch',vi.fn(async(url:any)=>String(url).endsWith('/videos/models')?capabilities():Response.json({data:ids.map(id=>({id}))})));
@@ -81,10 +84,10 @@ it('previews exact A and B material fields and the Midjourney async contract wit
  expect(listChannelModelConfigurations(channelId).models[0]).toMatchObject({editable:true,capabilities:['image']});
 });
 
-it.each(['success','rejection','save-retry','query-retry'])('configured video reaches real generation and billing path: %s',async scenario=>{
- vi.useFakeTimers();const upstream='account-video-0';
+it.each(['success','rejection','save-retry','query-retry','task-failed'])('configured video reaches real generation and billing path: %s',async scenario=>{
+ vi.useFakeTimers();const upstream=channelC.model;
  authorize([upstream]);
- const d={...draft('GP-2.5-301010渠道A'),upstreamModel:upstream};await saveChannelModelConfiguration(channelId,d,version());
+ const d={...draft('GP-2.5-301010渠道A'),limits:parseHussUnifiedLimits(channelC),upstreamModel:upstream};await saveChannelModelConfiguration(channelId,d,version());
  db.update(models).set({isActive:1}).where(eq(models.modelId,d.modelId)).run();
  db.insert(modelPricing).values({modelPattern:d.modelId,billingType:'per_call',inputPrice:2}).run();
  const userId=Number(db.insert(users).values({username:'test',email:'config@test',passwordHash:'unused',balance:10}).run().lastInsertRowid);
@@ -94,10 +97,10 @@ it.each(['success','rejection','save-retry','query-retry'])('configured video re
  const f=vi.fn(async(_:any,opts:any)=> scenario==='query-retry' && opts?.method!=='POST' && queryCount++===0
   ? Response.json({error:{code:'auth_unavailable',message:'query unavailable'}},{status:503}) : scenario==='rejection'
   ? Response.json({error:{code:'invalid_prompt',message:'rejected prompt'}},{status:400})
-  : Response.json(opts?.method==='POST'?{id:'original-task',status:'queued'}:{id:'original-task',status:'completed',url:'https://cdn.test/result.mp4'}));
+  : Response.json(opts?.method==='POST'?{id:'original-task',status:'queued'}:scenario==='task-failed'?{id:'original-task',status:'failed',error:{code:'generation_failed',message:'upstream rejected generation'}}:{id:'original-task',status:'completed',url:'https://cdn.test/result.mp4'}));
  vi.stubGlobal('fetch',f);
  const res:any={status:vi.fn(),json:vi.fn(),setHeader:vi.fn(),flushHeaders:vi.fn(),write:vi.fn(),end:vi.fn()};res.status.mockReturnValue(res);
- const pending=handleSpecificationGeneration({userId,headers:{},protocol:'https',get:()=> 'local.test',body:{model:d.modelId,prompt:'test',video_length:10,resolution:'720p',aspect_ratio:'16:9'}} as any,res,'video');
+ const pending=handleSpecificationGeneration({userId,headers:{},protocol:'https',get:()=> 'local.test',body:{model:d.modelId,prompt:'test',reference_images:['https://example.invalid/image.jpg'],resolution:'720p',aspect_ratio:'16:9'}} as any,res,'video');
  const row=()=>db.select().from(contents).where(eq(contents.modelId,d.modelId)).get()!;
  if(scenario==='query-retry'){
   await vi.waitFor(()=>expect(row() && JSON.parse(row().metadata).queryFailures).toBe(1));
@@ -112,16 +115,16 @@ it.each(['success','rejection','save-retry','query-retry'])('configured video re
   failSave=false;await vi.advanceTimersByTimeAsync(61000);
  }
  await pending;
- await vi.waitFor(()=>expect(row().status).toBe(scenario==='rejection'?'failed':'completed'));
- expect(db.select().from(users).where(eq(users.id,userId)).get()!.balance).toBe(scenario==='rejection'?10:8);
+ await vi.waitFor(()=>expect(row().status).toBe(['rejection','task-failed'].includes(scenario)?'failed':'completed'));
+ expect(db.select().from(users).where(eq(users.id,userId)).get()!.balance).toBe(['rejection','task-failed'].includes(scenario)?10:8);
  expect(f.mock.calls.filter(c=>c[1]?.method==='POST')).toHaveLength(1);
- expect(JSON.parse(f.mock.calls.find(c=>c[1]?.method==='POST')![1].body).model).toBe(upstream);
+ expect(JSON.parse(f.mock.calls.find(c=>c[1]?.method==='POST')![1].body)).toMatchObject({model:upstream,duration:30,reference_images:['https://example.invalid/image.jpg']});
  resumeSpecificationTasks();await vi.advanceTimersByTimeAsync(100);
- expect(db.select().from(users).where(eq(users.id,userId)).get()!.balance).toBe(scenario==='rejection'?10:8);
+ expect(db.select().from(users).where(eq(users.id,userId)).get()!.balance).toBe(['rejection','task-failed'].includes(scenario)?10:8);
 });
 
-it.each(['db-seedance2.0-900','GP-2.5-301010渠道A','account-video-0'])('new unified model %s keeps exact request and key for receipt recovery',async model=>{
- const d=draft(model==='account-video-0'?'GP-2.5-301010渠道A':model);const ch={type:'huss',baseUrl:'https://huss.test',apiKey:'test-key'};
+it.each(['db-seedance2.0-900','GP-2.5-301010渠道A','account-video-0',channelC.model])('new unified model %s keeps exact request and key for receipt recovery',async model=>{
+ const d=model===channelC.model?{limits:parseHussUnifiedLimits(channelC)}:draft(model==='account-video-0'?'GP-2.5-301010渠道A':model);const ch={type:'huss',baseUrl:'https://huss.test',apiKey:'test-key'};
  let snapshot:any;
  const f=vi.fn().mockRejectedValueOnce(new TypeError('network interrupted')).mockResolvedValueOnce(Response.json({id:'same-original-task',status:'queued'}));
  vi.stubGlobal('fetch',f);
@@ -182,4 +185,44 @@ it('allows editing the existing synchronized Midjourney route without changing i
  expect(getModelSpecification(MJ)!.limits.resolutions).toEqual(['2K']);
  expect(db.select().from(models).where(eq(models.modelId,MJ)).get()!.isActive).toBe(1);
  expect(db.select().from(modelPricing).where(eq(modelPricing.modelPattern,MJ)).get()!.inputPrice).toBe(0.5);
+});
+
+
+it('channel C exposes minImages, saves it and forbids weakening the upstream requirement',async()=>{
+ authorize([channelC.model]);
+ const entry=(await listAuthorizedChannelModels(channelId))[0];
+ expect(entry).toMatchObject({id:channelC.model,kind:'video',limits:{minImages:1,maxImages:30,maxVideos:10,maxAudios:10,maxReferences:50,defaultSeconds:30}});
+ const d={...draft(),upstreamModel:channelC.model,limits:entry.limits!};
+ await expect(saveChannelModelConfiguration(channelId,{...d,limits:{...d.limits,minImages:0}},version())).rejects.toThrow('至少需要 1 张');
+ await saveChannelModelConfiguration(channelId,d,version());
+ await ChannelService.syncModels(channelId);
+ expect(getModelSpecification(d.modelId)!.limits.minImages).toBe(1);
+ expect(videoCapabilities(d.modelId,getModelSpecification(d.modelId)!)).toMatchObject({routingLimits:{minImages:1,defaultSeconds:30}});
+ expect(pruneChannelCatalogBindings(sqlite,ChannelService.getChannelRaw(channelId)!)).toEqual([]);
+ await expect(previewAuthorizedChannelModelRequest(channelId,d,{images:0})).rejects.toThrow('图片数量');
+ expect(await previewAuthorizedChannelModelRequest(channelId,d,{images:1,seconds:30,resolution:'1080p',ratio:'16:9'})).toMatchObject({body:{duration:30,resolution:'1080p',reference_images:expect.any(Array)}});
+});
+
+it.each([{}, {token:{id:1},reserve:vi.fn()}])('channel C rejects no-image requests before reservation at website/API entry',async api=>{
+ authorize([channelC.model]);
+ const d={...draft(),upstreamModel:channelC.model,limits:parseHussUnifiedLimits(channelC)};
+ await saveChannelModelConfiguration(channelId,d,version());
+ db.update(models).set({isActive:1}).where(eq(models.modelId,d.modelId)).run();
+ db.insert(modelPricing).values({modelPattern:d.modelId,billingType:'per_call',inputPrice:2}).run();
+ const userId=Number(db.insert(users).values({username:'test',email:'noimage@test',passwordHash:'unused',balance:10}).run().lastInsertRowid);
+ const f=vi.fn();vi.stubGlobal('fetch',f);
+ const res:any={status:vi.fn(),json:vi.fn()};res.status.mockReturnValue(res);
+ await handleSpecificationGeneration({userId,headers:{},protocol:'https',get:()=> 'local.test',body:{model:d.modelId,prompt:'test'}} as any,res,'video','token' in api?api as any:undefined);
+ expect(res.json).toHaveBeenCalledWith({error:expect.stringContaining('图片数量需为 1–30')});
+ expect(db.select().from(contents).all()).toHaveLength(0);
+ expect(db.select().from(users).where(eq(users.id,userId)).get()!.balance).toBe(10);
+ expect(f).not.toHaveBeenCalled();
+ if('reserve' in api)expect(api.reserve).not.toHaveBeenCalled();
+ await expect(submitHussVideo({type:'huss',baseUrl:'https://huss.test',apiKey:'test-key'},{unifiedLimits:d.limits,model:channelC.model,prompt:'test',seconds:30,resolution:'480p',ratio:'16:9',images:[],videos:[],audios:[],publicBaseUrl:''},()=>{})).rejects.toThrow('至少需要 1 张');
+ expect(f).not.toHaveBeenCalled();
+});
+
+it('only accepts documented min_images and leaves unknown requirements blocked',()=>{
+ for(const value of [-1,1.5,'1',31,null]) expect(()=>parseHussUnifiedLimits({...channelC,requirements:{min_images:value}})).toThrow();
+ expect(()=>parseHussUnifiedLimits({...channelC,requirements:{min_images:1,unknown_rule:true}})).toThrow('尚未适配');
 });

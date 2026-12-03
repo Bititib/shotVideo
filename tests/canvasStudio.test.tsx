@@ -1566,3 +1566,15 @@ describe('smooth canvas ergonomics & sections', () => {
     expect(board.current().sections![0].title).toBe('第一幕 · 危机降临');
   });
 });
+
+
+it.each([0,1])('channel C canvas enforces required reference count %s',async count=>{
+ const {defaultRoutingLimits}=await import('../shared/modelRouting');
+ const limits={...defaultRoutingLimits(),minImages:1,maxImages:30,maxVideos:10,maxAudios:10,maxReferences:50,resolutions:['720p'],ratios:['16:9'],duration:{mode:'range' as const,min:4,max:30,step:1,values:[]}};
+ vi.mocked(fetchVideoModels).mockResolvedValueOnce([{id:'custom-channel-c',name:'Channel C',available:true,requireRef:true,rates:{'720p':1},allowedSeconds:[30],routingLimits:limits}]);
+ const generate=vi.fn();
+ render(<MemoryRouter><GeneratorPanel references={count?[{...newNode('image',{x:0,y:0}),src:'/ref.png'}]:[]} busy={false} onClose={vi.fn()} onGenerate={generate} onConnect={vi.fn()} draft={{kind:'video',videoMode:'reference',prompt:'castle',model:'custom-channel-c',ratio:'16:9',resolution:'720p',seconds:30}}/></MemoryRouter>);
+ const button=screen.getByRole('button',{name:'生成视频',exact:true});
+ if(!count){await screen.findByText('图片数量需为 1–30');expect((button as HTMLButtonElement).disabled).toBe(true);fireEvent.click(button);expect(generate).not.toHaveBeenCalled();}
+ else {await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false));fireEvent.click(button);expect(generate).toHaveBeenCalledWith(expect.objectContaining({model:'custom-channel-c',routingLimits:expect.objectContaining({minImages:1})}));}
+});

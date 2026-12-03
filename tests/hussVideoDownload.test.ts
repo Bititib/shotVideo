@@ -240,3 +240,13 @@ it('recovers a completely downloaded file after local publication failure withou
   expect(fs.readFileSync(path.join(root, 'data', result))).toEqual(entire);
   expect(fetch).toHaveBeenCalledOnce();
 });
+
+
+it('configured channel C downloads original content without creating another generation',async()=>{
+ vi.stubGlobal('fetch',vi.fn().mockResolvedValueOnce(new Response(null,{status:307,headers:{Location:'https://cdn.example/c.mp4'}})).mockResolvedValueOnce(new Response(Buffer.from('0000ftypmp420000'),{headers:{'Content-Type':'video/mp4'}})));
+ expect(await downloadAndLocalizeVideo('https://cdn.example/stale.mp4','task_uni_channel_c','custom-channel-c',1)).toContain('/uploads/videos/');
+ expect(vi.mocked(fetch).mock.calls[0][0]).toBe('https://www.huss.top/v1/videos/task_uni_channel_c/content');
+ expect(vi.mocked(fetch).mock.calls[1][1]?.headers).not.toHaveProperty('Authorization');
+ expect(vi.mocked(fetch).mock.calls.every(c=>c[1]?.method!=='POST')).toBe(true);
+ expect(published()).toHaveLength(1);
+});

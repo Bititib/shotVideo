@@ -102,6 +102,7 @@ export function hussVideoParameters(input: HussVideoInput) {
   if (!input.prompt.trim()) throw new Error('HUSS 提示词不能为空');
   if (!Number.isInteger(input.seconds) || !allowsDuration(limits.duration,input.seconds)) throw new Error(`HUSS ${input.model} 视频时长须为 ${limits.duration.mode==='options'?limits.duration.values.join('、'):limits.duration.min+'–'+limits.duration.max} 秒整数`);
   if (!limits.resolutions.includes(input.resolution) || !limits.ratios.includes(input.ratio)) throw new Error(`HUSS ${input.model} 仅支持 ${limits.resolutions.join('、')} 和 ${limits.ratios.join('、')}`);
+  if (input.images.length < limits.minImages) throw new Error(`HUSS ${input.model} 至少需要 ${limits.minImages} 张参考图片`);
   if (input.images.length > limits.maxImages || input.videos.length > limits.maxVideos || input.audios.length > limits.maxAudios) throw new Error('HUSS 参考素材数量超过模型上限');
   if (limits.maxReferences !== undefined && input.images.length + input.videos.length + input.audios.length > limits.maxReferences) throw new Error(`HUSS 参考图片、视频和音频合计最多${limits.maxReferences}个`);
   const key = input.idempotencyKey || randomUUID(); if (!/^[A-Za-z0-9._:-]{1,128}$/.test(key)) throw new Error('HUSS 请求标识仅支持 1–128 位字母、数字、点、下划线、冒号和短横线');

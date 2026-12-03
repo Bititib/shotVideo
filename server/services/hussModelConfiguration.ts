@@ -15,10 +15,15 @@ export function parseHussUnifiedLimits(entry:any): ModelInputLimits {
     || !['images','videos','audios'].every(k=>Number.isSafeInteger(r[k])&&r[k]>=0&&r[k]<=100)
     || r.total!==undefined&&(!Number.isSafeInteger(r.total)||r.total<0||r.total>300)
     || entry.reference_transport!=='public_https_url') throw new Error('上游统一视频能力字段不完整或当前无法解析');
-  if (entry.requirements && Object.keys(entry.requirements).length) throw new Error('此型号还有专属素材要求，尚未适配：'+Object.keys(entry.requirements).join('、'));
+  const requirements=entry.requirements ?? {};
+  if (typeof requirements!=='object' || Array.isArray(requirements)) throw new Error('上游素材要求格式无效');
+  const unsupported=Object.keys(requirements).filter(key=>key!=='min_images');
+  if (unsupported.length) throw new Error('此型号还有专属素材要求，尚未适配：'+unsupported.join('、'));
+  const minImages=requirements.min_images === undefined ? 0 : requirements.min_images;
+  if (!Number.isSafeInteger(minImages) || minImages<0 || minImages>r.images) throw new Error('上游最少参考图片要求无效');
   const values=d.enum ? [...d.enum] : [];
   const limits:ModelInputLimits={...defaultRoutingLimits(),resolutions:[...entry.resolutions],ratios:[...entry.ratios],
-    maxImages:r.images,maxVideos:r.videos,maxAudios:r.audios,...(r.total!==undefined?{maxReferences:r.total}:{}),
+    minImages,maxImages:r.images,maxVideos:r.videos,maxAudios:r.audios,...(r.total!==undefined?{maxReferences:r.total}:{}),
     duration:{mode:values.length?'options':'range',min:d.min,max:d.max,step:d.step??1,values}};
   if(d.default!==undefined){
     if(!Number.isSafeInteger(d.default)||d.default<d.min||d.default>d.max||values.length&&!values.includes(d.default))throw new Error('上游默认时长与能力范围不一致');

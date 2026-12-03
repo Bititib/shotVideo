@@ -40,7 +40,7 @@ describe('typed video capabilities contract', () => {
     for (const values of [{}, {seed: -1}, {seed: 1}, {seed: true}, {seed: 0, style: 'c'}, {seed: 0, note: '12345'}, {seed:0, model:'other'}]) expect(() => normalizeVideoParameters({ model_parameters:values }, schema)).toThrow();
   });
   it('omits extras when any enabled route cannot consume them', () => {
-    const spec: any = { kind: 'video', routes: [{ enabled: true, executionModel: 'wan3.0-video-nsfw' }, { enabled: true, executionModel: 'other' }] };
+    const spec: any = { kind: 'video', routes: [{ id:'wan-route', enabled: true, executionModel: 'wan3.0-video-nsfw' }, { id:'other-route', enabled: true, executionModel: 'other' }] };
     expect(videoCapabilities('mixed', spec).parameterSchema.properties).toEqual({});
     spec.routes[1].enabled=false;
     expect(videoCapabilities('mixed', spec).parameterSchema.properties.prompt_extend.type).toBe('boolean');
