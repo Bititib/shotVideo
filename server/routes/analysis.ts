@@ -186,10 +186,10 @@ router.get('/models',
     const allModels = getEnabledPublicModels();
     const available = filterUserModels(req.userId, allModels, modelIds)
       .filter(m => {
-        // 分析页面只显示纯文本分析模型，排除图片生成/视频/图片类模型
+        // 分析页面显示文本与多模态分析模型，排除生图与视频生成模型
         try {
           const caps: string[] = JSON.parse(m.capabilities || '[]');
-          return caps.includes('text') && !caps.includes('image_gen') && !caps.includes('video') && !caps.includes('image');
+          return caps.includes('text') && !caps.includes('image_gen') && !caps.includes('video');
         } catch { return false; }
       })
       .map(m => ({ modelId: m.modelId, displayName: m.displayName || m.modelId }));

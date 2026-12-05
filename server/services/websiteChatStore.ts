@@ -89,7 +89,10 @@ export const deleteChatConversation = sqlite.transaction((userId: number, id: st
     .run(Date.now(), id, userId);
 });
 
-type ChatPart = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } };
+type ChatPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } }
+  | { type: 'video_url'; video_url: { url: string } };
 
 export const claimChatTurn = sqlite.transaction((userId: number, id: string, requestId: string, model: string, question: string, create: boolean,
   attachments: PreparedChatAttachment[], imageInput: boolean) => {
@@ -114,16 +117,22 @@ export const claimChatTurn = sqlite.transaction((userId: number, id: string, req
   const messages: Array<{ role: 'user' | 'assistant'; content: string | ChatPart[] }> = [];
   const getAttachments = sqlite.prepare('SELECT attachments FROM website_chat_turns WHERE conversation_id = ? AND id = ?');
   let imageCount = 0;
-  let imageBytes = 0;
+  let videoCount = 0;
+  let mediaBytes = 0;
   const appendUser = (question: string, files: PreparedChatAttachment[]) => {
     const documents = files.filter(file => file.kind === 'document');
     const text = [question || '请阅读并概述附件。', ...documents.map(file =>
       `［附件 ${file.name} 的正文开始］\n${file.content}\n［附件正文结束］`)].join('\n\n');
     const images = files.filter(file => file.kind === 'image');
+    const videos = files.filter(file => file.kind === 'video');
     imageCount += images.length;
-    imageBytes += images.reduce((size, file) => size + file.content.length, 0);
-    messages.push({ role: 'user', content: images.length ? [{ type: 'text', text }, ...images.map(file =>
-      ({ type: 'image_url' as const, image_url: { url: file.content } }))] : text });
+    videoCount += videos.length;
+    mediaBytes += [...images, ...videos].reduce((size, file) => size + file.content.length, 0);
+    const mediaParts: ChatPart[] = [
+      ...images.map(file => ({ type: 'image_url' as const, image_url: { url: file.content } })),
+      ...videos.map(file => ({ type: 'video_url' as const, video_url: { url: file.content } })),
+    ];
+    messages.push({ role: 'user', content: mediaParts.length ? [{ type: 'text', text }, ...mediaParts] : text });
   };
   for (const turn of turns) {
     if (turn.status !== 'complete') continue;
@@ -132,8 +141,11 @@ export const claimChatTurn = sqlite.transaction((userId: number, id: string, req
     messages.push({ role: 'assistant', content: turn.answer });
   }
   appendUser(question, attachments);
-  if (imageCount && !imageInput) throw chatError(400, '这段对话含有图片，请切换到支持看图的模型');
-  if (imageCount > 6 || imageBytes > 16 * 1024 * 1024) throw chatError(400, '此对话的图片已超过上下文上限，请开启新对话');
+  if ((imageCount || videoCount) && !imageInput) {
+    throw chatError(400, videoCount && !imageCount ? '这段对话含有视频，请切换到支持多模态分析的模型' : '这段对话含有图片，请切换到支持看图的模型');
+  }
+  const maxMediaBytes = videoCount > 0 ? 32 * 1024 * 1024 : 16 * 1024 * 1024;
+  if (imageCount + videoCount > 6 || mediaBytes > maxMediaBytes) throw chatError(400, '此对话的图片或视频已超过上下文上限，请开启新对话');
   if (Buffer.byteLength(JSON.stringify(messages, (key, value) => key === 'url' ? undefined : value)) > contextLimitBytes) {
     throw chatError(400, '此对话已超过网页上下文长度上限，请开启新对话');
   }

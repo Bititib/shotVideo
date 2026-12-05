@@ -277,9 +277,76 @@ export class AIService {
     });
   }
 
+  /** 当选中的模型绑定在 OpenAI 兼容渠道（如 gemini2api）且未命中原生 Gemini 渠道时，通过 /v1/chat/completions 多模态分析 */
+  private static resolveOpenAiMultimodalChannel(modelId: string): { baseUrl: string; apiKey: string; upstreamModel: string } | null {
+    const matched = ChannelService.findChannelsForModel(modelId)
+      .filter(ch => ch.type === 'openai' && Boolean(ch.apiKey?.trim()) && Boolean(ch.baseUrl?.trim()));
+    if (!matched.length) return null;
+    const ch = matched[0];
+    const mapping: Record<string, string> = (() => {
+      try { return JSON.parse((ch as any).modelMapping || '{}'); } catch { return {}; }
+    })();
+    const baseUrl = ch.baseUrl.replace(/\/+$/, '').replace(/\/v1$/i, '');
+    return { baseUrl, apiKey: ch.apiKey, upstreamModel: mapping[modelId] || modelId };
+  }
+
+  private static async analyzeViaOpenAiMultimodal(
+    file: Express.Multer.File,
+    prompt: string,
+    target: { baseUrl: string; apiKey: string; upstreamModel: string },
+    kind: 'image' | 'video',
+  ) {
+    try {
+      const buffer = await fs.promises.readFile(file.path);
+      const mimeType = file.mimetype || (kind === 'video' ? 'video/mp4' : 'image/jpeg');
+      const dataUrl = `data:${mimeType};base64,${buffer.toString('base64')}`;
+      const mediaPart = kind === 'video'
+        ? { type: 'video_url', video_url: { url: dataUrl } }
+        : { type: 'image_url', image_url: { url: dataUrl } };
+      const res = await fetch(`${target.baseUrl}/v1/chat/completions`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${target.apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: target.upstreamModel,
+          messages: [{
+            role: 'user',
+            content: [
+              { type: 'text', text: `${prompt}\n\n请严格仅输出合法 JSON 对象，不要包含 Markdown 代码块或任何额外解释。` },
+              mediaPart,
+            ],
+          }],
+        }),
+        signal: AbortSignal.timeout(180_000),
+      });
+      if (!res.ok) {
+        throw Object.assign(new Error(await responseDiagnostic('OpenAI-compatible', '多模态分析', res, target.apiKey)), {
+          upstreamStatus: res.status,
+          ...(kind === 'image' ? { imageOutcome: res.status >= 400 && res.status < 500 ? 'rejected' : 'unknown' } : {}),
+        });
+      }
+      const data = await diagnosticJson('OpenAI-compatible', '多模态分析响应', res, target.apiKey);
+      const rawContent = data?.choices?.[0]?.message?.content;
+      const text = typeof rawContent === 'string'
+        ? rawContent
+        : Array.isArray(rawContent)
+          ? rawContent.filter((p: any) => typeof p?.text === 'string').map((p: any) => p.text).join('')
+          : '';
+      const cleaned = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+      if (!cleaned) throw new Error('多模态分析未返回内容');
+      return JSON.parse(cleaned);
+    } finally {
+      try { fs.unlinkSync(file.path); } catch {}
+    }
+  }
+
   /** 通用短视频分析 */
   static async analyzeGeneral(file: Express.Multer.File, videoTitle?: string, modelConfig?: ModelConfig) {
     const modelId = modelConfig?.modelId || 'gemini-2.5-flash';
+    const openAiTarget = this.resolveOpenAiMultimodalChannel(modelId);
+    if (openAiTarget) return this.analyzeViaOpenAiMultimodal(file, generalPrompt(videoTitle), openAiTarget, 'video');
     const uploadedFile = await this.uploadAndWait(file, modelConfig);
     try {
       const prompt = generalPrompt(videoTitle);
@@ -307,6 +374,8 @@ export class AIService {
   /** 带货视频分析 */
   static async analyzeEcommerce(file: Express.Multer.File, videoTitle?: string, modelConfig?: ModelConfig) {
     const modelId = modelConfig?.modelId || 'gemini-2.5-flash';
+    const openAiTarget = this.resolveOpenAiMultimodalChannel(modelId);
+    if (openAiTarget) return this.analyzeViaOpenAiMultimodal(file, ecommercePrompt(videoTitle), openAiTarget, 'video');
     const uploadedFile = await this.uploadAndWait(file, modelConfig);
     try {
       const prompt = ecommercePrompt(videoTitle);
@@ -334,6 +403,8 @@ export class AIService {
   /** 图片逆向分析 */
   static async analyzeImage(file: Express.Multer.File, requiresText: boolean, modelConfig?: ModelConfig) {
     const modelId = modelConfig?.modelId || 'gemini-2.5-flash';
+    const openAiTarget = this.resolveOpenAiMultimodalChannel(modelId);
+    if (openAiTarget) return this.analyzeViaOpenAiMultimodal(file, imagePrompt(requiresText), openAiTarget, 'image');
     let uploadedFile;
     try { uploadedFile = await this.uploadAndWait(file, modelConfig, 60_000); }
     catch (error: any) { error.imageOutcome = 'rejected'; throw error; } // Generation has not been sent.

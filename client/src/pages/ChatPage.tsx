@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
-import { ArrowUp, ChevronDown, FileText, Image as ImageIcon, MessageCircle, Plus, Trash2, Upload, X } from 'lucide-react';
+import { ArrowUp, ChevronDown, FileText, Image as ImageIcon, MessageCircle, Plus, Trash2, Upload, Video, X } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
 import { chatApi, streamChatTurn } from '../api/chat';
 import { useAuthStore } from '../stores/authStore';
-import { chatAttachmentAccept, chatAttachmentLimit, chatAttachmentMaxBytes, chatImageExtension, type ChatAttachment, type ChatConversation, type ChatModel, type ChatTurn } from '../../../shared/websiteChat';
+import { chatAttachmentAccept, chatAttachmentLimit, chatAttachmentMaxBytes, chatImageExtension, chatVideoExtension, chatVideoMaxBytes, type ChatAttachment, type ChatConversation, type ChatModel, type ChatTurn } from '../../../shared/websiteChat';
 import './ChatPage.css';
 
 const button = 'rounded-lg px-3 py-2 text-sm text-[var(--earth-ink)] hover:bg-[var(--earth-primary-soft)] disabled:cursor-not-allowed disabled:opacity-40';
-const describeAttachment = (file: File): ChatAttachment => ({ name: file.name, kind: chatImageExtension.test(file.name) ? 'image' : 'document' });
+const describeAttachment = (file: File): ChatAttachment => ({
+  name: file.name,
+  kind: chatImageExtension.test(file.name) ? 'image' : chatVideoExtension.test(file.name) ? 'video' : 'document',
+});
 const hasDraggedFiles = (event: DragEvent) => event.dataTransfer.types.includes('Files');
 
 function ReplyText({ answer, animate, running, onReveal }: {
@@ -89,8 +92,8 @@ function ChatWorkspace() {
   const turns = activeId && activeId === view?.id ? view.turns : [];
   const running = turns.some(turn => turn.status === 'running');
   const attachmentPickerDisabled = sending || deleting || files.length >= chatAttachmentLimit;
-  const hasImages = files.some(file => chatImageExtension.test(file.name)) || turns.some(turn =>
-    turn.status === 'complete' && turn.attachments?.some(item => item.kind === 'image'));
+  const hasImages = files.some(file => chatImageExtension.test(file.name) || chatVideoExtension.test(file.name)) || turns.some(turn =>
+    turn.status === 'complete' && turn.attachments?.some(item => item.kind === 'image' || item.kind === 'video'));
   const modelCannotSeeImages = hasImages && !models?.find(item => item.id === model)?.imageInput;
 
   useEffect(() => {
@@ -207,9 +210,12 @@ function ChatWorkspace() {
     if (!selected.length) return;
     const next = [...files, ...selected];
     if (next.length > chatAttachmentLimit) return setError('每轮最多添加 3 个附件');
-    const invalid = selected.find(file => !file.size || file.size > chatAttachmentMaxBytes ||
-      !chatAttachmentAccept.split(',').includes('.' + file.name.split('.').at(-1)?.toLowerCase()));
-    if (invalid) return setError(`${invalid.name} · 支持 4 MB 以内的 PNG、JPEG、WebP、PDF 和 Word .docx`);
+    const invalid = selected.find(file => {
+      const ext = '.' + file.name.split('.').at(-1)?.toLowerCase();
+      const maxSize = chatVideoExtension.test(file.name) ? chatVideoMaxBytes : chatAttachmentMaxBytes;
+      return !file.size || file.size > maxSize || !chatAttachmentAccept.split(',').includes(ext);
+    });
+    if (invalid) return setError(`${invalid.name} · 支持 4 MB 以内的 PNG/JPEG/WebP/PDF/Word，或 20 MB 以内的 MP4/WebM/MOV 视频`);
     setFiles(next);
     setError('');
   }
@@ -283,7 +289,7 @@ function ChatWorkspace() {
             {turns.map(turn => <article key={turn.id} className="min-w-0 space-y-3">
               <div className="ml-auto w-fit max-w-[90%] rounded-2xl bg-[var(--earth-primary-soft)] px-4 py-3 text-[var(--earth-ink)]">
                 {turn.attachments?.length ? <ul className="chat-attachment-list">{turn.attachments.map((item, index) => (
-                  <li key={index} className="chat-attachment-chip" title={item.name}>{item.kind === 'image' ? <ImageIcon /> : <FileText />}<span>{item.name}</span></li>
+                  <li key={index} className="chat-attachment-chip" title={item.name}>{item.kind === 'image' ? <ImageIcon /> : item.kind === 'video' ? <Video /> : <FileText />}<span>{item.name}</span></li>
                 ))}</ul> : null}
                 {turn.question && <p className="whitespace-pre-wrap break-words">{turn.question}</p>}
               </div>
@@ -301,7 +307,7 @@ function ChatWorkspace() {
           {modelCannotSeeImages && <p role="status" className="mb-2 text-sm text-[var(--earth-danger)]">请选择支持看图的模型</p>}
           {files.length > 0 && <ul className="chat-attachment-list" aria-label="待发送的附件">{files.map((file, index) => (
             <li key={index} className="chat-attachment-chip" title={file.name}>
-              {describeAttachment(file).kind === 'image' ? <ImageIcon /> : <FileText />}<span>{file.name}</span>
+              {describeAttachment(file).kind === 'image' ? <ImageIcon /> : describeAttachment(file).kind === 'video' ? <Video /> : <FileText />}<span>{file.name}</span>
               <button type="button" aria-label={`移除 ${file.name}`} onClick={() => setFiles(current => current.filter((_, i) => i !== index))}><X /></button>
             </li>
           ))}</ul>}

@@ -335,7 +335,7 @@ it('supports adding, previewing, and editing a text model on a standard OpenAI-c
       modelId: 'gemini-auto',
       displayName: 'gemini-auto',
       upstreamModel: 'gemini-auto',
-      capabilities: ['text'],
+      capabilities: ['text', 'image'],
       enabled: false,
       editable: true,
     }),

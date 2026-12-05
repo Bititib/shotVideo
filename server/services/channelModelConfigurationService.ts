@@ -350,7 +350,7 @@ export async function saveChannelModelConfiguration(channelId: number, draft: Ch
     if (channel.type === 'image2pro' && model) { migrateImage2proIdentity(model,draft,channelId); current=readConfiguration(getChannel(channelId)); }
     if (!model) db.insert(models).values({
       provider: live.type, modelId: draft.modelId, displayName: draft.displayName.trim(),
-      capabilities: JSON.stringify([draft.kind]), isActive: 0,
+      capabilities: JSON.stringify(draft.kind === 'text' && live.type === 'openai' ? ['text', 'image'] : [draft.kind]), isActive: 0,
     }).run();
     else if (model.displayName !== draft.displayName.trim()) {
       rememberPublicModelNames(model);

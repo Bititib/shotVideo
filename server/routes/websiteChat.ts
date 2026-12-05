@@ -4,7 +4,7 @@ import { authMiddleware, type AuthRequest } from '../middleware/auth.js';
 import { callableModelId, getAccessibleModels } from '../services/modelAccessService.js';
 import { claimChatTurn, deleteChatConversation, finishChatTurn, listChatConversations, listChatTurns, reserveChatTurn, saveChatAnswer } from '../services/websiteChatStore.js';
 import { handleChatCompletion, type WebsiteChatReply } from './v1.js';
-import { chatAttachmentLimit, chatAttachmentMaxBytes, type ChatEvent } from '../../shared/websiteChat.js';
+import { chatAttachmentLimit, chatVideoMaxBytes, type ChatEvent } from '../../shared/websiteChat.js';
 import { ChannelService } from '../services/channelService.js';
 import { channelSupportsChatImages, prepareChatAttachment } from '../services/websiteChatAttachments.js';
 
@@ -16,7 +16,7 @@ router.use((_req, res, next) => {
 });
 
 const uuid = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
-const upload = multer({ limits: { fileSize: chatAttachmentMaxBytes, files: chatAttachmentLimit, fields: 4, fieldSize: 64_000 } })
+const upload = multer({ limits: { fileSize: chatVideoMaxBytes, files: chatAttachmentLimit, fields: 4, fieldSize: 64_000 } })
   .array('attachments', chatAttachmentLimit);
 
 function chatModels(userId: number) {
@@ -55,7 +55,7 @@ router.post('/conversations/:id/turns', (req, res, next) => {
   upload(req, res, error => {
     if (!error) return next();
     res.status(error.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ error: error.code === 'LIMIT_FILE_SIZE'
-      ? '每个附件最多 4 MB' : '附件上传格式不正确，每轮最多 3 个文件' });
+      ? '附件超出大小限制（图片/文档 4 MB，视频 20 MB）' : '附件上传格式不正确，每轮最多 3 个文件' });
   });
 }, async (req: AuthRequest, res, next) => {
   const { id } = req.params;

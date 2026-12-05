@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import sharp from 'sharp';
 import type { ZipFile } from 'yauzl';
-import { chatImageExtension, type ChatAttachment } from '../../shared/websiteChat.js';
+import { chatAttachmentMaxBytes, chatImageExtension, chatVideoExtension, chatVideoMaxBytes, type ChatAttachment } from '../../shared/websiteChat.js';
 import { isImage2proChannel } from './image2proAdapter.js';
 
 export interface PreparedChatAttachment extends ChatAttachment {
@@ -18,6 +18,14 @@ export function chatAttachmentError(message: string, status = 400) {
 export function channelSupportsChatImages(channel: { type?: string; baseUrl: string; apiKey?: string }) {
   if (!channel.apiKey?.trim()) return false;
   if (isImage2proChannel(channel)) return true;
+  if (channel.type === 'openai') {
+    try {
+      const protocol = new URL(channel.baseUrl).protocol;
+      return protocol === 'http:' || protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }
   try { return new URL(channel.baseUrl).origin === 'https://api.openai.com'; } catch { return false; }
 }
 
@@ -93,12 +101,19 @@ export async function prepareChatAttachment(file: Express.Multer.File): Promise<
   const digest = createHash('sha256').update(file.buffer).digest('hex');
   try {
     if (chatImageExtension.test(rawName)) {
+      if (file.buffer.length > chatAttachmentMaxBytes) throw chatAttachmentError('每张图片最多 4 MB', 413);
       const { format, width, height, pages = 1 } = await sharp(file.buffer, { limitInputPixels: maxImagePixels }).metadata();
       const expected = /\.jpe?g$/.test(rawName) ? 'jpeg' : rawName.split('.').at(-1);
       if (format !== expected || pages !== 1) throw chatAttachmentError('请上传格式正确的静态 PNG、JPEG 或 WebP 图片');
       if (!width || !height || width * height > maxImagePixels) throw chatAttachmentError('图片尺寸过大，请缩小后上传');
       return { name, digest, kind: 'image', content: `data:image/${format};base64,${file.buffer.toString('base64')}` };
     }
+    if (chatVideoExtension.test(rawName)) {
+      if (!file.buffer.length || file.buffer.length > chatVideoMaxBytes) throw chatAttachmentError('每个视频附件最多 20 MB', 413);
+      const mime = rawName.endsWith('.webm') ? 'video/webm' : rawName.endsWith('.mov') ? 'video/quicktime' : 'video/mp4';
+      return { name, digest, kind: 'video', content: `data:${mime};base64,${file.buffer.toString('base64')}` };
+    }
+    if (file.buffer.length > chatAttachmentMaxBytes) throw chatAttachmentError('每个文档附件最多 4 MB', 413);
     let content: string;
     if (rawName.endsWith('.pdf')) {
       if (file.buffer.subarray(0, 5).toString() !== '%PDF-') throw chatAttachmentError('文件不是有效的 PDF');
@@ -107,12 +122,13 @@ export async function prepareChatAttachment(file: Express.Multer.File): Promise<
       await checkWordArchive(file.buffer);
       const { default: mammoth } = await import('mammoth');
       content = (await mammoth.extractRawText({ buffer: file.buffer })).value.trim();
-    } else throw chatAttachmentError('支持 PNG、JPEG、WebP、PDF 和 Word .docx');
+    } else throw chatAttachmentError('支持 PNG、JPEG、WebP、MP4、WebM、MOV、PDF 和 Word .docx');
     if (!content) throw chatAttachmentError('文档没有可提取的文字');
     if (Buffer.byteLength(content) > maxDocumentBytes) throw chatAttachmentError('文档提取的文字过长，请拆分后上传');
     return { name, digest, kind: 'document', content };
   } catch (error) {
-    const reason = (error as { status?: number }).status === 400 ? (error as Error).message : '无法读取文件，请检查格式、大小或是否已损坏';
-    throw chatAttachmentError(`${name} · ${reason}`);
+    const status = (error as { status?: number }).status;
+    const reason = status === 400 || status === 413 ? (error as Error).message : '无法读取文件，请检查格式、大小或是否已损坏';
+    throw chatAttachmentError(`${name} · ${reason}`, status === 413 ? 413 : 400);
   }
 }

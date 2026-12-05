@@ -6,12 +6,14 @@ export interface ChatModel {
 
 export const chatAttachmentLimit = 3;
 export const chatAttachmentMaxBytes = 4 * 1024 * 1024;
-export const chatAttachmentAccept = '.png,.jpg,.jpeg,.webp,.pdf,.docx';
+export const chatVideoMaxBytes = 20 * 1024 * 1024;
+export const chatAttachmentAccept = '.png,.jpg,.jpeg,.webp,.mp4,.webm,.mov,.pdf,.docx';
 export const chatImageExtension = /\.(png|jpe?g|webp)$/i;
+export const chatVideoExtension = /\.(mp4|webm|mov)$/i;
 
 export interface ChatAttachment {
   name: string;
-  kind: 'image' | 'document';
+  kind: 'image' | 'video' | 'document';
 }
 
 export interface ChatConversation {
