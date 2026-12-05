@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { formatBeijingTime } from '../../../../shared/time';
 import {
   AlertCircle,
@@ -27,6 +27,8 @@ import { authApi } from '../../api/auth';
 import { getPublicSettings } from '../../api/admin';
 import { tokensApi } from '../../api/tokens';
 
+const SpendingPanel = lazy(() => import('./SpendingPanel'));
+
 const roleLabels: Record<string, string> = {
   super_admin: '超级管理员',
   admin: '系统管理员',
@@ -37,6 +39,7 @@ const featureList = ['通用与带货分析', '图片生成与逆向', '多模�
 
 export default function ProfilePage() {
   const { user, fetchProfile } = useAuthStore();
+  const [activeTab, setActiveTab] = useState<'billing' | 'account'>('billing');
   const [oldPassword, setOldPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -227,6 +230,37 @@ export default function ProfilePage() {
         </div>
       </section>
 
+      <nav className="profile-tabs" role="tablist" aria-label="个人中心分区">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'billing'}
+          className={activeTab === 'billing' ? 'is-active' : ''}
+          onClick={() => setActiveTab('billing')}
+        >
+          <WalletCards className="w-4 h-4" />消费账单与流水
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'account'}
+          className={activeTab === 'account' ? 'is-active' : ''}
+          onClick={() => setActiveTab('account')}
+        >
+          <KeyRound className="w-4 h-4" />安全设置与 API 密钥
+          {tokens.length > 0 && <span className="profile-tab-count">{tokens.length}</span>}
+        </button>
+      </nav>
+
+      {activeTab === 'billing' && (
+        <Suspense fallback={<div className="profile-card"><div className="spending-loading"><RefreshCw className="w-5 h-5 animate-spin" /><span>加载消费看板…</span></div></div>}>
+          <section className="profile-card">
+            <SpendingPanel />
+          </section>
+        </Suspense>
+      )}
+
+      {activeTab === 'account' && (
       <div className="profile-layout">
         <main className="profile-main-column">
           <section className="profile-card">
@@ -377,6 +411,7 @@ export default function ProfilePage() {
           )}
         </aside>
       </div>
+      )}
     </div>
   );
 }
