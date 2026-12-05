@@ -254,9 +254,7 @@ export default function ProfilePage() {
 
       {activeTab === 'billing' && (
         <Suspense fallback={<div className="profile-card"><div className="spending-loading"><RefreshCw className="w-5 h-5 animate-spin" /><span>加载消费看板…</span></div></div>}>
-          <section className="profile-card">
-            <SpendingPanel />
-          </section>
+          <SpendingPanel />
         </Suspense>
       )}
 
