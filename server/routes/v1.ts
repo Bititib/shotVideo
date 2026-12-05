@@ -171,7 +171,7 @@ import { validateVideoPrompt } from '../services/videoPromptValidation.js';
 import { extractVideoUpstreamTaskId, sanitizeUpstreamCreateResponse } from '../services/videoTaskMetadataService.js';
 import { claimVideoSubmission, acceptVideoSubmission, endVideoSubmission, releaseVideoSubmission, videoSubmissionPreparation } from '../services/videoSubmissionGuard.js';
 import { submissionFailure, SpecificationUpstreamError } from '../services/specificationAdapters.js';
-import { videoRequestNotSent, explicitVideoCreateError } from '../services/videoSubmissionErrors.js';
+import { videoRequestNotSent, explicitVideoCreateError, isGatewayModelUnavailableRejection } from '../services/videoSubmissionErrors.js';
 import { videoReviewKind, videoReviewMessage } from '../../shared/videoReview.js';
 import { isSnumomSubmissionRejection } from '../services/snumomSubmissionRejection.js';
 import { refundUnreservedVideo } from '../services/directVideoBillingService.js';
@@ -3225,6 +3225,7 @@ async function handleVideoCreation(req: Request, res: Response) {
       if(immediateId)acceptVideoSubmission(contentId!,immediateId,{channelId:Number(channel.id)||null,channelApiKeyId:Number(channel.apiKeyId)||null,provider:'snumom'});
     }
     if (isSnumomSubmissionRejection(upstreamRes.status, responseText, channel, upstreamRes.headers)
+      || isGatewayModelUnavailableRejection(upstreamRes.status, responseText, channel, upstreamRes.headers)
       || explicitVideoCreateError(responseBody, upstreamRes.headers)
       || isSnumomWanChannel(channel) && isVideoFailurePayload(responseBody)) {
       endVideoSubmission(contentId!, 'rejected');

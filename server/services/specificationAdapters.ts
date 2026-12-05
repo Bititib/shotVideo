@@ -53,7 +53,7 @@ import { publishReferenceUrl } from './publicReferenceService.js';
 import { isHussChannel, submitHussVideo, pollHussVideo, HussApiError, hussVideoParameters } from './hussVideoAdapter.js';
 import { registerUpload } from './uploadAccess.js';
 import { isSnumomSubmissionRejection } from './snumomSubmissionRejection.js';
-import { videoErrorTaskId, videoRequestNotSent, explicitVideoCreateError } from './videoSubmissionErrors.js';
+import { videoErrorTaskId, videoRequestNotSent, explicitVideoCreateError, isGatewayModelUnavailableRejection } from './videoSubmissionErrors.js';
 import { isVideoQueryErrorPayload } from './videoFailureService.js';
 import { classifyHmSubmission } from './hmStudioSubmission.js';
 import { submitSiYueTianMinimax, pollSiYueTianMinimax, SiYueTianMinimaxError } from './siYueTianMinimaxAdapter.js';
@@ -129,6 +129,9 @@ export function submissionFailure(status: number, text: string, channel?: { type
   }
   if (videoSubmission && isSnumomSubmissionRejection(status, text, channel, headers)) {
     return new SpecificationUpstreamError(upstreamDiagnostic('snumom', '上游明确拒绝', text, '', status, headers?.get('x-request-id') || undefined), false, false, false, status, true);
+  }
+  if (videoSubmission && isGatewayModelUnavailableRejection(status, text, channel, headers)) {
+    return new SpecificationUpstreamError(upstreamDiagnostic(channel?.type || 'OpenAI-compatible', '上游模型不可用或已隐藏', text, '', status, headers?.get('x-request-id') || undefined), false, false, false, status, true);
   }
   // The MJ contract defines HTTP 402 as a precharge rejection, even if a log ID is attached.
   // Classify by status, not provider wording or the presence of a diagnostic identifier.
@@ -212,6 +215,7 @@ async function post(url: string, channel: any, payload: unknown, onStarting: () 
   if (channel.type === 'hmstudio' && classifyHmSubmission(response.status, result, response.headers).outcome !== 'accepted')
     throw submissionFailure(response.status, JSON.stringify(result), channel, channel.videoSubmission === true, response.headers);
   if (channel.videoSubmission && (isSnumomSubmissionRejection(response.status, JSON.stringify(result), channel, response.headers)
+    || isGatewayModelUnavailableRejection(response.status, result, channel, response.headers)
     || explicitVideoCreateError(result, response.headers))) {
     throw submissionFailure(response.status, JSON.stringify(result), channel, true, response.headers);
   }
@@ -547,7 +551,12 @@ export async function submitSpecificationVideo(target: RouteCandidate, request: 
   }
   const id = isSnumomWanChannel(c) ? extractSnumomTaskId(job, taskHeaders)
     : job.task_id || job.taskId || job.id || job.data?.task_id || job.data?.id || job.request_id;
-  if (!id) throw new SpecificationUpstreamError(upstreamDiagnostic(c.type || 'OpenAI-compatible', '上游未返回任务 ID，提交结果待核实，请勿重复提交', job, c.apiKey, undefined, taskHeaders?.get('x-request-id') || undefined), false, true);
+  if (!id) {
+    if (explicitVideoCreateError(job, taskHeaders)) {
+      throw submissionFailure(200, JSON.stringify(job), c, true, taskHeaders);
+    }
+    throw new SpecificationUpstreamError(upstreamDiagnostic(c.type || 'OpenAI-compatible', '上游未返回任务 ID，提交结果待核实，请勿重复提交', job, c.apiKey, undefined, taskHeaders?.get('x-request-id') || undefined), false, true);
+  }
   if ((target.route.snumom || isSnumomWanVideoModel(exec) || exec === SNUMOM_MUSE_MODEL) && isSnumomWanChannel(c) && ['completed','failed'].includes(String(job.status).toLowerCase())) onStarting({videoId:String(id),upstreamTaskId:String(id),snumomInitialTask:job});
   return String(id);
 }
