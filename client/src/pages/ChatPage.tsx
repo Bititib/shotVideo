@@ -297,6 +297,17 @@ function ChatWorkspace() {
                 <p className="text-xs font-medium text-[var(--earth-primary)]">{turn.model}</p>
                 <ReplyText answer={turn.answer} running={turn.status === 'running'} animate={turn.id === typingTurnId} onReveal={scrollToLatest} />
                 {turn.error && <p className="text-sm text-[var(--earth-primary)]" role="status">{turn.status === 'review' ? '待核实 · ' : ''}{turn.error}</p>}
+                {turn.status === 'complete' && (turn.totalTokens !== undefined || turn.cost !== undefined) && (
+                  <p className="pt-1 text-[11px] tabular-nums text-[var(--earth-muted)]">
+                    {turn.totalTokens !== undefined && (
+                      <>
+                        Token 消耗：输入 {turn.promptTokens ?? 0} · 输出 {turn.completionTokens ?? 0} · 共 {turn.totalTokens}
+                      </>
+                    )}
+                    {turn.totalTokens !== undefined && turn.cost !== undefined && ' · '}
+                    {turn.cost !== undefined && <>费用 ¥{Number(turn.cost).toFixed(4).replace(/0+$/, '').replace(/\.$/, '')}</>}
+                  </p>
+                )}
               </div>
             </article>)}
           </div>

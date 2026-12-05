@@ -30,6 +30,10 @@ export interface ChatTurn {
   status: 'running' | 'complete' | 'failed' | 'review';
   error: string | null;
   attachments?: ChatAttachment[];
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+  cost?: number;
 }
 
 export type ChatEvent = { delta: string } | { turn: ChatTurn };

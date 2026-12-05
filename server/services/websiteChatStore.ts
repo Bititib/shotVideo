@@ -8,13 +8,27 @@ const replyDeadlineMs = 5 * 60_000;
 const recoveryGraceMs = 60_000;
 const contextLimitBytes = 120_000;
 const turnFields = `id, model, question, answer, status, error,
+  prompt_tokens AS promptTokens, completion_tokens AS completionTokens, total_tokens AS totalTokens, cost,
   (SELECT json_group_array(json_object('name', json_extract(value, '$.name'), 'kind', json_extract(value, '$.kind')))
    FROM json_each(attachments)) AS attachmentMetadata`;
-type ChatTurnRow = Omit<ChatTurn, 'attachments'> & { attachmentMetadata: string };
+type ChatTurnRow = Omit<ChatTurn, 'attachments' | 'promptTokens' | 'completionTokens' | 'totalTokens' | 'cost'> & {
+  attachmentMetadata: string;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  totalTokens: number | null;
+  cost: number | null;
+};
 
-function publicTurn({ attachmentMetadata, ...turn }: ChatTurnRow): ChatTurn {
+function publicTurn({ attachmentMetadata, promptTokens, completionTokens, totalTokens, cost, ...turn }: ChatTurnRow): ChatTurn {
   const attachments = JSON.parse(attachmentMetadata);
-  return attachments.length ? { ...turn, attachments } : turn;
+  return {
+    ...turn,
+    ...(attachments.length ? { attachments } : {}),
+    ...(promptTokens != null ? { promptTokens } : {}),
+    ...(completionTokens != null ? { completionTokens } : {}),
+    ...(totalTokens != null ? { totalTokens } : {}),
+    ...(cost != null ? { cost } : {}),
+  };
 }
 
 sqlite.exec(`
@@ -32,9 +46,12 @@ sqlite.exec(`
   CREATE UNIQUE INDEX IF NOT EXISTS website_chat_one_active ON website_chat_turns(conversation_id) WHERE status = 'running';
 `);
 sqlite.transaction(() => {
-  if (!(sqlite.pragma('table_info(website_chat_turns)') as Array<{ name: string }>).some(column => column.name === 'attachments')) {
-    sqlite.exec("ALTER TABLE website_chat_turns ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'");
-  }
+  const cols = new Set((sqlite.pragma('table_info(website_chat_turns)') as Array<{ name: string }>).map(column => column.name));
+  if (!cols.has('attachments')) sqlite.exec("ALTER TABLE website_chat_turns ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'");
+  if (!cols.has('prompt_tokens')) sqlite.exec('ALTER TABLE website_chat_turns ADD COLUMN prompt_tokens INTEGER');
+  if (!cols.has('completion_tokens')) sqlite.exec('ALTER TABLE website_chat_turns ADD COLUMN completion_tokens INTEGER');
+  if (!cols.has('total_tokens')) sqlite.exec('ALTER TABLE website_chat_turns ADD COLUMN total_tokens INTEGER');
+  if (!cols.has('cost')) sqlite.exec('ALTER TABLE website_chat_turns ADD COLUMN cost REAL');
 }).immediate();
 
 function chatError(status: number, message: string) {
@@ -161,9 +178,31 @@ export function saveChatAnswer(id: string, requestId: string, answer: string) {
     .run(answer, id, requestId);
 }
 
-export function finishChatTurn(id: string, requestId: string, answer: string, status: Exclude<ChatTurn['status'], 'running'>, error?: string) {
-  const row = sqlite.prepare(`UPDATE website_chat_turns SET answer = ?, status = ?, error = ?
+export function finishChatTurn(
+  id: string,
+  requestId: string,
+  answer: string,
+  status: Exclude<ChatTurn['status'], 'running'>,
+  error?: string,
+  usage?: { promptTokens?: number; completionTokens?: number; totalTokens?: number; cost?: number },
+) {
+  const row = sqlite.prepare(`UPDATE website_chat_turns
+    SET answer = ?, status = ?, error = ?,
+        prompt_tokens = COALESCE(?, prompt_tokens),
+        completion_tokens = COALESCE(?, completion_tokens),
+        total_tokens = COALESCE(?, total_tokens),
+        cost = COALESCE(?, cost)
     WHERE conversation_id = ? AND id = ? AND status = 'running' RETURNING ${turnFields}`)
-    .get(answer, status, error || null, id, requestId) as ChatTurnRow | undefined;
+    .get(
+      answer,
+      status,
+      error || null,
+      usage?.promptTokens ?? null,
+      usage?.completionTokens ?? null,
+      usage?.totalTokens ?? null,
+      usage?.cost ?? null,
+      id,
+      requestId,
+    ) as ChatTurnRow | undefined;
   return row && publicTurn(row);
 }

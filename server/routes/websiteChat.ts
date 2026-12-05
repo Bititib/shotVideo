@@ -88,8 +88,8 @@ router.post('/conversations/:id/turns', (req, res, next) => {
 
     let answer = '';
     let lastSavedAt = 0;
-    const finish: WebsiteChatReply['finish'] = ({ status, error }) => {
-      const turn = finishChatTurn(id, requestId, answer, status, error);
+    const finish: WebsiteChatReply['finish'] = ({ status, error, promptTokens, completionTokens, totalTokens, cost }) => {
+      const turn = finishChatTurn(id, requestId, answer, status, error, { promptTokens, completionTokens, totalTokens, cost });
       if (turn) emit({ turn });
     };
     try {

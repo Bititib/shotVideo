@@ -869,7 +869,7 @@ export interface WebsiteChatReply {
   imageCount?: number;
   reserve(cost: number, model: string, snapshot?: PricingSnapshot): Pick<ReturnType<typeof reserveApiCharge>, 'id' | 'settle' | 'review' | 'cancel'>;
   delta(text: string): void;
-  finish(result: { status: 'complete' | 'failed' | 'review'; error?: string }): void;
+  finish(result: { status: 'complete' | 'failed' | 'review'; error?: string; promptTokens?: number; completionTokens?: number; totalTokens?: number; cost?: number }): void;
 }
 
 export async function handleChatCompletion(req: Request, res: Response, website?: WebsiteChatReply) {
@@ -1083,7 +1083,7 @@ export async function handleChatCompletion(req: Request, res: Response, website?
             : !sawUsage ? '上游未返回 Token 用量' : '上游用量超过预扣金额');
           website.finish({ status: 'review', error });
         } else {
-          website.finish(receivedText ? { status: 'complete' } : { status: 'failed', error: '上游已结束回复，但未返回文本内容' });
+          website.finish(receivedText ? { status: 'complete', promptTokens: totalPromptTokens, completionTokens: totalCompletionTokens, totalTokens: totalPromptTokens + totalCompletionTokens, cost } : { status: 'failed', error: '上游已结束回复，但未返回文本内容' });
         }
       } else if(isImage2proChannel(channel) && (streamError || !sawDone)){reservation.review();if(!streamError)res.write('data: '+JSON.stringify({error:{message:'Image2Pro 响应流未正常结束，原请求待核对，请勿重发'}})+'\n\n');}
       else if (sawUsage) reservation.settle(cost); else reservation.review();
