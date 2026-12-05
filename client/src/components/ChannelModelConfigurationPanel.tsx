@@ -264,12 +264,13 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
                   onChange={event => setDraft({ ...draft, upstreamModel: event.target.value })} />}</label>
                 {huss || image2pro || apipath && !manual ? <label>模型类型<input className={field} readOnly value={kindLabels[draft.kind]} /></label> : protocol ? <label>接入协议<input className={field} value={protocol.label} readOnly /></label> : <label>生成类型<select className={field} value={draft.kind} disabled={Boolean(selected)}
                   onChange={event => {
-                    setDraft({ ...draft, kind: event.target.value as MediaKind, ...(manual ? { limits: defaultRoutingLimits() } : {}) });
-                    setResolutions(event.target.value === 'image' ? (manual ? 'default' : '1K') : '');
-                  }}><option value="video">视频</option><option value="image">图片</option></select></label>}
+                    const nextKind = event.target.value as ChannelModelDraft['kind'];
+                    setDraft({ ...draft, kind: nextKind, ...(manual ? { limits: defaultRoutingLimits() } : {}) });
+                    setResolutions(nextKind === 'image' ? (manual ? 'default' : '1K') : '');
+                  }}><option value="video">视频</option><option value="image">图片</option>{!apipath && <option value="text">文本</option>}</select></label>}
               </div>
               {image2pro && <p className="v6k-field-help">本站 ID、显示名称和上游均可编辑；模型类型由所选授权上游决定。跨类型保存后会停用，请核对本站计费后重新启用。</p>}
-              {image2pro && draft.kind === 'text' && <p className="v6k-field-help">支持 Chat Completions 多轮消息、流式、输出长度和采样参数；看图、结构化输出和工具调用需具体模型支持，由请求传入相应参数。</p>}
+              {draft.kind === 'text' && <p className="v6k-field-help">支持 Chat Completions 多轮消息、流式、输出长度和采样参数；新模型默认停用，配置售价后在模型管理中启用。</p>}
               <div>
                 {!manual && <button type="button" className={button} onClick={() => void loadCatalog()}>{wanfeng ? '读取晚风公开型号' : '读取已授权的上游型号'}</button>}
 {huss && catalog?.some(e=>e.unavailableReason) && <details className="v6k-field-help">

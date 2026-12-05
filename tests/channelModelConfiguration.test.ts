@@ -310,3 +310,35 @@ it('saves a disabled model through the admin route and describes its configured 
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });
+
+
+it('supports adding, previewing, and editing a text model on a standard OpenAI-compatible channel', async () => {
+  const id = addChannel('gemini2api', 'https://gemini2api.example.test');
+  const first = listChannelModelConfigurations(id);
+  const draft = {
+    ...makeDraft('gemini-auto'),
+    displayName: 'gemini-auto',
+    upstreamModel: 'gemini-auto',
+    kind: 'text' as const,
+  };
+  const preview = previewChannelModelRequest(id, draft);
+  expect(preview).toEqual({
+    method: 'POST',
+    path: '/v1/chat/completions',
+    body: { model: 'gemini-auto', messages: [{ role: 'user', content: '请求体预览示例' }] },
+  });
+
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: [{ id: 'gemini-auto' }] })));
+  const saved = await saveChannelModelConfiguration(id, draft, first.version);
+  expect(saved.models).toEqual([
+    expect.objectContaining({
+      modelId: 'gemini-auto',
+      displayName: 'gemini-auto',
+      upstreamModel: 'gemini-auto',
+      capabilities: ['text'],
+      enabled: false,
+      editable: true,
+    }),
+  ]);
+  expect(getModelSpecification('gemini-auto')).toBeUndefined();
+});

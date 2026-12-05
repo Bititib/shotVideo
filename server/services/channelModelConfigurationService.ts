@@ -66,7 +66,7 @@ function readConfiguration(channel: Channel) {
     const routes = spec?.routes.filter(route => route.channelId === channel.id) ?? [];
     const capabilities: string[] = JSON.parse(model?.capabilities || '[]');
     const kind = capabilities.includes('video') ? 'video' : capabilities.some(capability => ['image', 'image_gen'].includes(capability)) ? 'image' : null;
-    const editable = Boolean(channel.type === 'image2pro' && model?.provider === 'image2pro' && capabilities.includes('text') && !spec && typeof mapping[modelId] === 'string') || Boolean(canAdd && model && spec?.routes.length === 1 && (routes[0]?.id.startsWith(CHANNEL_MODEL_ROUTE_PREFIX) || channel.type === 'huss' && routes[0]?.id.startsWith('huss-' + channel.id + '-') || channel.type === 'apipath' && routes[0]?.id.startsWith('apipath-' + channel.id + '-') || channel.type === 'image2pro' && routes[0]?.id.startsWith('image2pro-' + channel.id + '-'))
+    const editable = Boolean((channel.type === 'image2pro' && model?.provider === 'image2pro' || canAdd && !protocol && !['huss', 'apipath', 'image2pro'].includes(channel.type) && model) && capabilities.includes('text') && !spec && typeof mapping[modelId] === 'string') || Boolean(canAdd && model && spec?.routes.length === 1 && (routes[0]?.id.startsWith(CHANNEL_MODEL_ROUTE_PREFIX) || channel.type === 'huss' && routes[0]?.id.startsWith('huss-' + channel.id + '-') || channel.type === 'apipath' && routes[0]?.id.startsWith('apipath-' + channel.id + '-') || channel.type === 'image2pro' && routes[0]?.id.startsWith('image2pro-' + channel.id + '-'))
       && routes[0].executionModel === modelId && allowsChannelModelConfigurationRoute(sqlite, channel, routes[0].id));
     return {
       modelId, displayName: model?.displayName || modelId,
@@ -152,12 +152,13 @@ export async function listAuthorizedChannelModels(channelId: number) {
 }
 
 function validateDraft(draft: ChannelModelDraft, protocol?: ChannelVideoProtocol, image2pro = false, reconnect = false, apipath = false, huss = false) {
+  const allowText = image2pro || (!protocol && !apipath && !huss);
   if (!draft || typeof draft.modelId !== 'string' || (!image2pro && !apipath && !huss && !modelIdPattern.test(draft.modelId))
     || typeof draft.displayName !== 'string' || !draft.displayName.trim() || draft.displayName.length > 120
     || typeof draft.upstreamModel !== 'string' || !draft.upstreamModel.trim()
     || draft.upstreamModel !== draft.upstreamModel.trim() || draft.upstreamModel.length > 160 || draft.upstreamModel === '*'
     || /[\x00-\x1f\x7f]/.test(draft.upstreamModel)
-    || !(image2pro ? ['image', 'video', 'text'] : ['image', 'video']).includes(draft.kind)
+    || !(allowText ? ['image', 'video', 'text'] : ['image', 'video']).includes(draft.kind)
     || [draft.specificationEnabled, draft.routeEnabled].some(value => value !== undefined && typeof value !== 'boolean')) {
     throw fail('请填写有效的本站模型 ID、名称和上游型号');
   }
@@ -167,7 +168,7 @@ function validateDraft(draft: ChannelModelDraft, protocol?: ChannelVideoProtocol
       throw fail('重新接入此型号须按秒计费，并开启参考视频计费（音频不计费）');
   }
   if (image2pro && (!draft.modelId.trim() || draft.modelId !== draft.modelId.trim() || draft.modelId.length > 160 || ['*','__proto__','constructor','prototype'].includes(draft.modelId) || /[\x00-\x1f\x7f]/.test(draft.modelId))) throw fail('Image2Pro 本站模型 ID 无效');
-  if (image2pro && draft.kind === 'text') return;
+  if (allowText && draft.kind === 'text') return;
   validateLimits(draft.limits);
   if (huss) {
     if (!draft.modelId.trim() || draft.modelId !== draft.modelId.trim() || draft.modelId.length > 160 || /[\x00-\x1f\x7f*]/.test(draft.modelId) || Object.hasOwn(Object.prototype,draft.modelId)) throw fail('请填写有效的本站模型 ID');
@@ -247,7 +248,13 @@ export function previewChannelModelRequest(channelId: number, draft: ChannelMode
   const channel = getChannel(channelId), protocol = getChannelVideoProtocol(channel);
   if (!protocol && !allowsStandardChannelModelConfiguration(sqlite, channel)) throw fail('此渠道尚未开放后台新增型号', 409);
   validateDraft(draft, protocol, channel.type === 'image2pro', isSnumomReconnectChannel(channel));
-  if (draft.kind === 'text') throw fail('文本预览请使用授权目录预览入口');
+  if (draft.kind === 'text') {
+    return {
+      method: 'POST',
+      path: '/v1/chat/completions',
+      body: { model: draft.upstreamModel, messages: [{ role: 'user', content: '请求体预览示例' }] },
+    };
+  }
   const { limits } = draft, rule = limits.duration;
   if (!sample || typeof sample !== 'object' || Array.isArray(sample)) throw fail('预览参数无效');
   const seconds = sample.seconds ?? limits.defaultSeconds ?? (rule.mode === 'options' ? rule.values[0] : rule.min);
