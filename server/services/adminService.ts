@@ -1,5 +1,5 @@
 import { archivedApipathModelIds } from './apipathModelArchive.js';
-import { getModelSpecifications } from './modelRoutingService.js';
+import { deleteModelSpecification, getModelSpecifications } from './modelRoutingService.js';
 import { recordPublicModelReview } from './publicModelMetadataService.js';
 import { validatePublicModelName, rememberPublicModelNames } from './publicModelNameService.js';
 import { db } from '../db/index.js';
@@ -601,7 +601,23 @@ export class AdminService {
   static deleteModel(modelId: number) {
     const model = db.select().from(models).where(eq(models.id, modelId)).get();
     if (!model) throw { status: 404, message: '模型不存在' };
-    if (getModelSpecifications().some(s => s.modelId === model.modelId || s.aliases.includes(model.modelId) || s.routes.some(r => r.executionModel === model.modelId))) throw { status: 409, message: '该模型已关联统一规格，请先解除关联或停用模型' };
+
+    const specs = getModelSpecifications();
+    const activeDependents = specs.filter(
+      s => s.modelId !== model.modelId
+        && s.enabled
+        && (s.aliases.includes(model.modelId) || s.routes.some(r => r.executionModel === model.modelId)),
+    );
+    if (activeDependents.length > 0) {
+      throw {
+        status: 409,
+        message: `该模型正被启用中的规格「${activeDependents.map(s => s.modelId).join('、')}」引用，请先停用或解除对应引用后再删除`,
+      };
+    }
+
+    if (specs.some(s => s.modelId === model.modelId)) {
+      deleteModelSpecification(model.modelId);
+    }
 
     db.transaction(tx => {
       tx.delete(modelPricing).where(eq(modelPricing.modelPattern, model.modelId)).run();
