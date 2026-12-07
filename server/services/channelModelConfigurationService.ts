@@ -15,6 +15,7 @@ import { buildImage2proVideoPayload, buildImage2proImagePayload } from './image2
 import { wanfengVideoCatalog, wanfengVideoLimits } from '../../shared/wanfengVideo.js';
 import { allowsDuration } from '../../shared/modelRouting.js';
 import { buildWanfengVideoPayload } from './wanfengVideoAdapter.js';
+import { yinheCatalog, yinheInputLimits } from './yinheCatalogService.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { APIPATH_MANUAL_ROUTE_PREFIX, channelVideoProtocols, CHANNEL_MODEL_ROUTE_PREFIX, STANDARD_CHANNEL_IMAGE_RATIOS, STANDARD_CHANNEL_VIDEO_RATIOS,
@@ -66,7 +67,7 @@ function readConfiguration(channel: Channel) {
     const routes = spec?.routes.filter(route => route.channelId === channel.id) ?? [];
     const capabilities: string[] = JSON.parse(model?.capabilities || '[]');
     const kind = capabilities.includes('video') ? 'video' : capabilities.some(capability => ['image', 'image_gen'].includes(capability)) ? 'image' : null;
-    const editable = Boolean((channel.type === 'image2pro' && model?.provider === 'image2pro' || canAdd && !protocol && !['huss', 'apipath', 'image2pro'].includes(channel.type) && model) && capabilities.includes('text') && !spec && typeof mapping[modelId] === 'string') || Boolean(canAdd && model && spec?.routes.length === 1 && (routes[0]?.id.startsWith(CHANNEL_MODEL_ROUTE_PREFIX) || channel.type === 'huss' && routes[0]?.id.startsWith('huss-' + channel.id + '-') || channel.type === 'apipath' && routes[0]?.id.startsWith('apipath-' + channel.id + '-') || channel.type === 'image2pro' && routes[0]?.id.startsWith('image2pro-' + channel.id + '-'))
+    const editable = Boolean((channel.type === 'image2pro' && model?.provider === 'image2pro' || canAdd && !protocol && !['huss', 'apipath', 'image2pro'].includes(channel.type) && model) && capabilities.includes('text') && !spec && typeof mapping[modelId] === 'string') || Boolean(canAdd && model && spec?.routes.length === 1 && (routes[0]?.id.startsWith(CHANNEL_MODEL_ROUTE_PREFIX) || channel.type === 'huss' && routes[0]?.id.startsWith('huss-' + channel.id + '-') || channel.type === 'apipath' && routes[0]?.id.startsWith('apipath-' + channel.id + '-') || channel.type === 'image2pro' && routes[0]?.id.startsWith('image2pro-' + channel.id + '-') || channel.type === 'yinhe' && routes[0]?.id.startsWith('yinhe-' + channel.id + '-'))
       && routes[0].executionModel === modelId && allowsChannelModelConfigurationRoute(sqlite, channel, routes[0].id));
     return {
       modelId, displayName: model?.displayName || modelId,
@@ -110,6 +111,20 @@ async function fetchCatalog(channel: Channel): Promise<ChannelModelCatalogEntry[
     .filter(m => m.metadata.type === 'text' || image2proMediaSupported(m))
     .map(m => ({ id: m.id, kind: m.metadata.type, ...(m.metadata.type === 'text' ? {} : { limits: image2proLimits(m), ...(m.metadata.type === 'image' ? {imageOptions:image2proImageOptions(m),upstreamPricing:image2proUpstreamPricing(m.metadata)} : {}) }) }));
   if (protocol === 'wanfeng') return wanfengVideoCatalog();
+  if (protocol === 'yinhe') {
+    try {
+      const rows = await yinheCatalog(channel);
+      return rows
+        .filter((row: any) => row?.availability?.enabled !== false)
+        .map((row: any) => {
+          let limits: ChannelModelCatalogEntry['limits'];
+          try { limits = yinheInputLimits(row.id, row.capabilities); } catch { limits = undefined; }
+          return { id: row.id, kind: 'video' as const, ...(limits ? { limits } : {}) };
+        });
+    } catch (error) {
+      throw fail((error as Error).message, 502);
+    }
+  }
   if (protocol === 'async-video' || protocol === 'megaby') {
     try {
       if (protocol === 'megaby') return (await fetchMegabyAuthorizedModels(channel))
@@ -278,6 +293,12 @@ export function previewChannelModelRequest(channelId: number, draft: ChannelMode
   if (protocol === 'newtoken') return preview('/v1/videos', buildNewTokenVideoPayload({ model: NEWTOKEN_SEEDANCE_PROTOCOL_MODEL, upstreamModel: model, prompt, duration: seconds, aspectRatio: ratio, ...media }));
   if (protocol === 'megaby') return preview('/v1/videos', buildMegabyVideoPayload({ model, prompt, seconds, ratio, resolution, ...media, firstFrame: '', lastFrame: '' }, true));
   if (protocol === 'wanfeng') return preview('/v1/videos', buildWanfengVideoPayload({ model, prompt, seconds, ratio, resolution, ...media, firstFrame: '', lastFrame: '' }));
+  if (protocol === 'yinhe') return preview('/v1/videos/generations', {
+    model, prompt, duration: seconds, resolution, ratio,
+    ...(media.images.length ? { reference_images: media.images } : {}),
+    ...(media.videos.length ? { reference_videos: media.videos } : {}),
+    ...(media.audios.length ? { reference_audios: media.audios } : {}),
+  });
   if (draft.kind === 'image') return preview(images ? '/v1/images/edits' : '/v1/images/generations', { model, prompt, n: 1, size: imageSize(ratio), response_format: 'url', ...(images ? { 'image[]': media.images } : {}) });
   return preview('/v1/videos', { ...standardVideoFormFields(model, prompt, { seconds, ratio, resolution }), ...(images ? { 'input_reference[]': media.images } : {}) });
 }
@@ -302,7 +323,7 @@ export async function saveChannelModelConfiguration(channelId: number, draft: Ch
 
     if (existing && channel.type === 'apipath' && Boolean(existing.apipathManual) !== Boolean(draft.apipathManual)) throw fail('已有模型须保留原录入方式', 409);
     if (existing && (!existing.editable || channel.type !== 'image2pro' && !existing.capabilities.includes(draft.kind))) throw fail('此模型使用已有接入配置，不能通过通用入口更换协议或能力', 409);
-    if ((protocol || channel.type === 'huss') && current.result.models.some(row => row.modelId !== draft.modelId && row.upstreamModel === draft.upstreamModel)) {
+    if ((protocol && protocol !== 'yinhe' || channel.type === 'huss') && current.result.models.some(row => row.modelId !== draft.modelId && row.upstreamModel === draft.upstreamModel)) {
       throw fail('此上游型号已关联本站模型，请编辑已有配置', 409);
     }
     if (!existing && protocol) {

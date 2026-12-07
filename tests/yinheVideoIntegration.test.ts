@@ -11,6 +11,12 @@ import { db, sqlite } from '../server/db/index.js';
 import { apiTokens, contents, models, modelPricing, tiers, users } from '../server/db/schema.js';
 import { env } from '../server/config/env.js';
 import { ChannelService } from '../server/services/channelService.js';
+import {
+  listAuthorizedChannelModels,
+  listChannelModelConfigurations,
+  previewAuthorizedChannelModelRequest,
+  saveChannelModelConfiguration,
+} from '../server/services/channelModelConfigurationService.js';
 import { batchStore, tickVideoBatches } from '../server/services/videoBatchService.js';
 import { resumeSpecificationTasks, finalizeFailedSpecificationTask } from '../server/services/specificationGenerationService.js';
 import { pollYinhe } from '../server/services/yinheVideoAdapter.js';
@@ -177,4 +183,43 @@ it('settles a real batch rejection once with auto retry enabled',async () => {
   await vi.waitFor(() => { tickVideoBatches(); expect(batchStore.item(result.items[0].id)).toMatchObject({status:'failed',billing_state:'refunded',attempts:1}); });
   expect(record().metadata).toContain('INSUFFICIENT_CREDITS');
   tickVideoBatches(); resumeSpecificationTasks(); expect(generated).toHaveLength(1); expect(balance()).toBe(100);
+});
+it('supports manual channel model configuration, request preview, and preserves manual models on resync',async () => {
+  const initial = listChannelModelConfigurations(channelId);
+  expect(initial.canAdd).toBe(true);
+  expect(initial.protocol).toBe('yinhe');
+  expect(initial.models.find(m => m.modelId === model)?.editable).toBe(true);
+
+  const authorized = await listAuthorizedChannelModels(channelId);
+  expect(authorized).toHaveLength(1);
+  expect(authorized[0].id).toBe(model);
+  expect(authorized[0].limits?.resolutions).toContain('720p');
+
+  const customDraft = {
+    modelId: 'yinhe-custom-5s',
+    displayName: '银河自定义 5 秒',
+    upstreamModel: model,
+    kind: 'video' as const,
+    limits: authorized[0].limits!,
+  };
+  const preview = await previewAuthorizedChannelModelRequest(channelId, customDraft);
+  expect(preview).toMatchObject({
+    method: 'POST',
+    path: '/v1/videos/generations',
+    body: { model, duration: 5, resolution: '720p', ratio: '16:9' },
+  });
+
+  const saved = await saveChannelModelConfiguration(channelId, customDraft, initial.version);
+  const customRow = saved.models.find(m => m.modelId === 'yinhe-custom-5s');
+  expect(customRow).toMatchObject({
+    modelId: 'yinhe-custom-5s',
+    displayName: '银河自定义 5 秒',
+    upstreamModel: model,
+    editable: true,
+    enabled: false,
+  });
+
+  const synced = await ChannelService.syncModels(channelId);
+  expect(synced.models).toContain(model);
+  expect(synced.models).toContain('yinhe-custom-5s');
 });

@@ -3,8 +3,9 @@ import { eq } from 'drizzle-orm';
 import { db, sqlite } from '../db/index.js';
 import { channels, models } from '../db/schema.js';
 import { defaultRoutingLimits, type ModelInputLimits } from '../../shared/modelRouting.js';
+import { YINHE_MODEL_ROUTE_PREFIX } from '../../shared/channelModelConfiguration.js';
 import { isRetiredVideoModel } from '../../shared/retiredVideoModels.js';
-import { getModelSpecification, saveModelSpecification } from './modelRoutingService.js';
+import { getModelSpecification, getModelSpecifications, saveModelSpecification } from './modelRoutingService.js';
 import { yinheJson } from './yinheVideoAdapter.js';
 
 type Channel = typeof channels.$inferSelect;
@@ -15,7 +16,7 @@ export async function yinheCatalog(channel: Channel) {
       new Set(rows.map(r => r.id)).size !== rows.length) throw new Error('银河模型目录格式无效，原配置已保留');
   return rows;
 }
-function inputLimits(id: string, caps: any): ModelInputLimits {
+export function yinheInputLimits(id: string, caps: any): ModelInputLimits {
   const list = (v: unknown) => Array.isArray(v) && v.length && v.every(s => typeof s === 'string' && s.trim());
   if (!list(caps?.resolutions) || !list(caps?.ratios)) throw new Error('目录缺少分辨率或画幅');
   const values = caps.duration?.values ?? [];
@@ -52,7 +53,7 @@ export async function syncYinheModels(channel: Channel) {
         warnings.push(id + ' 与现有产品重名，已保留原产品和定价'); continue;
       }
       let limits: ModelInputLimits;
-      try { limits = inputLimits(id, row.capabilities); }
+      try { limits = yinheInputLimits(id, row.capabilities); }
       catch (e) { warnings.push(id + '：' + (e as Error).message); continue; }
       if (!existing) {
         db.insert(models).values({ modelId:id, provider:'yinhe', displayName:row.name || id, isActive:0, capabilities:'["video"]' }).run();
@@ -68,6 +69,12 @@ export async function syncYinheModels(channel: Channel) {
           routes:previous ? spec.routes.map(r => r === previous ? { ...r, limits } : r) : [...spec.routes,route] });
       }
       mapping[id] = id;
+    }
+    for (const spec of getModelSpecifications()) {
+      const manualRoute = spec.routes.find(r => r.channelId === channel.id && r.id.startsWith(YINHE_MODEL_ROUTE_PREFIX));
+      if (manualRoute && !Object.hasOwn(mapping, spec.modelId)) {
+        mapping[spec.modelId] = manualRoute.upstreamModel;
+      }
     }
     const ids = Object.keys(mapping);
     db.update(channels).set({ modelMapping:JSON.stringify(mapping), supportedModels:JSON.stringify(ids) }).where(eq(channels.id,channel.id)).run();
