@@ -82,6 +82,7 @@ export const UNMONITORABLE_CHANNEL_REASONS: Record<string, string> = {
   apipath: 'Vx-魅影未提供实时价格查询接口，需人工维护',
   minikey: 'miniKey 未提供实时价格查询接口，需人工维护',
   suno: 'Suno 音乐渠道未提供实时价格查询接口，需人工维护',
+  pokoo: 'Pokoo 官方 API 文档暂未提供公开实时价格查询接口，仅提供 /v1/models 模型目录，需人工核对报价',
 };
 
 const NEWAPI_COMPATIBLE_TYPES = new Set([

@@ -55,6 +55,7 @@ export type ChannelModelConfigurations = {
   huss?: boolean;
   image2pro?: boolean;
   apipath?: boolean;
+  pokoo?: boolean;
   canSync: boolean;
   protocol?: ChannelVideoProtocol;
   addUnavailableReason?: string;

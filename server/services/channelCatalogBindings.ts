@@ -192,6 +192,7 @@ export function allowsChannelModelConfigurationRoute(sqlite: Database.Database, 
   if (channel.type === 'huss') return routeId.startsWith(HUSS_CONFIGURATION_PREFIX) || routeId.startsWith('huss-' + channel.id + '-');
   if (channel.type === 'apipath') return routeId.startsWith('admin-channel-model-apipath-') || routeId.startsWith('apipath-' + channel.id + '-');
   if (channel.type === 'image2pro') return routeId.startsWith('admin-channel-model-image2pro-') || routeId.startsWith('image2pro-' + channel.id + '-');
+  if (channel.type === 'pokoo') return routeId.startsWith('admin-channel-model-pokoo-') || routeId.startsWith('pokoo-' + channel.id + '-');
   if (channel.type === 'yinhe' && routeId.startsWith('yinhe-' + channel.id + '-')) return true;
   const expected = (Object.keys(channelVideoProtocols) as ChannelVideoProtocol[])
     .find(protocol => routeId.startsWith(channelVideoProtocols[protocol].prefix));

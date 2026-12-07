@@ -24,6 +24,16 @@ import { imageGenerationTimeout } from './imageGenerationTimeout.js';
 import { isMjChannel, mjBaseUrl, buildMjImagePayload, MJ_ASYNC_TIMEOUT_MS, type MjAsyncImageState } from './mjAdapter.js';
 import { renderMediaReferences, MEDIA_REFERENCE_LABELS } from '../../shared/mediaReferences.js';
 import { submitYinhe, yinheTask, pollYinhe, YinheError, yinheCredential } from './yinheVideoAdapter.js';
+import {
+  isPokooChannel,
+  buildPokooVideoPayload,
+  submitPokooVideo,
+  normalizePokooVideoTask,
+  pollPokooVideo,
+  buildPokooImagePayload,
+  generatePokooImage,
+  PokooError,
+} from './pokooAdapter.js';
 import { isAsyncVideoChannel, buildAsyncVideoPayload, asyncVideoCreateUrl, pollAsyncVideo } from './asyncVideoAdapter.js';
 import fs from 'node:fs';
 import { extractImageUpstreamTaskId, imageResponseEvidence, type ImageResponseEvidence } from './imageTaskMetadataService.js';
@@ -238,6 +248,39 @@ export function standardVideoFormFields(model: string, prompt: string, input: Pi
 }
 
 export async function submitSpecificationVideo(target: RouteCandidate, request: SpecificationRequest, onStarting: (metadata?: Record<string, unknown>) => void) {
+  if (isPokooChannel(target.channel)) {
+    const c = target.channel;
+    const publish = (sources: string[]) => sources.map(source => publishSpecificationAsset(source, request.publicBaseUrl));
+    try {
+      if (request.firstFrame || request.lastFrame) throw new PokooError('Pokoo 不支持独立首尾帧参数，请使用参考图数组', 400, true, false);
+      const prompt = renderMediaReferences(request.prompt, { names: MEDIA_REFERENCE_LABELS, include: ref => ref.syntax !== 'bare' });
+      const payload = buildPokooVideoPayload({
+        model: target.route.upstreamModel,
+        prompt,
+        seconds: request.input.seconds,
+        resolution: request.input.resolution,
+        ratio: request.input.ratio,
+        images: request.images.length ? publish(request.images) : undefined,
+        videos: request.videos.length ? publish(request.videos) : undefined,
+        audios: request.audios.length ? publish(request.audios) : undefined,
+      });
+      onStarting();
+      const job = await submitPokooVideo(c, payload);
+      onStarting({ videoId: job.id, upstreamTaskId: job.id });
+      const initialStatus = String(job.raw?.status || '').toLowerCase();
+      if (initialStatus === 'failed' || initialStatus === 'error' || initialStatus === 'canceled') {
+        const task = normalizePokooVideoTask(c, job.raw, job.id);
+        throw new SpecificationUpstreamError(task.error || 'Pokoo 任务提交后立即失败', false, false, false, 200, true);
+      }
+      return job.id;
+    } catch (e) {
+      if (e instanceof SpecificationUpstreamError) throw e;
+      if (e instanceof PokooError) {
+        throw new SpecificationUpstreamError(e.message, false, e.uncertain, false, e.status, e.rejected);
+      }
+      throw new SpecificationUpstreamError((e as Error).message, false, true, false, 0, false);
+    }
+  }
   if (target.channel.type === 'yinhe') {
     const c = target.channel;
     const reference = randomUUID();
@@ -603,6 +646,7 @@ export async function pollSpecificationVideo(channel: any, taskId: string, execu
   }
   if (isMegabyChannel(channel)) return pollMegabyVideo(channel, taskId);
   if (channel.type === 'yinhe') return pollYinhe(channel, taskId);
+  if (isPokooChannel(channel)) return pollPokooVideo(channel, taskId);
   if (isAsyncVideoChannel(channel)) return pollAsyncVideo(channel, taskId);
   if (isFunAiChannel(channel)) return pollFunAiTask(channel, taskId);
   if (isHussChannel(channel)) return pollHussVideo(channel, taskId);
@@ -718,6 +762,29 @@ export async function generateSpecificationImage(target: RouteCandidate, request
   onPidoiFallback?: (state: import('./pidoiImageAdapter.js').PidoiFallbackState) => void,
   onImageQuery?: (error: string | null) => void) {
   const c = { ...target.channel, timeout: imageGenerationTimeout(target.channel) }, model = target.route.upstreamModel, i = request.input;
+  if (isPokooChannel(c)) {
+    if (request.videos.length || request.audios.length || request.firstFrame || request.lastFrame) {
+      throw new SpecificationUpstreamError('Pokoo 图片不接受视频音频或独立首尾帧', true);
+    }
+    const payload = buildPokooImagePayload({
+      model,
+      prompt: request.prompt,
+      ratio: i.ratio,
+      resolution: i.resolution,
+      images: request.images.length ? request.images.map(s => publishSpecificationAsset(s, request.publicBaseUrl)) : undefined,
+    });
+    onStarting();
+    try {
+      const result = await generatePokooImage(c, payload);
+      if (result.taskId) onSubmitted(result.taskId);
+      return { imageUrl: result.imageUrl, reportedImageUrl: result.imageUrl, taskId: result.taskId, raw: result.raw };
+    } catch (e) {
+      if (e instanceof PokooError) {
+        throw new SpecificationUpstreamError(e.message, false, e.uncertain, false, e.status, e.rejected);
+      }
+      throw e;
+    }
+  }
   if(isImage2proChannel(c)) {
     if(request.videos.length||request.audios.length||request.firstFrame||request.lastFrame)throw new SpecificationUpstreamError('Image2Pro 图片不接受视频音频或独立首尾帧',true);
     for(const key of ['quality','background','output_format','output_compression','mask'])if(request.body[key]!==undefined)throw new SpecificationUpstreamError('Image2Pro 当前入口未接入 '+key,true);
