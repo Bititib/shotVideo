@@ -36,6 +36,7 @@ const ChannelsPage = lazy(() => import('./pages/admin/ChannelsPage'));
 const GeminiKeysPage = lazy(() => import('./pages/admin/GeminiKeysPage'));
 const TokensPage = lazy(() => import('./pages/admin/TokensPage'));
 const PricingPage = lazy(() => import('./pages/admin/PricingPage'));
+const PriceMonitorPage = lazy(() => import('./pages/admin/PriceMonitorPage'));
 const OrgsPage = lazy(() => import('./pages/admin/OrgsPage'));
 const ContentsPage = lazy(() => import('./pages/admin/ContentsPage'));
 const FundLedgerPage = lazy(() => import('./pages/admin/FundLedgerPage'));
@@ -121,6 +122,7 @@ export default function App() {
           <Route path="gemini-keys" element={<GeminiKeysPage />} />
           <Route path="tokens" element={<TokensPage />} />
           <Route path="pricing" element={<PricingPage />} />
+          <Route path="price-monitor" element={<PriceMonitorPage />} />
           <Route path="users" element={<UsersPage />} />
           <Route path="tiers" element={<TiersPage />} />
           <Route path="models" element={<ModelsPage />} />

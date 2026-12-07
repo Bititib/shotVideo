@@ -2,7 +2,7 @@ import BrandMark from '../../components/BrandMark';
 import React, { Suspense } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../../stores/authStore';
-import { LayoutDashboard, Users, Star, Cpu, ArrowLeft, LogOut, Radio, Key, Coins, Building2, Film, MessageSquareWarning, Sparkles } from 'lucide-react';
+import { LayoutDashboard, Users, Star, Cpu, ArrowLeft, LogOut, Radio, Key, Coins, Building2, Film, MessageSquareWarning, Sparkles, Radar } from 'lucide-react';
 
 const adminNavItems = [
   { to: '/admin/fund-ledger', icon: Coins, label: '资金流水' },
@@ -12,6 +12,7 @@ const adminNavItems = [
   { to: '/admin/gemini-keys', icon: Sparkles, label: 'Gemini Key 池' },
   { to: '/admin/tokens', icon: Key, label: 'Token 管理' },
   { to: '/admin/pricing', icon: Coins, label: '计费设置' },
+  { to: '/admin/price-monitor', icon: Radar, label: '价格监控' },
   { to: '/admin/users', icon: Users, label: '用户管理' },
   { to: '/admin/tiers', icon: Star, label: '等级配置' },
   { to: '/admin/models', icon: Cpu, label: '模型管理' },
@@ -28,6 +29,7 @@ const adminPagePreloads: Record<string, () => Promise<unknown>> = {
   '/admin/gemini-keys': () => import('./GeminiKeysPage'),
   '/admin/tokens': () => import('./TokensPage'),
   '/admin/pricing': () => import('./PricingPage'),
+  '/admin/price-monitor': () => import('./PriceMonitorPage'),
   '/admin/users': () => import('./UsersPage'),
   '/admin/tiers': () => import('./TiersPage'),
   '/admin/models': () => import('./ModelsPage'),

@@ -17,6 +17,7 @@ import { channels, modelPricing, models } from '../server/db/schema.js';
 import {
   getPriceMonitorOverview,
   parseNewApiPricingPayload,
+  parseYinhePricesPayload,
   rollbackPriceAdjustment,
   runUpstreamPriceScan,
   savePriceMonitorConfig,
@@ -293,5 +294,67 @@ describe('priceMonitorService', () => {
     expect(hussSummary.reason).toContain('HUSS');
     expect(openaiSummary.monitorable).toBe(false);
     expect(openaiSummary.reason).toContain('404');
+  });
+
+  it('monitors Yinhe /v1/prices via query api_key, converts credits to CNY, and auto-raises selling price', async () => {
+    const parsed = parseYinhePricesPayload(
+      {
+        prices: {
+          'sd2.5-g': 55,
+          'sd2.5-cc': { '480p': 35, '720p': 50, '1080p': 80 },
+        },
+      },
+      0.02,
+    );
+    expect(parsed.get('sd2.5-g')?.cost).toBe(1.1);
+    expect(parsed.get('sd2.5-cc')?.cost).toBe(1.0); // prefers 720p (50 * 0.02)
+
+    testDrizzle.insert(models).values({ modelId: 'sd2.5-g', displayName: 'SD2.5-G' }).run();
+    testDrizzle.insert(channels).values({
+      name: '银河视频',
+      type: 'yinhe',
+      baseUrl: 'https://yinhe.example.com/docs/?sharecode=FQJTRUC7HM',
+      apiKey: 'sk_live_yinhe_test',
+      supportedModels: JSON.stringify(['sd2.5-g']),
+      modelMapping: JSON.stringify({ 'sd2.5-g': 'sd2.5-g' }),
+      status: 1,
+    }).run();
+    testDrizzle.insert(modelPricing).values({
+      modelPattern: 'sd2.5-g',
+      billingType: 'per_call',
+      inputPrice: 1.5,
+      outputPrice: 0,
+    }).run();
+
+    savePriceMonitorConfig({
+      enabled: true,
+      yinheCreditToCnyRate: 0.02,
+      defaultMarkupAmount: 0.5,
+      maxJumpPercent: 200,
+    });
+
+    const requestedUrls: string[] = [];
+    const fetchMock = vi.fn(async (url: any, init?: any) => {
+      requestedUrls.push(String(url));
+      expect(init?.headers).toBeUndefined();
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ prices: { 'sd2.5-g': 70 } }), // 70 * 0.02 = 1.4 -> +0.5 = 1.9
+      };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const scan = await runUpstreamPriceScan();
+    expect(scan.monitoredCount).toBe(1);
+    expect(scan.raisedCount).toBe(1);
+    expect(requestedUrls[0]).toContain('/v1/prices');
+    expect(requestedUrls[0]).toContain('sharecode=FQJTRUC7HM');
+    expect(requestedUrls[0]).toContain('api_key=sk_live_yinhe_test');
+
+    const pr = testDrizzle.select().from(modelPricing).where(eq(modelPricing.modelPattern, 'sd2.5-g')).get()!;
+    expect(pr.inputPrice).toBe(1.9);
+    const overview = getPriceMonitorOverview();
+    expect(overview.channels.find(c => c.channelType === 'yinhe')?.monitorable).toBe(true);
   });
 });

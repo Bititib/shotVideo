@@ -4,6 +4,7 @@ import { channels, modelPricing, models, settings } from '../db/schema.js';
 import { ensurePriceMonitorTables } from '../db/priceMonitorTable.js';
 import { image2proModels } from './image2proAdapter.js';
 import { image2proUpstreamPricing } from './image2proUpstreamPricing.js';
+import { yinheBase } from './yinheVideoAdapter.js';
 
 export const PRICE_MONITOR_CONFIG_KEY = 'upstream_price_monitor_config_v1';
 
@@ -20,6 +21,7 @@ export interface PriceMonitorConfig {
   defaultMarkupAmount: number;
   defaultTokenMarkupAmount: number;
   usdToCnyRate: number;
+  yinheCreditToCnyRate: number;
   maxJumpPercent: number;
   modelMarkups: Record<string, ModelMarkupOverride>;
 }
@@ -58,6 +60,7 @@ const DEFAULT_CONFIG: PriceMonitorConfig = {
   defaultMarkupAmount: 0.5,
   defaultTokenMarkupAmount: 1,
   usdToCnyRate: 7.3,
+  yinheCreditToCnyRate: 0.01,
   maxJumpPercent: 200,
   modelMarkups: {},
 };
@@ -111,6 +114,7 @@ export function getPriceMonitorConfig(): PriceMonitorConfig {
     defaultMarkupAmount: Math.max(0, Number(parsed.defaultMarkupAmount ?? DEFAULT_CONFIG.defaultMarkupAmount) || 0),
     defaultTokenMarkupAmount: Math.max(0, Number(parsed.defaultTokenMarkupAmount ?? DEFAULT_CONFIG.defaultTokenMarkupAmount) || 0),
     usdToCnyRate: Math.max(1, Math.min(20, Number(parsed.usdToCnyRate) || DEFAULT_CONFIG.usdToCnyRate)),
+    yinheCreditToCnyRate: Math.max(0.0001, Math.min(100, Number(parsed.yinheCreditToCnyRate) || DEFAULT_CONFIG.yinheCreditToCnyRate)),
     maxJumpPercent: Math.max(10, Math.min(1000, Number(parsed.maxJumpPercent) || DEFAULT_CONFIG.maxJumpPercent)),
     modelMarkups: parsed.modelMarkups && typeof parsed.modelMarkups === 'object' ? parsed.modelMarkups : {},
   };
@@ -127,6 +131,7 @@ export function savePriceMonitorConfig(patch: Partial<PriceMonitorConfig>): Pric
     ...(patch.defaultMarkupAmount !== undefined ? { defaultMarkupAmount: Math.max(0, Number(patch.defaultMarkupAmount) || 0) } : {}),
     ...(patch.defaultTokenMarkupAmount !== undefined ? { defaultTokenMarkupAmount: Math.max(0, Number(patch.defaultTokenMarkupAmount) || 0) } : {}),
     ...(patch.usdToCnyRate !== undefined ? { usdToCnyRate: Math.max(1, Math.min(20, Number(patch.usdToCnyRate) || 7.3)) } : {}),
+    ...(patch.yinheCreditToCnyRate !== undefined ? { yinheCreditToCnyRate: Math.max(0.0001, Math.min(100, Number(patch.yinheCreditToCnyRate) || 0.01)) } : {}),
     ...(patch.maxJumpPercent !== undefined ? { maxJumpPercent: Math.max(10, Math.min(1000, Number(patch.maxJumpPercent) || 200)) } : {}),
     ...(patch.modelMarkups && typeof patch.modelMarkups === 'object' ? { modelMarkups: { ...patch.modelMarkups } } : {}),
   };
@@ -182,14 +187,139 @@ export function parseNewApiPricingPayload(payload: any, usdToCnyRate: number): M
   return quotes;
 }
 
+function extractYinheCredits(value: any): { credits: number; detail?: string } | null {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    return { credits: value };
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  for (const key of ['price_units', 'credits', 'price', 'cost', 'base_credits', 'default']) {
+    const num = Number(value[key]);
+    if (Number.isFinite(num) && num > 0) return { credits: num };
+  }
+  if (value.pricing && typeof value.pricing === 'object') {
+    const nested = extractYinheCredits(value.pricing);
+    if (nested) return nested;
+  }
+  const tierObj = value.resolutions && typeof value.resolutions === 'object' ? value.resolutions : value;
+  const tiers = Object.entries(tierObj)
+    .map(([k, v]) => [k, Number(v)] as const)
+    .filter(([, n]) => Number.isFinite(n) && n > 0);
+  if (!tiers.length) return null;
+  const preferred = tiers.find(([k]) => /720p/i.test(k)) ?? tiers.sort((a, b) => a[1] - b[1])[0];
+  return {
+    credits: preferred[1],
+    detail: tiers.map(([k, n]) => `${k}:${n}`).join(' / '),
+  };
+}
+
+/** 解析银河 /v1/prices 或 /v1/models 返回的积分报价并按汇率换算为人民币 */
+export function parseYinhePricesPayload(payload: any, creditToCnyRate: number): Map<string, UpstreamQuote> {
+  const quotes = new Map<string, UpstreamQuote>();
+  const list = Array.isArray(payload)
+    ? payload
+    : Array.isArray(payload?.prices)
+      ? payload.prices
+      : Array.isArray(payload?.data)
+        ? payload.data
+        : Array.isArray(payload?.models)
+          ? payload.models
+          : null;
+
+  if (list) {
+    for (const item of list) {
+      const id = String(item?.id || item?.model || item?.model_id || item?.model_name || '').trim();
+      if (!id) continue;
+      const parsed = extractYinheCredits(item);
+      if (!parsed) continue;
+      quotes.set(id, {
+        upstreamModel: id,
+        billingType: 'per_call',
+        cost: roundPrice(parsed.credits * creditToCnyRate),
+        rawUnitNote: `${parsed.credits} 积分/次${parsed.detail ? ` (${parsed.detail})` : ''} × ¥${creditToCnyRate}/积分`,
+      });
+    }
+    return quotes;
+  }
+
+  const mapSource = (payload?.prices && typeof payload.prices === 'object' && !Array.isArray(payload.prices))
+    ? payload.prices
+    : (payload?.data && typeof payload.data === 'object' && !Array.isArray(payload.data))
+      ? payload.data
+      : (payload && typeof payload === 'object' && !Array.isArray(payload))
+        ? payload
+        : null;
+
+  if (mapSource) {
+    for (const [id, raw] of Object.entries(mapSource)) {
+      if (!id || ['ok', 'success', 'status', 'currency', 'unit', 'updated_at', 'error'].includes(id)) continue;
+      const parsed = extractYinheCredits(raw);
+      if (!parsed) continue;
+      quotes.set(id, {
+        upstreamModel: id,
+        billingType: 'per_call',
+        cost: roundPrice(parsed.credits * creditToCnyRate),
+        rawUnitNote: `${parsed.credits} 积分/次${parsed.detail ? ` (${parsed.detail})` : ''} × ¥${creditToCnyRate}/积分`,
+      });
+    }
+  }
+  return quotes;
+}
+
 async function fetchChannelQuotes(
   channel: { id: number; name: string; type: string; baseUrl: string; apiKey: string },
-  usdToCnyRate: number,
+  config: Pick<PriceMonitorConfig, 'usdToCnyRate' | 'yinheCreditToCnyRate'>,
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ ok: true; quotes: Map<string, UpstreamQuote>; source: string } | { ok: false; reason: string }> {
+  const { usdToCnyRate, yinheCreditToCnyRate } = config;
   const type = String(channel.type || '').toLowerCase();
   if (UNMONITORABLE_CHANNEL_REASONS[type]) {
     return { ok: false, reason: UNMONITORABLE_CHANNEL_REASONS[type] };
+  }
+
+  if (type === 'yinhe') {
+    if (!channel.apiKey?.trim()) {
+      return { ok: false, reason: '银河渠道未配置 API Key（需通过 ?api_key= 查询报价）' };
+    }
+    let baseHref: string;
+    try {
+      baseHref = yinheBase(channel.baseUrl);
+    } catch (error: any) {
+      return { ok: false, reason: error?.message || '银河渠道 Base URL 格式无效' };
+    }
+    const endpoints: { path: string; source: string }[] = [
+      { path: '/v1/prices', source: '银河 /v1/prices' },
+      { path: '/v1/models', source: '银河 /v1/models' },
+    ];
+    let lastReason = '银河报价接口未返回可解析的价格数据';
+    for (const ep of endpoints) {
+      try {
+        const url = new URL(baseHref);
+        url.pathname = ep.path;
+        url.searchParams.set('api_key', channel.apiKey.trim());
+        const res = await fetchImpl(url.href, {
+          method: 'GET',
+          signal: AbortSignal.timeout(12_000),
+        });
+        if (!res.ok) {
+          lastReason = `${ep.source} 返回 HTTP ${res.status}`;
+          continue;
+        }
+        const text = await res.text();
+        let payload: any;
+        try { payload = JSON.parse(text); } catch {
+          lastReason = `${ep.source} 返回非 JSON 内容`;
+          continue;
+        }
+        const quotes = parseYinhePricesPayload(payload, yinheCreditToCnyRate);
+        if (quotes.size > 0) {
+          return { ok: true, quotes, source: ep.source };
+        }
+        lastReason = `${ep.source} 未返回可解析的模型积分报价`;
+      } catch (error: any) {
+        lastReason = `连接 ${ep.source} 失败：${error?.cause?.code || error?.message || '网络异常'}`;
+      }
+    }
+    return { ok: false, reason: lastReason };
   }
 
   if (type === 'image2pro') {
@@ -327,7 +457,7 @@ export async function runUpstreamPriceScan(fetchImpl: typeof fetch = fetch): Pro
     const boundModels = [...new Set([...supported, ...Object.keys(mapping)])]
       .filter(id => id && id !== '*' && activeModelSet.has(id));
 
-    const fetched = await fetchChannelQuotes(ch, config.usdToCnyRate, fetchImpl);
+    const fetched = await fetchChannelQuotes(ch, config, fetchImpl);
     if (fetched.ok === false) {
       channelSummaries.push({
         channelId: ch.id,
@@ -542,7 +672,7 @@ export function getPriceMonitorOverview() {
     const monitoredModels = chSnaps.filter(s => s.monitor_status === 'monitored').length;
     const unmonitoredModels = chSnaps.filter(s => s.monitor_status !== 'monitored').length;
     const staticReason = UNMONITORABLE_CHANNEL_REASONS[type];
-    const monitorable = !staticReason && (NEWAPI_COMPATIBLE_TYPES.has(type) || type === 'image2pro');
+    const monitorable = !staticReason && (NEWAPI_COMPATIBLE_TYPES.has(type) || type === 'image2pro' || type === 'yinhe');
     const latestReason = chSnaps.find(s => s.reason)?.reason
       || staticReason
       || (monitorable ? '支持自动监控（点击「立即巡检」拉取实时报价）' : `渠道类型「${type}」暂不支持自动价格监控`);
