@@ -59,8 +59,8 @@ const DEFAULT_CONFIG: PriceMonitorConfig = {
   intervalMinutes: 30,
   defaultMarkupAmount: 0.5,
   defaultTokenMarkupAmount: 1,
-  usdToCnyRate: 7.3,
-  yinheCreditToCnyRate: 0.01,
+  usdToCnyRate: 1,
+  yinheCreditToCnyRate: 1,
   maxJumpPercent: 200,
   modelMarkups: {},
 };
@@ -130,8 +130,8 @@ export function savePriceMonitorConfig(patch: Partial<PriceMonitorConfig>): Pric
     ...(patch.intervalMinutes !== undefined ? { intervalMinutes: Math.max(5, Math.min(1440, Number(patch.intervalMinutes) || 30)) } : {}),
     ...(patch.defaultMarkupAmount !== undefined ? { defaultMarkupAmount: Math.max(0, Number(patch.defaultMarkupAmount) || 0) } : {}),
     ...(patch.defaultTokenMarkupAmount !== undefined ? { defaultTokenMarkupAmount: Math.max(0, Number(patch.defaultTokenMarkupAmount) || 0) } : {}),
-    ...(patch.usdToCnyRate !== undefined ? { usdToCnyRate: Math.max(1, Math.min(20, Number(patch.usdToCnyRate) || 7.3)) } : {}),
-    ...(patch.yinheCreditToCnyRate !== undefined ? { yinheCreditToCnyRate: Math.max(0.0001, Math.min(100, Number(patch.yinheCreditToCnyRate) || 0.01)) } : {}),
+    ...(patch.usdToCnyRate !== undefined ? { usdToCnyRate: Math.max(0.01, Math.min(20, Number(patch.usdToCnyRate) || 1)) } : {}),
+    ...(patch.yinheCreditToCnyRate !== undefined ? { yinheCreditToCnyRate: Math.max(0.0001, Math.min(100, Number(patch.yinheCreditToCnyRate) || 1)) } : {}),
     ...(patch.maxJumpPercent !== undefined ? { maxJumpPercent: Math.max(10, Math.min(1000, Number(patch.maxJumpPercent) || 200)) } : {}),
     ...(patch.modelMarkups && typeof patch.modelMarkups === 'object' ? { modelMarkups: { ...patch.modelMarkups } } : {}),
   };
@@ -169,10 +169,10 @@ export function parseNewApiPricingPayload(payload: any, usdToCnyRate: number): M
         upstreamModel: name,
         billingType: 'per_call',
         cost: roundPrice(modelPrice * defaultGroupRatio * usdToCnyRate),
-        rawUnitNote: `$${modelPrice}/次 × 汇率 ${usdToCnyRate}`,
+        rawUnitNote: usdToCnyRate === 1 ? `上游直报 ¥${modelPrice}/次` : `上游 ${modelPrice}/次 × ${usdToCnyRate}`,
       });
     } else if ((quotaType === 0 || Number.isNaN(quotaType)) && Number.isFinite(modelRatio) && modelRatio > 0) {
-      // NewAPI / OneAPI 约定：model_ratio * 2 = USD / 1M input tokens
+      // NewAPI / OneAPI 约定：model_ratio * 2 = 百万输入 Token 基准价
       const inputCny = roundPrice(modelRatio * 2 * defaultGroupRatio * usdToCnyRate);
       const outputCny = roundPrice(inputCny * completionRatio);
       quotes.set(name, {
@@ -180,7 +180,7 @@ export function parseNewApiPricingPayload(payload: any, usdToCnyRate: number): M
         billingType: 'per_token',
         cost: inputCny,
         outputCost: outputCny,
-        rawUnitNote: `倍率 ${modelRatio}（输出×${completionRatio}）× 汇率 ${usdToCnyRate}`,
+        rawUnitNote: `倍率 ${modelRatio}（输出×${completionRatio}，人民币结算）`,
       });
     }
   }
@@ -235,7 +235,9 @@ export function parseYinhePricesPayload(payload: any, creditToCnyRate: number): 
         upstreamModel: id,
         billingType: 'per_call',
         cost: roundPrice(parsed.credits * creditToCnyRate),
-        rawUnitNote: `${parsed.credits} 积分/次${parsed.detail ? ` (${parsed.detail})` : ''} × ¥${creditToCnyRate}/积分`,
+        rawUnitNote: creditToCnyRate === 1
+          ? `银河直报 ¥${parsed.credits}/次${parsed.detail ? ` (${parsed.detail})` : ''}`
+          : `${parsed.credits} × ¥${creditToCnyRate}${parsed.detail ? ` (${parsed.detail})` : ''}`,
       });
     }
     return quotes;
@@ -258,7 +260,9 @@ export function parseYinhePricesPayload(payload: any, creditToCnyRate: number): 
         upstreamModel: id,
         billingType: 'per_call',
         cost: roundPrice(parsed.credits * creditToCnyRate),
-        rawUnitNote: `${parsed.credits} 积分/次${parsed.detail ? ` (${parsed.detail})` : ''} × ¥${creditToCnyRate}/积分`,
+        rawUnitNote: creditToCnyRate === 1
+          ? `银河直报 ¥${parsed.credits}/次${parsed.detail ? ` (${parsed.detail})` : ''}`
+          : `${parsed.credits} × ¥${creditToCnyRate}${parsed.detail ? ` (${parsed.detail})` : ''}`,
       });
     }
   }
