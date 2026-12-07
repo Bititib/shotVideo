@@ -2,7 +2,8 @@ import { eq } from 'drizzle-orm';
 import { db, sqlite } from '../db/index.js';
 import { channels, modelPricing, models, settings } from '../db/schema.js';
 import { ensurePriceMonitorTables } from '../db/priceMonitorTable.js';
-import { image2proModels, image2proUpstreamPricing } from './image2proAdapter.js';
+import { image2proModels } from './image2proAdapter.js';
+import { image2proUpstreamPricing } from './image2proUpstreamPricing.js';
 
 export const PRICE_MONITOR_CONFIG_KEY = 'upstream_price_monitor_config_v1';
 
@@ -327,7 +328,7 @@ export async function runUpstreamPriceScan(fetchImpl: typeof fetch = fetch): Pro
       .filter(id => id && id !== '*' && activeModelSet.has(id));
 
     const fetched = await fetchChannelQuotes(ch, config.usdToCnyRate, fetchImpl);
-    if (!fetched.ok) {
+    if (fetched.ok === false) {
       channelSummaries.push({
         channelId: ch.id,
         channelName: ch.name,
