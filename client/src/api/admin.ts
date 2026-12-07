@@ -153,6 +153,10 @@ export const adminApi = {
   createPricing(data: any) { return api.post<any>('/admin/pricing', data); },
   updatePricing(id: number, data: any) { return api.put<any>(`/admin/pricing/${id}`, data); },
   deletePricing(id: number) { return api.delete<any>(`/admin/pricing/${id}`); },
+  getPriceMonitor() { return api.get<any>('/admin/pricing/monitor'); },
+  updatePriceMonitorConfig(data: any) { return api.put<any>('/admin/pricing/monitor/config', data); },
+  scanUpstreamPrices() { return api.post<any>('/admin/pricing/monitor/scan', {}); },
+  rollbackPriceAdjustment(logId: number) { return api.post<any>(`/admin/pricing/monitor/rollback/${logId}`, {}); },
 
   getSettings() { return api.get<any[]>('/admin/settings'); },
   updateSettings(items: { key: string; value: string }[]) {

@@ -8,6 +8,7 @@ import AdminBatch from '../../components/AdminBatch';
 import { useEditDraft } from '../../hooks/useEditDraft';
 import { priceSource, priceSummary } from '../../utils/adminPricing';
 import { isArchivedResolutionPrice, isResolutionPriceKey, pricingResolutionFields } from '../../utils/pricingResolution';
+import PriceMonitorPanel from './PriceMonitorPanel';
 import {
   Asterisk,
   AudioLines,
@@ -19,6 +20,7 @@ import {
   Plus,
   Search,
   Trash2,
+  TrendingUp,
   Video,
   X,
 } from 'lucide-react';
@@ -84,6 +86,7 @@ function formatPrice(value: number) {
 }
 
 export default function PricingPage({ modelId, onEditingChange }: { modelId?: string; onEditingChange?: (editing: boolean) => void } = {}) {
+  const [activeTab, setActiveTab] = useState<'rules' | 'monitor'>('rules');
   const cacheKey = modelId ? `/admin/pricing?${new URLSearchParams({ modelId })}` : '/admin/pricing';
   const [rules, setRules] = useState<PricingRule[]>(() => getAdminCached<PricingRule[]>(cacheKey) || []);
   const [selected, setSelected] = useState<string[]>([]);
@@ -234,10 +237,39 @@ export default function PricingPage({ modelId, onEditingChange }: { modelId?: st
           <h1 className="text-2xl md:text-3xl font-bold text-white tracking-tight">{modelId ? "模型计费设置" : "统一计费设置"}</h1>
           <p className="text-sm text-zinc-500 mt-2 max-w-2xl">{modelId ? `正在管理 ${modelId}，保存后可继续操作原模型列表。` : "卡片自动跟随模型管理中的启用状态；删除或停用模型后会自动从此页消失。"}</p>
         </div>
-        <button onClick={openNew} className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-blue-600 hover:bg-blue-500 rounded-xl text-sm font-semibold transition-colors">
-          <Plus className="w-4 h-4" /> 新增计费规则
-        </button>
+        <div className="flex items-center gap-2.5">
+          {!modelId && (
+            <div className="inline-flex rounded-xl border border-zinc-800 bg-zinc-900/80 p-1">
+              <button
+                onClick={() => setActiveTab('rules')}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  activeTab === 'rules' ? 'bg-blue-600 text-white' : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                计费规则
+              </button>
+              <button
+                onClick={() => setActiveTab('monitor')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  activeTab === 'monitor' ? 'bg-blue-600 text-white' : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <TrendingUp className="w-3.5 h-3.5" /> 上游价格监控
+              </button>
+            </div>
+          )}
+          {(modelId || activeTab === 'rules') && (
+            <button onClick={openNew} className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-blue-600 hover:bg-blue-500 rounded-xl text-sm font-semibold transition-colors">
+              <Plus className="w-4 h-4" /> 新增计费规则
+            </button>
+          )}
+        </div>
       </header>
+
+      {!modelId && activeTab === 'monitor' ? (
+        <PriceMonitorPanel onPricesUpdated={load} />
+      ) : (
+      <>
 
       {!modelId && <>
       <section className="pricing-summary-grid grid grid-cols-2 lg:grid-cols-4 gap-3 mb-5" aria-label="计费概览">
@@ -480,6 +512,8 @@ export default function PricingPage({ modelId, onEditingChange }: { modelId?: st
             </div>
           </div>
         </div>
+      )}
+      </>
       )}
     </div>
   );
