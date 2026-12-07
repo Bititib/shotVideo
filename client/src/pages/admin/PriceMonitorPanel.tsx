@@ -31,9 +31,10 @@ interface MonitorConfig {
   intervalMinutes: number;
   usdToCnyRate: number;
   yinheCreditToCnyRate: number;
+  maxJumpPercent: number;
   defaultMarkupAmount: number;
   defaultTokenMarkupAmount: number;
-  maxJumpPercent: number;
+  channelMultipliers: Record<string, number>;
   modelMarkups: Record<string, ModelMarkupOverride>;
 }
 
@@ -42,6 +43,7 @@ interface ChannelCoverage {
   channelName: string;
   channelType: string;
   monitorable: boolean;
+  multiplier?: number;
   reason: string;
   monitoredModels: number;
   unmonitoredModels: number;
@@ -123,6 +125,7 @@ export default function PriceMonitorPanel({
   const [data, setData] = useState<MonitorOverview | null>(null);
   const [config, setConfig] = useState<MonitorConfig | null>(null);
   const [markupDrafts, setMarkupDrafts] = useState<Record<string, string>>({});
+  const [multiplierDrafts, setMultiplierDrafts] = useState<Record<string, string>>({});
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('models');
   const [showStrategy, setShowStrategy] = useState(true);
   const [loading, setLoading] = useState(true);
@@ -146,6 +149,13 @@ export default function PriceMonitorPanel({
         }
       }
       setMarkupDrafts(drafts);
+      const mDrafts: Record<string, string> = {};
+      for (const ch of res.channels || []) {
+        mDrafts[String(ch.channelId)] = String(
+          res.config.channelMultipliers?.[String(ch.channelId)] ?? ch.multiplier ?? 1,
+        );
+      }
+      setMultiplierDrafts(mDrafts);
     } catch (err: any) {
       setNotice({ type: 'err', text: err.message || '加载价格监控数据失败' });
     } finally {
@@ -157,7 +167,10 @@ export default function PriceMonitorPanel({
     load();
   }, [load]);
 
-  const handleSaveConfig = async (overrideMarkups?: Record<string, ModelMarkupOverride>) => {
+  const handleSaveConfig = async (
+    overrideMarkups?: Record<string, ModelMarkupOverride>,
+    overrideMultipliers?: Record<string, number>,
+  ) => {
     if (!config || saving) return;
     setSaving(true);
     setNotice(null);
@@ -166,17 +179,36 @@ export default function PriceMonitorPanel({
         ...config,
         usdToCnyRate: 1,
         yinheCreditToCnyRate: 1,
+        channelMultipliers: overrideMultipliers ?? config.channelMultipliers ?? {},
         modelMarkups: overrideMarkups ?? config.modelMarkups,
       };
       const saved = await adminApi.updatePriceMonitorConfig(nextConfig);
       setConfig(saved);
-      setNotice({ type: 'ok', text: '策略配置已保存（人民币直结）' });
+      setNotice({ type: 'ok', text: '策略配置已保存（各渠道独立换算后统一人民币结算）' });
       await load();
     } catch (err: any) {
       setNotice({ type: 'err', text: err.message || '保存配置失败' });
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSaveChannelMultiplier = async (channelId: number, channelName: string) => {
+    if (!config) return;
+    const key = String(channelId);
+    const raw = (multiplierDrafts[key] ?? '').trim();
+    const nextMultipliers = { ...(config.channelMultipliers || {}) };
+    if (raw === '' || Number(raw) === 1) {
+      delete nextMultipliers[key];
+    } else {
+      const parsed = Number(raw);
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        setNotice({ type: 'err', text: `「${channelName}」的换算系数必须大于 0` });
+        return;
+      }
+      nextMultipliers[key] = parsed;
+    }
+    await handleSaveConfig(undefined, nextMultipliers);
   };
 
   const handleSaveModelMarkup = async (modelId: string) => {
@@ -620,6 +652,7 @@ export default function PriceMonitorPanel({
                 <h3 className="text-xs font-semibold text-emerald-300 flex items-center gap-1.5 uppercase tracking-wider">
                   <CheckCircle2 className="w-3.5 h-3.5" /> 已纳入自动监控（{monitorableChannels.length}）
                 </h3>
+                <span className="text-[11px] text-slate-500">支持按上游单独设置人民币换算系数</span>
               </div>
               {monitorableChannels.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-slate-800 p-6 text-center text-xs text-slate-500">
@@ -630,21 +663,48 @@ export default function PriceMonitorPanel({
                   {monitorableChannels.map(ch => (
                     <div
                       key={ch.channelId}
-                      className="rounded-xl border border-emerald-500/20 bg-slate-900/60 px-4 py-3 flex items-start justify-between gap-3"
+                      className="rounded-xl border border-emerald-500/20 bg-slate-900/60 px-4 py-3 space-y-2.5"
                     >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="h-2 w-2 rounded-full bg-emerald-400" />
-                          <span className="text-xs font-semibold text-white truncate">{ch.channelName}</span>
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/25 text-cyan-300 font-mono">
-                            {ch.channelType}
-                          </span>
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                            <span className="text-xs font-semibold text-white truncate">{ch.channelName}</span>
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/25 text-cyan-300 font-mono">
+                              {ch.channelType}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-400 mt-1">{ch.reason}</p>
                         </div>
-                        <p className="text-[11px] text-slate-400 mt-1">{ch.reason}</p>
+                        <div className="text-right shrink-0 font-mono text-[11px]">
+                          <div className="text-emerald-300">{ch.monitoredModels} 监控中</div>
+                          {ch.unmonitoredModels > 0 && <div className="text-slate-500">{ch.unmonitoredModels} 未匹配</div>}
+                        </div>
                       </div>
-                      <div className="text-right shrink-0 font-mono text-[11px]">
-                        <div className="text-emerald-300">{ch.monitoredModels} 监控中</div>
-                        {ch.unmonitoredModels > 0 && <div className="text-slate-500">{ch.unmonitoredModels} 未匹配</div>}
+                      <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <span className="text-slate-400">
+                          单渠道人民币换算：<span className="text-slate-500">上游报价 × 系数 = 人民币成本</span>
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-slate-500 font-mono">×</span>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0.0001"
+                            value={multiplierDrafts[String(ch.channelId)] ?? '1'}
+                            onChange={e =>
+                              setMultiplierDrafts(prev => ({ ...prev, [String(ch.channelId)]: e.target.value }))
+                            }
+                            className="w-20 rounded-lg border border-slate-700/90 bg-slate-950 px-2 py-1 text-xs font-mono text-cyan-200 focus:border-cyan-400 focus:outline-none"
+                          />
+                          <button
+                            onClick={() => handleSaveChannelMultiplier(ch.channelId, ch.channelName)}
+                            disabled={saving}
+                            className="px-2.5 py-1 rounded-lg border border-slate-700 bg-slate-800/80 hover:border-cyan-400/50 hover:text-cyan-200 text-[11px] text-slate-300 transition-colors"
+                          >
+                            保存
+                          </button>
+                        </div>
                       </div>
                     </div>
                   ))}

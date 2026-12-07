@@ -357,4 +357,63 @@ describe('priceMonitorService', () => {
     const overview = getPriceMonitorOverview();
     expect(overview.channels.find(c => c.channelType === 'yinhe')?.monitorable).toBe(true);
   });
+
+  it('applies independent per-channel multipliers for different upstreams', async () => {
+    testDrizzle.insert(models).values([
+      { modelId: 'relay-model', displayName: 'Relay Model' },
+      { modelId: 'yinhe-model', displayName: 'Yinhe Model' },
+    ]).run();
+
+    const ch1 = testDrizzle.insert(channels).values({
+      name: '美元倍率中转站',
+      type: 'newapi',
+      baseUrl: 'https://usd-relay.example.com/v1',
+      apiKey: 'sk-usd',
+      supportedModels: JSON.stringify(['relay-model']),
+      modelMapping: JSON.stringify({ 'relay-model': 'relay-model' }),
+      status: 1,
+    }).returning().get();
+
+    const ch2 = testDrizzle.insert(channels).values({
+      name: '银河积分渠道',
+      type: 'yinhe',
+      baseUrl: 'https://yinhe.example.com/docs/?sharecode=ABC',
+      apiKey: 'sk-yinhe',
+      supportedModels: JSON.stringify(['yinhe-model']),
+      modelMapping: JSON.stringify({ 'yinhe-model': 'yinhe-model' }),
+      status: 1,
+    }).returning().get();
+
+    testDrizzle.insert(modelPricing).values([
+      { modelPattern: 'relay-model', billingType: 'per_call', inputPrice: 1.0, outputPrice: 0 },
+      { modelPattern: 'yinhe-model', billingType: 'per_call', inputPrice: 1.0, outputPrice: 0 },
+    ]).run();
+
+    savePriceMonitorConfig({
+      enabled: true,
+      defaultMarkupAmount: 0.5,
+      maxJumpPercent: 500,
+      channelMultipliers: {
+        [String(ch1.id)]: 7.3,
+        [String(ch2.id)]: 0.02,
+      },
+    });
+
+    vi.stubGlobal('fetch', vi.fn(async (url: any) => {
+      const u = String(url);
+      if (u.includes('usd-relay')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ data: [{ model_name: 'relay-model', quota_type: 1, model_price: 0.2 }] }) };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ prices: { 'yinhe-model': 60 } }) };
+    }));
+
+    const scan = await runUpstreamPriceScan();
+    expect(scan.monitoredCount).toBe(2);
+    expect(scan.raisedCount).toBe(2);
+
+    const p1 = testDrizzle.select().from(modelPricing).where(eq(modelPricing.modelPattern, 'relay-model')).get()!;
+    const p2 = testDrizzle.select().from(modelPricing).where(eq(modelPricing.modelPattern, 'yinhe-model')).get()!;
+    expect(p1.inputPrice).toBe(1.96); // 0.2 * 7.3 + 0.5
+    expect(p2.inputPrice).toBe(1.7);  // 60 * 0.02 + 0.5
+  });
 });

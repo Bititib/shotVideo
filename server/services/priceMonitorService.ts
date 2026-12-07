@@ -23,6 +23,7 @@ export interface PriceMonitorConfig {
   usdToCnyRate: number;
   yinheCreditToCnyRate: number;
   maxJumpPercent: number;
+  channelMultipliers: Record<string, number>;
   modelMarkups: Record<string, ModelMarkupOverride>;
 }
 
@@ -62,6 +63,7 @@ const DEFAULT_CONFIG: PriceMonitorConfig = {
   usdToCnyRate: 1,
   yinheCreditToCnyRate: 1,
   maxJumpPercent: 200,
+  channelMultipliers: {},
   modelMarkups: {},
 };
 
@@ -102,10 +104,22 @@ function parseJsonObject<T>(raw: string | null | undefined, fallback: T): T {
   }
 }
 
+function sanitizeChannelMultipliers(raw: unknown): Record<string, number> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const num = Number(v);
+    if (k && Number.isFinite(num) && num > 0) {
+      out[String(k)] = Math.max(0.0001, Math.min(1000, Math.round(num * 100000) / 100000));
+    }
+  }
+  return out;
+}
+
 export function getPriceMonitorConfig(): PriceMonitorConfig {
   ensurePriceMonitorTables(sqlite);
   const row = db.select().from(settings).where(eq(settings.key, PRICE_MONITOR_CONFIG_KEY)).get();
-  if (!row?.value) return { ...DEFAULT_CONFIG, modelMarkups: {} };
+  if (!row?.value) return { ...DEFAULT_CONFIG, channelMultipliers: {}, modelMarkups: {} };
   const parsed = parseJsonObject<Partial<PriceMonitorConfig>>(row.value, {});
   return {
     enabled: parsed.enabled !== false,
@@ -113,9 +127,10 @@ export function getPriceMonitorConfig(): PriceMonitorConfig {
     intervalMinutes: Math.max(5, Math.min(1440, Number(parsed.intervalMinutes) || DEFAULT_CONFIG.intervalMinutes)),
     defaultMarkupAmount: Math.max(0, Number(parsed.defaultMarkupAmount ?? DEFAULT_CONFIG.defaultMarkupAmount) || 0),
     defaultTokenMarkupAmount: Math.max(0, Number(parsed.defaultTokenMarkupAmount ?? DEFAULT_CONFIG.defaultTokenMarkupAmount) || 0),
-    usdToCnyRate: Math.max(1, Math.min(20, Number(parsed.usdToCnyRate) || DEFAULT_CONFIG.usdToCnyRate)),
+    usdToCnyRate: Math.max(0.01, Math.min(20, Number(parsed.usdToCnyRate) || DEFAULT_CONFIG.usdToCnyRate)),
     yinheCreditToCnyRate: Math.max(0.0001, Math.min(100, Number(parsed.yinheCreditToCnyRate) || DEFAULT_CONFIG.yinheCreditToCnyRate)),
     maxJumpPercent: Math.max(10, Math.min(1000, Number(parsed.maxJumpPercent) || DEFAULT_CONFIG.maxJumpPercent)),
+    channelMultipliers: sanitizeChannelMultipliers(parsed.channelMultipliers),
     modelMarkups: parsed.modelMarkups && typeof parsed.modelMarkups === 'object' ? parsed.modelMarkups : {},
   };
 }
@@ -133,6 +148,7 @@ export function savePriceMonitorConfig(patch: Partial<PriceMonitorConfig>): Pric
     ...(patch.usdToCnyRate !== undefined ? { usdToCnyRate: Math.max(0.01, Math.min(20, Number(patch.usdToCnyRate) || 1)) } : {}),
     ...(patch.yinheCreditToCnyRate !== undefined ? { yinheCreditToCnyRate: Math.max(0.0001, Math.min(100, Number(patch.yinheCreditToCnyRate) || 1)) } : {}),
     ...(patch.maxJumpPercent !== undefined ? { maxJumpPercent: Math.max(10, Math.min(1000, Number(patch.maxJumpPercent) || 200)) } : {}),
+    ...(patch.channelMultipliers && typeof patch.channelMultipliers === 'object' ? { channelMultipliers: sanitizeChannelMultipliers(patch.channelMultipliers) } : {}),
     ...(patch.modelMarkups && typeof patch.modelMarkups === 'object' ? { modelMarkups: { ...patch.modelMarkups } } : {}),
   };
   const now = new Date().toISOString();
@@ -271,11 +287,14 @@ export function parseYinhePricesPayload(payload: any, creditToCnyRate: number): 
 
 async function fetchChannelQuotes(
   channel: { id: number; name: string; type: string; baseUrl: string; apiKey: string },
-  config: Pick<PriceMonitorConfig, 'usdToCnyRate' | 'yinheCreditToCnyRate'>,
+  config: Pick<PriceMonitorConfig, 'usdToCnyRate' | 'yinheCreditToCnyRate' | 'channelMultipliers'>,
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ ok: true; quotes: Map<string, UpstreamQuote>; source: string } | { ok: false; reason: string }> {
-  const { usdToCnyRate, yinheCreditToCnyRate } = config;
   const type = String(channel.type || '').toLowerCase();
+  const perChannelMultiplier = config.channelMultipliers?.[String(channel.id)];
+  const usdToCnyRate = perChannelMultiplier ?? config.usdToCnyRate;
+  const yinheCreditToCnyRate = perChannelMultiplier ?? config.yinheCreditToCnyRate;
+  const image2proMultiplier = perChannelMultiplier ?? 1;
   if (UNMONITORABLE_CHANNEL_REASONS[type]) {
     return { ok: false, reason: UNMONITORABLE_CHANNEL_REASONS[type] };
   }
@@ -341,8 +360,10 @@ async function fetchChannelQuotes(
           quotes.set(m.id, {
             upstreamModel: m.id,
             billingType: 'per_call',
-            cost: roundPrice(rawPrice),
-            rawUnitNote: `Image2Pro 公开目录 (${pricing.unit})`,
+            cost: roundPrice(rawPrice * image2proMultiplier),
+            rawUnitNote: image2proMultiplier === 1
+              ? `Image2Pro 公开目录 (${pricing.unit})`
+              : `Image2Pro ${rawPrice} × ${image2proMultiplier} (${pricing.unit})`,
           });
         }
       }
@@ -685,6 +706,7 @@ export function getPriceMonitorOverview() {
       channelName: ch.name,
       channelType: ch.type,
       monitorable: monitorable && (chSnaps.length === 0 || monitoredModels > 0),
+      multiplier: config.channelMultipliers?.[String(ch.id)] ?? 1,
       reason: latestReason,
       monitoredModels,
       unmonitoredModels,
