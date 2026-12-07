@@ -9,6 +9,7 @@ import { isTaskIdPlaceholder } from '../../shared/upstreamTaskId.js';
 import { canWithdrawTaskSupplement } from '../../shared/videoTaskSupplement.js';
 import { assertNoTaskIdVerification, beginTaskIdVerification } from './videoRecoveryAction.js';
 import { zonghengProtocol, zonghengTaskChannel, isRetiredZonghengTask, RETIRED_ZONGHENG_MESSAGE } from './zonghengProtocol.js';
+import { matchesYinheCredential, pollYinhe } from './yinheVideoAdapter.js';
 import { isAsyncVideoChannel, asyncVideoTaskUrl, normalizeAsyncVideoTask, resolveAsyncVideoUrl } from './asyncVideoAdapter.js';
 import { isZonghengChannel, zonghengTaskUrl, normalizeZonghengTask } from './zonghengAdapter.js';
 import { recordV6kDeliveryUnavailable, clearV6kDeliveryUnavailable } from './v6kDeliveryState.js';
@@ -313,6 +314,14 @@ export class VideoRecoveryService {
     const configuredChannel = metadata.channelId
       ? ChannelService.getChannelRaw(Number(metadata.channelId), Number(metadata.channelApiKeyId) || null)
       : ChannelService.findChannelForModel(record.modelId || metadata.model || '');
+    if (metadata.yinheCredential || configuredChannel?.type === 'yinhe') {
+      if (!matchesYinheCredential(configuredChannel, metadata.yinheCredential) || videoId !== (upstreamTaskId(metadata) || receipt?.upstreamTaskId))
+        throw { status:409, message:'银河仅允许原配置查询已关联的任务编号' };
+      const task = metadata.yinheCompletedReceipt?.taskId === videoId ? { ...metadata.yinheCompletedReceipt, status:'completed' } : await pollYinhe(configuredChannel!, videoId);
+      return { status:task.status === 'completed' ? 'completed' : ['canceled','failed'].includes(task.status) ? 'failed' : 'processing',
+        message:task.error || '银河原任务状态：' + task.status, upstreamResultUrl:task.resultUrl || undefined,
+        videoId, channelId:configuredChannel!.id, channelApiKeyId:configuredChannel!.apiKeyId };
+    }
     if (metadata.zhiyingOrder) {
       assertZhiyingOriginalChannel(configuredChannel, metadata);
       if (candidateTaskId && candidateTaskId !== (upstreamTaskId(metadata) || receipt?.upstreamTaskId)) throw { status: 409, message: '智赢仅允许查询已关联的原任务' };
@@ -526,7 +535,7 @@ export class VideoRecoveryService {
     const original = db.select().from(contents).where(eq(contents.id, contentId)).get();
     const originalMeta = parseMetadata(original?.metadata);
     // Dispatch BEFORE the legacy inspector: provider protocol and ledger belong to the original executor.
-    if (originalMeta.managedSpecification && (!originalMeta.batchItemId || originalMeta.zhiyingOrder)) {
+    if (originalMeta.managedSpecification && (!originalMeta.batchItemId || originalMeta.zhiyingOrder || originalMeta.yinheCredential)) {
       const { recoverSpecificationVideo } = await import('./specificationGenerationService.js');
       return recoverSpecificationVideo(contentId);
     }

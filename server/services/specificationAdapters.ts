@@ -22,6 +22,8 @@ import { prepareZonghengMedia } from './zonghengMediaService.js';
 import { fetchVideoTaskResponse } from './videoPollDeadline.js';
 import { imageGenerationTimeout } from './imageGenerationTimeout.js';
 import { isMjChannel, mjBaseUrl, buildMjImagePayload, MJ_ASYNC_TIMEOUT_MS, type MjAsyncImageState } from './mjAdapter.js';
+import { renderMediaReferences, MEDIA_REFERENCE_LABELS } from '../../shared/mediaReferences.js';
+import { submitYinhe, yinheTask, pollYinhe, YinheError, yinheCredential } from './yinheVideoAdapter.js';
 import { isAsyncVideoChannel, buildAsyncVideoPayload, asyncVideoCreateUrl, pollAsyncVideo } from './asyncVideoAdapter.js';
 import fs from 'node:fs';
 import { extractImageUpstreamTaskId, imageResponseEvidence, type ImageResponseEvidence } from './imageTaskMetadataService.js';
@@ -236,6 +238,34 @@ export function standardVideoFormFields(model: string, prompt: string, input: Pi
 }
 
 export async function submitSpecificationVideo(target: RouteCandidate, request: SpecificationRequest, onStarting: (metadata?: Record<string, unknown>) => void) {
+  if (target.channel.type === 'yinhe') {
+    const c = target.channel;
+    const reference = randomUUID();
+    const publish = (sources: string[]) => sources.map(source => publishSpecificationAsset(source, request.publicBaseUrl));
+    let started = false;
+    try {
+      if (request.firstFrame || request.lastFrame) throw new Error('银河不支持独立首尾帧参数');
+      const prompt = renderMediaReferences(request.prompt, { names: MEDIA_REFERENCE_LABELS, include: ref => ref.syntax !== 'bare' });
+      const payload = { model: target.route.upstreamModel, prompt, duration: request.input.seconds,
+        resolution: request.input.resolution, ratio: request.input.ratio,
+        ...(request.images.length && { reference_images: publish(request.images) }),
+        ...(request.videos.length && { reference_videos: publish(request.videos) }),
+        ...(request.audios.length && { reference_audios: publish(request.audios) }),
+        ...(request.body.image_mode !== undefined && { image_mode: request.body.image_mode }) };
+      const job = await submitYinhe(c, payload, reference, () => {
+        onStarting({ yinheReference: reference, yinheCredential: yinheCredential(c) });
+        started = true;
+      });
+      onStarting({ videoId: job.id, upstreamTaskId: job.id });
+      if (['failed','completed','canceled','needs_review'].includes(job.raw.status))
+        onStarting({ yinheInitialTask: { ...yinheTask(c,job.raw,job.id), taskId:job.id } });
+      return job.id;
+    } catch (e) {
+      if (e instanceof SpecificationUpstreamError) throw e;
+      const confirmed = !started || e instanceof YinheError && e.rejected;
+      throw new SpecificationUpstreamError((e as Error).message, false, !confirmed, false, e instanceof YinheError ? e.status : 0, confirmed);
+    }
+  }
   if(isImage2proChannel(target.channel)) {
 
     const model=(await image2proModels(target.channel)).find((m:any)=>m.id===target.route.upstreamModel);
@@ -572,6 +602,7 @@ export async function pollSpecificationVideo(channel: any, taskId: string, execu
     return normalizeZonghengTask(await readZonghengTaskResponse(response, channel.baseUrl, taskId, channel.apiKey), channel.baseUrl, 'v6k', taskId);
   }
   if (isMegabyChannel(channel)) return pollMegabyVideo(channel, taskId);
+  if (channel.type === 'yinhe') return pollYinhe(channel, taskId);
   if (isAsyncVideoChannel(channel)) return pollAsyncVideo(channel, taskId);
   if (isFunAiChannel(channel)) return pollFunAiTask(channel, taskId);
   if (isHussChannel(channel)) return pollHussVideo(channel, taskId);
