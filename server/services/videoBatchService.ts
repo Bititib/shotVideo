@@ -51,7 +51,7 @@ export function recordBatchFailure(contentId: number, message: string, confirmed
   const item = batchStore.item(meta.batchItemId);
   if (row.status === 'completed' || item?.content_id !== contentId || item?.billing_state !== 'reserved') return true;
   // Explicit submission rejection is safe; 408/5xx/network exceptions remain unknown.
-  const rejected = !meta.zhiyingOrder && /(?:提交失败|创建视频任务失败).*\((?:400|401|403|404|413|415|422|429)\)/i.test(message);
+  const rejected = meta.actualChannel !== 'yinhe' && !meta.zhiyingOrder && /(?:提交失败|创建视频任务失败).*\((?:400|401|403|404|413|415|422|429)\)/i.test(message);
   confirmed = confirmed || rejected;
   meta.error = message;
   meta.batchConfirmedFailure = confirmed;
@@ -161,7 +161,7 @@ function reconcile() {
       // A confirmed Zhiying rejection or terminal task ends this paid generation.
       // Configured V6K routes can change between attempts. Settle the original
       // failure without creating another provider request on the edited route.
-      const finishOriginal = Boolean(meta.zhiyingOrder || v6kManualBinding(sqlite, c.model_id));
+      const finishOriginal = Boolean(meta.actualChannel === 'yinhe' || meta.zhiyingOrder || v6kManualBinding(sqlite, c.model_id));
       batchStore.fail(i.id, meta.error || '上游生成失败', confirmed && !finishOriginal, confirmed && finishOriginal);
       const settled = batchStore.item(i.id);
       const refunded = settled.billing_state === 'refunded';

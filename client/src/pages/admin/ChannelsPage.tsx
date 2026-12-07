@@ -1,5 +1,6 @@
 import { SUNO_BASE_URL, SUNO_CHANNEL_TYPE } from '../../../../shared/sunoMusic';
 import { MEGABY_BASE_URL } from '../../../../shared/megabyVideo';
+import { YINHE_BASE_URL } from '../../../../shared/yinheVideo';
 import { WANFENG_BASE_URL } from '../../../../shared/wanfengVideo';
 import { ZHIYING_BASE_URL, ZHIYING_CHANNEL_TYPE, ZHIYING_VIDEO_MODELS, zhiyingVideoDisplayName } from '../../../../shared/zhiyingVideo';
 import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
@@ -577,8 +578,8 @@ export default function ChannelsPage() {
                       apiKeys: e.target.value === 'hmstudio' && (!edit.apiKeys || edit.apiKeys.length === 0)
                         ? [newHmKey()]
                         : edit.apiKeys,
-                      maxRetries: ['apipath', 'wanfeng', 'image2pro', 'minikey', 'suno-api', 'zongheng-v6k', 'funai', 'megaby', 'async-video', 'mj', 'huss', ZHIYING_CHANNEL_TYPE].includes(e.target.value) ? 0 : edit.maxRetries,
-                      baseUrl: e.target.value === 'apipath' ? 'https://online.apipath.top' : e.target.value === 'wanfeng' ? WANFENG_BASE_URL : e.target.value === 'image2pro' ? 'https://api.image2pro.top/v1' : e.target.value === SUNO_CHANNEL_TYPE ? SUNO_BASE_URL : e.target.value === 'minikey' ? 'https://minikey.work' : e.target.value === ZHIYING_CHANNEL_TYPE ? ZHIYING_BASE_URL : e.target.value === 'megaby' && !edit.baseUrl ? MEGABY_BASE_URL : e.target.value === 'async-video' && !edit.baseUrl
+                      maxRetries: ['yinhe', 'apipath', 'wanfeng', 'image2pro', 'minikey', 'suno-api', 'zongheng-v6k', 'funai', 'megaby', 'async-video', 'mj', 'huss', ZHIYING_CHANNEL_TYPE].includes(e.target.value) ? 0 : edit.maxRetries,
+                      baseUrl: e.target.value === 'yinhe' ? YINHE_BASE_URL : e.target.value === 'apipath' ? 'https://online.apipath.top' : e.target.value === 'wanfeng' ? WANFENG_BASE_URL : e.target.value === 'image2pro' ? 'https://api.image2pro.top/v1' : e.target.value === SUNO_CHANNEL_TYPE ? SUNO_BASE_URL : e.target.value === 'minikey' ? 'https://minikey.work' : e.target.value === ZHIYING_CHANNEL_TYPE ? ZHIYING_BASE_URL : e.target.value === 'megaby' && !edit.baseUrl ? MEGABY_BASE_URL : e.target.value === 'async-video' && !edit.baseUrl
                         ? ASYNC_VIDEO_BASE_URL
                         : e.target.value === 'funai' && !edit.baseUrl
                         ? FUNAI_BASE_URL
@@ -616,6 +617,7 @@ export default function ChannelsPage() {
                       <option value="apipath">Vx-魅影（图片和视频）</option>
                       <option value="megaby">Megaby（视频生成）</option>
                       <option value="image2pro">Image2Pro（文本 / 图片 / 视频）</option>
+                      <option value="yinhe">银河视频</option>
                       <option value="wanfeng">晚风 API（视频）</option>
                       <option value="minikey">miniKey（图片和视频）</option>
                       <option value="suno-api">Suno（音乐）</option>
@@ -628,7 +630,7 @@ export default function ChannelsPage() {
                   </div>
                 </div>
               <div>
-                <label className="block text-xs text-zinc-400 mb-1.5">Base URL（上游接口地址）</label>
+                <label className="block text-xs text-zinc-400 mb-1.5">Base URL（{edit.type === 'yinhe' ? '粘贴含 sharecode 的银河分享链接' : '上游接口地址'}）</label>
                 <input type="text" value={edit.baseUrl} readOnly={edit.type === SUNO_CHANNEL_TYPE} onChange={e => setEdit({ ...edit, baseUrl: e.target.value })} placeholder={edit.type === 'mj' ? '留空使用默认接口' : 'http://vps-ip:8080'}
                   className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none font-mono" />
               </div>

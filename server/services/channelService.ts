@@ -20,6 +20,7 @@ import { isRetiredVideoModel } from '../../shared/retiredVideoModels.js';
 import { isSnumomReconnectChannel } from '../../shared/retiredVideoModels.js';
 import { reconnectedSnumomModels } from './snumomReconnectedModels.js';
 import { isMjChannel, normalizeMjBaseUrl, fetchMjModels } from './mjAdapter.js';
+import { yinheBase } from './yinheVideoAdapter.js';
 import { isAsyncVideoChannel, asyncVideoBaseUrl, fetchAsyncVideoModels, AsyncVideoCatalogError } from './asyncVideoAdapter.js';
 import { syncV6kVideoModels } from './v6kCatalogService.js';
 import { canonicalZonghengModelId } from '../../shared/zonghengVideo.js';
@@ -436,6 +437,11 @@ export class ChannelService {
       baseUrl = zhiyingApiBase(baseUrl);
       maxRetries = 0;
     }
+    if (type === 'yinhe') {
+      try { baseUrl = yinheBase(baseUrl || '', Boolean(apiKey)); }
+      catch (error) { throw { status:400, message:(error as Error).message }; }
+      maxRetries = 0;
+    }
     if (type === 'apipath') { baseUrl = apipathBase(baseUrl || 'https://online.apipath.top'); maxRetries = 0; }
     if (type === 'blobdraw') {
       const alreadyHuss = isHussChannel({ baseUrl });
@@ -529,6 +535,10 @@ export class ChannelService {
       data = { ...data, type: 'mj', baseUrl: normalizeMjBaseUrl(data.baseUrl ?? channel.baseUrl), maxRetries: 0 };
     }
 
+    if (nextType === 'yinhe') {
+      try { data = { ...data, baseUrl:yinheBase(data.baseUrl ?? channel.baseUrl, Boolean(data.apiKey ?? channel.apiKey)), maxRetries:0 }; }
+      catch (error) { throw { status:400, message:(error as Error).message }; }
+    }
     if (isAsyncVideoChannel({ type: nextType })) {
       data = { ...data, baseUrl: asyncVideoBaseUrl(data.baseUrl ?? channel.baseUrl), maxRetries: 0 };
     }
@@ -628,6 +638,12 @@ export class ChannelService {
         const message = '通联连接成功；' + catalog.summaries.join('；');
         db.update(channels).set({ lastTestAt: new Date().toISOString(), lastTestResult: message }).where(eq(channels.id, id)).run();
         return { success: true, message, durationMs: Date.now() - start };
+      }
+      if (channel.type === 'yinhe') {
+        const rows = await (await import('./yinheCatalogService.js')).yinheCatalog(channel);
+        const message = '银河鉴权成功，当前可用型号 ' + rows.filter(row => row.availability?.enabled !== false).length + ' 个';
+        db.update(channels).set({ lastTestAt:new Date().toISOString(), lastTestResult:message }).where(eq(channels.id,id)).run();
+        return { success:true, message, durationMs:Date.now() - start };
       }
       if(channel.type==='image2pro'){const entries=await image2proModels(channel);return {success:true,message:'Image2Pro 鉴权成功，共 '+entries.length+' 个文本、图片及视频模型',durationMs:Date.now()-start};}
       if(channel.type===SUNO_CHANNEL_TYPE) {
@@ -736,6 +752,7 @@ export class ChannelService {
   private static async syncChannelModels(id: number): Promise<{ count: number; added: number; models: string[]; warnings?: string[] }> {
     const channel = this.getChannelRaw(id);
     if (!channel) throw { status: 404, message: '渠道不存在' };
+    if (channel.type === 'yinhe') return (await import('./yinheCatalogService.js')).syncYinheModels(channel);
     if (isApipathChannel(channel)) return (await import('./apipathCatalogService.js')).syncApipathModels(channel);
     if (!channel.apiKey) throw { status: 400, message: '请先为渠道添加 API Key' };
     if(channel.type==='image2pro'){const {syncImage2proModels}=await import('./image2proCatalogService.js');return syncImage2proModels(channel);}

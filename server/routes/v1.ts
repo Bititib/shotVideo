@@ -3590,7 +3590,10 @@ router.get('/videos/:id/content', async (req: Request, res: Response) => {
     try { metadata = JSON.parse(record.metadata || '{}'); } catch { }
 
     const zhiying = metadata.zhiyingOrder || metadata.actualChannel === ZHIYING_CHANNEL_TYPE;
-    if (isLocalFile && !metadata.upstreamResultUrl && !zhiying) {
+    const yinhe = metadata.actualChannel === 'yinhe' || Boolean(metadata.yinheCredential);
+    if (yinhe && (!metadata.yinheCredential || metadata.yinheCompletedReceipt?.taskId !== metadata.videoId))
+      return res.status(409).json({ error:'原任务的下载回执不完整' });
+    if (isLocalFile && !metadata.upstreamResultUrl && !zhiying && !yinhe) {
       try {
         metadata.upstreamResultUrl = await recoverHmStudioVideoUrl(metadata);
       } catch (error) {
@@ -3602,14 +3605,14 @@ router.get('/videos/:id/content', async (req: Request, res: Response) => {
     }
 
     const { downloadAndLocalizeVideo } = await import('./video.js');
-    const sourceUrl = isLocalFile ? (metadata.upstreamResultUrl || metadata.zhiyingCompletedReceipt?.resultUrl || '') : url;
+    const sourceUrl = isLocalFile ? (metadata.upstreamResultUrl || metadata.yinheCompletedReceipt?.resultUrl || metadata.zhiyingCompletedReceipt?.resultUrl || '') : url;
     const localizedUrl = await downloadAndLocalizeVideo(
       sourceUrl,
-      zhiying ? String(metadata.videoId || metadata.upstreamTaskId || metadata.zhiyingCompletedReceipt?.taskId || '') : idParam,
+      yinhe ? metadata.videoId : zhiying ? String(metadata.videoId || metadata.upstreamTaskId || metadata.zhiyingCompletedReceipt?.taskId || '') : idParam,
       zhiying ? metadata.upstreamModel || metadata.actualModel : record.modelId || metadata.model || 'video',
       metadata.channelId,
       metadata.channelApiKeyId,
-      ...(zhiying ? [undefined, metadata.zhiyingCredential] as const : []),
+      ...(yinhe ? [undefined, undefined, undefined, undefined, undefined, metadata.yinheCredential] as const : zhiying ? [undefined, metadata.zhiyingCredential] as const : []),
     );
     const cleanPath = localizedUrl.replace(/^.*\/uploads\//, '');
     const localizedPath = path.join(process.cwd(), 'data', 'uploads', cleanPath);

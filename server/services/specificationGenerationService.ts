@@ -306,6 +306,12 @@ async function pollVideo(id: number, channel: any, taskId: string, onEvent: (dat
     }
     if (isApipathChannel(channel) && !metadata(id).apipathCompletedReceipt
       && Date.now()-Number(metadata(id).apipathWaitStartedAt)>=12*60*60_000) break;
+    const originalYinhe = metadata(id).yinheCredential;
+    if ((originalYinhe || channel.type === 'yinhe') && (!matchesYinheCredential(channel,originalYinhe) ||
+        !matchesYinheCredential(ChannelService.getChannelRaw(channel.id,channel.apiKeyId),originalYinhe))) {
+      holdForReview(id, '银河原渠道或 Key 已变化，请恢复原配置后继续查询', 'query');
+      return;
+    }
     const expectedWanfeng = metadata(id).wanfengCredential;
     if (wanfeng || expectedWanfeng) {
       const current = ChannelService.getChannelRaw(channel.id, channel.apiKeyId);
@@ -334,12 +340,16 @@ async function pollVideo(id: number, channel: any, taskId: string, onEvent: (dat
         return;
       }
       const siYueTianReceipt = (configuredSiYueTian || isSiYueTianManagedVideoModel(hussMeta.actualModel)) ? hussMeta.siYueTianMinimaxCompletedReceipt : null;
-      const completedReceipt = hussReceipt || metadata(id).megabyCompletedReceipt || siYueTianReceipt;
+      const completedReceipt = hussReceipt || hussMeta.yinheCompletedReceipt || metadata(id).megabyCompletedReceipt || siYueTianReceipt;
       const apipathMeta = metadata(id);
       const miniInitial=channel.type==='image2pro'?hussMeta.image2proInitialTask:isMinikeyChannel(channel)?hussMeta.minikeyInitialTask:null;
       const miniCompleted=isMinikeyChannel(channel)?hussMeta.minikeyCompletedReceipt:null;
       const wanfengReceipt = wanfeng && hussMeta.wanfengReceipt;
-      if (isApipathChannel(channel) && apipathMeta.apipathCompletedReceipt?.taskId === taskId) {
+      if (channel.type === 'yinhe' && hussMeta.yinheInitialTask?.taskId === taskId) {
+        task = hussMeta.yinheInitialTask;
+        localCompletion = true;
+        if (task.status === 'needs_review') patch(id, { yinheInitialTask:null });
+      } else if (isApipathChannel(channel) && apipathMeta.apipathCompletedReceipt?.taskId === taskId) {
         task = { status: 'completed', progress: 100, resultUrl: apipathMeta.apipathCompletedReceipt.resultUrl }; localCompletion = true;
       } else if (isApipathChannel(channel) && ['completed', 'failed'].includes(apipathMeta.apipathInitialTask?.status)) {
         task = normalizeApipathVideo(apipathMeta.apipathInitialTask, channel, taskId); patch(id, { apipathInitialTask: null });
@@ -361,8 +371,8 @@ async function pollVideo(id: number, channel: any, taskId: string, onEvent: (dat
         localCompletion = true;
         task = normalizeHussTask(hussInitial, channel.baseUrl, taskId);
         patch(id, { hussInitialTask: null });
-      } else if ((isMegabyChannel(channel) || hussReceipt || siYueTianReceipt) && completedReceipt?.taskId === taskId && completedReceipt.resultUrl) {
-        localCompletion = Boolean(hussReceipt || siYueTianReceipt);
+      } else if ((channel.type === 'yinhe' || isMegabyChannel(channel) || hussReceipt || siYueTianReceipt) && completedReceipt?.taskId === taskId && completedReceipt.resultUrl) {
+        localCompletion = Boolean(hussReceipt || siYueTianReceipt || hussMeta.yinheCompletedReceipt);
         task = { status: 'completed', progress: 100, resultUrl: completedReceipt.resultUrl };
       } else {
         const megabyInitial = metadata(id).megabyInitialTask;
@@ -395,6 +405,12 @@ async function pollVideo(id: number, channel: any, taskId: string, onEvent: (dat
       await wait(channel.type==='image2pro' ? Math.max(10000,error?.retryAfterMs||0) : zhiying ? Math.max(8_000, Number(error?.retryAfterMs) || 0) : isZonghengChannel(channel) ? v6kQueryRetryDelay(queryFailures, error?.retryAfter) : isHussChannel(channel) ? Math.max(12_000, Number(error?.retryAfterMs) || 0) : 12_000); continue;
     }
     queryFailures = 0;
+    if (channel.type === 'yinhe' && task.status === 'needs_review') {
+      patch(id, { upstreamStatus:task.status });
+      holdForReview(id, task.error, 'query');
+      onEvent({ type:'status', message:task.error, contentId:id });
+      return;
+    }
     if (zhiying) {
       const points = Object.fromEntries(['costPoints','chargedPoints','refundedPoints','refunded'].filter(key => task[key] !== undefined).map(key => [key, task[key]]));
       if (Object.keys(points).length) patch(id, { zhiyingUpstreamBilling: { ...metadata(id).zhiyingUpstreamBilling, ...points } });
@@ -433,6 +449,7 @@ async function pollVideo(id: number, channel: any, taskId: string, onEvent: (dat
           ...(metadata(id).siYueTianVideoCredential || isSiYueTianManagedVideoModel(metadata(id).actualModel) ? { siYueTianMinimaxCompletedReceipt: { taskId, resultUrl: task.resultUrl } } : {}),
           ...(isHussChannel(channel) ? { hussCompletedReceipt: { taskId, resultUrl: task.resultUrl }, upstreamGenerated: true, upstreamDeliveryPending: true } : {}),
           ...(isApipathChannel(channel) ? { apipathCompletedReceipt: { taskId, resultUrl: task.resultUrl } } : {}),
+          ...(channel.type === 'yinhe' ? { yinheCompletedReceipt: { taskId, resultUrl:task.resultUrl }, upstreamGenerated:true, upstreamDeliveryPending:true } : {}),
           ...(isMegabyChannel(channel) ? { megabyCompletedReceipt: { taskId, resultUrl: task.resultUrl } } : {}) });
         const { downloadAndLocalizeVideo } = await import('./videoLocalizationService.js');
         localized = await downloadAndLocalizeVideo(task.resultUrl, taskId, zhiying ? metadata(id).upstreamModel : metadata(id).actualModel, channel.id, channel.apiKeyId, progress => {
@@ -441,7 +458,7 @@ async function pollVideo(id: number, channel: any, taskId: string, onEvent: (dat
             : progress.phase === 'retrying' ? `下载中断，已保留 ${mb(progress.bytes)} MB；等待恢复原任务`
             : `视频下载中：${mb(progress.bytes)}${progress.total ? ' / ' + mb(progress.total) : ''} MB${progress.resumable ? '（支持安全续传）' : ''}`;
           patch(id, { downloadProgress: { ...progress, updatedAt: new Date().toISOString() }, progressText: message });
-        }, ...(zhiying ? [metadata(id).zhiyingCredential] : isMinikeyChannel(channel) ? [undefined,metadata(id).minikeyCredential]
+        }, ...(channel.type === 'yinhe' ? [undefined,undefined,undefined,undefined,originalYinhe] : zhiying ? [metadata(id).zhiyingCredential] : isMinikeyChannel(channel) ? [undefined,metadata(id).minikeyCredential]
           : metadata(id).siYueTianVideoCredential ? [undefined, undefined, metadata(id).siYueTianVideoCredential]
             : wanfeng ? [undefined, undefined, undefined, metadata(id).wanfengCredential] : []));
       } catch (error: any) {
@@ -450,7 +467,7 @@ async function pollVideo(id: number, channel: any, taskId: string, onEvent: (dat
         }
         console.warn('[specification] result save failed', id, error.message);
         const detail = transportDiagnostic(channel.type, '上游已完成，结果保存失败；正在重试保存', error, channel.apiKey);
-        patch(id, isApipathChannel(channel) || wanfeng || zhiying || isZonghengChannel(channel) || isMegabyChannel(channel) || isHussChannel(channel) || isMinikeyChannel(channel) ? { progressText: detail, resultSaveError: detail } : { progressText: '上游已完成，正在保存结果' });
+        patch(id, channel.type === 'yinhe' || isApipathChannel(channel) || wanfeng || zhiying || isZonghengChannel(channel) || isMegabyChannel(channel) || isHussChannel(channel) || isMinikeyChannel(channel) ? { progressText: detail, resultSaveError: detail } : { progressText: '上游已完成，正在保存结果' });
         if (isApipathChannel(channel)) onEvent({ type: 'status', message: detail, contentId: id });
         if (isHussChannel(channel)) {
           saveRetryMs = Math.max(60_000, Number(error?.retryAfterMs) || 0);
@@ -463,7 +480,7 @@ async function pollVideo(id: number, channel: any, taskId: string, onEvent: (dat
         }
       }
       if (localized) {
-        try { complete(id, [localized]); if (isApipathChannel(channel) || wanfeng || isMegabyChannel(channel) || isHussChannel(channel)) patch(id, { resultSaveError: null, upstreamDeliveryPending:false }); }
+        try { complete(id, [localized]); if (channel.type === 'yinhe' || isApipathChannel(channel) || wanfeng || isMegabyChannel(channel) || isHussChannel(channel)) patch(id, { resultSaveError: null, upstreamDeliveryPending:false }); }
         catch (error: any) {
           db.update(contents).set({ resultUrl: localized }).where(eq(contents.id, id)).run();
           holdForReview(id, error.message || '生成结果已保留，费用结算待核实', 'settlement');
@@ -494,6 +511,10 @@ async function pollVideo(id: number, channel: any, taskId: string, onEvent: (dat
     const message = '原任务尚未结束，将在后台继续查询，请勿重复提交';
     patch(id, { progressText: message, v6kQueryResumeAt: Date.now() + v6kQueryRetryDelay(Math.max(1, queryFailures)) });
     onEvent({ type: 'status', message }); return;
+  }
+  if (channel.type === 'yinhe') {
+    patch(id, { yinheResumeAt:Date.now() + 60_000 });
+    return;
   }
   if (wanfeng) {
     patch(id, { wanfengResumeAt: Date.now() + 60_000 });
@@ -527,7 +548,7 @@ async function runVideo(id: number, candidates: RouteCandidate[], request: Speci
       let dispatchPrepared = false;
       let pollingStarted = false;
       try {
-        if (target.channel.type !== 'zhiying' && !markBatchSubmitting(id)) throw fail('任务已停止', 409);
+        if (!['zhiying','yinhe'].includes(target.channel.type) && !markBatchSubmitting(id)) throw fail('任务已停止', 409);
         taskId = await submitSpecificationVideo(target, metadata(id).kkLogicalRequestId ? { ...request, submissionKey: metadata(id).kkLogicalRequestId } : request, submissionMetadata => {
           if (target.channel.type === 'zhiying') {
             if (submissionMetadata?.zhiyingInitialTask) {
@@ -560,8 +581,20 @@ async function runVideo(id: number, candidates: RouteCandidate[], request: Speci
             return;
           }
           if (!claimed) {
+            if (target.channel.type === 'yinhe') {
+              const reason = unavailable();
+              if (reason || !markBatchSubmitting(id)) throw new SpecificationUpstreamError(reason || '原任务已提交或停止',false,false,false,0,true);
+            }
             try { claimVideoSubmission(id, target.channel.timeout || 120_000); claimed = true; }
             catch (error: any) { throw new SpecificationUpstreamError(error.message, false, true); }
+          }
+          if (target.channel.type === 'yinhe' && typeof submissionMetadata?.videoId === 'string') {
+            taskId = submissionMetadata.videoId;
+            sqlite.transaction(() => {
+              acceptVideoSubmission(id, taskId, { provider:'yinhe', channelId:target.channel.id, channelApiKeyId:target.channel.apiKeyId });
+              patch(id, submissionMetadata);
+            }).immediate();
+            return;
           }
           if (target.channel.type === 'wanfeng' && submissionMetadata?.wanfengReceipt) {
             const receipt = submissionMetadata.wanfengReceipt as { id: string };
@@ -580,7 +613,7 @@ async function runVideo(id: number, candidates: RouteCandidate[], request: Speci
           patch(id, { ...submissionMetadata, submissionStartedAt: new Date().toISOString() });
           dispatchPrepared = true;
         });
-        if (target.channel.type !== 'wanfeng') {
+        if (!['wanfeng','yinhe'].includes(target.channel.type)) {
           acceptVideoSubmission(id, taskId, { provider: isSnumomWanChannel(target.channel) ? 'snumom' : target.channel.type || '',
             channelId: target.channel.id, channelApiKeyId: target.channel.apiKeyId });
         }
@@ -592,7 +625,12 @@ async function runVideo(id: number, candidates: RouteCandidate[], request: Speci
         if (e instanceof SpecificationUpstreamError && e.zonghengSubmissionError) recordZonghengSubmissionError(id, e.zonghengSubmissionError);
         const uncertain = Boolean(taskId) || e instanceof SpecificationUpstreamError && e.uncertain
           || dispatchPrepared && !(e instanceof SpecificationUpstreamError && (e.retrySafe || e.confirmedFailure));
-        if (claimed && target.channel.type === 'wanfeng' && !uncertain && e instanceof SpecificationUpstreamError && e.confirmedFailure) {
+        if (claimed && target.channel.type === 'yinhe' && !uncertain && e instanceof SpecificationUpstreamError && e.confirmedFailure) {
+          sqlite.transaction(() => {
+            endVideoSubmission(id, 'rejected');
+            patch(id, { yinheRejection:e.message });
+          }).immediate();
+        } else if (claimed && target.channel.type === 'wanfeng' && !uncertain && e instanceof SpecificationUpstreamError && e.confirmedFailure) {
           sqlite.transaction(() => {
             endVideoSubmission(id, 'rejected');
             patch(id, { wanfengRejection: e.message });
@@ -963,6 +1001,9 @@ export async function handleSpecificationGeneration(req: Request, res: Response,
   if (isSiYueTianManagedVideoModel(suppliedId) && !spec) {
     res.status(503).json({ error: '四月天视频尚未关联模型规格与渠道，请在后台同步该渠道模型' }); return true;
   }
+  if (!spec && db.select({ provider:models.provider }).from(models).where(eq(models.modelId, suppliedId)).get()?.provider === 'yinhe') {
+    res.status(503).json({ error:'银河模型缺少执行规格，请同步渠道模型' }); return true;
+  }
   if (!spec) return false;
   let id: number | undefined;
   let stopHeartbeat = () => {};
@@ -1014,7 +1055,7 @@ export async function handleSpecificationGeneration(req: Request, res: Response,
     }
     if (nativeImageOutputs && body.n !== undefined && ![1, 4].includes(Number(body.n))) throw fail('MJ 每次仅提交一次任务，图片数量以上游实际结果为准');
     if (configuredSiYueTian) body.model = modelId;
-    const defaultSeconds = (v6kConfigured || configuredSiYueTian || spec.routes.some(r=>r.snumom || r.huss) ? spec.limits.defaultSeconds : undefined)
+    const defaultSeconds = (model.provider === 'yinhe' || v6kConfigured || configuredSiYueTian || spec.routes.some(r=>r.snumom || r.huss) ? spec.limits.defaultSeconds : undefined)
       ?? (model.provider === 'megaby' && !spec.routes.some(route => route.id.startsWith(MEGABY_MODEL_ROUTE_PREFIX)) ? 5
         : spec.limits.duration.mode === 'options' ? spec.limits.duration.values[0] : spec.limits.duration.min);
     const request = specificationRequest({ ...body, ...(nativeImageOutputs ? { n: nativeImageOutputs } : {}), resolution: body.resolution || body.output_resolution || spec.limits.resolutions[0], video_length: body.video_length ?? body.seconds ?? body.duration ?? (modelId === SNUMOM_WAN_NSFW_MODEL ? body.parameters?.duration ?? body.duration_seconds : undefined) ?? defaultSeconds }, kind, process.env.BACKEND_URL || req.protocol + '://' + req.get('host'), v6kConfigured, image2proConfigured, model.provider === 'apipath' ? spec.routes[0]?.upstreamModel : undefined);
@@ -1261,26 +1302,26 @@ async function resumeHussReceipt(id: number, channel: any, key: string) {
 }
 
 // Never replay against a replaced or already settled reservation, including a batch retry.
-function assertZhiyingReservation(id: number, meta: Record<string, any>) {
+function assertOriginalVideoReservation(id: number, meta: Record<string, any>, provider = '智赢') {
   const row = db.select().from(contents).where(eq(contents.id, id)).get();
   if (!row || !['processing','review','queued'].includes(row.status) || meta.queueRefunded || meta.refundPending || meta.billingShortfall
-    || ['settled','charged','refunded'].includes(meta.billingStatus)) throw new Error('原订单已结束或费用待核对，停止恢复智赢任务');
+    || ['settled','charged','refunded'].includes(meta.billingStatus)) throw new Error('原订单已结束或费用待核对，停止恢复' + provider + '任务');
   if (meta.batchItemId) {
     const item = batchStore.item(meta.batchItemId);
     if (!item || item.content_id !== id || item.user_id !== row.userId || item.attempts !== meta.batchAttempt || item.billing_state !== 'reserved'
-      || !['running','review'].includes(item.status) || item.unit_cost !== meta.batchReservedAmount) throw new Error('批量原订单或预扣已改变，停止恢复智赢任务');
+      || !['running','review'].includes(item.status) || item.unit_cost !== meta.batchReservedAmount) throw new Error('批量原订单或预扣已改变，停止恢复' + provider + '任务');
   } else {
     const reservation = sqlite.prepare('SELECT state,amount,context FROM billing_reservations WHERE id=?').get(meta.billingReservationId || '') as any;
     const context = reservation && JSON.parse(reservation.context);
     if (!context || !['reserved','review'].includes(reservation.state) || reservation.amount !== meta.reservedCost
       || Number(context.contentId) !== id || Number(context.userId) !== Number(row.userId)
-      || Number(context.tokenId || 0) !== Number(meta.tokenId || 0)) throw new Error('智赢原订单、预扣金额或归属不匹配，停止恢复');
+      || Number(context.tokenId || 0) !== Number(meta.tokenId || 0)) throw new Error(provider + '原订单、预扣金额或归属不匹配，停止恢复');
   }
 }
 
 async function resumeZhiyingOrder(id: number) {
   const meta = metadata(id);
-  assertZhiyingReservation(id, meta);
+  assertOriginalVideoReservation(id, meta);
   const receipt = findVideoSubmissionReceipt(id);
   const taskId = meta.videoId || meta.upstreamTaskId || receipt?.upstreamTaskId;
   if (receipt && (receipt.upstreamTaskId !== taskId || receipt.channelId !== meta.channelId || receipt.provider !== 'zhiying')) {
@@ -1308,7 +1349,7 @@ async function resumeZhiyingOrder(id: number) {
   // Only recent lost acknowledgements get automatic replay; known IDs are GET-only at any age.
   const replayClaim = sqlite.transaction(() => {
     const latest = metadata(id);
-    assertZhiyingReservation(id, latest);
+    assertOriginalVideoReservation(id, latest);
     const now = Date.now();
     if (latest.videoId || latest.upstreamTaskId || findVideoSubmissionReceipt(id) || Number(latest.zhiyingReplayLeaseUntil || 0) > now) return false;
     const sentAt = Date.parse(latest.submissionStartedAt || '');
@@ -1326,7 +1367,7 @@ async function resumeZhiyingOrder(id: number) {
   try { original = await createZhiyingVideo(channel!, meta.zhiyingPayload, meta.zhiyingKey, meta.upstreamModel); }
   finally { patch(id, { zhiyingReplayLeaseUntil: null }); }
   sqlite.transaction(() => {
-    assertZhiyingReservation(id, metadata(id));
+    assertOriginalVideoReservation(id, metadata(id));
     acceptVideoSubmission(id, original.taskId, { provider:'zhiying', channelId:channel!.id, channelApiKeyId:channel!.apiKeyId });
     patch(id, { zhiyingInitialTask: original, error: null, reviewKind: null, requiresReview: false });
   }).immediate();
@@ -1345,6 +1386,23 @@ function scheduleZhiyingRecovery(id: number) {
   }).finally(() => active.delete(id));
 }
 
+async function recoverYinheReceipt(id: number) {
+  const meta = metadata(id);
+  assertOriginalVideoReservation(id, meta, '银河');
+  const channel = ChannelService.getChannelRaw(meta.channelId,meta.channelApiKeyId);
+  if (!channel || !matchesYinheCredential(channel,meta.yinheCredential)) throw new Error('银河原配置已变化，无法核对原提交');
+  const result = await findYinheReceipt(channel, meta.yinheReference, meta.yinheListOffset || 0);
+  if (!result.id) {
+    patch(id, { yinheListOffset:result.nextOffset, progressText:'原任务列表尚无匹配的请求号，保留原预扣继续核对' });
+    return;
+  }
+  assertOriginalVideoReservation(id, metadata(id), '银河');
+  sqlite.transaction(() => {
+    acceptVideoSubmission(id,result.id,{ provider:'yinhe',channelId:channel.id,channelApiKeyId:channel.apiKeyId });
+    patch(id, { videoId:result.id, upstreamTaskId:result.id, requiresReview:false, reviewKind:null, error:null }, 'processing');
+  }).immediate();
+  await pollVideo(id,channel,result.id,() => {});
+}
 export function resumeSpecificationTasks() {
   restoreLegacyMjCompletedImages();
   for (const row of db.select().from(contents).where(inArray(contents.status, ['processing', 'queued', 'review'])).all()) {
@@ -1363,11 +1421,19 @@ export function resumeSpecificationTasks() {
     if ((meta.siYueTianVideoCredential || isSiYueTianManagedVideoModel(meta.actualModel)) && Number(meta.siYueTianMinimaxResumeAt) > Date.now()) continue;
     if (meta.zonghengProtocol === 'v6k' && Number(meta.v6kQueryResumeAt) > Date.now()) continue;
     if (row.type === 'video' && videoSubmissionPending(row.id, meta)) continue;
-    if (meta.wanfengRejection && !meta.videoId) {
+    if (Number(meta.yinheResumeAt || 0) > Date.now()) continue;
+    if ((meta.yinheRejection || meta.wanfengRejection) && !meta.videoId) {
       if (!meta.refundPending) {
-        try { failTask(row.id, meta.wanfengRejection); }
+        try { failTask(row.id, meta.yinheRejection || meta.wanfengRejection); }
         catch (error: any) { console.error('[specification] 晚风退款恢复失败', row.id, error.message); }
       }
+      continue;
+    }
+    if (meta.yinheReference && !meta.videoId && !meta.upstreamTaskId && !meta.refundPending && !meta.billingShortfall &&
+        (!meta.reviewKind || meta.reviewKind === 'submission')) {
+      active.add(row.id);
+      patch(row.id, { yinheResumeAt:Date.now() + 60_000 });
+      void recoverYinheReceipt(row.id).catch((e: Error) => holdForReview(row.id,e.message,'submission')).finally(() => active.delete(row.id));
       continue;
     }
     if (Number(meta.wanfengResumeAt || 0) > Date.now()) continue;
@@ -1432,6 +1498,7 @@ export function resumeSpecificationTasks() {
   }
 }
 import { transportDiagnostic } from './upstreamDiagnostic.js';
+import { findYinheReceipt, matchesYinheCredential } from './yinheVideoAdapter.js';
 import { matchesWanfengCredential } from './wanfengVideoAdapter.js';
 
 /** Resume the original specification executor and reservation; never create a new paid task. */
@@ -1439,7 +1506,7 @@ export function recoverSpecificationVideo(id: number) {
   const row = db.select().from(contents).where(eq(contents.id, id)).get();
   if (!row || row.type !== 'video') throw fail('视频任务不存在', 404);
   const meta = metadata(id);
-  if (!meta.managedSpecification || meta.batchItemId && !meta.zhiyingOrder) throw fail('该记录不属于单条规格视频任务', 409);
+  if (!meta.managedSpecification || meta.batchItemId && !meta.zhiyingOrder && !meta.yinheCredential) throw fail('该记录不属于单条规格视频任务', 409);
   if (row.status === 'completed') return { status: 'completed', message: '任务已完成，未重复扣费', item: row, chargedAmount: 0 };
   if (active.has(id)) return { status: 'processing', message: '原任务正在查询或保存结果，未重复启动' +
     (meta.upstreamQueryError || meta.resultSaveError || meta.progressText ? '\n' + (meta.upstreamQueryError || meta.resultSaveError || meta.progressText) : ''), chargedAmount: 0 };
@@ -1447,7 +1514,7 @@ export function recoverSpecificationVideo(id: number) {
     throw fail('该任务已结束或退款，不能按原预扣自动恢复，请先核查账单', 409);
   if (meta.zhiyingOrder) {
     try {
-      assertZhiyingReservation(id, meta);
+      assertOriginalVideoReservation(id, meta);
       if (meta.zhiyingReplayStopped && !meta.videoId && !meta.upstreamTaskId) throw new Error(meta.error || '智赢原提交存在冲突，请核实原请求');
       if (meta.zhiyingKey || meta.videoId) assertZhiyingOriginalChannel(ChannelService.getChannelRaw(Number(meta.channelId)), meta);
       if (meta.reviewKind === 'settlement') {
@@ -1459,14 +1526,19 @@ export function recoverSpecificationVideo(id: number) {
     if (!videoSubmissionPending(id, meta)) scheduleZhiyingRecovery(id);
     return { status: 'processing', message: '正在核对智赢原提交及任务回执', chargedAmount: 0 };
   }
+  const yinheBatch = Boolean(meta.yinheCredential && meta.batchItemId);
+  if (yinheBatch) {
+    try { assertOriginalVideoReservation(id,meta,'银河'); }
+    catch (e) { throw fail((e as Error).message,409); }
+  }
   const reservation = meta.billingReservationId
     ? sqlite.prepare('SELECT * FROM billing_reservations WHERE id=?').get(meta.billingReservationId) as any : null;
   const context = reservation ? JSON.parse(reservation.context || '{}') : {};
-  if (!reservation || !['reserved', 'review'].includes(reservation.state)
+  if (!yinheBatch && (!reservation || !['reserved', 'review'].includes(reservation.state)
     || Number(context.contentId) !== id || Number(context.userId) !== Number(row.userId)
     || (context.tokenId || meta.tokenId) && Number(context.tokenId) !== Number(meta.tokenId)
     || !Number.isFinite(Number(meta.reservedCost)) || Math.abs(Number(reservation.amount) - Number(meta.reservedCost)) > 0.000001
-    || Math.abs(Number(reservation.amount) - Number(row.cost)) > 0.000001)
+    || Math.abs(Number(reservation.amount) - Number(row.cost)) > 0.000001))
     throw fail('原预扣账本状态、金额或归属不匹配，未恢复也未扣费', 409);
   const channel = ChannelService.getChannelRaw(Number(meta.channelId), Number(meta.channelApiKeyId) || null);
   if (!channel) throw fail('原任务渠道不可用，未重新生成', 409);

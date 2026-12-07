@@ -22,6 +22,7 @@ import { removeTtBbFallbacks } from './removeTtBbFallbacks.js';
 import { ensureSiYueTianVideoModelsOnStartup } from '../services/siYueTianMinimaxCatalog.js';
 import { migrateFunAiOmniFlash11 } from '../services/funAiOmniMigration.js';
 import { HAYA_VIDEO_MODELS, HAYA_XG_SEEDANCE_20_MODEL, hayaVideoSeconds } from '../../shared/hayaVideo.js';
+import { YINHE_BASE_URL } from '../../shared/yinheVideo.js';
 import { ASYNC_VIDEO_BASE_URL, ASYNC_VIDEO_CHANNEL_TYPE } from '../../shared/asyncVideo.js';
 import { LONGXIA_MODELS, LONGXIA_BASE_URL, isLongxiaChannel, longxiaRate, longxiaResolution } from '../services/longxiaVideoAdapter.js';
 import { db, sqlite } from './index.js';
@@ -1926,6 +1927,11 @@ export async function initDatabase() {
     }).run().lastInsertRowid);
     const { ensureMegabyModels } = await import('../services/megabyCatalogService.js');
     ensureMegabyModels(db.select().from(channels).where(eq(channels.id, id)).get()!);
+  }
+
+  if (!db.select().from(channels).where(eq(channels.type, 'yinhe')).get()) {
+    db.insert(channels).values({ name: '银河视频', type: 'yinhe', baseUrl: YINHE_BASE_URL,
+      apiKey: '', status: 0, maxRetries: 0, supportedModels: '[]', modelMapping: '{}' }).run();
   }
 
   // Seed the supplied endpoint once; preserve administrator configuration on restart.
