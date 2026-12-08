@@ -3516,7 +3516,7 @@ async function handleVideoQuery(req: Request, res: Response) {
 
     res.json(responseBody);
   } catch (err: any) {
-    res.status(502).json({ error: `Upstream query failed: ${err.message}` });
+    res.status(502).json({ error: `Upstream query failed: ${publicGenerationError(err.message)}` });
   }
 }
 
@@ -3629,7 +3629,7 @@ router.get('/videos/:id/content', async (req: Request, res: Response) => {
     return await sendVideoFile(res, downloadPath);
   } catch (err: any) {
     console.warn('[v1/videos/content] Delivery failed:', upstreamDiagnostic('video', '结果交付', { message: err.message }));
-    res.status(502).json({ error: `Video localization failed: ${err.message}` });
+    res.status(502).json({ error: `Video localization failed: ${publicGenerationError(err.message)}` });
   }
 });
 
@@ -3663,7 +3663,7 @@ router.get('/files/video', async (req: Request, res: Response) => {
     return await sendVideoFile(res, compatiblePath);
   } catch (err: any) {
     console.warn('[v1/files/video] Delivery failed:', upstreamDiagnostic('video', '结果交付', { message: err.message }));
-    res.status(502).json({ error: `Video stream failed: ${err.message}` });
+    res.status(502).json({ error: `Video stream failed: ${publicGenerationError(err.message)}` });
   }
 });
 

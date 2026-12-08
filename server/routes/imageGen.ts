@@ -1,4 +1,4 @@
-import { publicGenerationEvent } from '../../shared/generationMessages.js';
+import { publicGenerationError, publicGenerationEvent } from '../../shared/generationMessages.js';
 import { generationErrorResponse } from '../middleware/generationErrorResponse.js';
 import { startSseHeartbeat } from '../services/sseHeartbeat.js';
 import { imageGenerationTimeout } from '../services/imageGenerationTimeout.js';
@@ -502,7 +502,7 @@ router.post('/generate', authMiddleware, canvasRequestMiddleware, tierMiddleware
     })();
   } catch (error: any) {
     db.update(contents).set({status:'failed'}).where(eq(contents.id,contentId)).run();
-    sendEvent({type:'error',message:error.message}); finishStream(); return;
+    sendEvent({type:'error',message:publicGenerationError(error.message)}); finishStream(); return;
   }
   sendEvent({ type: 'status', message: '图片任务已提交，正在后台生成...', contentId, total: count });
 

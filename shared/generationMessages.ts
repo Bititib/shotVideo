@@ -23,7 +23,7 @@ export function publicGenerationError(value: unknown, privateNames: readonly str
   if (Object.values(messages).includes(text)) return text;
   if (Object.values(messages).some(message => text.endsWith('；' + message))) return sanitizedGenerationReason(text, privateNames);
   if (text.startsWith('[HUSS ')) return sanitizedGenerationReason(text, privateNames);
-  if (text.startsWith('[上游诊断 ')) return sanitizedGenerationReason(text, privateNames);
+  if (text.startsWith('[上游诊断 ') || text.startsWith('[通联 ')) return sanitizedGenerationReason(text, privateNames);
   if (/^(请先登录|请登录后重试)[。！!]?$/.test(text)) return '请先登录';
   // Guidance supplements the actual cause; it must never replace it.
   const reason = sanitizedGenerationReason(value, privateNames);
@@ -36,7 +36,7 @@ export function publicGenerationError(value: unknown, privateNames: readonly str
 }
 export function publicGenerationStatus(value: unknown): string {
   if (typeof value !== 'string' || !value) return '';
-  if (value.startsWith('[上游诊断 ') || value.startsWith('[HUSS ')) return sanitizedGenerationReason(value);
+  if (value.startsWith('[上游诊断 ') || value.startsWith('[HUSS ') || value.startsWith('[通联 ')) return sanitizedGenerationReason(value);
   if (/退款处理待核实|结算待核实|查询.*(?:异常|不可用|暂停|不到|重试|被拒绝|时限)|本地处理异常/i.test(value)) return publicGenerationError(value);
   if (/待核实|请勿重复|禁止重复/i.test(value)) return publicGenerationError(value);
   // Only approved status templates can carry through; arbitrary names/URLs never do.
@@ -81,7 +81,7 @@ export function generationProblemSummary(value: unknown): string {
 // Only remove wrappers emitted by our adapters. Balanced brackets preserve redacted
 // provider names such as [服务] inside an outer diagnostic envelope.
 function stripDiagnosticEnvelope(text: string): string {
-  if (!/^\[(?:上游诊断 |HUSS )/.test(text)) return text;
+  if (!/^\[(?:上游诊断 |HUSS |通联 )/.test(text)) return text;
   let depth = 0;
   for (let i = 0; i < text.length; i++) {
     if (text[i] === '[') depth++;

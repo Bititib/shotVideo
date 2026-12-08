@@ -77,13 +77,19 @@ export function publicGenerationReason(value: unknown, privateNames: readonly st
   let text = sanitizedGenerationReason(value, privateNames);
   // Remove arbitrary (including future) adapter names from diagnostic envelopes.
   while (true) {
-    const start=text.search(/\[(?:上游诊断 |HUSS )/i);
+    const start=text.search(/\[(?:上游诊断 |HUSS |通联 )/i);
     if(start<0)break;
     let depth=0,end=start;
     for(;end<text.length;end++){if(text[end]==='[')depth++;if(text[end]===']'&&--depth===0)break;}
     text=text.slice(0,start)+(end<text.length?text.slice(end+1):'');
   }
-  const names=[...CHANNEL_TYPES.filter(n=>n!=='custom'), 'HM Studio','V6K','Fun AI','智赢 AI','智赢','纵横科技','四月天','苏打水','海底月','喵呜 API',...privateNames];
+  const names=[
+    ...CHANNEL_TYPES.filter(n=>n!=='custom'),
+    'HM Studio','V6K','Fun AI','智赢 AI','智赢','纵横科技','四月天','苏打水','海底月','喵呜 API','喵呜',
+    '通联','银河视频','银河','迈柯斯','晚风 API','晚风','巨轮','龙虾','Vx-魅影','魅影','Vx-乐','明飞','小橘子',
+    'miniKey','Suno','Pidoi','Pokoo','MaxForAI','Xdeal','Image2Pro','Megaby','NewToken','MJNewAPI',
+    ...privateNames,
+  ];
   for(const name of names){
     if(!name)continue;
     const escaped=name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
