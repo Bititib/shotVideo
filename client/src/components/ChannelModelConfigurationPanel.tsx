@@ -316,15 +316,15 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
                   {image2pro && draft.kind === 'image' && <p>分辨率和比例可用逗号分隔多个选项，例如 1K,2K 和 1:1,16:9。目录未公布时可按模型说明配置；接口最多接收 16 张参考图，实际支持数量由模型决定。</p>}
                   {asyncVideo && <p>画幅与时长可从授权目录给出的选项中选择，分辨率由上游决定。</p>}</div>
                 <div className="v6k-spec-grid">
-                  {!asyncVideo && <label>{draft.kind === 'image' && !image2pro && !huss ? '固定分辨率' : '可选分辨率'}<input className={field} value={resolutions} required
-                    readOnly={draft.kind === 'image' && !image2pro && !huss && !(manual && draft.upstreamModel === 'gpt-image-2-5-sunburst')} placeholder={draft.kind === 'image' ? '1K' : '例如 720p,1080p'}
+                  {!asyncVideo && <label>{draft.kind === 'image' && !image2pro && !huss && !pokoo && !maxforai ? '固定分辨率' : '可选分辨率'}<input className={field} value={resolutions} required
+                    readOnly={draft.kind === 'image' && !image2pro && !huss && !pokoo && !maxforai && !(manual && draft.upstreamModel === 'gpt-image-2-5-sunburst')} placeholder={draft.kind === 'image' ? '2K' : '例如 720p,1080p'}
                     onChange={event => setResolutions(event.target.value)} /></label>}
                   <label>可选比例<input className={field} value={ratios} placeholder="例如 16:9,9:16" required onChange={event => setRatios(event.target.value)} /></label>
                   <label>最多参考图<input className={field} type="number" min="0" value={draft.limits.maxImages}
                     onChange={event => setLimits({ maxImages: Number(event.target.value) })} /></label>
                   <label>最少参考图<input className={field} type="number" min="0" max={draft.limits.maxImages} value={draft.limits.minImages}
                     onChange={event => setLimits({ minImages: Number(event.target.value) })} /></label>
-                  {(protocol?.multimedia || huss || image2pro || apipath && (!manual || draft.kind === 'video')) && <>
+                  {(protocol?.multimedia || huss || image2pro || (pokoo || maxforai) && draft.kind === 'video' || apipath && (!manual || draft.kind === 'video')) && <>
                     <label>最多参考视频<input className={field} type="number" min="0" max="100" value={draft.limits.maxVideos}
                       onChange={event => setLimits({ maxVideos: Number(event.target.value) })} /></label>
                     <label>最多参考音频<input className={field} type="number" min="0" max="100" value={draft.limits.maxAudios}
@@ -332,7 +332,7 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
                     <label>参考素材合计上限<input className={field} type="number" min="0" max="300" value={draft.limits.maxReferences ?? ''}
                       onChange={event => setLimits({ maxReferences: event.target.value ? Number(event.target.value) : undefined })} /></label>
                   </>}
-                  {(huss || wanfeng || image2pro || snumom || apipath && (!manual || draft.kind === 'video')) && <>
+                  {(huss || wanfeng || image2pro || snumom || maxforai && draft.kind === 'video' || apipath && (!manual || draft.kind === 'video')) && <>
                     <label><input type="checkbox" checked={draft.limits.firstFrame}
                       onChange={event => setLimits({ firstFrame: event.target.checked, ...(snumom && !event.target.checked ? { lastFrame: false } : {}) })} />独立首帧</label>
                     <label><input type="checkbox" checked={draft.limits.lastFrame} disabled={snumom && !draft.limits.firstFrame}
