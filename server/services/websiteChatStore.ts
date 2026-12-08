@@ -6,7 +6,6 @@ import type { PreparedChatAttachment } from './websiteChatAttachments.js';
 
 const replyDeadlineMs = 5 * 60_000;
 const recoveryGraceMs = 60_000;
-const contextLimitBytes = 120_000;
 const turnFields = `id, model, question, answer, status, error,
   prompt_tokens AS promptTokens, completion_tokens AS completionTokens, total_tokens AS totalTokens, cost,
   (SELECT json_group_array(json_object('name', json_extract(value, '$.name'), 'kind', json_extract(value, '$.kind')))
@@ -163,9 +162,6 @@ export const claimChatTurn = sqlite.transaction((userId: number, id: string, req
   }
   const maxMediaBytes = videoCount > 0 ? 32 * 1024 * 1024 : 16 * 1024 * 1024;
   if (imageCount + videoCount > 6 || mediaBytes > maxMediaBytes) throw chatError(400, '此对话的图片或视频已超过上下文上限，请开启新对话');
-  if (Buffer.byteLength(JSON.stringify(messages, (key, value) => key === 'url' ? undefined : value)) > contextLimitBytes) {
-    throw chatError(400, '此对话已超过网页上下文长度上限，请开启新对话');
-  }
   const deadline = now + replyDeadlineMs;
   sqlite.prepare(`INSERT INTO website_chat_turns (conversation_id, id, model, question, status, deadline, attachments)
     VALUES (?, ?, ?, ?, 'running', ?, ?)`).run(id, requestId, model, question, deadline, JSON.stringify(attachments));
