@@ -330,7 +330,7 @@ function ChatWorkspace() {
             <button type="button" className="chat-composer-attach" aria-label="添加图片或文档" title="添加图片、PDF 或 Word 文档"
               disabled={attachmentPickerDisabled} onClick={() => filePicker.current?.click()}><Plus className="size-5" /></button>
             <textarea aria-label="消息" placeholder="输入消息" className="chat-composer-input"
-              rows={1} maxLength={16_000} value={input} onChange={event => setInput(event.target.value)}
+              rows={1} value={input} onChange={event => setInput(event.target.value)}
               onKeyDown={event => {
                 if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
                 event.preventDefault();

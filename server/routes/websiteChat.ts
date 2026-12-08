@@ -16,7 +16,7 @@ router.use((_req, res, next) => {
 });
 
 const uuid = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
-const upload = multer({ limits: { fileSize: chatVideoMaxBytes, files: chatAttachmentLimit, fields: 4, fieldSize: 64_000 } })
+const upload = multer({ limits: { fileSize: chatVideoMaxBytes, files: chatAttachmentLimit, fields: 4, fieldSize: 20 * 1024 * 1024 } })
   .array('attachments', chatAttachmentLimit);
 
 function chatModels(userId: number) {
@@ -63,8 +63,8 @@ router.post('/conversations/:id/turns', (req, res, next) => {
   const create = req.is('multipart/form-data') ? req.body.create === 'true' ? true : req.body.create === 'false' ? false : undefined : req.body?.create;
   const files = (req.files || []) as Express.Multer.File[];
   if (!uuid.test(id) || typeof requestId !== 'string' || !uuid.test(requestId) || typeof model !== 'string' ||
-    typeof question !== 'string' || (!question.trim() && !files.length) || question.length > 16_000 || typeof create !== 'boolean') {
-    res.status(400).json({ error: '请选择模型，并输入消息或添加附件。消息最多 16000 字符' });
+    typeof question !== 'string' || (!question.trim() && !files.length) || typeof create !== 'boolean') {
+    res.status(400).json({ error: '请选择模型，并输入消息或添加附件' });
     return;
   }
 
