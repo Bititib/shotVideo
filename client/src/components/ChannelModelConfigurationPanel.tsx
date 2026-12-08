@@ -176,10 +176,11 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
   const huss = data?.huss === true;
   const apipath = data?.apipath === true;
   const pokoo = data?.pokoo === true;
+  const maxforai = data?.maxforai === true;
   const manual = apipath && draft?.apipathManual === true;
-  const chooseFromCatalog = huss || apipath && !manual || image2pro || pokoo || wanfeng || yinhe || asyncVideo || data?.protocol === 'megaby' || snumom;
+  const chooseFromCatalog = huss || apipath && !manual || image2pro || pokoo || maxforai || wanfeng || yinhe || asyncVideo || data?.protocol === 'megaby' || snumom;
   const upstreamPricing = catalog?.find(entry => entry.id === draft?.upstreamModel)?.upstreamPricing;
-  const availableModels = image2pro || apipath || huss || pokoo || yinhe ? catalog : catalog?.filter(entry => !data?.models.some(row => row.modelId !== selected?.modelId && row.upstreamModel === entry.id));
+  const availableModels = image2pro || apipath || huss || pokoo || maxforai || yinhe ? catalog : catalog?.filter(entry => !data?.models.some(row => row.modelId !== selected?.modelId && row.upstreamModel === entry.id));
 
   return <AdminDrawer modal panelClassName="v6k-model-dialog" title={channelName + ' · 模型与参数'}
     blocked={busy} onClose={() => navigate('close')}>
@@ -252,7 +253,7 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
                     }
                     if (!entry || !entry.limits && entry.kind !== 'text' && !snumom) return;
                     const limits = entry.limits ?? (snumom ? draft.limits : defaultRoutingLimits());
-                    setDraft({ ...draft, upstreamModel: entry.id, limits, ...(huss ? {kind:entry.kind!,...(!selected ? {modelId:entry.id === 'Midjourney V8.2' ? entry.id : draft.modelId,displayName:draft.displayName || entry.id} : {})} : apipath ? {kind:entry.kind!} : image2pro || pokoo ? {kind:entry.kind!,...(!selected ? {modelId:draft.modelId || entry.id,displayName:draft.displayName || entry.id} : {})} : yinhe ? (!selected ? {modelId:draft.modelId || entry.id,displayName:draft.displayName || entry.id} : {}) : snumom ? {modelId:entry.id,displayName:entry.id} : {}) });
+                    setDraft({ ...draft, upstreamModel: entry.id, limits, ...(huss ? {kind:entry.kind!,...(!selected ? {modelId:entry.id === 'Midjourney V8.2' ? entry.id : draft.modelId,displayName:draft.displayName || entry.id} : {})} : apipath ? {kind:entry.kind!} : image2pro || pokoo || maxforai ? {kind:entry.kind!,...(!selected ? {modelId:draft.modelId || entry.id,displayName:draft.displayName || entry.id} : {})} : yinhe ? (!selected ? {modelId:draft.modelId || entry.id,displayName:draft.displayName || entry.id} : {}) : snumom ? {modelId:entry.id,displayName:entry.id} : {}) });
                     if (image2pro && selected) setNotice(entry.kind !== (selected.capabilities.includes('text') ? 'text' : selected.capabilities.includes('video') ? 'video' : 'image') ? '跨类型保存后模型将停用；原售价保留，请核对计费方式后再启用。历史任务继续查询原任务。' : '已带入上游参数。本站 ID 和名称可编辑，售价保留；历史任务继续查询原任务。');
                     setResolutions(limits.resolutions.join(','));
                     setRatios(limits.ratios.join(','));
@@ -264,7 +265,7 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
                   {availableModels?.map(entry => <option key={entry.id} value={entry.id} disabled={Boolean(entry.unavailableReason) || huss && data?.models.some(row=>row.modelId!==selected?.modelId&&row.upstreamModel===entry.id)}>{entry.id}{entry.unavailableReason ? '（暂不可配置）' : ''}{apipath && !entry.limits ? '（需手填规格）' : ''}</option>)}
                 </select> : <input className={field} value={draft.upstreamModel} required list={catalog ? 'channel-model-catalog' : undefined}
                   onChange={event => setDraft({ ...draft, upstreamModel: event.target.value })} />}</label>
-                {huss || image2pro || pokoo || apipath && !manual ? <label>模型类型<input className={field} readOnly value={kindLabels[draft.kind]} /></label> : protocol ? <label>接入协议<input className={field} value={protocol.label} readOnly /></label> : <label>生成类型<select className={field} value={draft.kind} disabled={Boolean(selected)}
+                {huss || image2pro || pokoo || maxforai || apipath && !manual ? <label>模型类型<input className={field} readOnly value={kindLabels[draft.kind]} /></label> : protocol ? <label>接入协议<input className={field} value={protocol.label} readOnly /></label> : <label>生成类型<select className={field} value={draft.kind} disabled={Boolean(selected)}
                   onChange={event => {
                     const nextKind = event.target.value as ChannelModelDraft['kind'];
                     setDraft({ ...draft, kind: nextKind, ...(manual ? { limits: defaultRoutingLimits() } : {}) });

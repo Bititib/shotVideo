@@ -2,6 +2,7 @@ import { isMinikeyChannel, fetchMinikeyFile, minikeyCredential } from './minikey
 import { isHussChannel } from './hussVideoAdapter.js';
 import { downloadYinhe, matchesYinheCredential } from './yinheVideoAdapter.js';
 import { fetchPokooVideoContent, isPokooChannel } from './pokooAdapter.js';
+import { fetchMaxforaiVideoContent, isMaxforaiChannel } from './maxforaiAdapter.js';
 import { fetchZhiyingVideoContent } from './zhiyingVideoAdapter.js';
 import { isConfiguredZhiyingModel as isZhiyingVideoModel } from './zhiyingModelRegistry.js';
 import { assertZhiyingOriginalChannel } from './zhiyingVideoExecution.js';
@@ -78,7 +79,7 @@ export async function downloadAndLocalizeVideo(
   if (channel?.type === 'zhiying') assertZhiyingOriginalChannel(channel, { channelId, zhiyingCredential:originalCredential });
   const authenticatedV6kContent = channel && isZonghengChannel(channel) && url === zonghengTaskUrl(channel.baseUrl, videoId) + '/content';
   const headers: Record<string, string> = {};
-  const maySendAuthorization = channel?.type === 'yinhe' || isPokooChannel(channel) ? false : originalSiYueTianCredential
+  const maySendAuthorization = channel?.type === 'yinhe' || isPokooChannel(channel) || isMaxforaiChannel(channel) ? false : originalSiYueTianCredential
     ? url === siYueTianVideoOrigin(exactChannel!.baseUrl) + '/v1/videos/' + encodeURIComponent(videoId) + '/content'
     : isApipathChannel(channel) ? false : channel?.type === 'wanfeng' ? false : channel?.type==='image2pro' ? false : isMinikeyChannel(channel) ? false : channel?.type === 'zhiying' ? false : isHussChannel(channel) ? false : isMegabyChannel(channel) ? false : isAsyncVideoChannel(channel) ? false : isFunAiChannel(channel) ? shouldSendFunAiAuthorization(url, channel.baseUrl) : isZonghengChannel(channel) ? Boolean(authenticatedV6kContent) : isHayaChannel(channel) ? shouldSendHayaAuthorization(url, channel.baseUrl) : isHmStudioChannel(channel)
     ? shouldSendHmStudioAuthorization(url, channel.baseUrl)
@@ -116,7 +117,7 @@ export async function downloadAndLocalizeVideo(
   if (channel?.type === 'zhiying') {
     buffer = await fetchZhiyingVideoContent(channel, videoId, url, model);
   } else {
-    let response = channel?.type === 'yinhe' ? await downloadYinhe(channel, videoId) : isPokooChannel(channel) ? await fetchPokooVideoContent(channel!, videoId, url) : isApipathChannel(channel) ? await fetchApipathVideoContent(channel!,videoId,url) : channel?.type === 'wanfeng' ? await fetchWanfengVideoContent(channel, videoId, url) : isMinikeyChannel(channel) ? await fetchMinikeyFile(channel, 'videos', videoId) : authenticatedV6kContent ? await fetchV6kVideoContent(channel, videoId) : isMegabyChannel(channel) ? await fetchMegabyVideoContent(channel, url, videoId) : await fetch(url, { headers, signal: AbortSignal.timeout(300_000),
+    let response = channel?.type === 'yinhe' ? await downloadYinhe(channel, videoId) : isMaxforaiChannel(channel) ? await fetchMaxforaiVideoContent(channel!, videoId, url) : isPokooChannel(channel) ? await fetchPokooVideoContent(channel!, videoId, url) : isApipathChannel(channel) ? await fetchApipathVideoContent(channel!,videoId,url) : channel?.type === 'wanfeng' ? await fetchWanfengVideoContent(channel, videoId, url) : isMinikeyChannel(channel) ? await fetchMinikeyFile(channel, 'videos', videoId) : authenticatedV6kContent ? await fetchV6kVideoContent(channel, videoId) : isMegabyChannel(channel) ? await fetchMegabyVideoContent(channel, url, videoId) : await fetch(url, { headers, signal: AbortSignal.timeout(300_000),
       ...(originalSiYueTianCredential && headers.Authorization ? { redirect: 'error' } : {}) });
     if (isMegabyChannel(channel) && [401, 403, 404].includes(response.status) && url !== megabyContentUrl(channel.baseUrl, videoId)) response = await fetchMegabyVideoContent(channel, megabyContentUrl(channel.baseUrl, videoId), videoId);
     if (!response.ok && isMegabyChannel(channel)) await readMegabyJson(channel, response, 'query');
