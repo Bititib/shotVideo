@@ -23,6 +23,7 @@ import { isMjChannel, normalizeMjBaseUrl, fetchMjModels } from './mjAdapter.js';
 import { yinheBase } from './yinheVideoAdapter.js';
 import { pokooBase, pokooCatalog } from './pokooAdapter.js';
 import { maxforaiBalance, maxforaiBase, maxforaiCatalog } from './maxforaiAdapter.js';
+import { xdealBase, xdealCatalog } from './xdealAdapter.js';
 import { isAsyncVideoChannel, asyncVideoBaseUrl, fetchAsyncVideoModels, AsyncVideoCatalogError } from './asyncVideoAdapter.js';
 import { syncV6kVideoModels } from './v6kCatalogService.js';
 import { canonicalZonghengModelId } from '../../shared/zonghengVideo.js';
@@ -454,6 +455,11 @@ export class ChannelService {
       catch (error) { throw { status: 400, message: (error as Error).message }; }
       maxRetries = 0;
     }
+    if (type === 'xdeal') {
+      try { baseUrl = xdealBase(baseUrl || ''); }
+      catch (error) { throw { status: 400, message: (error as Error).message }; }
+      maxRetries = 0;
+    }
     if (type === 'apipath') { baseUrl = apipathBase(baseUrl || 'https://online.apipath.top'); maxRetries = 0; }
     if (type === 'blobdraw') {
       const alreadyHuss = isHussChannel({ baseUrl });
@@ -557,6 +563,10 @@ export class ChannelService {
     }
     if (nextType === 'maxforai') {
       try { data = { ...data, baseUrl: maxforaiBase(data.baseUrl ?? channel.baseUrl), maxRetries: 0 }; }
+      catch (error) { throw { status: 400, message: (error as Error).message }; }
+    }
+    if (nextType === 'xdeal') {
+      try { data = { ...data, baseUrl: xdealBase(data.baseUrl ?? channel.baseUrl), maxRetries: 0 }; }
       catch (error) { throw { status: 400, message: (error as Error).message }; }
     }
     if (isAsyncVideoChannel({ type: nextType })) {
@@ -678,6 +688,12 @@ export class ChannelService {
         db.update(channels).set({ lastTestAt: new Date().toISOString(), lastTestResult: message }).where(eq(channels.id, id)).run();
         return { success: true, message, durationMs: Date.now() - start };
       }
+      if (channel.type === 'xdeal') {
+        const rows = await xdealCatalog(channel);
+        const message = `Xdeal 鉴权成功，共 ${rows.length} 个视频与图片模型`;
+        db.update(channels).set({ lastTestAt: new Date().toISOString(), lastTestResult: message }).where(eq(channels.id, id)).run();
+        return { success: true, message, durationMs: Date.now() - start };
+      }
       if(channel.type==='image2pro'){const entries=await image2proModels(channel);return {success:true,message:'Image2Pro 鉴权成功，共 '+entries.length+' 个文本、图片及视频模型',durationMs:Date.now()-start};}
       if(channel.type===SUNO_CHANNEL_TYPE) {
         const balance=await getSunoBalance(channel);
@@ -788,6 +804,7 @@ export class ChannelService {
     if (channel.type === 'yinhe') return (await import('./yinheCatalogService.js')).syncYinheModels(channel);
     if (channel.type === 'pokoo') return (await import('./pokooCatalogService.js')).syncPokooModels(channel);
     if (channel.type === 'maxforai') return (await import('./maxforaiCatalogService.js')).syncMaxforaiModels(channel);
+    if (channel.type === 'xdeal') return (await import('./xdealCatalogService.js')).syncXdealModels(channel);
     if (isApipathChannel(channel)) return (await import('./apipathCatalogService.js')).syncApipathModels(channel);
     if (!channel.apiKey) throw { status: 400, message: '请先为渠道添加 API Key' };
     if(channel.type==='image2pro'){const {syncImage2proModels}=await import('./image2proCatalogService.js');return syncImage2proModels(channel);}

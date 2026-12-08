@@ -177,10 +177,11 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
   const apipath = data?.apipath === true;
   const pokoo = data?.pokoo === true;
   const maxforai = data?.maxforai === true;
+  const xdeal = data?.xdeal === true;
   const manual = apipath && draft?.apipathManual === true;
-  const chooseFromCatalog = huss || apipath && !manual || image2pro || pokoo || maxforai || wanfeng || yinhe || asyncVideo || data?.protocol === 'megaby' || snumom;
+  const chooseFromCatalog = huss || apipath && !manual || image2pro || pokoo || maxforai || xdeal || wanfeng || yinhe || asyncVideo || data?.protocol === 'megaby' || snumom;
   const upstreamPricing = catalog?.find(entry => entry.id === draft?.upstreamModel)?.upstreamPricing;
-  const availableModels = image2pro || apipath || huss || pokoo || maxforai || yinhe ? catalog : catalog?.filter(entry => !data?.models.some(row => row.modelId !== selected?.modelId && row.upstreamModel === entry.id));
+  const availableModels = image2pro || apipath || huss || pokoo || maxforai || xdeal || yinhe ? catalog : catalog?.filter(entry => !data?.models.some(row => row.modelId !== selected?.modelId && row.upstreamModel === entry.id));
 
   return <AdminDrawer modal panelClassName="v6k-model-dialog" title={channelName + ' · 模型与参数'}
     blocked={busy} onClose={() => navigate('close')}>
@@ -253,7 +254,7 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
                     }
                     if (!entry || !entry.limits && entry.kind !== 'text' && !snumom) return;
                     const limits = entry.limits ?? (snumom ? draft.limits : defaultRoutingLimits());
-                    setDraft({ ...draft, upstreamModel: entry.id, limits, ...(huss ? {kind:entry.kind!,...(!selected ? {modelId:entry.id === 'Midjourney V8.2' ? entry.id : draft.modelId,displayName:draft.displayName || entry.id} : {})} : apipath ? {kind:entry.kind!} : image2pro || pokoo || maxforai ? {kind:entry.kind!,...(!selected ? {modelId:draft.modelId || entry.id,displayName:draft.displayName || entry.id} : {})} : yinhe ? (!selected ? {modelId:draft.modelId || entry.id,displayName:draft.displayName || entry.id} : {}) : snumom ? {modelId:entry.id,displayName:entry.id} : {}) });
+                    setDraft({ ...draft, upstreamModel: entry.id, limits, ...(huss ? {kind:entry.kind!,...(!selected ? {modelId:entry.id === 'Midjourney V8.2' ? entry.id : draft.modelId,displayName:draft.displayName || entry.id} : {})} : apipath ? {kind:entry.kind!} : image2pro || pokoo || maxforai || xdeal ? {kind:entry.kind!,...(!selected ? {modelId:draft.modelId || entry.id,displayName:draft.displayName || entry.id} : {})} : yinhe ? (!selected ? {modelId:draft.modelId || entry.id,displayName:draft.displayName || entry.id} : {}) : snumom ? {modelId:entry.id,displayName:entry.id} : {}) });
                     if (image2pro && selected) setNotice(entry.kind !== (selected.capabilities.includes('text') ? 'text' : selected.capabilities.includes('video') ? 'video' : 'image') ? '跨类型保存后模型将停用；原售价保留，请核对计费方式后再启用。历史任务继续查询原任务。' : '已带入上游参数。本站 ID 和名称可编辑，售价保留；历史任务继续查询原任务。');
                     setResolutions(limits.resolutions.join(','));
                     setRatios(limits.ratios.join(','));
@@ -265,7 +266,7 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
                   {availableModels?.map(entry => <option key={entry.id} value={entry.id} disabled={Boolean(entry.unavailableReason) || huss && data?.models.some(row=>row.modelId!==selected?.modelId&&row.upstreamModel===entry.id)}>{entry.id}{entry.unavailableReason ? '（暂不可配置）' : ''}{apipath && !entry.limits ? '（需手填规格）' : ''}</option>)}
                 </select> : <input className={field} value={draft.upstreamModel} required list={catalog ? 'channel-model-catalog' : undefined}
                   onChange={event => setDraft({ ...draft, upstreamModel: event.target.value })} />}</label>
-                {huss || image2pro || pokoo || maxforai || apipath && !manual ? <label>模型类型<input className={field} readOnly value={kindLabels[draft.kind]} /></label> : protocol ? <label>接入协议<input className={field} value={protocol.label} readOnly /></label> : <label>生成类型<select className={field} value={draft.kind} disabled={Boolean(selected)}
+                {huss || image2pro || pokoo || maxforai || xdeal || apipath && !manual ? <label>模型类型<input className={field} readOnly value={kindLabels[draft.kind]} /></label> : protocol ? <label>接入协议<input className={field} value={protocol.label} readOnly /></label> : <label>生成类型<select className={field} value={draft.kind} disabled={Boolean(selected)}
                   onChange={event => {
                     const nextKind = event.target.value as ChannelModelDraft['kind'];
                     setDraft({ ...draft, kind: nextKind, ...(manual ? { limits: defaultRoutingLimits() } : {}) });
@@ -316,15 +317,15 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
                   {image2pro && draft.kind === 'image' && <p>分辨率和比例可用逗号分隔多个选项，例如 1K,2K 和 1:1,16:9。目录未公布时可按模型说明配置；接口最多接收 16 张参考图，实际支持数量由模型决定。</p>}
                   {asyncVideo && <p>画幅与时长可从授权目录给出的选项中选择，分辨率由上游决定。</p>}</div>
                 <div className="v6k-spec-grid">
-                  {!asyncVideo && <label>{draft.kind === 'image' && !image2pro && !huss && !pokoo && !maxforai ? '固定分辨率' : '可选分辨率'}<input className={field} value={resolutions} required
-                    readOnly={draft.kind === 'image' && !image2pro && !huss && !pokoo && !maxforai && !(manual && draft.upstreamModel === 'gpt-image-2-5-sunburst')} placeholder={draft.kind === 'image' ? '2K' : '例如 720p,1080p'}
+                  {!asyncVideo && <label>{draft.kind === 'image' && !image2pro && !huss && !pokoo && !maxforai && !xdeal ? '固定分辨率' : '可选分辨率'}<input className={field} value={resolutions} required
+                    readOnly={draft.kind === 'image' && !image2pro && !huss && !pokoo && !maxforai && !xdeal && !(manual && draft.upstreamModel === 'gpt-image-2-5-sunburst')} placeholder={draft.kind === 'image' ? '2K' : '例如 720p,1080p'}
                     onChange={event => setResolutions(event.target.value)} /></label>}
                   <label>可选比例<input className={field} value={ratios} placeholder="例如 16:9,9:16" required onChange={event => setRatios(event.target.value)} /></label>
                   <label>最多参考图<input className={field} type="number" min="0" value={draft.limits.maxImages}
                     onChange={event => setLimits({ maxImages: Number(event.target.value) })} /></label>
                   <label>最少参考图<input className={field} type="number" min="0" max={draft.limits.maxImages} value={draft.limits.minImages}
                     onChange={event => setLimits({ minImages: Number(event.target.value) })} /></label>
-                  {(protocol?.multimedia || huss || image2pro || (pokoo || maxforai) && draft.kind === 'video' || apipath && (!manual || draft.kind === 'video')) && <>
+                  {(protocol?.multimedia || huss || image2pro || (pokoo || maxforai || xdeal) && draft.kind === 'video' || apipath && (!manual || draft.kind === 'video')) && <>
                     <label>最多参考视频<input className={field} type="number" min="0" max="100" value={draft.limits.maxVideos}
                       onChange={event => setLimits({ maxVideos: Number(event.target.value) })} /></label>
                     <label>最多参考音频<input className={field} type="number" min="0" max="100" value={draft.limits.maxAudios}
@@ -332,7 +333,7 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
                     <label>参考素材合计上限<input className={field} type="number" min="0" max="300" value={draft.limits.maxReferences ?? ''}
                       onChange={event => setLimits({ maxReferences: event.target.value ? Number(event.target.value) : undefined })} /></label>
                   </>}
-                  {(huss || wanfeng || image2pro || snumom || maxforai && draft.kind === 'video' || apipath && (!manual || draft.kind === 'video')) && <>
+                  {(huss || wanfeng || image2pro || snumom || (maxforai || xdeal) && draft.kind === 'video' || apipath && (!manual || draft.kind === 'video')) && <>
                     <label><input type="checkbox" checked={draft.limits.firstFrame}
                       onChange={event => setLimits({ firstFrame: event.target.checked, ...(snumom && !event.target.checked ? { lastFrame: false } : {}) })} />独立首帧</label>
                     <label><input type="checkbox" checked={draft.limits.lastFrame} disabled={snumom && !draft.limits.firstFrame}

@@ -57,6 +57,7 @@ export type ChannelModelConfigurations = {
   apipath?: boolean;
   pokoo?: boolean;
   maxforai?: boolean;
+  xdeal?: boolean;
   canSync: boolean;
   protocol?: ChannelVideoProtocol;
   addUnavailableReason?: string;

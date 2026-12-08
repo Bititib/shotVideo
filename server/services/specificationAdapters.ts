@@ -44,6 +44,16 @@ import {
   generateMaxforaiImage,
   MaxforaiError,
 } from './maxforaiAdapter.js';
+import {
+  isXdealChannel,
+  buildXdealVideoPayload,
+  submitXdealTask,
+  normalizeXdealTask,
+  pollXdealTask,
+  buildXdealImagePayload,
+  generateXdealImage,
+  XdealError,
+} from './xdealAdapter.js';
 import { isAsyncVideoChannel, buildAsyncVideoPayload, asyncVideoCreateUrl, pollAsyncVideo } from './asyncVideoAdapter.js';
 import fs from 'node:fs';
 import { extractImageUpstreamTaskId, imageResponseEvidence, type ImageResponseEvidence } from './imageTaskMetadataService.js';
@@ -258,6 +268,40 @@ export function standardVideoFormFields(model: string, prompt: string, input: Pi
 }
 
 export async function submitSpecificationVideo(target: RouteCandidate, request: SpecificationRequest, onStarting: (metadata?: Record<string, unknown>) => void) {
+  if (isXdealChannel(target.channel)) {
+    const c = target.channel;
+    const publish = (sources: string[]) => sources.map(source => publishSpecificationAsset(source, request.publicBaseUrl));
+    try {
+      const prompt = renderMediaReferences(request.prompt, { names: MEDIA_REFERENCE_LABELS, include: ref => ref.syntax !== 'bare' });
+      const payload = buildXdealVideoPayload({
+        model: target.route.upstreamModel,
+        prompt,
+        seconds: request.input.seconds,
+        resolution: request.input.resolution,
+        ratio: request.input.ratio,
+        images: request.images.length ? publish(request.images) : undefined,
+        videos: request.videos.length ? publish(request.videos) : undefined,
+        audios: request.audios.length ? publish(request.audios) : undefined,
+        firstFrame: request.firstFrame ? publishSpecificationAsset(request.firstFrame, request.publicBaseUrl) : undefined,
+        lastFrame: request.lastFrame ? publishSpecificationAsset(request.lastFrame, request.publicBaseUrl) : undefined,
+      });
+      onStarting();
+      const job = await submitXdealTask(c, payload);
+      onStarting({ videoId: job.id, upstreamTaskId: job.id });
+      const initialStatus = String(job.raw?.status || '').toLowerCase();
+      if (initialStatus === 'failed' || initialStatus === 'error' || initialStatus === 'canceled') {
+        const task = normalizeXdealTask(c, job.raw, job.id);
+        throw new SpecificationUpstreamError(task.error || 'Xdeal 任务提交后立即失败', false, false, false, 200, true);
+      }
+      return job.id;
+    } catch (e) {
+      if (e instanceof SpecificationUpstreamError) throw e;
+      if (e instanceof XdealError) {
+        throw new SpecificationUpstreamError(e.message, false, e.uncertain, false, e.status, e.rejected);
+      }
+      throw new SpecificationUpstreamError((e as Error).message, false, true, false, 0, false);
+    }
+  }
   if (isMaxforaiChannel(target.channel)) {
     const c = target.channel;
     const publish = (sources: string[]) => sources.map(source => publishSpecificationAsset(source, request.publicBaseUrl));
@@ -693,6 +737,7 @@ export async function pollSpecificationVideo(channel: any, taskId: string, execu
   if (channel.type === 'yinhe') return pollYinhe(channel, taskId);
   if (isPokooChannel(channel)) return pollPokooVideo(channel, taskId);
   if (isMaxforaiChannel(channel)) return pollMaxforaiVideo(channel, taskId);
+  if (isXdealChannel(channel)) return pollXdealTask(channel, taskId);
   if (isAsyncVideoChannel(channel)) return pollAsyncVideo(channel, taskId);
   if (isFunAiChannel(channel)) return pollFunAiTask(channel, taskId);
   if (isHussChannel(channel)) return pollHussVideo(channel, taskId);
@@ -808,6 +853,28 @@ export async function generateSpecificationImage(target: RouteCandidate, request
   onPidoiFallback?: (state: import('./pidoiImageAdapter.js').PidoiFallbackState) => void,
   onImageQuery?: (error: string | null) => void) {
   const c = { ...target.channel, timeout: imageGenerationTimeout(target.channel) }, model = target.route.upstreamModel, i = request.input;
+  if (isXdealChannel(c)) {
+    if (request.videos.length || request.audios.length || request.firstFrame || request.lastFrame) {
+      throw new SpecificationUpstreamError('Xdeal 图片不接受视频音频或独立首尾帧', true);
+    }
+    const payload = buildXdealImagePayload({
+      model,
+      prompt: request.prompt,
+      ratio: i.ratio,
+      resolution: i.resolution,
+      images: request.images.length ? request.images.map(s => publishSpecificationAsset(s, request.publicBaseUrl)) : undefined,
+    });
+    onStarting();
+    try {
+      const result = await generateXdealImage(c, payload, onSubmitted);
+      return { imageUrl: result.imageUrl, reportedImageUrl: result.imageUrl, taskId: result.taskId, raw: result.raw };
+    } catch (e) {
+      if (e instanceof XdealError) {
+        throw new SpecificationUpstreamError(e.message, false, e.uncertain, false, e.status, e.rejected);
+      }
+      throw e;
+    }
+  }
   if (isMaxforaiChannel(c)) {
     if (request.videos.length || request.audios.length || request.firstFrame || request.lastFrame) {
       throw new SpecificationUpstreamError('MaxForAI 图片不接受视频音频或独立首尾帧', true);
