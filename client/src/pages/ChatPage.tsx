@@ -209,13 +209,12 @@ function ChatWorkspace() {
   function addFiles(selected: File[]) {
     if (!selected.length) return;
     const next = [...files, ...selected];
-    if (next.length > chatAttachmentLimit) return setError('每轮最多添加 3 个附件');
+    if (next.length > chatAttachmentLimit) return setError(`每轮最多添加 ${chatAttachmentLimit} 个附件`);
     const invalid = selected.find(file => {
       const ext = '.' + file.name.split('.').at(-1)?.toLowerCase();
-      const maxSize = chatVideoExtension.test(file.name) ? chatVideoMaxBytes : chatAttachmentMaxBytes;
-      return !file.size || file.size > maxSize || !chatAttachmentAccept.split(',').includes(ext);
+      return !file.size || !chatAttachmentAccept.split(',').includes(ext);
     });
-    if (invalid) return setError(`${invalid.name} · 支持 4 MB 以内的 PNG/JPEG/WebP/PDF/Word，或 20 MB 以内的 MP4/WebM/MOV 视频`);
+    if (invalid) return setError(`${invalid.name} · 支持 PNG/JPEG/WebP、MP4/WebM/MOV、PDF/Word 及 TXT/MD/CSV/JSON 文件`);
     setFiles(next);
     setError('');
   }

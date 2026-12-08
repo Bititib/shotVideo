@@ -160,8 +160,6 @@ export const claimChatTurn = sqlite.transaction((userId: number, id: string, req
   if ((imageCount || videoCount) && !imageInput) {
     throw chatError(400, videoCount && !imageCount ? '这段对话含有视频，请切换到支持多模态分析的模型' : '这段对话含有图片，请切换到支持看图的模型');
   }
-  const maxMediaBytes = videoCount > 0 ? 32 * 1024 * 1024 : 16 * 1024 * 1024;
-  if (imageCount + videoCount > 6 || mediaBytes > maxMediaBytes) throw chatError(400, '此对话的图片或视频已超过上下文上限，请开启新对话');
   const deadline = now + replyDeadlineMs;
   sqlite.prepare(`INSERT INTO website_chat_turns (conversation_id, id, model, question, status, deadline, attachments)
     VALUES (?, ?, ?, ?, 'running', ?, ?)`).run(id, requestId, model, question, deadline, JSON.stringify(attachments));

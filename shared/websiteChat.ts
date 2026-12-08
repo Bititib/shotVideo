@@ -4,10 +4,10 @@ export interface ChatModel {
   imageInput?: boolean;
 }
 
-export const chatAttachmentLimit = 3;
-export const chatAttachmentMaxBytes = 4 * 1024 * 1024;
-export const chatVideoMaxBytes = 20 * 1024 * 1024;
-export const chatAttachmentAccept = '.png,.jpg,.jpeg,.webp,.mp4,.webm,.mov,.pdf,.docx';
+export const chatAttachmentLimit = 50;
+export const chatAttachmentMaxBytes = 200 * 1024 * 1024;
+export const chatVideoMaxBytes = 500 * 1024 * 1024;
+export const chatAttachmentAccept = '.png,.jpg,.jpeg,.webp,.mp4,.webm,.mov,.pdf,.docx,.txt,.md,.csv,.json';
 export const chatImageExtension = /\.(png|jpe?g|webp)$/i;
 export const chatVideoExtension = /\.(mp4|webm|mov)$/i;
 

@@ -16,7 +16,7 @@ router.use((_req, res, next) => {
 });
 
 const uuid = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
-const upload = multer({ limits: { fileSize: chatVideoMaxBytes, files: chatAttachmentLimit, fields: 4, fieldSize: 20 * 1024 * 1024 } })
+const upload = multer({ limits: { fileSize: chatVideoMaxBytes, files: chatAttachmentLimit, fields: 10, fieldSize: 50 * 1024 * 1024 } })
   .array('attachments', chatAttachmentLimit);
 
 function chatModels(userId: number) {
