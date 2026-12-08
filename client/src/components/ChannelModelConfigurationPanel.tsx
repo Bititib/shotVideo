@@ -275,9 +275,9 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
               {draft.kind === 'text' && <p className="v6k-field-help">支持 Chat Completions 多轮消息、流式、输出长度和采样参数；新模型默认停用，配置售价后在模型管理中启用。</p>}
               <div>
                 {!manual && <button type="button" className={button} onClick={() => void loadCatalog()}>{wanfeng ? '读取晚风公开型号' : '读取已授权的上游型号'}</button>}
-{huss && catalog?.some(e=>e.unavailableReason) && <details className="v6k-field-help">
-                  <summary>查看暂不可配置型号及原因（{catalog.filter(e=>e.unavailableReason).length}）</summary>
-                  <ul>{catalog.filter(e=>e.unavailableReason).map(e=><li key={e.id}>{e.id}：{e.unavailableReason}</li>)}</ul>
+                {huss && catalog?.some(e=>e.unavailableReason) && <details open className="v6k-field-help">
+                  <summary>暂不可配置型号及具体原因（{catalog.filter(e=>e.unavailableReason).length}）</summary>
+                  <ul>{catalog.filter(e=>e.unavailableReason).map(e=><li key={e.id}><strong>{e.id}</strong>：{e.unavailableReason}</li>)}</ul>
                 </details>}
                 {huss && <p className="v6k-field-help">展示当前 Key 的完整授权列表。视频参数读取实时统一能力目录；未返回可用能力的型号会标注原因。选择后自动填写规格；新模型默认停用，售价另行设置。已删除的本站模型不会被同步恢复。</p>}
                 {wanfeng && <p className="v6k-field-help">公开目录用于配置模型，实际可用型号取决于晚风 Key 的权限。</p>}
