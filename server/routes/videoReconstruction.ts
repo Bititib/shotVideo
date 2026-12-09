@@ -387,7 +387,16 @@ const worker = createWorker(store, {
 
     if (task.kind === 'role' || task.kind === 'frame') {
       const referenceImages: string[] = [];
-      if (task.kind === 'frame') {
+      if (task.kind === 'role') {
+        const shots: any[] = Array.isArray(state.plan?.shots) ? state.plan.shots : [];
+        const matchedShots = shots.filter(s => Array.isArray(s.characters) && s.characters.includes(input.roleId));
+        const candidateShots = matchedShots.length ? matchedShots : shots.slice(0, 1);
+        for (const shot of candidateShots) {
+          if (referenceImages.length >= 2) break;
+          const origFile = path.join(directory, `original-${shot.id}.png`);
+          if (existsSync(origFile)) referenceImages.push(await fileToDataUrl(origFile));
+        }
+      } else if (task.kind === 'frame') {
         for (const ref of input.roles || []) {
           const roleRow = store.sql.prepare('SELECT * FROM tasks WHERE id=?').get(ref.taskId);
           if (roleRow) {
@@ -398,9 +407,22 @@ const worker = createWorker(store, {
         const origFile = path.join(directory, `original-${input.original}.png`);
         if (existsSync(origFile)) referenceImages.push(await fileToDataUrl(origFile));
       }
-      const styledPrompt = input.styleName && input.style !== 'original'
-        ? `【${input.styleName}画风】${input.prompt}`
-        : input.prompt;
+
+      const roleCharacter = task.kind === 'role'
+        ? (state.plan?.characters || []).find((c: any) => c.id === input.roleId)
+        : null;
+      const roleNameHint = roleCharacter?.name ? `目标主体为「${roleCharacter.name}」。` : '';
+      const styledPrompt = task.kind === 'role'
+        ? (input.style && input.style !== 'original' && input.styleName
+            ? `请参考所附原片参考图中的人物/主体五官、体型与辨识特征，将其重绘为【${input.styleName}画风】的干净单人定妆立绘（单主体居中、完整画面、禁止分屏拼图或双人对比）。${roleNameHint}${input.prompt}`
+            : referenceImages.length
+              ? `请严格参考所附原片参考图中的真实角色外貌、画风、3D/渲染质感、配色与服装细节，生成干净的单人定妆立绘（单主体居中、保持与原片高度一致、禁止分屏拼图或双人对比）。${roleNameHint}${input.prompt}`
+              : `生成干净的单人定妆立绘（单主体居中、禁止分屏拼图）：${roleNameHint}${input.prompt}`)
+        : (input.styleName && input.style !== 'original'
+            ? `【${input.styleName}画风】${input.prompt}`
+            : referenceImages.length
+              ? `请严格保持与参考图中的角色外观及原片画风质感高度一致：${input.prompt}`
+              : input.prompt);
       const resultUrl = await consumeInternalSse(
         '/api/image-gen/generate',
         token,
