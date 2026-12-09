@@ -356,15 +356,22 @@ async function callOpenAiCompatibleAnalysis(options: {
   return { text, usage };
 }
 
+export interface AnalysisProgressEvent {
+  phase: string;
+  message: string;
+  percent: number;
+}
+
 export async function analyzeVideoWithWebsiteTextModel(options: {
   modelId: string;
   sourcePath: string;
   receiptPath: string;
   videoTitle?: string;
   markSending?: () => void;
+  onProgress?: (progress: AnalysisProgressEvent) => void;
   fetchFn?: typeof fetch;
 }): Promise<{ plan: any; evidence: any; usage?: TextUsageMetrics }> {
-  const { modelId, sourcePath, receiptPath, videoTitle = '', markSending, fetchFn } = options;
+  const { modelId, sourcePath, receiptPath, videoTitle = '', markSending, onProgress, fetchFn } = options;
   const channels = findActiveTextChannelsForModel(modelId);
 
   if (!channels.length) {
@@ -374,6 +381,7 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
   const channel = channels[0];
   const upstreamModel = channel.modelMapping?.[modelId] || modelId;
 
+  onProgress?.({ phase: 'probe', message: '1/4 正在读取原片时长与编码信息…', percent: 10 });
   const info = await probe(sourcePath);
   const rawDuration = Number(info.format?.duration);
   if (!Number.isFinite(rawDuration) || rawDuration <= 0) {
@@ -383,6 +391,11 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
 
   // Path A: Gemini native channel (supports full video inlineData <= 18MB or File API up to 150MB)
   if (channel.type === 'gemini') {
+    onProgress?.({
+      phase: 'uploading',
+      message: `2/4 正在向 ${modelId} 上传完整原片并拆解分镜（${duration}s）…`,
+      percent: 30,
+    });
     const cleanBase = channel.baseUrl.replace(/\/+$/, '').replace(/\/v1beta$/i, '');
     const result = await withGeminiKeyFailover(
       { modelId: upstreamModel, apiKey: channel.apiKey },
@@ -405,6 +418,7 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
         });
       },
     );
+    onProgress?.({ phase: 'parsed', message: `3/4 模型拆解完成（共 ${result.plan?.shots?.length || 0} 镜），准备截取参考帧…`, percent: 78 });
     const geminiUsage =
       result?.evidence?.usageMetadata &&
       Number.isSafeInteger(result.evidence.usageMetadata.promptTokenCount) &&
@@ -428,6 +442,12 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
 
   if (stat.size <= OPENAI_DIRECT_VIDEO_MAX_BYTES) {
     try {
+      const sizeMb = (stat.size / 1048576).toFixed(1);
+      onProgress?.({
+        phase: 'direct_video',
+        message: `2/4 正在上传完整原片（${sizeMb} MB · ${duration}s）至 ${modelId}，等待大模型分析画面与声音…`,
+        percent: 32,
+      });
       const videoBuf = await fs.readFile(sourcePath);
       const dataUrl = `data:video/mp4;base64,${videoBuf.toString('base64')}`;
       const promptText = buildReconstructionAnalysisPrompt(duration, videoTitle);
@@ -455,7 +475,17 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
   }
 
   if (!rawText) {
+    onProgress?.({
+      phase: 'keyframes_extract',
+      message: `2/4 上游暂未接受视频直传，正在用 FFmpeg 抽取关键帧拼图…`,
+      percent: 42,
+    });
     const { dataUrl, timestamps } = await extractStoryboardContactSheet(sourcePath, duration);
+    onProgress?.({
+      phase: 'keyframes_model',
+      message: `2/4 已发送 ${timestamps.length} 格关键帧总览图至 ${modelId}，等待大模型拆解分镜…`,
+      percent: 55,
+    });
     const promptText = buildReconstructionAnalysisPrompt(duration, videoTitle, timestamps);
     const res = await callOpenAiCompatibleAnalysis({
       url: chatUrl,
@@ -472,8 +502,10 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
     usedMode = 'keyframes';
   }
 
+  onProgress?.({ phase: 'parsing', message: '3/4 模型已返回结果，正在解析并校验分镜时间轴…', percent: 75 });
   const parsed = extractJsonObjectFromText(rawText);
   const plan = normalizeAnalysisPlan(parsed, duration, videoTitle);
+  onProgress?.({ phase: 'parsed', message: `3/4 剧本拆解完成（共 ${plan.shots.length} 镜），准备截取原片参考帧…`, percent: 80 });
 
   return {
     plan,

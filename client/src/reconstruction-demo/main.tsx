@@ -168,6 +168,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   const [styles, setStyles] = useState<Style[]>([]);
   const [modelCatalog, setModelCatalog] = useState<ModelCatalog | null>(null);
   const [analysisModel, setAnalysisModel] = useState<string>('');
+  const [analysisElapsed, setAnalysisElapsed] = useState<number>(0);
   const [imageSettings, setImageSettings] = useState<GenSettings>({ model: 'jimeng-image-3', count: 4 });
   const [videoSettings, setVideoSettings] = useState<GenSettings>({ model: 'kling-2-1', count: 1, resolution: '720p' });
   const [imported, setImported] = useState<Project | null>(null);
@@ -256,6 +257,19 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
     void poll();
     return () => { live = false; clearTimeout(timer); };
   }, [id]);
+
+  useEffect(() => {
+    if (!id || project?.plan || project?.analysis?.status === 'failed') {
+      setAnalysisElapsed(0);
+      return;
+    }
+    const started = Date.now();
+    setAnalysisElapsed(0);
+    const timer = setInterval(() => {
+      setAnalysisElapsed(Math.floor((Date.now() - started) / 1000));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [id, Boolean(project?.plan), project?.analysis?.id, project?.analysis?.status]);
 
   useEffect(() => {
     if (!project?.plan) return;
@@ -1350,13 +1364,38 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                 </div>
               </div>
             ) : (
-              <>
-                <Loader2 size={28} className="spin" />
-                <div>
-                  <h2>AI 正在拆解参考视频分镜与角色…</h2>
-                  <p>正在提取原片关键帧、分析人物特征与镜头脚本，完成后将自动打开故事板</p>
+              <div className="analysis-progress-wrap">
+                <div className="analysis-progress-head">
+                  <Loader2 size={24} className="spin" />
+                  <div className="analysis-progress-titles">
+                    <h2>{project?.analysis?.input?.progressMessage || 'AI 正在拆解参考视频分镜与角色…'}</h2>
+                    <p>
+                      当前模型：{project?.analysis?.input?.model || analysisModel || '自动选择'} · 已用时{' '}
+                      {String(Math.floor(analysisElapsed / 60)).padStart(2, '0')}:
+                      {String(analysisElapsed % 60).padStart(2, '0')}
+                    </p>
+                  </div>
+                  <span className="analysis-progress-pct">
+                    {Number.isFinite(Number(project?.analysis?.input?.progressPercent))
+                      ? `${Math.max(5, Math.min(100, Number(project?.analysis?.input?.progressPercent)))}%`
+                      : '进行中'}
+                  </span>
                 </div>
-              </>
+                <div className="analysis-progress-track">
+                  <div
+                    className="analysis-progress-fill"
+                    style={{
+                      width: `${Math.max(
+                        8,
+                        Math.min(
+                          100,
+                          Number(project?.analysis?.input?.progressPercent) || Math.min(70, 10 + analysisElapsed),
+                        ),
+                      )}%`,
+                    }}
+                  />
+                </div>
+              </div>
             )}
           </section>
         )}

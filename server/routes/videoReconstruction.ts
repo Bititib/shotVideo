@@ -314,6 +314,12 @@ const worker = createWorker(store, {
       const source = path.join(directory, 'source.mp4');
       const receipt = path.join(directory, `${task.id}.receipt.json`);
       const ownerId = Number(state.userId || 0);
+      const updateTaskProgress = (message: string, percent: number) => {
+        store.sql
+          .prepare("UPDATE tasks SET input=json_set(input,'$.progressMessage',?,'$.progressPercent',?) WHERE id=?")
+          .run(message, Math.max(0, Math.min(100, Math.round(percent))), task.id);
+      };
+      updateTaskProgress(`正在启动 ${input.model || input.modelId} 视频拆解任务…`, 5);
       const result = await runWithTextModelBilling(
         ownerId,
         input.modelId,
@@ -326,6 +332,9 @@ const worker = createWorker(store, {
             sourcePath: source,
             receiptPath: receipt,
             videoTitle: state.title || '',
+            onProgress(p) {
+              updateTaskProgress(p.message, p.percent);
+            },
             markSending() {
               store.sql
                 .prepare("INSERT INTO analysis_attempts(task_id,phase) VALUES (?,'sending') ON CONFLICT(task_id) DO UPDATE SET phase='sending'")
@@ -338,7 +347,11 @@ const worker = createWorker(store, {
       store.sql
         .prepare("UPDATE analysis_attempts SET phase='received',evidence=? WHERE task_id=?")
         .run(JSON.stringify(result.evidence), task.id);
-      for (const shot of result.plan.shots) {
+      const totalShots = result.plan.shots.length;
+      for (let i = 0; i < totalShots; i++) {
+        const shot = result.plan.shots[i];
+        const pct = 80 + Math.round(((i + 1) / Math.max(1, totalShots)) * 18);
+        updateTaskProgress(`4/4 正在截取原片分镜参考帧 (${i + 1}/${totalShots})…`, pct);
         await ffmpeg([
           '-ss', String(shot.start),
           '-i', source,
@@ -348,6 +361,7 @@ const worker = createWorker(store, {
           path.join(directory, `original-${shot.id}.png`),
         ]);
       }
+      updateTaskProgress('拆解完成，正在打开剧本与分镜工作台…', 100);
       store.sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify(result.plan), task.project);
       return true;
     }

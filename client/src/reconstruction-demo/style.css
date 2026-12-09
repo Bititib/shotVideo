@@ -978,6 +978,42 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
   font-size: 12px;
   outline: none;
 }
+.analysis-progress-wrap {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.analysis-progress-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.analysis-progress-titles {
+  flex: 1;
+  min-width: 0;
+}
+.analysis-progress-pct {
+  font-variant-numeric: tabular-nums;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--primary);
+  white-space: nowrap;
+}
+.analysis-progress-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--surface-muted);
+  overflow: hidden;
+}
+.analysis-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--primary);
+  transition: width 0.4s ease;
+}
 
 /* Style Grid (Sharp 4px tiles, Olive Selection) */
 .style-gallery { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
