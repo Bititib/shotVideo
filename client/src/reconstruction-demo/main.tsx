@@ -69,6 +69,7 @@ type CameraMovement = { id: string; name: string; short: string; promptHint: str
 type AspectRatioOption = { id: string; name: string; width: number; height: number; description: string };
 type AudioModeOption = { id: string; name: string; description: string };
 type ModelCatalog = {
+  text?: GenModel[];
   image: GenModel[];
   video: GenModel[];
   cameraMovements?: CameraMovement[];
@@ -166,6 +167,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   const [history, setHistory] = useState<{ id: string; name: string }[]>([]);
   const [styles, setStyles] = useState<Style[]>([]);
   const [modelCatalog, setModelCatalog] = useState<ModelCatalog | null>(null);
+  const [analysisModel, setAnalysisModel] = useState<string>('');
   const [imageSettings, setImageSettings] = useState<GenSettings>({ model: 'jimeng-image-3', count: 4 });
   const [videoSettings, setVideoSettings] = useState<GenSettings>({ model: 'kling-2-1', count: 1, resolution: '720p' });
   const [imported, setImported] = useState<Project | null>(null);
@@ -223,6 +225,15 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
     }).catch(e => setError(e.message));
     void api<ModelCatalog>('/generation-models').then(cat => {
       setModelCatalog(cat);
+      if (cat.text?.length) {
+        setAnalysisModel(prev => {
+          if (prev && cat.text!.some(m => m.id === prev)) return prev;
+          const preferred = cat.text!.find(m => m.real && /gemini/i.test(m.id))
+            || cat.text!.find(m => m.real)
+            || cat.text![0];
+          return preferred.id;
+        });
+      }
       if (cat.image[0]) setImageSettings(prev => (cat.image.some(m => m.id === prev.model) ? prev : { model: cat.image[0].id, count: cat.image[0].defaultCount }));
       if (cat.video[0]) setVideoSettings(prev => (cat.video.some(m => m.id === prev.model) ? prev : { model: cat.video[0].id, count: cat.video[0].defaultCount, resolution: cat.video[0].resolutions?.[0] || '720p' }));
     }).catch(e => setError(e.message));
@@ -397,13 +408,16 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
     }
     if (!current.plan) {
       if (!current.analysis || current.analysis.status === 'failed') {
+        const chosenTextModel = modelCatalog?.text?.find(m => m.id === analysisModel);
+        const retrySuffix = current.analysis?.status === 'failed' ? '-' + Date.now() : '';
         await api<Project>(`/projects/${projectId}/analysis/main/generate`, {
-          requestKey: 'analysis-' + projectId,
+          requestKey: `analysis-${projectId}${retrySuffix}`.slice(0, 90),
           expectedAnalysis: analysisConfig?.selected,
+          ...(analysisModel ? { analysisModel, analysisModelName: chosenTextModel?.name || analysisModel } : {}),
         });
       }
-      for (let i = 0; i < 120; i++) {
-        await sleep(400);
+      for (let i = 0; i < 360; i++) {
+        await sleep(500);
         current = await api<Project>(`/projects/${projectId}`);
         setProject(current);
         if (current.plan) break;
@@ -1248,11 +1262,27 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                     }}
                   />
 
+                  <div className="analysis-model-bar">
+                    <label htmlFor="recon-analysis-model">剧本拆解文本模型</label>
+                    <select
+                      id="recon-analysis-model"
+                      value={analysisModel}
+                      onChange={e => setAnalysisModel(e.target.value)}
+                      disabled={!modelCatalog?.text?.length}
+                    >
+                      {(modelCatalog?.text || []).map(m => (
+                        <option key={m.id} value={m.id}>
+                          {m.name}{m.tag ? ` · ${m.tag}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
                   <div className="import-action-bar">
                     <button
                       type="button"
                       className="btn-primary-action is-lg"
-                      disabled={!imported || !analysisConfig}
+                      disabled={!imported || (!analysisConfig && !analysisModel)}
                       onClick={() => void startFromImport(false)}
                     >
                       <Wand2 size={15} />
@@ -1263,7 +1293,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                     <button
                       type="button"
                       className="btn-secondary is-lg"
-                      disabled={!imported || !analysisConfig}
+                      disabled={!imported || (!analysisConfig && !analysisModel)}
                       onClick={() => void startFromImport(true)}
                     >
                       <Zap size={14} />

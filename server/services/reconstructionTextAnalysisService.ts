@@ -1,0 +1,406 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { ChannelService } from './channelService.js';
+import { withGeminiKeyFailover } from './geminiKeyPool.js';
+// @ts-ignore
+import { ffmpeg, probe } from '../reconstruction-demo/media.mjs';
+// @ts-ignore
+import { analyzeGemini, validatePlan, CAMERA_MOVEMENTS } from '../reconstruction-demo/gemini-analysis.mjs';
+
+const OPENAI_DIRECT_VIDEO_MAX_BYTES = 12 * 1024 * 1024;
+const ANALYSIS_TIMEOUT_MS = 180_000;
+
+export function buildReconstructionAnalysisPrompt(duration: number, videoTitle = '', keyframeTimestamps?: number[]): string {
+  const targetShotRange = duration <= 30
+    ? '3 至 8 个镜头'
+    : duration <= 90
+      ? '6 至 14 个镜头'
+      : '8 至 20 个关键分镜段落';
+
+  const frameNote = keyframeTimestamps?.length
+    ? `\n你收到的是按时间顺序从原片中均匀抽取的 ${keyframeTimestamps.length} 张关键帧画面（时间点：${keyframeTimestamps.map(t => `${t}s`).join('、')}）。请结合这些连续关键帧与视频标题「${videoTitle || '未命名视频'}」，还原整条视频的真实画面内容、人物/主体、分镜节奏与旁白脚本。`
+    : `\n视频标题参考：「${videoTitle || '未命名视频'}」。请直接基于完整视频画面与声音进行真实拆解。`;
+
+  return `你是专业拉片导演与视频复刻拆解专家。请分析提供的视频（实际时长 ${duration} 秒），按真实内容拆解为 ${targetShotRange}，严禁编造无关故事或使用《雨夜来信》等固定样例。${frameNote}
+只输出单个合法 JSON 对象（不要输出 Markdown 代码块或任何额外解释），结构如下：
+{
+  "title": "片名（中文简洁概括视频主题）",
+  "duration": ${duration},
+  "hook": "开场 1-3 秒视觉或听觉钩子",
+  "continuity": "全片统一画风、色温光线与人物/主体连续性说明",
+  "characters": [
+    {
+      "id": "role_1",
+      "kind": "person",
+      "name": "角色或商品名",
+      "appearance": "可复用的客观外貌/服装/材质/配色特征（中文）"
+    }
+  ],
+  "shots": [
+    {
+      "id": "01",
+      "start": 0,
+      "end": 5,
+      "title": "镜头功能名",
+      "characters": ["role_1"],
+      "scene": "昼/夜 · 场景地点 · 光影氛围",
+      "action": "纯文本舞台动作描写（不含机位运镜术语）",
+      "speaker": "说话角色名 / 旁白 / 无对白",
+      "audio": "环境音、拟音或背景配乐情绪",
+      "camera": "push_in",
+      "framePrompt": "中文静态首帧生图提示词：景别、机位、构图、人物定格姿势、场景与光照",
+      "videoPrompt": "中文动态图生视频提示词：承接首帧开始的动作、运镜轨迹与环境微动",
+      "caption": "该镜头对应的口播/字幕内容（无则空字符串）"
+    }
+  ]
+}
+严格要求：
+1. characters[].kind 仅允许 "person" 或 "product"，ID 仅用英文数字下划线（如 role_1、role_2）。
+2. camera 仅允许以下 12 种之一：${CAMERA_MOVEMENTS.join('、')}。
+3. shots 必须按时间连续覆盖 0 到 ${duration} 秒（第一段 start=0，最后一段 end=${duration}，相邻段落首尾衔接不重叠）。
+4. 所有画面描述、角色外貌、分镜提示词必须忠实于当前视频的真实画面，不得杜撰无关内容。`;
+}
+
+export function extractJsonObjectFromText(rawText: string): any {
+  const trimmed = String(rawText ?? '').trim();
+  if (!trimmed) throw new Error('模型未返回任何文本内容');
+
+  // Strip ```json ... ``` fences if present
+  const fenced = trimmed.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  try {
+    return JSON.parse(fenced);
+  } catch {
+    // Fallback: extract outermost { ... }
+    const start = fenced.indexOf('{');
+    const end = fenced.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      return JSON.parse(fenced.slice(start, end + 1));
+    }
+    throw new Error('模型返回内容不是合法 JSON，请重试或更换文本模型');
+  }
+}
+
+export function normalizeAnalysisPlan(raw: any, duration: number, fallbackTitle = '视频复刻剧本') {
+  const safeDuration = Math.max(1, Math.round(Number(duration) * 10) / 10);
+  if (!raw || typeof raw !== 'object') {
+    throw new Error('模型返回的剧本结构无效');
+  }
+
+  const title = typeof raw.title === 'string' && raw.title.trim()
+    ? raw.title.trim().slice(0, 150)
+    : (fallbackTitle || '视频复刻剧本').slice(0, 150);
+
+  const rawChars = Array.isArray(raw.characters) ? raw.characters : [];
+  const usedCharIds = new Set<string>();
+  const charIdMap = new Map<string, string>();
+  const characters: Array<{ id: string; kind: string; name: string; appearance: string }> = [];
+
+  rawChars.slice(0, 30).forEach((item: any, idx: number) => {
+    if (!item || typeof item !== 'object') return;
+    const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim().slice(0, 100) : `主体 ${idx + 1}`;
+    const appearance = typeof item.appearance === 'string' && item.appearance.trim()
+      ? item.appearance.trim().slice(0, 2400)
+      : `${name}，保持原片外观与服装一致`;
+    const rawId = typeof item.id === 'string' ? item.id.trim() : '';
+    let id = /^[\w-]{1,50}$/.test(rawId) && !['__proto__', 'prototype', 'constructor'].includes(rawId) && !usedCharIds.has(rawId)
+      ? rawId
+      : `role_${idx + 1}`;
+    while (usedCharIds.has(id)) id = `${id}_${characters.length + 1}`;
+    usedCharIds.add(id);
+    if (rawId) charIdMap.set(rawId, id);
+    charIdMap.set(name, id);
+    const kind = item.kind === 'product' ? 'product' : 'person';
+    characters.push({ id, kind, name, appearance });
+  });
+
+  const rawShots = Array.isArray(raw.shots) ? raw.shots.filter((s: any) => s && typeof s === 'object').slice(0, 80) : [];
+  if (!rawShots.length) {
+    throw new Error('模型未拆解出有效分镜列表');
+  }
+
+  const count = rawShots.length;
+  const shots: any[] = [];
+  let cursor = 0;
+
+  for (let i = 0; i < count; i++) {
+    const s = rawShots[i];
+    const isLast = i === count - 1;
+    const rawStart = Number(s.start);
+    const rawEnd = Number(s.end);
+
+    const start = i === 0 ? 0 : cursor;
+    let end: number;
+    if (isLast) {
+      end = safeDuration;
+    } else if (Number.isFinite(rawEnd) && rawEnd > start + 0.2 && rawEnd < safeDuration - 0.2 * (count - 1 - i)) {
+      end = Math.round(rawEnd * 10) / 10;
+    } else if (Number.isFinite(rawStart) && Number.isFinite(rawEnd) && rawEnd > rawStart) {
+      const span = Math.max(0.5, rawEnd - rawStart);
+      const maxAllowed = safeDuration - 0.5 * (count - 1 - i);
+      end = Math.round(Math.min(start + span, maxAllowed) * 10) / 10;
+    } else {
+      const remaining = safeDuration - start;
+      const step = remaining / (count - i);
+      end = Math.round((start + step) * 10) / 10;
+    }
+    if (end <= start) end = Math.round((start + Math.max(0.5, (safeDuration - start) / (count - i))) * 10) / 10;
+    if (end > safeDuration) end = safeDuration;
+    cursor = end;
+
+    const shotChars: string[] = [];
+    if (Array.isArray(s.characters)) {
+      for (const cid of s.characters) {
+        const mapped = typeof cid === 'string' ? (usedCharIds.has(cid) ? cid : charIdMap.get(cid)) : undefined;
+        if (mapped && !shotChars.includes(mapped)) shotChars.push(mapped);
+      }
+    }
+
+    const shotTitle = typeof s.title === 'string' && s.title.trim() ? s.title.trim().slice(0, 150) : `镜头 ${String(i + 1).padStart(2, '0')}`;
+    const action = typeof s.action === 'string' && s.action.trim() ? s.action.trim().slice(0, 2400) : shotTitle;
+    const scene = typeof s.scene === 'string' && s.scene.trim() ? s.scene.trim().slice(0, 2400) : '原片主场景';
+    const framePrompt = typeof s.framePrompt === 'string' && s.framePrompt.trim()
+      ? s.framePrompt.trim().slice(0, 2400)
+      : `${scene}，${action}`;
+    const videoPrompt = typeof s.videoPrompt === 'string' && s.videoPrompt.trim()
+      ? s.videoPrompt.trim().slice(0, 2400)
+      : `${action}，保持主体与场景连续`;
+
+    shots.push({
+      id: String(i + 1).padStart(2, '0'),
+      start,
+      end,
+      title: shotTitle,
+      characters: shotChars,
+      scene,
+      action,
+      speaker: typeof s.speaker === 'string' && s.speaker.trim() ? s.speaker.trim().slice(0, 2400) : '旁白',
+      audio: typeof s.audio === 'string' ? s.audio.trim().slice(0, 2400) : '',
+      camera: typeof s.camera === 'string' ? s.camera : 'auto',
+      framePrompt,
+      videoPrompt,
+      caption: typeof s.caption === 'string' ? s.caption.slice(0, 2400) : '',
+    });
+  }
+
+  return validatePlan(
+    {
+      title,
+      duration: safeDuration,
+      hook: typeof raw.hook === 'string' ? raw.hook.slice(0, 2400) : '',
+      continuity: typeof raw.continuity === 'string' ? raw.continuity.slice(0, 2400) : '',
+      characters,
+      shots,
+    },
+    safeDuration,
+  );
+}
+
+async function extractKeyframesForAnalysis(sourcePath: string, duration: number): Promise<{ frames: Array<{ timestamp: number; dataUrl: string }>; tempDir: string }> {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'recon-keyframes-'));
+  const frameCount = duration <= 20 ? 8 : duration <= 60 ? 12 : duration <= 180 ? 16 : 20;
+  const frames: Array<{ timestamp: number; dataUrl: string }> = [];
+
+  try {
+    for (let i = 0; i < frameCount; i++) {
+      const ratio = frameCount === 1 ? 0 : i / (frameCount - 1);
+      const ts = Math.round(Math.min(Math.max(0, ratio * Math.max(0.1, duration - 0.3)), Math.max(0, duration - 0.1)) * 10) / 10;
+      const outPath = path.join(tempDir, `kf-${String(i + 1).padStart(2, '0')}.jpg`);
+      await ffmpeg([
+        '-ss', String(ts),
+        '-i', sourcePath,
+        '-frames:v', '1',
+        '-vf', 'scale=640:-2',
+        '-q:v', '5',
+        '-threads', '1',
+        outPath,
+      ]);
+      const buf = await fs.readFile(outPath);
+      frames.push({
+        timestamp: ts,
+        dataUrl: `data:image/jpeg;base64,${buf.toString('base64')}`,
+      });
+    }
+    return { frames, tempDir };
+  } catch (err) {
+    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    throw err;
+  }
+}
+
+function buildOpenAiChatUrl(baseUrl: string, channelType: string): string {
+  const trimmed = baseUrl.replace(/\/+$/, '');
+  if (/\/chat\/completions$/i.test(trimmed)) return trimmed;
+  if (channelType === 'image2pro') {
+    const clean = trimmed.replace(/\/v1$/i, '');
+    return `${clean}/v1/chat/completions`;
+  }
+  if (/\/v1$/i.test(trimmed)) return `${trimmed}/chat/completions`;
+  return `${trimmed}/v1/chat/completions`;
+}
+
+async function callOpenAiCompatibleAnalysis(options: {
+  url: string;
+  apiKey: string;
+  upstreamModel: string;
+  contentParts: any[];
+  fetchFn?: typeof fetch;
+}): Promise<string> {
+  const fetchFn = options.fetchFn || fetch;
+  const res = await fetchFn(options.url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${options.apiKey}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      model: options.upstreamModel,
+      messages: [{ role: 'user', content: options.contentParts }],
+      temperature: 0.2,
+    }),
+    signal: AbortSignal.timeout(ANALYSIS_TIMEOUT_MS),
+  });
+
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    const snippet = body.slice(0, 300).replace(/\s+/g, ' ');
+    const err: any = new Error(`视频拆解请求失败（HTTP ${res.status}${snippet ? `：${snippet}` : ''}）`);
+    err.httpStatus = res.status;
+    throw err;
+  }
+
+  const data: any = await res.json();
+  const content = data?.choices?.[0]?.message?.content;
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content.filter((p: any) => typeof p?.text === 'string').map((p: any) => p.text).join('');
+  }
+  throw new Error('模型响应中未包含文本内容');
+}
+
+export async function analyzeVideoWithWebsiteTextModel(options: {
+  modelId: string;
+  sourcePath: string;
+  receiptPath: string;
+  videoTitle?: string;
+  markSending?: () => void;
+  fetchFn?: typeof fetch;
+}): Promise<{ plan: any; evidence: any }> {
+  const { modelId, sourcePath, receiptPath, videoTitle = '', markSending, fetchFn } = options;
+  const channels = ChannelService.findChannelsForModel(modelId).filter(
+    ch => Boolean(ch.baseUrl?.trim()) && (Boolean(ch.apiKey?.trim()) || ch.type === 'gemini'),
+  );
+
+  if (!channels.length) {
+    throw new Error(`模型「${modelId}」当前没有已启用的可用渠道，请在后台「渠道管理」检查绑定状态`);
+  }
+
+  const channel = channels[0];
+  const upstreamModel = channel.modelMapping?.[modelId] || modelId;
+
+  const info = await probe(sourcePath);
+  const rawDuration = Number(info.format?.duration);
+  if (!Number.isFinite(rawDuration) || rawDuration <= 0) {
+    throw new Error('无法读取原片视频时长');
+  }
+  const duration = Math.max(1, Math.round(rawDuration * 10) / 10);
+
+  // Path A: Gemini native channel (supports full video inlineData <= 18MB or File API up to 150MB)
+  if (channel.type === 'gemini') {
+    const cleanBase = channel.baseUrl.replace(/\/+$/, '').replace(/\/v1beta$/i, '');
+    const result = await withGeminiKeyFailover(
+      { modelId: upstreamModel, apiKey: channel.apiKey },
+      async ({ baseUrl, apiKey }) => {
+        const effectiveBase = (baseUrl || cleanBase).replace(/\/+$/, '').replace(/\/v1beta$/i, '');
+        return await analyzeGemini({
+          input: {
+            mode: 'real',
+            protocol: 'gemini-native',
+            baseUrl: effectiveBase,
+            upstreamModel,
+            model: modelId,
+            channelId: channel.id,
+          },
+          source: sourcePath,
+          receipt: receiptPath,
+          apiKey,
+          transport: fetchFn,
+          markSending,
+        });
+      },
+    );
+    return result;
+  }
+
+  // Path B: OpenAI-compatible multimodal channel (tries direct video_url for small clips, falls back to timestamped keyframes)
+  const chatUrl = buildOpenAiChatUrl(channel.baseUrl, channel.type);
+  const stat = await fs.stat(sourcePath);
+  markSending?.();
+
+  let rawText = '';
+  let usedMode: 'video_url' | 'keyframes' = 'keyframes';
+
+  if (stat.size <= OPENAI_DIRECT_VIDEO_MAX_BYTES) {
+    try {
+      const videoBuf = await fs.readFile(sourcePath);
+      const dataUrl = `data:video/mp4;base64,${videoBuf.toString('base64')}`;
+      const promptText = buildReconstructionAnalysisPrompt(duration, videoTitle);
+      rawText = await callOpenAiCompatibleAnalysis({
+        url: chatUrl,
+        apiKey: channel.apiKey,
+        upstreamModel,
+        contentParts: [
+          { type: 'text', text: promptText },
+          { type: 'video_url', video_url: { url: dataUrl } },
+        ],
+        fetchFn,
+      });
+      usedMode = 'video_url';
+    } catch (err: any) {
+      // Fall back to timestamped keyframes when upstream rejects video_url or payload size.
+      const status = Number(err?.httpStatus || 0);
+      if (status === 401 || status === 403 || status === 429) {
+        throw err;
+      }
+      rawText = '';
+    }
+  }
+
+  if (!rawText) {
+    const { frames, tempDir } = await extractKeyframesForAnalysis(sourcePath, duration);
+    try {
+      const timestamps = frames.map(f => f.timestamp);
+      const promptText = buildReconstructionAnalysisPrompt(duration, videoTitle, timestamps);
+      const contentParts: any[] = [{ type: 'text', text: promptText }];
+      for (const frame of frames) {
+        contentParts.push({ type: 'text', text: `[关键帧 ${frame.timestamp}s]` });
+        contentParts.push({ type: 'image_url', image_url: { url: frame.dataUrl } });
+      }
+      rawText = await callOpenAiCompatibleAnalysis({
+        url: chatUrl,
+        apiKey: channel.apiKey,
+        upstreamModel,
+        contentParts,
+        fetchFn,
+      });
+      usedMode = 'keyframes';
+    } finally {
+      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+
+  const parsed = extractJsonObjectFromText(rawText);
+  const plan = normalizeAnalysisPlan(parsed, duration, videoTitle);
+
+  return {
+    plan,
+    evidence: {
+      mode: 'website-text',
+      transportMode: usedMode,
+      modelId,
+      upstreamModel,
+      shots: plan.shots.length,
+      duration,
+    },
+  };
+}

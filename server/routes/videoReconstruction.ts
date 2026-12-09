@@ -8,10 +8,11 @@ import jwt from 'jsonwebtoken';
 import { optionalAuthMiddleware, type AuthRequest } from '../middleware/auth.js';
 import { getEnabledPublicModels } from '../services/modelCatalogService.js';
 import { getModelSpecification } from '../services/modelRoutingService.js';
-import { filterUserModels } from '../services/userModelAccessService.js';
+import { filterUserModels, assertUserModelAccess } from '../services/userModelAccessService.js';
 import { PricingService } from '../services/pricingService.js';
 import { registerUpload, issueUploadUrl } from '../services/uploadAccess.js';
 import { extractImportUrl, importVideoFromUrl } from '../services/videoUrlImportService.js';
+import { analyzeVideoWithWebsiteTextModel } from '../services/reconstructionTextAnalysisService.js';
 import { sqlite } from '../db/index.js';
 import { env } from '../config/env.js';
 // @ts-ignore
@@ -21,7 +22,7 @@ import { styles, generationModels, cameraMovements, aspectRatios, audioModes } f
 // @ts-ignore
 import { fixtureRoot, createWorker, prepareReference, taskFile } from '../reconstruction-demo/worker.mjs';
 // @ts-ignore
-import { probe, detectAspectRatio } from '../reconstruction-demo/media.mjs';
+import { ffmpeg, probe, detectAspectRatio } from '../reconstruction-demo/media.mjs';
 // @ts-ignore
 import { analysisSettings } from '../reconstruction-demo/analysis-settings.mjs';
 // @ts-ignore
@@ -32,12 +33,42 @@ mkdirSync(dataDir, { recursive: true });
 const appDbPath = path.resolve(process.cwd(), 'data/app.db');
 
 function buildDynamicCatalog(userId?: number | null) {
+  const realTextSource = filterUserModels(userId ?? undefined, getEnabledPublicModels('text'));
   const realImageSource = filterUserModels(userId ?? undefined, getEnabledPublicModels('image'));
   const realVideoSource = filterUserModels(userId ?? undefined, getEnabledPublicModels('video'));
-  const allIds = [...realImageSource.map(m => m.modelId), ...realVideoSource.map(m => m.modelId)];
+  const allIds = [
+    ...realTextSource.map(m => m.modelId),
+    ...realImageSource.map(m => m.modelId),
+    ...realVideoSource.map(m => m.modelId),
+  ];
   const pricingMap = new Map(
     PricingService.getPublicPricingForModels(allIds, userId ?? null).map(p => [p.model, p]),
   );
+
+  const realTexts = realTextSource.map(m => {
+    const p = pricingMap.get(m.modelId);
+    const rate = p?.unit_price ?? PricingService.calculateCost(m.modelId, 0, 0);
+    return {
+      id: m.modelId,
+      name: m.displayName || m.modelId,
+      tag: '真实渠道',
+      description: m.description || '使用本站已启用的文本多模态模型真实拆解视频',
+      counts: [1],
+      defaultCount: 1,
+      rate,
+      real: true,
+    };
+  });
+  const mockText = {
+    id: 'mock-local',
+    name: '本地模拟拆解（演示用）',
+    tag: '免费模拟',
+    description: '不调用真实模型，仅返回固定示例剧本《雨夜来信》',
+    counts: [1],
+    defaultCount: 1,
+    rate: 0,
+    real: false,
+  };
 
   const realImages = realImageSource.map(m => {
     const p = pricingMap.get(m.modelId);
@@ -100,6 +131,7 @@ function buildDynamicCatalog(userId?: number | null) {
   }));
 
   return {
+    text: [...realTexts, mockText],
     image: [...realImages, ...mockImages],
     video: [...realVideos, ...mockVideos],
     cameraMovements,
@@ -219,6 +251,37 @@ store.configureModels(() => buildDynamicCatalog(null));
 const worker = createWorker(store, {
   settings,
   async externalExecutor({ task, input, state, directory, temp }: any) {
+    if (task.kind === 'analysis' && input.mode === 'website-text' && input.modelId) {
+      const source = path.join(directory, 'source.mp4');
+      const receipt = path.join(directory, `${task.id}.receipt.json`);
+      const result = await analyzeVideoWithWebsiteTextModel({
+        modelId: input.modelId,
+        sourcePath: source,
+        receiptPath: receipt,
+        videoTitle: state.title || '',
+        markSending() {
+          store.sql
+            .prepare("INSERT INTO analysis_attempts(task_id,phase) VALUES (?,'sending') ON CONFLICT(task_id) DO UPDATE SET phase='sending'")
+            .run(task.id);
+        },
+      });
+      store.sql
+        .prepare("UPDATE analysis_attempts SET phase='received',evidence=? WHERE task_id=?")
+        .run(JSON.stringify(result.evidence), task.id);
+      for (const shot of result.plan.shots) {
+        await ffmpeg([
+          '-ss', String(shot.start),
+          '-i', source,
+          '-frames:v', '1',
+          '-vf', 'scale=360:-2',
+          '-threads', '1',
+          path.join(directory, `original-${shot.id}.png`),
+        ]);
+      }
+      store.sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify(result.plan), task.project);
+      return true;
+    }
+
     if (!input.real || !['role', 'frame', 'video'].includes(task.kind)) return false;
     const ownerId = Number(state.userId || 0);
     const user = (ownerId
@@ -544,6 +607,15 @@ router.post('/projects/:id/:kind/:slot/quote', wrap((req, res) => {
 
 router.post('/projects/:id/:kind/:slot/generate', wrap((req, res) => {
   assertProjectAccess(store.project(req.params.id), req);
+  if (
+    req.params.kind === 'analysis' &&
+    typeof req.body?.analysisModel === 'string' &&
+    req.body.analysisModel.trim() &&
+    req.body.analysisModel.trim() !== 'mock-local' &&
+    req.userId
+  ) {
+    assertUserModelAccess(req.userId, req.body.analysisModel.trim());
+  }
   const taskIds = store.enqueueBatch(req.params.id, req.params.kind, req.params.slot, req.body);
   res.json({ ...store.project(req.params.id), taskId: taskIds[0], taskIds });
   void worker.tick().catch(console.error);

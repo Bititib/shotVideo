@@ -89,6 +89,28 @@ export function createStore(root) {
       if (state.plan) throw error('此项目已完成拉片');
       const previous = latest(id, 'analysis', slot);
       if (previous && ['needs_review', 'result_error'].includes(previous.status)) throw error('原分析已有发送记录或结果，请先核对原回执，禁止重复提交');
+      const requestedModel = typeof body?.analysisModel === 'string' ? body.analysisModel.trim() : '';
+      if (requestedModel) {
+        if (requestedModel === 'mock-local') {
+          return {
+            mode: 'mock',
+            modelId: 'mock-local',
+            model: '本地模拟拆解（演示用）',
+            fixture: 'rainy-letter-v1',
+            source: state.source,
+          };
+        }
+        const textCatalog = activeCatalog().text || [];
+        const matched = textCatalog.find(item => item.id === requestedModel && item.real);
+        if (!matched) throw error(`所选文本模型「${requestedModel}」不可用，请刷新后重新选择`, 422);
+        return {
+          mode: 'website-text',
+          modelId: matched.id,
+          model: matched.name || matched.id,
+          real: true,
+          source: state.source,
+        };
+      }
       const selected = analysisProvider?.snapshot() || { mode: 'mock', model: '本地 Gemini 模拟响应', fixture: 'rainy-letter-v1' };
       const expected = body.expectedAnalysis;
       if ((selected.mode === 'real' && !expected) || (expected && (expected.mode !== selected.mode ||
