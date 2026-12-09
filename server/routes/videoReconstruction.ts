@@ -394,9 +394,8 @@ async function createProjectFromVideoFile(
     throw store.error('无法解析该视频文件，请确认链接对应的是有效视频（MP4 / MOV / WebM）', 422);
   }
   const duration = Number(info.format?.duration);
-  const real = settings.get().selected.mode === 'real';
-  if (!info.streams?.some((s: any) => s.codec_type === 'video') || !Number.isFinite(duration) || duration <= 0 || duration > (real ? 600 : 60)) {
-    throw store.error(real ? '视频分析支持 10 分钟以内的视频' : '请导入 60 秒以内的短视频，或使用示例视频', 422);
+  if (!info.streams?.some((s: any) => s.codec_type === 'video') || !Number.isFinite(duration) || duration <= 0) {
+    throw store.error('无法识别有效的视频流或时长，请确认上传或导入的是有效视频文件', 422);
   }
   if (fileSize > 150 * 1024 * 1024) {
     throw store.error('原片超过 150 MB 上限', 422);
