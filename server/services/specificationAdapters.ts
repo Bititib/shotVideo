@@ -72,7 +72,7 @@ import { buildWxHaidiYueVideoPayload, wxHaidiYueCreateUrl, wxHaidiYueTaskUrl, no
 import { buildMjNewApiVideoPayload, findInvalidMjNewApiMaterialUrls, normalizeMjNewApiPrompt, isMjNewApiChannel } from './mjNewApiAdapter.js';
 import { buildLongxiaVideoPayload, longxiaVideoCreateUrl, longxiaVideoTaskUrl, normalizeLongxiaVideoTask, isLongxiaChannel } from './longxiaVideoAdapter.js';
 import { buildMiaowuVideoPayload, miaowuVideoCreateUrl, miaowuVideoTaskUrl, normalizeMiaowuVideoTask, isMiaowuChannel } from './miaowuVideoAdapter.js';
-import { buildSnumomWanPayload, normalizeSnumomWanTask, isSnumomWanChannel, extractSnumomTaskId } from './snumomWanAdapter.js';
+import { buildSnumomWanPayload, normalizeSnumomWanTask, isSnumomWanChannel, extractSnumomTaskId, snumomContentUrl } from './snumomWanAdapter.js';
 import { buildSudaShuiVideoPayload, sudaShuiVideoCreateUrl } from './sudaShuiAdapter.js';
 import { buildNewTokenVideoPayload, newTokenVideoCreateUrl, isNewTokenChannel, NEWTOKEN_SEEDANCE_PROTOCOL_MODEL } from './newTokenAdapter.js';
 import { buildJulunMinimaxH3Payload, isJulunMinimaxH3Model } from './julunMinimaxAdapter.js';
@@ -762,7 +762,13 @@ export async function pollSpecificationVideo(channel: any, taskId: string, execu
   if (isWxHaidiYueChannel(channel)) return normalizeWxHaidiYueTask(raw, channel.baseUrl);
   if (isLongxiaChannel(channel)) return normalizeLongxiaVideoTask(raw);
   if (isMiaowuChannel(channel)) return normalizeMiaowuVideoTask(raw, channel.baseUrl, taskId);
-  if (isSnumomWanChannel(channel)) return normalizeSnumomWanTask(raw, referenceVideoSeconds, executionModel);
+  if (isSnumomWanChannel(channel)) {
+    const task = normalizeSnumomWanTask(raw, referenceVideoSeconds, executionModel);
+    if ((task.status === 'completed' || task.status === 'success') && !task.resultUrl) {
+      return { ...task, resultUrl: snumomContentUrl(base, taskId) };
+    }
+    return task;
+  }
   const data = raw.data && !Array.isArray(raw.data) ? raw.data : raw;
   return { status: String(data.status || raw.status || '').toLowerCase(), progress: Number(data.progress || data.progress_pct || 0),
     resultUrl: String(data.url || data.video_url || data.result_url || data.output?.url || data.output?.video_url || data.metadata?.url || data.result?.url || data.result?.video_url || (Array.isArray(data.data) ? data.data[0]?.url : '') || ''),
