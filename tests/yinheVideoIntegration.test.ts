@@ -223,3 +223,18 @@ it('supports manual channel model configuration, request preview, and preserves 
   expect(synced.models).toContain(model);
   expect(synced.models).toContain('yinhe-custom-5s');
 });
+
+it('treats upstream processing status as in-progress instead of unknown status error', async () => {
+  const { yinheTask } = await import('../server/services/yinheVideoAdapter.js');
+  const parsed = yinheTask(
+    { baseUrl: base, apiKey: 'sk_live_test' },
+    { id: 'hj_task_processing_1', status: 'processing' },
+    'hj_task_processing_1',
+  );
+  expect(parsed).toEqual({
+    status: 'processing',
+    progress: undefined,
+    resultUrl: '',
+    error: '',
+  });
+});

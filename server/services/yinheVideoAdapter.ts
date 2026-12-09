@@ -71,7 +71,7 @@ export function yinheTask(c: Channel, raw: any, id: string) {
   const job = raw?.data ?? raw;
   if (job?.id !== id) throw new Error('银河查询回执编号与原任务不符');
   const status = job.status;
-  if (!['queued','submitting','running','completed','failed','canceled','needs_review'].includes(status)) {
+  if (!['queued','submitting','running','processing','completed','failed','canceled','needs_review'].includes(status)) {
     throw new Error(upstreamDiagnostic('银河', '查询任务 ' + id, { message: '未知状态 ' + String(status) }, c.apiKey));
   }
   return { status, progress: status === 'completed' ? 100 : undefined,
