@@ -12,7 +12,8 @@ import { analyzeGemini, validatePlan, CAMERA_MOVEMENTS } from '../reconstruction
 export function findActiveTextChannelsForModel(modelId: string) {
   return ChannelService.findChannelsForModel(modelId).filter(ch => {
     if (!ch.baseUrl?.trim()) return false;
-    if (isRetiredGeminiEndpoint(ch.name, ch.baseUrl)) return false;
+    if (/aistudio\s*2\s*api|aistudioto\s*api/i.test(`${ch.name || ''} ${ch.baseUrl || ''}`)) return false;
+    if (ch.type === 'gemini' && isRetiredGeminiEndpoint(ch.name, ch.baseUrl)) return false;
     const upstreamModel = ch.modelMapping?.[modelId] || modelId;
     if (/aistudio\s*2\s*api/i.test(upstreamModel)) return false;
     return Boolean(ch.apiKey?.trim()) || ch.type === 'gemini';
