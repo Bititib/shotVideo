@@ -13,11 +13,17 @@ import {
 import { createStore } from '../server/reconstruction-demo/store.mjs';
 
 describe('reconstructionTextAnalysisService', () => {
-  it('extracts JSON from markdown fences or prose-wrapped LLM output', () => {
-    expect(extractJsonObjectFromText('```json\n{"title":"玉米人科普"}\n```')).toEqual({ title: '玉米人科普' });
+  it('extracts JSON from markdown fences, trailing commas, prose-wrapped, or truncated long-video output', () => {
+    expect(extractJsonObjectFromText('```json\n{"title":"玉米人科普",}\n```\n说明：花括号 {演示}')).toEqual({ title: '玉米人科普' });
     expect(extractJsonObjectFromText('好的，以下是拆解结果：\n{"title":"玉米人科普","shots":[]}\n希望对你有帮助')).toEqual({
       title: '玉米人科普',
       shots: [],
+    });
+    const truncated = '```json\n{"title":"长视频","characters":[],"shots":[{"id":"01","start":0,"end":5,"title":"开场"},{"id":"02","start":5,"end":10,"title":"被截断';
+    expect(extractJsonObjectFromText(truncated)).toEqual({
+      title: '长视频',
+      characters: [],
+      shots: [{ id: '01', start: 0, end: 5, title: '开场' }],
     });
     expect(() => extractJsonObjectFromText('not json at all')).toThrow(/合法 JSON/);
   });

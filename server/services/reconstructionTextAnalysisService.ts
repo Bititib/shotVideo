@@ -73,23 +73,77 @@ export function buildReconstructionAnalysisPrompt(duration: number, videoTitle =
 4. 所有画面描述、角色外貌、分镜提示词必须忠实于当前视频的真实画面，不得杜撰无关内容。`;
 }
 
+function tryParseLooseJson(candidate: string): any | null {
+  const s = candidate.trim();
+  if (!s) return null;
+  try {
+    return JSON.parse(s);
+  } catch {
+    // Strip trailing commas before } or ]
+    const noTrailingComma = s.replace(/,\s*([}\]])/g, '$1');
+    try {
+      return JSON.parse(noTrailingComma);
+    } catch {
+      return null;
+    }
+  }
+}
+
+function tryRecoverTruncatedShotsJson(candidate: string): any | null {
+  const start = candidate.indexOf('{');
+  if (start < 0) return null;
+  const slice = candidate.slice(start);
+  const shotsIdx = slice.indexOf('"shots"');
+  if (shotsIdx < 0) return null;
+  const arrayStart = slice.indexOf('[', shotsIdx);
+  if (arrayStart < 0) return null;
+
+  // Walk backwards across '}' positions inside shots array to find the last complete shot object.
+  let pos = slice.lastIndexOf('}');
+  let attempts = 0;
+  while (pos > arrayStart && attempts < 25) {
+    attempts++;
+    const closed = slice.slice(0, pos + 1).replace(/,\s*$/, '') + ']}';
+    const parsed = tryParseLooseJson(closed);
+    if (parsed && Array.isArray(parsed.shots) && parsed.shots.length > 0) {
+      return parsed;
+    }
+    pos = slice.lastIndexOf('}', pos - 1);
+  }
+  return null;
+}
+
 export function extractJsonObjectFromText(rawText: string): any {
   const trimmed = String(rawText ?? '').trim();
   if (!trimmed) throw new Error('模型未返回任何文本内容');
 
-  // Strip ```json ... ``` fences if present
-  const fenced = trimmed.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
-  try {
-    return JSON.parse(fenced);
-  } catch {
-    // Fallback: extract outermost { ... }
-    const start = fenced.indexOf('{');
-    const end = fenced.lastIndexOf('}');
-    if (start >= 0 && end > start) {
-      return JSON.parse(fenced.slice(start, end + 1));
-    }
-    throw new Error('模型返回内容不是合法 JSON，请重试或更换文本模型');
+  // 1. Direct parse or trailing-comma repair
+  const direct = tryParseLooseJson(trimmed);
+  if (direct && typeof direct === 'object') return direct;
+
+  // 2. Prefer explicit ```json ... ``` fenced block (even if followed by explanatory prose)
+  const fenceMatches = [...trimmed.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)];
+  for (const match of fenceMatches) {
+    const inner = match[1]?.trim() || '';
+    const parsed = tryParseLooseJson(inner) || tryRecoverTruncatedShotsJson(inner);
+    if (parsed && typeof parsed === 'object') return parsed;
   }
+
+  // 3. Strip leading/trailing fences if unclosed (common when output truncates inside ```json)
+  const unfenced = trimmed.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  const start = unfenced.indexOf('{');
+  const end = unfenced.lastIndexOf('}');
+  if (start >= 0 && end > start) {
+    const parsed = tryParseLooseJson(unfenced.slice(start, end + 1));
+    if (parsed && typeof parsed === 'object') return parsed;
+  }
+
+  // 4. Recover truncated long-video JSON where shots array was cut off near max output tokens
+  const recovered = tryRecoverTruncatedShotsJson(unfenced);
+  if (recovered && typeof recovered === 'object') return recovered;
+
+  const preview = trimmed.slice(0, 180).replace(/\s+/g, ' ');
+  throw new Error(`模型返回内容不是合法 JSON，请重试或更换文本模型。返回片段：${preview}`);
 }
 
 export function normalizeAnalysisPlan(raw: any, duration: number, fallbackTitle = '视频复刻剧本') {
