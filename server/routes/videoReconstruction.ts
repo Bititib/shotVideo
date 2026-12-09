@@ -15,6 +15,7 @@ import { registerUpload, issueUploadUrl } from '../services/uploadAccess.js';
 import { extractImportUrl, importVideoFromUrl } from '../services/videoUrlImportService.js';
 import {
   analyzeVideoWithWebsiteTextModel,
+  findActiveTextChannelsForModel,
   rewriteScriptWithWebsiteTextModel,
   type TextUsageMetrics,
 } from '../services/reconstructionTextAnalysisService.js';
@@ -38,7 +39,8 @@ mkdirSync(dataDir, { recursive: true });
 const appDbPath = path.resolve(process.cwd(), 'data/app.db');
 
 function buildDynamicCatalog(userId?: number | null) {
-  const realTextSource = filterUserModels(userId ?? undefined, getEnabledPublicModels('text'));
+  const realTextSource = filterUserModels(userId ?? undefined, getEnabledPublicModels('text'))
+    .filter(m => findActiveTextChannelsForModel(m.modelId).length > 0);
   const realImageSource = filterUserModels(userId ?? undefined, getEnabledPublicModels('image'));
   const realVideoSource = filterUserModels(userId ?? undefined, getEnabledPublicModels('video'));
   const allIds = [

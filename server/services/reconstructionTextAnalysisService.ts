@@ -3,10 +3,21 @@ import os from 'node:os';
 import path from 'node:path';
 import { ChannelService } from './channelService.js';
 import { withGeminiKeyFailover } from './aiService.js';
+import { isRetiredGeminiEndpoint } from './geminiEndpoint.js';
 // @ts-ignore
 import { ffmpeg, probe } from '../reconstruction-demo/media.mjs';
 // @ts-ignore
 import { analyzeGemini, validatePlan, CAMERA_MOVEMENTS } from '../reconstruction-demo/gemini-analysis.mjs';
+
+export function findActiveTextChannelsForModel(modelId: string) {
+  return ChannelService.findChannelsForModel(modelId).filter(ch => {
+    if (!ch.baseUrl?.trim()) return false;
+    if (isRetiredGeminiEndpoint(ch.name, ch.baseUrl)) return false;
+    const upstreamModel = ch.modelMapping?.[modelId] || modelId;
+    if (/aistudio\s*2\s*api/i.test(upstreamModel)) return false;
+    return Boolean(ch.apiKey?.trim()) || ch.type === 'gemini';
+  });
+}
 
 const OPENAI_DIRECT_VIDEO_MAX_BYTES = 12 * 1024 * 1024;
 const ANALYSIS_TIMEOUT_MS = 180_000;
@@ -302,9 +313,7 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
   fetchFn?: typeof fetch;
 }): Promise<{ plan: any; evidence: any; usage?: TextUsageMetrics }> {
   const { modelId, sourcePath, receiptPath, videoTitle = '', markSending, fetchFn } = options;
-  const channels = ChannelService.findChannelsForModel(modelId).filter(
-    ch => Boolean(ch.baseUrl?.trim()) && (Boolean(ch.apiKey?.trim()) || ch.type === 'gemini'),
-  );
+  const channels = findActiveTextChannelsForModel(modelId);
 
   if (!channels.length) {
     throw new Error(`模型「${modelId}」当前没有已启用的可用渠道，请在后台「渠道管理」检查绑定状态`);
@@ -553,9 +562,7 @@ export async function rewriteScriptWithWebsiteTextModel(options: {
   fetchFn?: typeof fetch;
 }): Promise<{ plan: any; usage?: TextUsageMetrics }> {
   const { modelId, plan, theme, fetchFn } = options;
-  const channels = ChannelService.findChannelsForModel(modelId).filter(
-    ch => Boolean(ch.baseUrl?.trim()) && (Boolean(ch.apiKey?.trim()) || ch.type === 'gemini'),
-  );
+  const channels = findActiveTextChannelsForModel(modelId);
   if (!channels.length) {
     throw new Error(`模型「${modelId}」当前没有已启用的可用渠道，请在后台「渠道管理」检查绑定状态`);
   }
