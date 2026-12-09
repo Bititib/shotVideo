@@ -636,7 +636,7 @@ export default function ChannelsPage() {
                   </div>
                 </div>
               <div>
-                <label className="block text-xs text-zinc-400 mb-1.5">Base URL（{edit.type === 'yinhe' ? '粘贴含 sharecode 的银河分享链接' : '上游接口地址'}）</label>
+                <label className="block text-xs text-zinc-400 mb-1.5">Base URL（{edit.type === 'yinhe' ? '上游接口地址，可选附带 sharecode' : '上游接口地址'}）</label>
                 <input type="text" value={edit.baseUrl} readOnly={edit.type === SUNO_CHANNEL_TYPE} onChange={e => setEdit({ ...edit, baseUrl: e.target.value })} placeholder={edit.type === 'mj' ? '留空使用默认接口' : 'http://vps-ip:8080'}
                   className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none font-mono" />
               </div>

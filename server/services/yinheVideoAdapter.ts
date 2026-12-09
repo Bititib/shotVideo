@@ -3,7 +3,7 @@ import { YINHE_BASE_URL } from '../../shared/yinheVideo.js';
 import { diagnosticJson, transportDiagnostic, upstreamDiagnostic } from './upstreamDiagnostic.js';
 
 type Channel = { baseUrl: string; apiKey: string; timeout?: number };
-export function yinheBase(value: string, requireShare = true) {
+export function yinheBase(value: string, requireShare = false) {
   const url = new URL(value || YINHE_BASE_URL);
   if (url.protocol !== 'https:' || url.username || url.password || url.searchParams.has('api_key')) {
     throw new Error('银河渠道地址须为 HTTPS，密钥请填入 API Key 栏');

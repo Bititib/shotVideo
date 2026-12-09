@@ -441,7 +441,7 @@ export class ChannelService {
       maxRetries = 0;
     }
     if (type === 'yinhe') {
-      try { baseUrl = yinheBase(baseUrl || '', Boolean(apiKey)); }
+      try { baseUrl = yinheBase(baseUrl || '', false); }
       catch (error) { throw { status:400, message:(error as Error).message }; }
       maxRetries = 0;
     }
@@ -554,7 +554,7 @@ export class ChannelService {
     }
 
     if (nextType === 'yinhe') {
-      try { data = { ...data, baseUrl:yinheBase(data.baseUrl ?? channel.baseUrl, Boolean(data.apiKey ?? channel.apiKey)), maxRetries:0 }; }
+      try { data = { ...data, baseUrl:yinheBase(data.baseUrl ?? channel.baseUrl, false), maxRetries:0 }; }
       catch (error) { throw { status:400, message:(error as Error).message }; }
     }
     if (nextType === 'pokoo') {
