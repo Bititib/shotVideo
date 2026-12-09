@@ -175,7 +175,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   const [directScriptAspect, setDirectScriptAspect] = useState<'9:16' | '16:9' | '1:1'>('9:16');
   const scriptFileInput = useRef<HTMLInputElement>(null);
   const [selectedStyle, setSelectedStyle] = useState('cel-anime');
-  const [link, setLink] = useState('https://sample.local/rainy-letter.mp4');
+  const [link, setLink] = useState('');
   const [busy, setBusy] = useState('');
   const [autoStage, setAutoStage] = useState<{ step: number; text: string } | null>(null);
   const [slotBusy, setSlotBusy] = useState<Record<string, boolean>>({});
@@ -1208,14 +1208,29 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
 
                   <div className="url-import-bar">
                     <Link2 size={15} />
-                    <input aria-label="视频链接" value={link} onChange={e => setLink(e.target.value)} placeholder="或粘贴视频直链…" />
+                    <input
+                      aria-label="视频链接"
+                      value={link}
+                      onChange={e => setLink(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter' && link.trim() && !busy) {
+                          e.preventDefault();
+                          void run('正在解析并导入视频链接', async () => openImported(await api<Project>('/projects/import', { url: link })));
+                        }
+                      }}
+                      placeholder="粘贴 TikTok / 抖音 / 小红书 / 快手 / B站 分享口令或视频直链…"
+                    />
                     <button
                       type="button"
-                      onClick={() => void run('正在导入链接', async () => openImported(await api<Project>('/projects/import', { url: link })))}
+                      disabled={!link.trim() || Boolean(busy)}
+                      onClick={() => void run('正在解析并导入视频链接', async () => openImported(await api<Project>('/projects/import', { url: link })))}
                     >
                       导入链接
                     </button>
                   </div>
+                  <p className="url-import-hint">
+                    支持直接粘贴完整分享口令：TikTok、抖音、小红书、快手、B站、YouTube、Instagram 及 MP4/MOV/WebM 直链
+                  </p>
 
                   <input
                     ref={fileInput}

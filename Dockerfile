@@ -19,12 +19,12 @@ FROM node:22-alpine AS production
 
 WORKDIR /app
 
-# 安装 better-sqlite3 编译依赖 + FFmpeg（视频 H.265→H.264 转码必需）
-RUN apk add --no-cache python3 make g++ ffmpeg
+# 安装 better-sqlite3 编译依赖 + FFmpeg（视频转码必需）+ yt-dlp（短视频平台链接解析必需）
+RUN apk add --no-cache python3 make g++ ffmpeg yt-dlp
 
-# 仅安装生产依赖
+# 仅安装生产依赖（保留 python3 以运行 yt-dlp，仅清理 C/C++ 编译工具）
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && apk del python3 make g++
+RUN npm ci --omit=dev && apk del make g++
 
 # 从 builder 阶段复制构建产物
 COPY --from=builder /app/client/dist ./client/dist

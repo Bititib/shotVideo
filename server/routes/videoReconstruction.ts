@@ -11,6 +11,7 @@ import { getModelSpecification } from '../services/modelRoutingService.js';
 import { filterUserModels } from '../services/userModelAccessService.js';
 import { PricingService } from '../services/pricingService.js';
 import { registerUpload, issueUploadUrl } from '../services/uploadAccess.js';
+import { extractImportUrl, importVideoFromUrl } from '../services/videoUrlImportService.js';
 import { sqlite } from '../db/index.js';
 import { env } from '../config/env.js';
 // @ts-ignore
@@ -380,35 +381,58 @@ router.post('/projects/from-script', wrap((req, res) => {
   res.status(201).json(store.project(id));
 }));
 
-router.post('/projects/import', wrap(async (req, res) => {
-  if (!['https://sample.local/rainy-letter.mp4', '/demo/sample.mp4'].includes(req.body?.url?.trim())) {
-    throw store.error('示例链接请使用 https://sample.local/rainy-letter.mp4；也可直接上传本地视频文件', 422);
+async function createProjectFromVideoFile(
+  filePath: string,
+  title: string,
+  fileSize: number,
+  req: AuthRequest,
+) {
+  let info: any;
+  try {
+    info = await probe(filePath);
+  } catch {
+    throw store.error('无法解析该视频文件，请确认链接对应的是有效视频（MP4 / MOV / WebM）', 422);
   }
-  const sample = await getSamplePath();
-  const id = store.create('链接导入 · 示例视频', '', { userId: req.userId || 0, orgId: req.orgId || null });
-  await fs.copyFile(sample, path.join(dataDir, id, 'source.mp4'));
-  res.status(201).json(store.project(id));
+  const duration = Number(info.format?.duration);
+  const real = settings.get().selected.mode === 'real';
+  if (!info.streams?.some((s: any) => s.codec_type === 'video') || !Number.isFinite(duration) || duration <= 0 || duration > (real ? 600 : 60)) {
+    throw store.error(real ? '视频分析支持 10 分钟以内的视频' : '请导入 60 秒以内的短视频，或使用示例视频', 422);
+  }
+  if (fileSize > 150 * 1024 * 1024) {
+    throw store.error('原片超过 150 MB 上限', 422);
+  }
+  const id = store.create(title.slice(0, 100), '', {
+    aspectRatio: detectAspectRatio(info),
+    userId: req.userId || 0,
+    orgId: req.orgId || null,
+  });
+  await fs.copyFile(filePath, path.join(dataDir, id, 'source.mp4'));
+  return store.project(id);
+}
+
+router.post('/projects/import', wrap(async (req, res) => {
+  const extracted = extractImportUrl(req.body?.url);
+  if (extracted.kind === 'sample') {
+    const sample = await getSamplePath();
+    const id = store.create('链接导入 · 示例视频', '', { userId: req.userId || 0, orgId: req.orgId || null });
+    await fs.copyFile(sample, path.join(dataDir, id, 'source.mp4'));
+    return res.status(201).json(store.project(id));
+  }
+
+  const downloaded = await importVideoFromUrl(extracted.url);
+  try {
+    const project = await createProjectFromVideoFile(downloaded.filePath, downloaded.title, downloaded.size, req);
+    res.status(201).json(project);
+  } finally {
+    await fs.rm(downloaded.tempDir, { recursive: true, force: true }).catch(() => {});
+  }
 }));
 
 router.post('/projects/upload', upload.single('file'), wrap(async (req, res) => {
   if (!req.file) throw store.error('请上传视频', 422);
   try {
-    const info = await probe(req.file.path);
-    const duration = Number(info.format.duration);
-    const real = settings.get().selected.mode === 'real';
-    if (!info.streams.some((s: any) => s.codec_type === 'video') || !Number.isFinite(duration) || duration <= 0 || duration > (real ? 600 : 60)) {
-      throw store.error(real ? '视频分析支持 10 分钟以内的视频' : '请上传 60 秒以内的短视频，或使用示例视频', 422);
-    }
-    if (real && req.file.size > 150 * 1024 * 1024) {
-      throw store.error('原片超过 150 MB 上传上限', 422);
-    }
-    const id = store.create(req.file.originalname.slice(0, 100), '', {
-      aspectRatio: detectAspectRatio(info),
-      userId: req.userId || 0,
-      orgId: req.orgId || null,
-    });
-    await fs.copyFile(req.file.path, path.join(dataDir, id, 'source.mp4'));
-    res.status(201).json(store.project(id));
+    const project = await createProjectFromVideoFile(req.file.path, req.file.originalname, req.file.size, req);
+    res.status(201).json(project);
   } finally {
     await fs.rm(req.file.path, { force: true });
   }
