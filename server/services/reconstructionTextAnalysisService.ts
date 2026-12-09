@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { ChannelService } from './channelService.js';
-import { withGeminiKeyFailover } from './geminiKeyPool.js';
+import { withGeminiKeyFailover } from './aiService.js';
 // @ts-ignore
 import { ffmpeg, probe } from '../reconstruction-demo/media.mjs';
 // @ts-ignore

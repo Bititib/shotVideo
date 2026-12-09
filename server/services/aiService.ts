@@ -42,7 +42,7 @@ function geminiHeaders(apiKey: string, extra: Record<string, string> = {}) {
   return { 'x-goog-api-key': apiKey, 'Authorization': `Bearer ${apiKey}`, ...extra };
 }
 
-async function withGeminiKeyFailover<T>(modelConfig: ModelConfig | undefined, fn: (endpoint: GeminiEndpoint) => Promise<T>): Promise<T> {
+export async function withGeminiKeyFailover<T>(modelConfig: ModelConfig | undefined, fn: (endpoint: GeminiEndpoint) => Promise<T>): Promise<T> {
   const candidates = geminiEndpoints(modelConfig);
   let lastError: unknown;
   for (let i = 0; i < candidates.length; i++) {
