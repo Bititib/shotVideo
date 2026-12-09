@@ -416,7 +416,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
           ...(analysisModel ? { analysisModel, analysisModelName: chosenTextModel?.name || analysisModel } : {}),
         });
       }
-      for (let i = 0; i < 360; i++) {
+      for (let i = 0; i < 600; i++) {
         await sleep(500);
         current = await api<Project>(`/projects/${projectId}`);
         setProject(current);

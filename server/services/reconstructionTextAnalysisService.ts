@@ -21,21 +21,19 @@ export function findActiveTextChannelsForModel(modelId: string) {
   });
 }
 
-const OPENAI_DIRECT_VIDEO_MAX_BYTES = 12 * 1024 * 1024;
-const ANALYSIS_TIMEOUT_MS = 180_000;
+const OPENAI_DIRECT_VIDEO_MAX_BYTES = 150 * 1024 * 1024;
+const ANALYSIS_TIMEOUT_MS = 300_000;
 
 export function buildReconstructionAnalysisPrompt(duration: number, videoTitle = '', keyframeTimestamps?: number[]): string {
-  const targetShotRange = duration <= 30
-    ? '3 至 8 个镜头'
-    : duration <= 90
-      ? '6 至 14 个镜头'
-      : '8 至 20 个关键分镜段落';
+  const targetShotRange = keyframeTimestamps?.length
+    ? '按画面变化拆解为 8 至 24 个镜头'
+    : '按原片真实切镜边界逐镜拆解（不限制为固定 3 段或 20 段，按实际切镜数量如实输出）';
 
   const frameNote = keyframeTimestamps?.length
     ? `\n你收到的是 1 张按从左到右、从上到下顺序拼接的视频关键帧分镜总览图（共 ${keyframeTimestamps.length} 格，对应时间点：${keyframeTimestamps.map((t, i) => `第${i + 1}格=${t}s`).join('、')}）。请结合每一格的真实画面与视频标题「${videoTitle || '未命名视频'}」，还原整条视频的真实画面内容、人物/主体、分镜节奏与旁白脚本。`
-    : `\n视频标题参考：「${videoTitle || '未命名视频'}」。请直接基于完整视频画面与声音进行真实拆解。`;
+    : `\n视频标题参考：「${videoTitle || '未命名视频'}」。请直接基于完整视频画面与声音逐镜真实拆解，并如实转录口播/台词字幕。`;
 
-  return `你是专业拉片导演与视频复刻拆解专家。请分析提供的视频（实际时长 ${duration} 秒），按真实内容拆解为 ${targetShotRange}，严禁编造无关故事或使用《雨夜来信》等固定样例。${frameNote}
+  return `你是专业拉片导演与视频复刻拆解专家。请分析提供的视频（实际时长 ${duration} 秒），${targetShotRange}，严禁编造无关故事或使用《雨夜来信》等固定样例。${frameNote}
 只输出单个合法 JSON 对象（不要输出 Markdown 代码块或任何额外解释），结构如下：
 {
   "title": "片名（中文简洁概括视频主题）",
@@ -127,7 +125,7 @@ export function normalizeAnalysisPlan(raw: any, duration: number, fallbackTitle 
     characters.push({ id, kind, name, appearance });
   });
 
-  const rawShots = Array.isArray(raw.shots) ? raw.shots.filter((s: any) => s && typeof s === 'object').slice(0, 80) : [];
+  const rawShots = Array.isArray(raw.shots) ? raw.shots.filter((s: any) => s && typeof s === 'object').slice(0, 200) : [];
   if (!rawShots.length) {
     throw new Error('模型未拆解出有效分镜列表');
   }
