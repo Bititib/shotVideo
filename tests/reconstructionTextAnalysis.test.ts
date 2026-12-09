@@ -78,7 +78,7 @@ describe('reconstructionTextAnalysisService', () => {
   it('includes keyframe timestamps in prompt when analyzing via keyframe fallback', () => {
     const prompt = buildReconstructionAnalysisPrompt(289, '玉米人视频', [0, 30, 60]);
     expect(prompt).toContain('289 秒');
-    expect(prompt).toContain('0s、30s、60s');
+    expect(prompt).toContain('第1格=0s、第2格=30s、第3格=60s');
     expect(prompt).toContain('玉米人视频');
   });
 

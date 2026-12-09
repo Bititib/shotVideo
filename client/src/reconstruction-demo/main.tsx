@@ -1314,11 +1314,50 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
         {/* ================================================================ */}
         {id && !plan && (
           <section className="bento-card loading-state-card">
-            <Loader2 size={28} className="spin" />
-            <div>
-              <h2>{project?.analysis?.error || 'AI 正在拆解参考视频分镜与角色…'}</h2>
-              <p>正在提取原片关键帧、分析人物特征与镜头脚本，完成后将自动打开故事板</p>
-            </div>
+            {project?.analysis?.status === 'failed' ? (
+              <div style={{ width: '100%' }}>
+                <h2>拆解失败：{project.analysis.error || '视频拉片拆解失败'}</h2>
+                <p style={{ marginBottom: 12 }}>可切换其他文本模型后直接重试，无需重新导入原片</p>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                  <select
+                    aria-label="重试拆解文本模型"
+                    className="script-rewrite-model-select"
+                    value={analysisModel}
+                    onChange={e => setAnalysisModel(e.target.value)}
+                    disabled={!modelCatalog?.text?.length || Boolean(busy)}
+                  >
+                    {(modelCatalog?.text || []).map(m => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}{m.tag ? ` · ${m.tag}` : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn-primary-action"
+                    disabled={Boolean(busy)}
+                    onClick={() => void run('正在重新拆解参考视频', async () => { await ensureBreakdown(id); })}
+                  >
+                    <RefreshCw size={14} /> 重新拆解
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => navigate('/video-reconstruction')}
+                  >
+                    <ArrowLeft size={14} /> 返回导入原片
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <Loader2 size={28} className="spin" />
+                <div>
+                  <h2>AI 正在拆解参考视频分镜与角色…</h2>
+                  <p>正在提取原片关键帧、分析人物特征与镜头脚本，完成后将自动打开故事板</p>
+                </div>
+              </>
+            )}
           </section>
         )}
 

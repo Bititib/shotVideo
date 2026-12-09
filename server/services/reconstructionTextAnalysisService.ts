@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import sharp from 'sharp';
 import { ChannelService } from './channelService.js';
 import { withGeminiKeyFailover } from './aiService.js';
 import { isRetiredGeminiEndpoint } from './geminiEndpoint.js';
@@ -31,7 +32,7 @@ export function buildReconstructionAnalysisPrompt(duration: number, videoTitle =
       : '8 至 20 个关键分镜段落';
 
   const frameNote = keyframeTimestamps?.length
-    ? `\n你收到的是按时间顺序从原片中均匀抽取的 ${keyframeTimestamps.length} 张关键帧画面（时间点：${keyframeTimestamps.map(t => `${t}s`).join('、')}）。请结合这些连续关键帧与视频标题「${videoTitle || '未命名视频'}」，还原整条视频的真实画面内容、人物/主体、分镜节奏与旁白脚本。`
+    ? `\n你收到的是 1 张按从左到右、从上到下顺序拼接的视频关键帧分镜总览图（共 ${keyframeTimestamps.length} 格，对应时间点：${keyframeTimestamps.map((t, i) => `第${i + 1}格=${t}s`).join('、')}）。请结合每一格的真实画面与视频标题「${videoTitle || '未命名视频'}」，还原整条视频的真实画面内容、人物/主体、分镜节奏与旁白脚本。`
     : `\n视频标题参考：「${videoTitle || '未命名视频'}」。请直接基于完整视频画面与声音进行真实拆解。`;
 
   return `你是专业拉片导演与视频复刻拆解专家。请分析提供的视频（实际时长 ${duration} 秒），按真实内容拆解为 ${targetShotRange}，严禁编造无关故事或使用《雨夜来信》等固定样例。${frameNote}
@@ -208,35 +209,55 @@ export function normalizeAnalysisPlan(raw: any, duration: number, fallbackTitle 
   );
 }
 
-async function extractKeyframesForAnalysis(sourcePath: string, duration: number): Promise<{ frames: Array<{ timestamp: number; dataUrl: string }>; tempDir: string }> {
+async function extractStoryboardContactSheet(sourcePath: string, duration: number): Promise<{ dataUrl: string; timestamps: number[] }> {
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'recon-keyframes-'));
-  const frameCount = duration <= 20 ? 8 : duration <= 60 ? 12 : duration <= 180 ? 16 : 20;
-  const frames: Array<{ timestamp: number; dataUrl: string }> = [];
+  const cols = duration <= 25 ? 3 : 4;
+  const rows = 3;
+  const frameCount = cols * rows; // 9 or 12 frames in 1 single contact-sheet image
+  const tileW = 360;
+  const tileH = 240;
+  const timestamps: number[] = [];
+  const composites: Array<{ input: Buffer; left: number; top: number }> = [];
 
   try {
     for (let i = 0; i < frameCount; i++) {
       const ratio = frameCount === 1 ? 0 : i / (frameCount - 1);
       const ts = Math.round(Math.min(Math.max(0, ratio * Math.max(0.1, duration - 0.3)), Math.max(0, duration - 0.1)) * 10) / 10;
+      timestamps.push(ts);
       const outPath = path.join(tempDir, `kf-${String(i + 1).padStart(2, '0')}.jpg`);
       await ffmpeg([
         '-ss', String(ts),
         '-i', sourcePath,
         '-frames:v', '1',
-        '-vf', 'scale=640:-2',
+        '-vf', `scale=${tileW}:${tileH}:force_original_aspect_ratio=decrease,pad=${tileW}:${tileH}:(ow-iw)/2:(oh-ih)/2:color=black`,
         '-q:v', '5',
         '-threads', '1',
         outPath,
       ]);
       const buf = await fs.readFile(outPath);
-      frames.push({
-        timestamp: ts,
-        dataUrl: `data:image/jpeg;base64,${buf.toString('base64')}`,
-      });
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      composites.push({ input: buf, left: col * tileW, top: row * tileH });
     }
-    return { frames, tempDir };
-  } catch (err) {
+
+    const sheetBuf = await sharp({
+      create: {
+        width: cols * tileW,
+        height: rows * tileH,
+        channels: 3,
+        background: { r: 16, g: 16, b: 16 },
+      },
+    })
+      .composite(composites)
+      .jpeg({ quality: 82 })
+      .toBuffer();
+
+    return {
+      dataUrl: `data:image/jpeg;base64,${sheetBuf.toString('base64')}`,
+      timestamps,
+    };
+  } finally {
     await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
-    throw err;
   }
 }
 
@@ -274,6 +295,7 @@ async function callOpenAiCompatibleAnalysis(options: {
       model: options.upstreamModel,
       messages: [{ role: 'user', content: options.contentParts }],
       temperature: 0.2,
+      stream: false,
     }),
     signal: AbortSignal.timeout(ANALYSIS_TIMEOUT_MS),
   });
@@ -286,8 +308,22 @@ async function callOpenAiCompatibleAnalysis(options: {
     throw err;
   }
 
-  const data: any = await res.json();
-  const content = data?.choices?.[0]?.message?.content;
+  const rawBody = await res.text();
+  let data: any;
+  try {
+    data = JSON.parse(rawBody);
+  } catch {
+    throw new Error(`文本模型返回非 JSON 响应：${rawBody.slice(0, 200).replace(/\s+/g, ' ')}`);
+  }
+
+  if (data?.error) {
+    const errMsg = typeof data.error === 'string' ? data.error : data.error.message || JSON.stringify(data.error).slice(0, 240);
+    throw new Error(`上游模型返回错误：${errMsg}`);
+  }
+
+  const choice = data?.choices?.[0];
+  const message = choice?.message || {};
+  const content = message.content;
   const usage =
     data?.usage &&
     Number.isSafeInteger(data.usage.prompt_tokens) &&
@@ -295,14 +331,31 @@ async function callOpenAiCompatibleAnalysis(options: {
       ? { promptTokens: data.usage.prompt_tokens, completionTokens: data.usage.completion_tokens }
       : undefined;
 
-  if (typeof content === 'string') return { text: content, usage };
-  if (Array.isArray(content)) {
-    return {
-      text: content.filter((p: any) => typeof p?.text === 'string').map((p: any) => p.text).join(''),
-      usage,
-    };
+  let text = '';
+  if (typeof content === 'string') {
+    text = content.trim();
+  } else if (Array.isArray(content)) {
+    text = content.filter((p: any) => typeof p?.text === 'string').map((p: any) => p.text).join('').trim();
   }
-  throw new Error('模型响应中未包含文本内容');
+
+  if (!text) {
+    const reasoning = typeof message.reasoning_content === 'string'
+      ? message.reasoning_content.trim()
+      : typeof message.reasoning === 'string'
+        ? message.reasoning.trim()
+        : '';
+    if (reasoning && reasoning.includes('{') && reasoning.includes('"shots"')) {
+      text = reasoning;
+    }
+  }
+
+  if (!text) {
+    const reason = choice?.finish_reason ? `finish_reason=${choice.finish_reason}` : '无 choices/content';
+    const preview = rawBody.slice(0, 180).replace(/\s+/g, ' ');
+    throw new Error(`模型未返回有效文本内容（${reason}），请切换其他文本模型重试。响应片段：${preview}`);
+  }
+
+  return { text, usage };
 }
 
 export async function analyzeVideoWithWebsiteTextModel(options: {
@@ -404,28 +457,21 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
   }
 
   if (!rawText) {
-    const { frames, tempDir } = await extractKeyframesForAnalysis(sourcePath, duration);
-    try {
-      const timestamps = frames.map(f => f.timestamp);
-      const promptText = buildReconstructionAnalysisPrompt(duration, videoTitle, timestamps);
-      const contentParts: any[] = [{ type: 'text', text: promptText }];
-      for (const frame of frames) {
-        contentParts.push({ type: 'text', text: `[关键帧 ${frame.timestamp}s]` });
-        contentParts.push({ type: 'image_url', image_url: { url: frame.dataUrl } });
-      }
-      const res = await callOpenAiCompatibleAnalysis({
-        url: chatUrl,
-        apiKey: channel.apiKey,
-        upstreamModel,
-        contentParts,
-        fetchFn,
-      });
-      rawText = res.text;
-      usage = res.usage;
-      usedMode = 'keyframes';
-    } finally {
-      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
-    }
+    const { dataUrl, timestamps } = await extractStoryboardContactSheet(sourcePath, duration);
+    const promptText = buildReconstructionAnalysisPrompt(duration, videoTitle, timestamps);
+    const res = await callOpenAiCompatibleAnalysis({
+      url: chatUrl,
+      apiKey: channel.apiKey,
+      upstreamModel,
+      contentParts: [
+        { type: 'text', text: promptText },
+        { type: 'image_url', image_url: { url: dataUrl } },
+      ],
+      fetchFn,
+    });
+    rawText = res.text;
+    usage = res.usage;
+    usedMode = 'keyframes';
   }
 
   const parsed = extractJsonObjectFromText(rawText);
