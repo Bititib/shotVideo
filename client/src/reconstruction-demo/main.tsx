@@ -598,8 +598,11 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
     const themeText = (themeOverride ?? rewriteTheme).trim();
     if (!id || !themeText) return;
     setRewriteTheme(themeText);
-    await run('正在按新主题改写全片剧本', async () => {
-      const updated = await api<Project>(`/projects/${id}/script/rewrite`, { theme: themeText });
+    await run('正在调用文本模型按新主题改写全片剧本', async () => {
+      const updated = await api<Project>(`/projects/${id}/script/rewrite`, {
+        theme: themeText,
+        ...(analysisModel ? { modelId: analysisModel } : {}),
+      });
       setProject(updated);
       if (updated.plan) {
         const shotsMap: Record<string, { title: string; scene: string; action: string; speaker: string; caption: string; audio: string }> = {};
@@ -1477,6 +1480,19 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                     </button>
                   ))}
                 </div>
+                <select
+                  aria-label="二创改写文本模型"
+                  className="script-rewrite-model-select"
+                  value={analysisModel}
+                  onChange={e => setAnalysisModel(e.target.value)}
+                  disabled={!modelCatalog?.text?.length || Boolean(busy) || Boolean(autoStage)}
+                >
+                  {(modelCatalog?.text || []).map(m => (
+                    <option key={m.id} value={m.id}>
+                      {m.name}{m.tag ? ` · ${m.tag}` : ''}
+                    </option>
+                  ))}
+                </select>
                 <button
                   type="button"
                   className="btn-secondary"

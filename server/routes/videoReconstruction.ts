@@ -10,9 +10,14 @@ import { getEnabledPublicModels } from '../services/modelCatalogService.js';
 import { getModelSpecification } from '../services/modelRoutingService.js';
 import { filterUserModels, assertUserModelAccess } from '../services/userModelAccessService.js';
 import { PricingService } from '../services/pricingService.js';
+import { reserveUserCharge } from '../services/billingReservation.js';
 import { registerUpload, issueUploadUrl } from '../services/uploadAccess.js';
 import { extractImportUrl, importVideoFromUrl } from '../services/videoUrlImportService.js';
-import { analyzeVideoWithWebsiteTextModel } from '../services/reconstructionTextAnalysisService.js';
+import {
+  analyzeVideoWithWebsiteTextModel,
+  rewriteScriptWithWebsiteTextModel,
+  type TextUsageMetrics,
+} from '../services/reconstructionTextAnalysisService.js';
 import { sqlite } from '../db/index.js';
 import { env } from '../config/env.js';
 // @ts-ignore
@@ -248,23 +253,86 @@ const settings = analysisSettings(store, websiteAnalysisCatalog(appDbPath));
 store.configureAnalysis(settings);
 store.configureModels(() => buildDynamicCatalog(null));
 
+async function runWithTextModelBilling<T>(
+  userId: number | null | undefined,
+  modelId: string,
+  operation: string,
+  estimatedPromptTokens: number,
+  estimatedCompletionTokens: number,
+  executor: () => Promise<{ result: T; usage?: TextUsageMetrics }>,
+): Promise<T> {
+  if (!userId || userId <= 0 || !modelId || modelId === 'mock-local') {
+    const { result } = await executor();
+    return result;
+  }
+
+  const quote = PricingService.quote(
+    modelId,
+    {
+      promptTokens: estimatedPromptTokens,
+      completionTokens: estimatedCompletionTokens,
+      count: 1,
+    },
+    userId,
+  );
+  const reservedCost = quote.cost;
+  const reservation = reservedCost > 0
+    ? reserveUserCharge(userId, reservedCost, operation, { modelId, userId, billingType: quote.billingType })
+    : null;
+
+  try {
+    const { result, usage } = await executor();
+    if (reservation) {
+      if (quote.billingType === 'per_token') {
+        if (usage && Number.isFinite(usage.promptTokens) && Number.isFinite(usage.completionTokens)) {
+          const actual = PricingService.quote(
+            modelId,
+            { promptTokens: usage.promptTokens, completionTokens: usage.completionTokens },
+            userId,
+          ).cost;
+          reservation.settle(actual);
+        } else {
+          reservation.review();
+        }
+      } else {
+        reservation.settle(reservedCost);
+      }
+    }
+    return result;
+  } catch (err) {
+    reservation?.cancel();
+    throw err;
+  }
+}
+
 const worker = createWorker(store, {
   settings,
   async externalExecutor({ task, input, state, directory, temp }: any) {
     if (task.kind === 'analysis' && input.mode === 'website-text' && input.modelId) {
       const source = path.join(directory, 'source.mp4');
       const receipt = path.join(directory, `${task.id}.receipt.json`);
-      const result = await analyzeVideoWithWebsiteTextModel({
-        modelId: input.modelId,
-        sourcePath: source,
-        receiptPath: receipt,
-        videoTitle: state.title || '',
-        markSending() {
-          store.sql
-            .prepare("INSERT INTO analysis_attempts(task_id,phase) VALUES (?,'sending') ON CONFLICT(task_id) DO UPDATE SET phase='sending'")
-            .run(task.id);
+      const ownerId = Number(state.userId || 0);
+      const result = await runWithTextModelBilling(
+        ownerId,
+        input.modelId,
+        `一键复刻拉片拆解 (${input.modelId})`,
+        20_000,
+        4_000,
+        async () => {
+          const analysisRes = await analyzeVideoWithWebsiteTextModel({
+            modelId: input.modelId,
+            sourcePath: source,
+            receiptPath: receipt,
+            videoTitle: state.title || '',
+            markSending() {
+              store.sql
+                .prepare("INSERT INTO analysis_attempts(task_id,phase) VALUES (?,'sending') ON CONFLICT(task_id) DO UPDATE SET phase='sending'")
+                .run(task.id);
+            },
+          });
+          return { result: analysisRes, usage: analysisRes.usage };
         },
-      });
+      );
       store.sql
         .prepare("UPDATE analysis_attempts SET phase='received',evidence=? WHERE task_id=?")
         .run(JSON.stringify(result.evidence), task.id);
@@ -581,9 +649,56 @@ router.post('/projects/:id/script', wrap((req, res) => {
   res.json(store.updateScript(req.params.id, req.body));
 }));
 
-router.post('/projects/:id/script/rewrite', wrap((req, res) => {
-  assertProjectAccess(store.project(req.params.id), req);
-  res.json(store.rewriteScript(req.params.id, req.body));
+router.post('/projects/:id/script/rewrite', wrap(async (req, res) => {
+  const state = store.project(req.params.id);
+  assertProjectAccess(state, req);
+  if (!state.plan) throw store.error('请先完成视频拉片分析', 422);
+
+  const theme = typeof req.body?.theme === 'string' ? req.body.theme.trim() : '';
+  if (!theme || theme.length > 300) throw store.error('请输入 300 字以内的二创改写主题', 422);
+
+  const requestedModelId = typeof req.body?.modelId === 'string' ? req.body.modelId.trim() : '';
+  if (requestedModelId === 'mock-local') {
+    return res.json(store.rewriteScript(req.params.id, req.body));
+  }
+
+  const catalog = buildDynamicCatalog(req.userId ?? null);
+  const realTextModels = catalog.text.filter((m: any) => m.real);
+  const chosenModelId = requestedModelId
+    ? (realTextModels.find((m: any) => m.id === requestedModelId)?.id || '')
+    : (realTextModels.find((m: any) => /gemini/i.test(m.id))?.id || realTextModels[0]?.id || '');
+
+  if (!chosenModelId) {
+    throw store.error(
+      requestedModelId
+        ? `所选文本模型「${requestedModelId}」不可用，请刷新后重新选择`
+        : '当前未启用可用的文本模型，请在后台「模型管理」启用后再使用 AI 二创改写',
+      422,
+    );
+  }
+  if (req.userId) {
+    assertUserModelAccess(req.userId, chosenModelId);
+  }
+
+  const userId = req.userId || Number(state.userId || 0) || null;
+  const rewrittenPlan = await runWithTextModelBilling(
+    userId,
+    chosenModelId,
+    `一键复刻二创改写 (${chosenModelId})`,
+    8_000,
+    4_000,
+    async () => {
+      const rewriteRes = await rewriteScriptWithWebsiteTextModel({
+        modelId: chosenModelId,
+        plan: state.plan,
+        theme,
+      });
+      return { result: rewriteRes.plan, usage: rewriteRes.usage };
+    },
+  );
+
+  store.sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify(rewrittenPlan), req.params.id);
+  res.json(store.project(req.params.id));
 }));
 
 router.post('/projects/:id/:kind/:slot/quote', wrap((req, res) => {

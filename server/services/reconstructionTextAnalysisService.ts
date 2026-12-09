@@ -239,13 +239,18 @@ function buildOpenAiChatUrl(baseUrl: string, channelType: string): string {
   return `${trimmed}/v1/chat/completions`;
 }
 
+export interface TextUsageMetrics {
+  promptTokens: number;
+  completionTokens: number;
+}
+
 async function callOpenAiCompatibleAnalysis(options: {
   url: string;
   apiKey: string;
   upstreamModel: string;
   contentParts: any[];
   fetchFn?: typeof fetch;
-}): Promise<string> {
+}): Promise<{ text: string; usage?: TextUsageMetrics }> {
   const fetchFn = options.fetchFn || fetch;
   const res = await fetchFn(options.url, {
     method: 'POST',
@@ -264,16 +269,26 @@ async function callOpenAiCompatibleAnalysis(options: {
   if (!res.ok) {
     const body = await res.text().catch(() => '');
     const snippet = body.slice(0, 300).replace(/\s+/g, ' ');
-    const err: any = new Error(`视频拆解请求失败（HTTP ${res.status}${snippet ? `：${snippet}` : ''}）`);
+    const err: any = new Error(`文本模型请求失败（HTTP ${res.status}${snippet ? `：${snippet}` : ''}）`);
     err.httpStatus = res.status;
     throw err;
   }
 
   const data: any = await res.json();
   const content = data?.choices?.[0]?.message?.content;
-  if (typeof content === 'string') return content;
+  const usage =
+    data?.usage &&
+    Number.isSafeInteger(data.usage.prompt_tokens) &&
+    Number.isSafeInteger(data.usage.completion_tokens)
+      ? { promptTokens: data.usage.prompt_tokens, completionTokens: data.usage.completion_tokens }
+      : undefined;
+
+  if (typeof content === 'string') return { text: content, usage };
   if (Array.isArray(content)) {
-    return content.filter((p: any) => typeof p?.text === 'string').map((p: any) => p.text).join('');
+    return {
+      text: content.filter((p: any) => typeof p?.text === 'string').map((p: any) => p.text).join(''),
+      usage,
+    };
   }
   throw new Error('模型响应中未包含文本内容');
 }
@@ -285,7 +300,7 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
   videoTitle?: string;
   markSending?: () => void;
   fetchFn?: typeof fetch;
-}): Promise<{ plan: any; evidence: any }> {
+}): Promise<{ plan: any; evidence: any; usage?: TextUsageMetrics }> {
   const { modelId, sourcePath, receiptPath, videoTitle = '', markSending, fetchFn } = options;
   const channels = ChannelService.findChannelsForModel(modelId).filter(
     ch => Boolean(ch.baseUrl?.trim()) && (Boolean(ch.apiKey?.trim()) || ch.type === 'gemini'),
@@ -329,7 +344,16 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
         });
       },
     );
-    return result;
+    const geminiUsage =
+      result?.evidence?.usageMetadata &&
+      Number.isSafeInteger(result.evidence.usageMetadata.promptTokenCount) &&
+      Number.isSafeInteger(result.evidence.usageMetadata.candidatesTokenCount)
+        ? {
+            promptTokens: result.evidence.usageMetadata.promptTokenCount,
+            completionTokens: result.evidence.usageMetadata.candidatesTokenCount,
+          }
+        : undefined;
+    return { ...result, usage: geminiUsage };
   }
 
   // Path B: OpenAI-compatible multimodal channel (tries direct video_url for small clips, falls back to timestamped keyframes)
@@ -338,6 +362,7 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
   markSending?.();
 
   let rawText = '';
+  let usage: TextUsageMetrics | undefined;
   let usedMode: 'video_url' | 'keyframes' = 'keyframes';
 
   if (stat.size <= OPENAI_DIRECT_VIDEO_MAX_BYTES) {
@@ -345,7 +370,7 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
       const videoBuf = await fs.readFile(sourcePath);
       const dataUrl = `data:video/mp4;base64,${videoBuf.toString('base64')}`;
       const promptText = buildReconstructionAnalysisPrompt(duration, videoTitle);
-      rawText = await callOpenAiCompatibleAnalysis({
+      const res = await callOpenAiCompatibleAnalysis({
         url: chatUrl,
         apiKey: channel.apiKey,
         upstreamModel,
@@ -355,6 +380,8 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
         ],
         fetchFn,
       });
+      rawText = res.text;
+      usage = res.usage;
       usedMode = 'video_url';
     } catch (err: any) {
       // Fall back to timestamped keyframes when upstream rejects video_url or payload size.
@@ -376,13 +403,15 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
         contentParts.push({ type: 'text', text: `[关键帧 ${frame.timestamp}s]` });
         contentParts.push({ type: 'image_url', image_url: { url: frame.dataUrl } });
       }
-      rawText = await callOpenAiCompatibleAnalysis({
+      const res = await callOpenAiCompatibleAnalysis({
         url: chatUrl,
         apiKey: channel.apiKey,
         upstreamModel,
         contentParts,
         fetchFn,
       });
+      rawText = res.text;
+      usage = res.usage;
       usedMode = 'keyframes';
     } finally {
       await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
@@ -394,6 +423,7 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
 
   return {
     plan,
+    usage,
     evidence: {
       mode: 'website-text',
       transportMode: usedMode,
@@ -403,4 +433,192 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
       duration,
     },
   };
+}
+
+export function buildScriptRewritePrompt(plan: any, theme: string): string {
+  const compactShots = (plan.shots || []).map((s: any) => ({
+    id: s.id,
+    start: s.start,
+    end: s.end,
+    title: s.title,
+    characters: s.characters,
+    scene: s.scene,
+    action: s.action,
+    speaker: s.speaker,
+    audio: s.audio,
+    camera: s.camera,
+    caption: s.caption,
+  }));
+
+  return `你是专业短视频二创编剧与分镜导演。请保留原片的镜头数量（共 ${compactShots.length} 镜）、每镜起止时间、节奏结构与主体 ID，围绕新主题「${theme}」彻底重写全片剧本、台词、音效与生图/生视频提示词。
+原片参考结构（JSON）：
+${JSON.stringify({ title: plan.title, duration: plan.duration, hook: plan.hook, continuity: plan.continuity, characters: plan.characters, shots: compactShots })}
+
+只输出单个合法 JSON 对象（不要输出 Markdown 代码块或任何额外解释），结构为：
+{
+  "title": "新片名（简洁有力，紧扣新主题）",
+  "hook": "新的开场 1-3 秒钩子",
+  "continuity": "新的全片统一画风、色温光线与主体连续性说明",
+  "shots": [
+    {
+      "id": "必须与原片对应镜头的 id 完全一致",
+      "title": "新镜头功能名",
+      "scene": "新场景 · 昼/夜 · 光影氛围",
+      "action": "新的舞台动作描写（不含机位运镜术语）",
+      "speaker": "说话人或旁白",
+      "audio": "新的环境音/音效/配乐情绪",
+      "camera": "沿用或微调为以下 12 种之一：${CAMERA_MOVEMENTS.join('、')}",
+      "framePrompt": "中文静态首帧生图提示词（景别、机位、构图、人物姿势、场景光照）",
+      "videoPrompt": "中文动态图生视频提示词（承接首帧开始的动作与运镜轨迹）",
+      "caption": "新的口播或字幕台词"
+    }
+  ]
+}
+严格要求：shots 数组长度必须为 ${compactShots.length}，每个镜头 id 必须与原片一一对应。`;
+}
+
+export function mergeRewrittenPlan(plan: any, raw: any, theme: string) {
+  if (!raw || typeof raw !== 'object') {
+    throw new Error('模型返回的改写结果无效');
+  }
+
+  const nextTitle = typeof raw.title === 'string' && raw.title.trim()
+    ? raw.title.trim().slice(0, 150)
+    : `${theme.slice(0, 60)} · 二创剧本`;
+  const nextHook = typeof raw.hook === 'string' && raw.hook.trim()
+    ? raw.hook.trim().slice(0, 2400)
+    : (plan.hook || '');
+  const nextContinuity = typeof raw.continuity === 'string' && raw.continuity.trim()
+    ? raw.continuity.trim().slice(0, 2400)
+    : (plan.continuity || '');
+
+  const rawShots = Array.isArray(raw.shots) ? raw.shots : [];
+  if (!rawShots.length) {
+    throw new Error('模型未返回改写后的分镜列表');
+  }
+
+  const byId = new Map<string, any>();
+  for (const item of rawShots) {
+    if (item && typeof item.id === 'string') byId.set(item.id.trim(), item);
+  }
+
+  const nextShots = (plan.shots || []).map((orig: any, idx: number) => {
+    const patch = byId.get(orig.id) || rawShots[idx] || {};
+    const title = typeof patch.title === 'string' && patch.title.trim() ? patch.title.trim().slice(0, 150) : orig.title;
+    const scene = typeof patch.scene === 'string' && patch.scene.trim() ? patch.scene.trim().slice(0, 2400) : (orig.scene || '主场景');
+    const action = typeof patch.action === 'string' && patch.action.trim() ? patch.action.trim().slice(0, 2400) : (orig.action || title);
+    const speaker = typeof patch.speaker === 'string' && patch.speaker.trim() ? patch.speaker.trim().slice(0, 2400) : (orig.speaker || '旁白');
+    const audio = typeof patch.audio === 'string' ? patch.audio.trim().slice(0, 2400) : (orig.audio || '');
+    const caption = typeof patch.caption === 'string' ? patch.caption.slice(0, 2400) : (orig.caption || '');
+    const framePrompt = typeof patch.framePrompt === 'string' && patch.framePrompt.trim()
+      ? patch.framePrompt.trim().slice(0, 2400)
+      : `${scene}，${action}`;
+    const videoPrompt = typeof patch.videoPrompt === 'string' && patch.videoPrompt.trim()
+      ? patch.videoPrompt.trim().slice(0, 2400)
+      : `${action}，保持主体与场景连续`;
+    const camera = typeof patch.camera === 'string' && patch.camera.trim() ? patch.camera.trim() : (orig.camera || 'auto');
+
+    return {
+      ...orig,
+      title,
+      scene,
+      action,
+      speaker,
+      audio,
+      camera,
+      framePrompt,
+      videoPrompt,
+      caption,
+    };
+  });
+
+  const validated = validatePlan(
+    {
+      title: nextTitle,
+      duration: plan.duration,
+      hook: nextHook,
+      continuity: nextContinuity,
+      characters: plan.characters,
+      shots: nextShots,
+    },
+    plan.duration,
+  );
+  return { ...validated, scriptText: '' };
+}
+
+export async function rewriteScriptWithWebsiteTextModel(options: {
+  modelId: string;
+  plan: any;
+  theme: string;
+  fetchFn?: typeof fetch;
+}): Promise<{ plan: any; usage?: TextUsageMetrics }> {
+  const { modelId, plan, theme, fetchFn } = options;
+  const channels = ChannelService.findChannelsForModel(modelId).filter(
+    ch => Boolean(ch.baseUrl?.trim()) && (Boolean(ch.apiKey?.trim()) || ch.type === 'gemini'),
+  );
+  if (!channels.length) {
+    throw new Error(`模型「${modelId}」当前没有已启用的可用渠道，请在后台「渠道管理」检查绑定状态`);
+  }
+
+  const channel = channels[0];
+  const upstreamModel = channel.modelMapping?.[modelId] || modelId;
+  const promptText = buildScriptRewritePrompt(plan, theme);
+
+  let rawText = '';
+  let usage: TextUsageMetrics | undefined;
+
+  if (channel.type === 'gemini') {
+    const cleanBase = channel.baseUrl.replace(/\/+$/, '').replace(/\/v1beta$/i, '');
+    const res = await withGeminiKeyFailover(
+      { modelId: upstreamModel, apiKey: channel.apiKey },
+      async ({ baseUrl, apiKey }) => {
+        const effectiveBase = (baseUrl || cleanBase).replace(/\/+$/, '').replace(/\/v1beta$/i, '');
+        const url = `${effectiveBase}/v1beta/models/${encodeURIComponent(upstreamModel)}:generateContent`;
+        const resp = await (fetchFn || fetch)(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts: [{ text: promptText }] }],
+            generationConfig: { responseMimeType: 'application/json', temperature: 0.5 },
+          }),
+          signal: AbortSignal.timeout(ANALYSIS_TIMEOUT_MS),
+        });
+        if (!resp.ok) {
+          const body = await resp.text().catch(() => '');
+          throw new Error(`二创改写失败（HTTP ${resp.status}${body ? `：${body.slice(0, 240)}` : ''}）`);
+        }
+        const json: any = await resp.json();
+        const text = (json?.candidates?.[0]?.content?.parts || [])
+          .filter((p: any) => typeof p?.text === 'string')
+          .map((p: any) => p.text)
+          .join('');
+        const u = json?.usageMetadata;
+        const parsedUsage =
+          u && Number.isSafeInteger(u.promptTokenCount) && Number.isSafeInteger(u.candidatesTokenCount)
+            ? { promptTokens: u.promptTokenCount, completionTokens: u.candidatesTokenCount }
+            : undefined;
+        return { text, usage: parsedUsage };
+      },
+    );
+    rawText = res.text;
+    usage = res.usage;
+  } else {
+    const chatUrl = buildOpenAiChatUrl(channel.baseUrl, channel.type);
+    const res = await callOpenAiCompatibleAnalysis({
+      url: chatUrl,
+      apiKey: channel.apiKey,
+      upstreamModel,
+      contentParts: [{ type: 'text', text: promptText }],
+      fetchFn,
+    });
+    rawText = res.text;
+    usage = res.usage;
+  }
+
+  const parsed = extractJsonObjectFromText(rawText);
+  const merged = mergeRewrittenPlan(plan, parsed, theme);
+  return { plan: merged, usage };
 }
