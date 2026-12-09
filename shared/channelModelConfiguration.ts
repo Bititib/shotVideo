@@ -7,6 +7,7 @@ export const NEW_TOKEN_MODEL_ROUTE_PREFIX = CHANNEL_MODEL_ROUTE_PREFIX + 'newtok
 export const MEGABY_MODEL_ROUTE_PREFIX = CHANNEL_MODEL_ROUTE_PREFIX + 'megaby-';
 export const WANFENG_MODEL_ROUTE_PREFIX = CHANNEL_MODEL_ROUTE_PREFIX + 'wanfeng-';
 export const YINHE_MODEL_ROUTE_PREFIX = CHANNEL_MODEL_ROUTE_PREFIX + 'yinhe-';
+export const HM_STUDIO_MODEL_ROUTE_PREFIX = CHANNEL_MODEL_ROUTE_PREFIX + 'hmstudio-';
 export const channelVideoProtocols = {
   snumom: { prefix: CHANNEL_MODEL_ROUTE_PREFIX + 'snumom-', label: 'snumom 视频 JSON', multimedia: true },
   wanfeng: { prefix: WANFENG_MODEL_ROUTE_PREFIX, label: '晚风统一视频', multimedia: true },
@@ -58,6 +59,7 @@ export type ChannelModelConfigurations = {
   pokoo?: boolean;
   maxforai?: boolean;
   xdeal?: boolean;
+  hmstudio?: boolean;
   canSync: boolean;
   protocol?: ChannelVideoProtocol;
   addUnavailableReason?: string;

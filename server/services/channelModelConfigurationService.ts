@@ -24,9 +24,10 @@ import { XDEAL_MODEL_ROUTE_PREFIX, xdealKnownModelLimits } from '../../shared/xd
 import { buildXdealImagePayload, buildXdealVideoPayload, xdealCatalog } from './xdealAdapter.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import { APIPATH_MANUAL_ROUTE_PREFIX, channelVideoProtocols, CHANNEL_MODEL_ROUTE_PREFIX, STANDARD_CHANNEL_IMAGE_RATIOS, STANDARD_CHANNEL_VIDEO_RATIOS,
+import { APIPATH_MANUAL_ROUTE_PREFIX, channelVideoProtocols, CHANNEL_MODEL_ROUTE_PREFIX, HM_STUDIO_MODEL_ROUTE_PREFIX, STANDARD_CHANNEL_IMAGE_RATIOS, STANDARD_CHANNEL_VIDEO_RATIOS,
   type ChannelModelCatalogEntry, type ChannelModelConfigurations, type ChannelModelDraft, type ChannelModelRequestPreview,
   type ChannelVideoProtocol } from '../../shared/channelModelConfiguration.js';
+import { buildHmStudioVideoPayload } from './hmStudioAdapter.js';
 import { LEGACY_VX_LE_SEEDANCE_MODEL, VX_LE_SEEDANCE_MODEL } from '../../shared/asyncVideo.js';
 import { megabyVideoLimits, MEGABY_VIDEO_MODELS } from '../../shared/megabyVideo.js';
 import { routingMismatches, type ModelRoute } from '../../shared/modelRouting.js';
@@ -65,7 +66,7 @@ function readConfiguration(channel: Channel) {
   const linkedSpecs = specs.filter(spec => spec.routes.some(route => route.channelId === channel.id));
   const ids = new Set([...supported, ...Object.keys(mapping), ...linkedSpecs.map(spec => spec.modelId)]);
   const protocol = getChannelVideoProtocol(channel);
-  const canAdd = Boolean(channel.type === 'huss' || channel.type === 'apipath' || channel.type === 'image2pro' || channel.type === 'pokoo' || channel.type === 'maxforai' || channel.type === 'xdeal' || protocol || allowsStandardChannelModelConfiguration(sqlite, channel));
+  const canAdd = Boolean(channel.type === 'huss' || channel.type === 'apipath' || channel.type === 'image2pro' || channel.type === 'pokoo' || channel.type === 'maxforai' || channel.type === 'xdeal' || channel.type === 'hmstudio' || protocol || allowsStandardChannelModelConfiguration(sqlite, channel));
   const restored = isSnumomReconnectChannel(channel) ? reconnectedSnumomModels(sqlite) : new Set<string>();
   const rows = [...ids].filter(id => id !== '*' && (!isRetiredVideoModel(id) || restored.has(id))).map(modelId => {
     const model = savedModels.get(modelId);
@@ -73,7 +74,7 @@ function readConfiguration(channel: Channel) {
     const routes = spec?.routes.filter(route => route.channelId === channel.id) ?? [];
     const capabilities: string[] = JSON.parse(model?.capabilities || '[]');
     const kind = capabilities.includes('video') ? 'video' : capabilities.some(capability => ['image', 'image_gen'].includes(capability)) ? 'image' : null;
-    const editable = Boolean((['image2pro', 'maxforai'].includes(channel.type) && model?.provider === channel.type || canAdd && !protocol && !['huss', 'apipath', 'image2pro', 'pokoo', 'maxforai', 'xdeal'].includes(channel.type) && model) && capabilities.includes('text') && !spec && typeof mapping[modelId] === 'string') || Boolean(canAdd && model && spec?.routes.length === 1 && (routes[0]?.id.startsWith(CHANNEL_MODEL_ROUTE_PREFIX) || channel.type === 'huss' && routes[0]?.id.startsWith('huss-' + channel.id + '-') || channel.type === 'apipath' && routes[0]?.id.startsWith('apipath-' + channel.id + '-') || channel.type === 'image2pro' && routes[0]?.id.startsWith('image2pro-' + channel.id + '-') || channel.type === 'pokoo' && routes[0]?.id.startsWith('pokoo-' + channel.id + '-') || channel.type === 'maxforai' && routes[0]?.id.startsWith('maxforai-' + channel.id + '-') || channel.type === 'xdeal' && routes[0]?.id.startsWith('xdeal-' + channel.id + '-') || channel.type === 'yinhe' && routes[0]?.id.startsWith('yinhe-' + channel.id + '-'))
+    const editable = Boolean((['image2pro', 'maxforai'].includes(channel.type) && model?.provider === channel.type || canAdd && !protocol && !['huss', 'apipath', 'image2pro', 'pokoo', 'maxforai', 'xdeal', 'hmstudio'].includes(channel.type) && model) && capabilities.includes('text') && !spec && typeof mapping[modelId] === 'string') || Boolean(canAdd && model && spec?.routes.length === 1 && (routes[0]?.id.startsWith(CHANNEL_MODEL_ROUTE_PREFIX) || channel.type === 'huss' && routes[0]?.id.startsWith('huss-' + channel.id + '-') || channel.type === 'apipath' && routes[0]?.id.startsWith('apipath-' + channel.id + '-') || channel.type === 'image2pro' && routes[0]?.id.startsWith('image2pro-' + channel.id + '-') || channel.type === 'pokoo' && routes[0]?.id.startsWith('pokoo-' + channel.id + '-') || channel.type === 'maxforai' && routes[0]?.id.startsWith('maxforai-' + channel.id + '-') || channel.type === 'xdeal' && routes[0]?.id.startsWith('xdeal-' + channel.id + '-') || channel.type === 'yinhe' && routes[0]?.id.startsWith('yinhe-' + channel.id + '-'))
       && routes[0].executionModel === modelId && allowsChannelModelConfigurationRoute(sqlite, channel, routes[0].id));
     return {
       modelId, displayName: model?.displayName || modelId,
@@ -99,6 +100,7 @@ function readConfiguration(channel: Channel) {
   if (channel.type === 'pokoo') result.pokoo = true;
   if (channel.type === 'maxforai') result.maxforai = true;
   if (channel.type === 'xdeal') result.xdeal = true;
+  if (channel.type === 'hmstudio') result.hmstudio = true;
   if (!canAdd) result.addUnavailableReason = canSync
     ? '此渠道尚未开放后台新增型号。可同步和查看已接入的型号。'
     : '当前版本未接入此渠道类型的生成协议。可以查看已有配置。';
@@ -211,9 +213,9 @@ export async function listAuthorizedChannelModels(channelId: number) {
   return channel.type === 'image2pro' ? enrichImage2proCatalog(catalog) : catalog;
 }
 
-function validateDraft(draft: ChannelModelDraft, protocol?: ChannelVideoProtocol, image2pro = false, reconnect = false, apipath = false, huss = false, pokoo = false, maxforai = false, xdeal = false) {
-  const allowText = image2pro || maxforai || (!protocol && !apipath && !huss && !pokoo && !xdeal);
-  if (!draft || typeof draft.modelId !== 'string' || (!image2pro && !apipath && !huss && !pokoo && !maxforai && !xdeal && !modelIdPattern.test(draft.modelId))
+function validateDraft(draft: ChannelModelDraft, protocol?: ChannelVideoProtocol, image2pro = false, reconnect = false, apipath = false, huss = false, pokoo = false, maxforai = false, xdeal = false, hmstudio = false) {
+  const allowText = image2pro || maxforai || (!protocol && !apipath && !huss && !pokoo && !xdeal && !hmstudio);
+  if (!draft || typeof draft.modelId !== 'string' || (!image2pro && !apipath && !huss && !pokoo && !maxforai && !xdeal && !hmstudio && !modelIdPattern.test(draft.modelId))
     || typeof draft.displayName !== 'string' || !draft.displayName.trim() || draft.displayName.length > 120
     || typeof draft.upstreamModel !== 'string' || !draft.upstreamModel.trim()
     || draft.upstreamModel !== draft.upstreamModel.trim() || draft.upstreamModel.length > 160 || draft.upstreamModel === '*'
@@ -234,11 +236,11 @@ function validateDraft(draft: ChannelModelDraft, protocol?: ChannelVideoProtocol
     if (!draft.modelId.trim() || draft.modelId !== draft.modelId.trim() || draft.modelId.length > 160 || /[\x00-\x1f\x7f*]/.test(draft.modelId) || Object.hasOwn(Object.prototype,draft.modelId)) throw fail('请填写有效的本站模型 ID');
     return;
   }
-  if (pokoo || maxforai || xdeal) {
+  if (pokoo || maxforai || xdeal || hmstudio) {
     if (!draft.modelId.trim() || draft.modelId !== draft.modelId.trim() || draft.modelId.length > 160 || /[\x00-\x1f\x7f*]/.test(draft.modelId) || Object.hasOwn(Object.prototype, draft.modelId)) {
       throw fail('请填写有效的本站模型 ID');
     }
-    if (draft.limits.maxOutputs !== 1) throw fail(`${xdeal ? 'Xdeal' : maxforai ? 'MaxForAI' : 'Pokoo'} 每次生成一份图片或视频`);
+    if (draft.limits.maxOutputs !== 1) throw fail(`${hmstudio ? 'HM Studio' : xdeal ? 'Xdeal' : maxforai ? 'MaxForAI' : 'Pokoo'} 每次生成一份图片或视频`);
     return;
   }
   if (apipath) {
@@ -360,7 +362,7 @@ export async function saveChannelModelConfiguration(channelId: number, draft: Ch
   const channel = getChannel(channelId);
   const protocol = getChannelVideoProtocol(channel);
   const reconnect = isSnumomReconnectChannel(channel) && isRetiredVideoModel(draft.modelId);
-  validateDraft(draft, protocol, channel.type === 'image2pro', reconnect, channel.type === 'apipath', channel.type === 'huss', channel.type === 'pokoo', channel.type === 'maxforai', channel.type === 'xdeal');
+  validateDraft(draft, protocol, channel.type === 'image2pro', reconnect, channel.type === 'apipath', channel.type === 'huss', channel.type === 'pokoo', channel.type === 'maxforai', channel.type === 'xdeal', channel.type === 'hmstudio');
   const original = readConfiguration(channel);
   const originalId = channel.type === 'image2pro' ? draft.originalModelId ?? draft.modelId : draft.modelId;
   if (draft.originalModelId !== undefined && (channel.type !== 'image2pro' || typeof draft.originalModelId !== 'string' || !original.result.models.some(row => row.modelId === originalId))) throw fail('原模型不存在，请重新打开后编辑',409);
@@ -400,7 +402,9 @@ export async function saveChannelModelConfiguration(channelId: number, draft: Ch
   };
   assertVersion(original);
   const manual = channel.type === 'apipath' && draft.apipathManual === true;
-  const catalogEntry = manual ? manualApipathEntry(channelId, draft) : (await fetchCatalog(channel)).find(entry => entry.id === draft.upstreamModel);
+  const catalogEntry = channel.type === 'hmstudio'
+    ? { id: draft.upstreamModel, kind: draft.kind as 'video' | 'image', limits: draft.limits }
+    : manual ? manualApipathEntry(channelId, draft) : (await fetchCatalog(channel)).find(entry => entry.id === draft.upstreamModel);
   if (!catalogEntry) throw fail('该上游型号未出现在此 Key 的授权目录中，或不支持在此添加', 409);
   if (channel.type === 'huss') { try { validateHussConfiguration(draft,catalogEntry); } catch(error:any) { throw fail(error.message,409); } }
   if (channel.type === 'image2pro') validateImage2proCatalogDraft(draft, catalogEntry);
@@ -438,7 +442,7 @@ export async function saveChannelModelConfiguration(channelId: number, draft: Ch
       ...(live.type==='huss'&&draft.kind==='video'?{huss:{protocol:'unified-v1' as const}}:{}),
       ...(channel.type === 'apipath' && (catalogEntry as ApipathCatalogEntry).apipath ? { apipath: (catalogEntry as ApipathCatalogEntry).apipath } : {}),
       ...(protocol === 'snumom' ? { snumom: structuredClone(draft.snumom!) } : {}),
-      id: originalRoute?.id ?? (live.type === 'huss' ? HUSS_CONFIGURATION_PREFIX : manual ? APIPATH_MANUAL_ROUTE_PREFIX : live.type === 'apipath' ? 'admin-channel-model-apipath-' : live.type === 'image2pro' ? 'admin-channel-model-image2pro-' : live.type === 'pokoo' ? POKOO_MODEL_ROUTE_PREFIX : live.type === 'maxforai' ? MAXFORAI_MODEL_ROUTE_PREFIX : live.type === 'xdeal' ? XDEAL_MODEL_ROUTE_PREFIX : protocol ? channelVideoProtocols[protocol].prefix : CHANNEL_MODEL_ROUTE_PREFIX) + randomUUID(), channelId, executionModel: draft.modelId,
+      id: originalRoute?.id ?? (live.type === 'huss' ? HUSS_CONFIGURATION_PREFIX : manual ? APIPATH_MANUAL_ROUTE_PREFIX : live.type === 'apipath' ? 'admin-channel-model-apipath-' : live.type === 'image2pro' ? 'admin-channel-model-image2pro-' : live.type === 'pokoo' ? POKOO_MODEL_ROUTE_PREFIX : live.type === 'maxforai' ? MAXFORAI_MODEL_ROUTE_PREFIX : live.type === 'xdeal' ? XDEAL_MODEL_ROUTE_PREFIX : live.type === 'hmstudio' ? HM_STUDIO_MODEL_ROUTE_PREFIX : protocol ? channelVideoProtocols[protocol].prefix : CHANNEL_MODEL_ROUTE_PREFIX) + randomUUID(), channelId, executionModel: draft.modelId,
       upstreamModel: draft.upstreamModel, enabled: draft.routeEnabled ?? originalRoute?.enabled ?? true, limits,
       cost: cost?.cost ?? null, costUnit: cost?.costUnit ?? 'unknown',
       resolutionCosts: cost?.resolutionCosts ?? {}, priority: originalRoute?.priority ?? live.priority,
@@ -501,6 +505,42 @@ export async function previewAuthorizedChannelModelRequest(channelId: number, dr
     if(!entry)throw fail('该型号未出现在对应 Key 的授权目录或当前协议文档中',409);
     validateApipathDraft(draft,entry);
     return previewApipathRequest(draft,entry,sample);
+  }
+  if (channel.type === 'hmstudio') {
+    validateDraft(draft, undefined, false, false, false, false, false, false, false, true);
+    if (!sample || typeof sample !== 'object' || Array.isArray(sample)) throw fail('预览参数无效');
+    const l = draft.limits;
+    const seconds = sample.seconds ?? l.defaultSeconds ?? (l.duration.mode === 'options' ? l.duration.values[0] : l.duration.min);
+    const ratio = sample.ratio ?? l.ratios[0];
+    const resolution = sample.resolution ?? l.resolutions[0];
+    const images = sample.images ?? l.minImages;
+    const videos = sample.videos ?? 0;
+    const audios = sample.audios ?? 0;
+    const mismatches = routingMismatches(l, { seconds, ratio, resolution, images, videos, audios, outputs: 1, firstFrame: false, lastFrame: false }, draft.kind === 'image' ? 'image' : 'video');
+    if (mismatches.length) throw fail(mismatches.join('；'));
+    const urls = (count: number, ext: string) => Array.from({ length: count }, (_, i) => `https://example.invalid/${ext}-${i + 1}.${ext}`);
+    const prompt = '请求体预览示例';
+    if (draft.kind === 'image') {
+      return {
+        method: 'POST',
+        path: '/v1/images/generations',
+        body: { model: draft.upstreamModel, prompt, ratio, resolution, ...(images ? { images: urls(images, 'jpg') } : {}) },
+      };
+    }
+    return {
+      method: 'POST',
+      path: '/v1/videos',
+      body: buildHmStudioVideoPayload({
+        model: draft.upstreamModel,
+        prompt,
+        duration: seconds,
+        ratio,
+        resolution,
+        imageSources: images ? urls(images, 'jpg') : undefined,
+        videoSources: videos ? urls(videos, 'mp4') : undefined,
+        audioSources: audios ? urls(audios, 'mp3') : undefined,
+      }),
+    };
   }
   if (channel.type === 'xdeal') {
     validateDraft(draft, undefined, false, false, false, false, false, false, true);

@@ -2,7 +2,7 @@ import { zhiyingBindings } from './zhiyingModelBindings.js';
 import { HUSS_CONFIGURATION_PREFIX, hussConfigurationCatalog } from '../../shared/hussConfiguration.js';
 import type Database from 'better-sqlite3';
 import type { ModelSpecification } from '../../shared/modelRouting.js';
-import { channelVideoProtocols, type ChannelVideoProtocol } from '../../shared/channelModelConfiguration.js';
+import { channelVideoProtocols, HM_STUDIO_MODEL_ROUTE_PREFIX, type ChannelVideoProtocol } from '../../shared/channelModelConfiguration.js';
 import { imageSpecificationId } from '../../shared/modelRouting.js';
 import { GOOGLE_SYNC_MODEL_IDS } from '../../shared/googleSyncModels.js';
 import { HAYA_MODEL_IDS, hayaUpstreamModelId } from '../../shared/hayaVideo.js';
@@ -159,6 +159,17 @@ export function channelCatalogBindings(sqlite: Database.Database, channel: Chann
         && (spec.kind==='video'&&route.huss?.protocol==='unified-v1'||known.some(e=>e.id===route.upstreamModel&&e.kind===spec.kind))) bindings.set(spec.modelId,route.upstreamModel);
     }
   }
+  if (channel.type === 'hmstudio') {
+    for (const spec of loadRoutes(sqlite)) {
+      for (const route of spec.routes) {
+        if (route.channelId === channel.id && route.id.startsWith(HM_STUDIO_MODEL_ROUTE_PREFIX)
+          && spec.modelId === route.executionModel && mapping[spec.modelId] === route.upstreamModel
+          && !bindings.has(spec.modelId)) {
+          bindings.set(spec.modelId, route.upstreamModel);
+        }
+      }
+    }
+  }
   if (protocol) {
     for (const spec of loadRoutes(sqlite)) {
       for (const route of spec.routes) {
@@ -195,6 +206,7 @@ export function allowsChannelModelConfigurationRoute(sqlite: Database.Database, 
   if (channel.type === 'pokoo') return routeId.startsWith('admin-channel-model-pokoo-') || routeId.startsWith('pokoo-' + channel.id + '-');
   if (channel.type === 'maxforai') return routeId.startsWith('admin-channel-model-maxforai-') || routeId.startsWith('maxforai-' + channel.id + '-');
   if (channel.type === 'xdeal') return routeId.startsWith('admin-channel-model-xdeal-') || routeId.startsWith('xdeal-' + channel.id + '-');
+  if (channel.type === 'hmstudio') return routeId.startsWith(HM_STUDIO_MODEL_ROUTE_PREFIX);
   if (channel.type === 'yinhe' && routeId.startsWith('yinhe-' + channel.id + '-')) return true;
   const expected = (Object.keys(channelVideoProtocols) as ChannelVideoProtocol[])
     .find(protocol => routeId.startsWith(channelVideoProtocols[protocol].prefix));
