@@ -88,7 +88,8 @@ export async function createWanfengVideo(channel: Channel, payload: ReturnType<t
     && message.includes(': the model is claimed by a task plugin, which has no enabled channel serving it (distributor)');
   const invalidRequest = code === 'invalid_request_error' && typeof message === 'string'
     && (response.ok || [400, 422].includes(response.status));
-  const rejected = (invalidRequest || distributorRejected)
+  const explicit5xx = [500, 502, 503, 504].includes(response.status) && Boolean(code || message);
+  const rejected = (invalidRequest || distributorRejected || explicit5xx)
     && !['queued', 'processing', 'in_progress', 'completed'].includes(raw?.status);
   throw new WanfengSubmissionError(rejected ? reason : reason + '，未取得可查询任务编号', response.status, rejected);
 }

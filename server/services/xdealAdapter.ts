@@ -72,7 +72,7 @@ function errorFrom(c: ChannelLike, stage: string, raw: any, status: number): Xde
   const { code, message } = extractErrorDetail(raw);
   const hasId = Boolean(extractTaskId(raw));
   // Per xdeal docs: 400/401/402/403/404/422/429 without task ID are explicit rejections (no charge).
-  const rejected = !hasId && [400, 401, 402, 403, 404, 422, 429].includes(status) && Boolean(message || code);
+  const rejected = !hasId && [400, 401, 402, 403, 404, 422, 429, 500, 502, 503, 504].includes(status) && Boolean(message || code);
   const uncertain = !rejected && !hasId;
   const diag = upstreamDiagnostic(
     'Xdeal',

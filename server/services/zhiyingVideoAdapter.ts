@@ -243,7 +243,7 @@ function parseTask(channel: Channel, stage: Stage, response: Response, raw: any,
   }
   if (!identified || !response.ok) {
     // A structured rejection and no competing task evidence. Conflict can refer to a prior accepted task.
-    const documentedRejection = [400, 402].includes(response.status)
+    const documentedRejection = [400, 402, 500, 502, 503, 504].includes(response.status)
       || (response.status === 401 && raw?.error?.code === 'invalid_api_key');
     const rejection = stage === '创建任务' && documentedRejection && !id &&
       !raw?.status && !!raw?.error && typeof raw.error.code === 'string' && typeof raw.error.message === 'string';

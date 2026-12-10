@@ -43,7 +43,7 @@ async function request(channel: HussChannel, endpoint: string, body?: Record<str
   try { raw = await response.json(); } catch { throw new HussImageError('HUSS 图片响应不是有效 JSON，HTTP ' + response.status); }
   if (body && typeof raw?.task_id === 'string' && raw.task_id.trim()) onReceipt?.(raw.task_id);
   if (!response.ok || raw.error && !raw.task_id && body) {
-    const rejected = Boolean(body && !raw.task_id && [400,401,402,403,422,429].includes(response.status));
+    const rejected = Boolean(body && !raw.task_id && [400,401,402,403,422,429,500,502,503,504].includes(response.status));
     throw new HussImageError(upstreamDiagnostic('HUSS Midjourney', body ? '图片提交' : '图片查询', raw, channel.apiKey, response.status), rejected);
   }
   return raw;

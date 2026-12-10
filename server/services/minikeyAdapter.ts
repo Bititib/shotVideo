@@ -32,7 +32,7 @@ export async function submitMinikey(c: MinikeyChannel, kind: MinikeyKind, payloa
   const id = kind === 'images' ? raw?.task_id : raw?.id;
   if (validId(id)) { persistId(id); return { id, raw }; }
   const rejection = typeof raw?.detail === 'string' && !raw?.status && !id &&
-    ([400, 401, 402, 413].includes(response.status) || kind === 'images' && response.status === 502);
+    [400, 401, 402, 413, 500, 502, 503, 504].includes(response.status);
   throw new MinikeyError(diagnostic(c, '提交', raw, response.status), 'submit', response.status, rejection);
 }
 export function normalizeMinikeyTask(c: MinikeyChannel, kind: MinikeyKind, id: string, raw: any) {

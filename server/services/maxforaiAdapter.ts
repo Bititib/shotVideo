@@ -76,7 +76,7 @@ function errorFrom(c: ChannelLike, stage: string, raw: any, status: number, head
   const hasId = Boolean(extractTaskId(raw));
   // Explicit rejections: 400/401/402/403/404/422/429 without task ID, or explicit reference_check_unavailable 503 pre-check failure.
   const explicitPrecheck = status === 503 && code === 'reference_check_unavailable';
-  const rejected = !hasId && (([400, 401, 402, 403, 404, 422, 429].includes(status) && Boolean(message || code)) || explicitPrecheck);
+  const rejected = !hasId && (([400, 401, 402, 403, 404, 422, 429, 500, 502, 503, 504].includes(status) && Boolean(message || code)) || explicitPrecheck);
   const uncertain = !rejected && !hasId;
   const diag = upstreamDiagnostic(
     'MaxForAI',

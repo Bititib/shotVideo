@@ -42,9 +42,8 @@ function errorFrom(c: Channel, stage: string, raw: any, status: number) {
   const code = err?.code ?? raw?.code;
   const conflict = status === 409 && typeof message === 'string' && /报价.*(?:变更|变化|不匹配)/.test(message) && !/重复|处理中|订单号/.test(message);
   const rejected = !taskId(raw) && Boolean(message || code) && (
-    [400,401,402,403,413,422,429].includes(status) || conflict ||
-    code === 'INVALID_API_KEY' || code === 'RESOLUTION_NOT_ALLOWED' ||
-    status === 502 && typeof message === 'string' && /提交失败.*上游 HTTP 413/.test(message));
+    [400,401,402,403,413,422,429,500,502,503,504].includes(status) || conflict ||
+    code === 'INVALID_API_KEY' || code === 'RESOLUTION_NOT_ALLOWED');
   return new YinheError(upstreamDiagnostic('银河', stage, { error: { code, message: message || '上游未提供具体原因' }, request_id: raw?.request_id }, c.apiKey, status), status, rejected);
 }
 export async function yinheJson(c: Channel, path: string, stage: string, payload?: object) {

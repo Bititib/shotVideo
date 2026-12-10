@@ -175,15 +175,18 @@ export function submissionFailure(status: number, text: string, channel?: { type
   try { payload = JSON.parse(text); } catch {}
   const task = videoSubmission ? videoErrorTaskId(payload, headers)
     : payload?.task_id || payload?.taskId || payload?.request_id || payload?.id || payload?.data?.task_id || payload?.data?.id;
+  const explicit5xxJson = !task && [500, 502, 503, 504].includes(status) && payload && typeof payload === 'object' && !Array.isArray(payload)
+    && !/<!doctype\s+html|<html\b/i.test(text) && Boolean(payload.error || payload.message || payload.code || payload.detail);
   const rejected = !task && ([401, 402, 429].includes(status) || (status === 403 && /api.?key|unauthori[sz]ed|余额|quota|credit/i.test(text))
-    || (!videoSubmission && status === 503 && /unavailable|maintenance|维护|不可用|overload|capacity|busy/i.test(text)));
+    || (!videoSubmission && status === 503 && /unavailable|maintenance|维护|不可用|overload|capacity|busy/i.test(text))
+    || explicit5xxJson);
   const blocked = [401, 402].includes(status) || (status === 403 && rejected);
   if ([502, 504, 524].includes(status) && /<!doctype\s+html|<html\b/i.test(text)) {
     return new SpecificationUpstreamError(upstreamDiagnostic(channel?.type || 'OpenAI-compatible', '上游网关响应超时，任务可能已受理或完成；请勿重复提交', text, '', status, headers?.get('x-request-id') || undefined), false, true, false, status);
   }
   const uncertain = Boolean(task) || status === 408 || status >= 500 && !rejected;
   return new SpecificationUpstreamError(upstreamDiagnostic(channel?.type || 'OpenAI-compatible', '提交', text, '', status, headers?.get('x-request-id') || undefined),
-    rejected, uncertain, blocked, status, !uncertain);
+    rejected && !explicit5xxJson, uncertain, blocked, status, !uncertain);
 }
 export function publishSpecificationAsset(source: string, baseUrl: string): string {
   if (!source.startsWith('data:')) return publishReferenceUrl(source, baseUrl);

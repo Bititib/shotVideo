@@ -125,7 +125,7 @@ it.each(['disconnect', 'ambiguous-503'])('keeps an uncertain batch reservation w
     if (url.endsWith('/api/video/generate')) return localFetch(origin + '/api/video/generate', init);
     expect(url).toBe(WANFENG_BASE_URL + '/v1/videos');
     if (scenario === 'ambiguous-503') {
-      return Response.json({ error: { code: 'model_not_found', message: 'upstream status unavailable' } }, { status: 503 });
+      return new Response('<html>503 gateway timeout</html>', { status: 503 });
     }
     throw new Error('connection dropped after submission');
   });

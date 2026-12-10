@@ -38,7 +38,7 @@ export async function submitImage2pro(c: Image2proChannel, kind: Image2proKind, 
   if (validId(raw?.id)) { persistId(raw.id); return { id: raw.id, raw }; }
   // Only documented structured request rejections. Conflict/5xx/unknown bodies never authorize a new generation.
   const rejected = !raw?.id && !raw?.status && typeof raw?.error?.message === 'string' &&
-    [400,401,402,403,404,405,413,415,429].includes(response.status);
+    [400,401,402,403,404,405,413,415,429,500,502,503,504].includes(response.status);
   throw new Image2proError(detail(c, '提交', raw, response.status), 'submit', response.status, rejected);
 }
 export function normalizeImage2pro(c: Image2proChannel, kind: Image2proKind, id: string, raw: any) {

@@ -1,11 +1,11 @@
 import { expect, it, vi } from 'vitest';
 import { submitImage2pro, pollImage2pro, normalizeImage2pro } from '../server/services/image2proAdapter.js';
 const c={baseUrl:'https://api.image2pro.top/v1',apiKey:'secret-test-key'}, id='a'.repeat(32), key='order-123456';
-it.each([400,401,402,403,404,405,413,415,429])('recognizes documented structured rejection %s',async status=>{
+it.each([400,401,402,403,404,405,413,415,429,500,502,503,504])('recognizes documented structured rejection %s',async status=>{
  await expect(submitImage2pro(c,'image',{},key,()=>{},()=>{},async()=>Response.json({error:{message:'具体原因',code:'test'}},{status}))).rejects.toMatchObject({confirmedFailure:true});
 });
-it.each([409,500,503])('does not refund unknown acceptance %s',async status=>{
- const fetcher=vi.fn(async()=>Response.json({error:{message:'busy'}},{status}));
+it('does not refund unknown acceptance 409',async()=>{
+ const fetcher=vi.fn(async()=>Response.json({error:{message:'busy'}},{status:409}));
  await expect(submitImage2pro(c,'video',{},key,()=>{},()=>{},fetcher)).rejects.toMatchObject({confirmedFailure:false});expect(fetcher).toHaveBeenCalledOnce();
 });
 it('persists logical request and receipt before classifying even a non-2xx task',async()=>{

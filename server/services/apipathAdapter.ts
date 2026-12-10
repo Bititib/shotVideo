@@ -50,7 +50,7 @@ export async function apipathRequest(c: ApipathChannel, endpoint: string, body?:
     const rejected = submitting && !id && ((response.status === 400 && ['invalid_request_error','invalid_request','reference_duration_missing','unsupported_media','provider_param_rejected'].includes(code))
       || (endpoint==='/v1/video/generations' && response.status===400 && typeof raw?.error==='string' && Boolean(raw.error.trim()))
       || (response.status === 401 && code === 'invalid_api_key') || (response.status === 429 && code === 'rate_limit_exceeded')
-      || ([500,502].includes(response.status) && code === 'provider_error'));
+      || ([500, 502, 503, 504].includes(response.status) && Boolean(code || raw?.error?.message || raw?.message)));
     throw new ApipathError(diagnostic(c, submitting ? '提交' : '查询', raw, response.status), !rejected, response.status);
   }
   return raw;

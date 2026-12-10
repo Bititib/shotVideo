@@ -234,12 +234,12 @@ describe('Xdeal channel integration', () => {
       uncertain: false,
     });
 
-    // 502 server outage without task ID -> rejected = false, uncertain = true
+    // Structured 502 error without task ID -> rejected = true, uncertain = false (auto-refund)
     vi.stubGlobal('fetch', vi.fn(async () => jsonRes({ error: { message: '上游繁忙' } }, 502)));
     await expect(submitXdealTask(sampleChannel, { model: 'seedance2.5' })).rejects.toMatchObject({
       status: 502,
-      rejected: false,
-      uncertain: true,
+      rejected: true,
+      uncertain: false,
     });
   });
 

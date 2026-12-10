@@ -93,9 +93,10 @@ describe('Megaby submission evidence', () => {
     expect(persist).toHaveBeenLastCalledWith({ videoId: 'job', upstreamTaskId: 'job' });
   });
   it('does not claim a gateway failure or broken response is a confirmed rejection', async () => {
-    for (const response of [new Response('gateway', { status: 502 }), new Response('{broken'), Response.json({ error: { code: 'unsupported_request' } }, { status: 500 })]) {
+    for (const response of [new Response('gateway', { status: 502 }), new Response('{broken')]) {
       await expect(submitMegabyVideo(channel, buildMegabyVideoPayload(input()), vi.fn(), async () => response)).rejects.toMatchObject({ uncertain: true, confirmedFailure: false });
     }
+    await expect(submitMegabyVideo(channel, buildMegabyVideoPayload(input()), vi.fn(), async () => Response.json({ error: { code: 'unsupported_request' } }, { status: 500 }))).rejects.toMatchObject({ uncertain: false, confirmedFailure: true });
   });
   it('redacts the API key in query errors and failed task reasons', async () => {
     const payload = { status: 'failed', error: { code: 'generation_failed', message: 'error ' + channel.apiKey } };

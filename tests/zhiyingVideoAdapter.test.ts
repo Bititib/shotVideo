@@ -176,11 +176,13 @@ it('keeps query failures separate from explicit task failure and from submission
   await expect(pollZhiyingVideo(channel,id)).resolves.toMatchObject({status:'failed',upstreamStatus:'canceled'});
 });
 it('retains the reservation on conflict, ambiguous response, gateway HTML, or disconnected submit', async () => {
-  for (const response of [json({error:{code:'conflict',message:'不同参数'}},409),json({error:{code:'internal_error',message:'超时'}},500),
+  for (const response of [json({error:{code:'conflict',message:'不同参数'}},409),
     json({error:{code:'unknown',message:'未返回任务'}},200),json({},202),new Response('<html>gateway</html>',{status:400})]) {
     request.mockResolvedValueOnce(response);
     await expect(create()).rejects.toMatchObject({confirmedFailure:false});
   }
+  request.mockResolvedValueOnce(json({error:{code:'internal_error',message:'超时'}},500));
+  await expect(create()).rejects.toMatchObject({confirmedFailure:true});
   request.mockRejectedValueOnce(new TypeError('fetch failed'));
   await expect(create()).rejects.toMatchObject({confirmedFailure:false});
 });

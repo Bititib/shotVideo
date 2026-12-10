@@ -30,10 +30,9 @@ export function classifyHmSubmission(status: number, body: any, headers: Pick<He
     return { outcome: 'rejected' as const, taskId: '' };
   if (rejectedHttp || status >= 200 && status < 300 && error)
     return { outcome: 'rejected' as const, taskId: '' };
-  // HM docs: 503 is busy/retry later, with a complete {"error": "..."} body.
-  if (status === 503 && typeof body?.error === 'string' && body.error.trim())
+  // Explicit 5xx JSON error response without task ID/accepted state -> confirmed failure (auto-refund).
+  if ([500, 502, 503, 504].includes(status) && typeof message === 'string' && message.trim() && !/<!doctype\s+html|<html\b/i.test(message))
     return { outcome: 'rejected' as const, taskId: '' };
-  // Other 5xx bodies are not a verified HM refusal contract.
   return { outcome: 'unknown' as const, taskId: '' };
 }
 

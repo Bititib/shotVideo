@@ -30,7 +30,7 @@ describe('Pidoi 同步直连模式', () => {
     await expect(submitPidoiImage(channel, {}, f, { mode: 'sync' })).rejects.toMatchObject({ confirmedFailure: status < 500, status });
     expect(f).toHaveBeenCalledTimes(1);
   });
-  it('HTTP 503 model_not_found 是明确未受理，其他 503 仍保留待核实', async () => {
+  it('HTTP 503 结构化报错无任务 ID 直接判定失败退费，非 JSON 网关错误保留待核实', async () => {
     const rejected = vi.fn().mockResolvedValue(Response.json({ error: {
       code: 'model_not_found', message: 'No available channel for model gpt-image-2 under group default',
     } }, { status: 503 }));
@@ -39,11 +39,17 @@ describe('Pidoi 同步直连模式', () => {
     });
     expect(rejected).toHaveBeenCalledTimes(1);
 
-    const unknown = vi.fn().mockResolvedValue(Response.json({ error: { code: 'service_unavailable', message: 'temporarily unavailable' } }, { status: 503 }));
-    await expect(submitPidoiImage(channel, {}, unknown, { mode: 'sync' })).rejects.toMatchObject({
-      status: 503, upstreamCode: 'service_unavailable', confirmedFailure: false,
+    const structured503 = vi.fn().mockResolvedValue(Response.json({ error: { code: 'service_unavailable', message: 'temporarily unavailable' } }, { status: 503 }));
+    await expect(submitPidoiImage(channel, {}, structured503, { mode: 'sync' })).rejects.toMatchObject({
+      status: 503, upstreamCode: 'service_unavailable', confirmedFailure: true,
     });
-    expect(unknown).toHaveBeenCalledTimes(1);
+    expect(structured503).toHaveBeenCalledTimes(1);
+
+    const html503 = vi.fn().mockResolvedValue(new Response('<html>503</html>', { status: 503 }));
+    await expect(submitPidoiImage(channel, {}, html503, { mode: 'sync' })).rejects.toMatchObject({
+      status: 503, confirmedFailure: false,
+    });
+    expect(html503).toHaveBeenCalledTimes(1);
   });
   it.each([404, 405])('同步路由明确不可用 %s 后只补试一次异步', async status => {
     const onFallback = vi.fn();

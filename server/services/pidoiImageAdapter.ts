@@ -70,11 +70,10 @@ async function readResponse(c: Channel, response: Response, options: SubmitOptio
     const headerId = response.headers.get('x-task-id') || '';
     const taskId = evidence?.taskId || (/^[A-Za-z0-9_-]{1,200}$/.test(headerId) ? headerId : '');
     const upstreamCode = pidoiErrorCode(raw);
+    const structured5xx = [500, 502, 503, 504].includes(response.status)
+      && Boolean(raw && typeof raw === 'object' && !Array.isArray(raw) && (raw.error || raw.message || upstreamCode));
     const rejected = submission && !taskId && ([400, 401, 402, 403, 404, 405, 413, 415, 422, 429, 451].includes(response.status)
-      // Pidoi uses HTTP 503 for this business-level routing rejection. Its
-      // structured code confirms that no task was accepted; unrelated 5xx
-      // responses remain uncertain and must not be refunded automatically.
-      || response.status === 503 && upstreamCode === 'model_not_found');
+      || structured5xx);
     const message = String(raw?.error?.message || raw?.message || text).trim();
     const routeUnavailable = rejected && [404, 405].includes(response.status)
       && (/^(?:404\s+)?(?:page\s+)?not found[.!]?$/i.test(message)

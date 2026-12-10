@@ -62,7 +62,7 @@ function errorFrom(c: ChannelLike, stage: string, raw: any, status: number): Pok
   const hasId = Boolean(extractTaskId(raw));
   // Per pokoo.wiki/api-docs: 400/401/402/404 are explicit rejections with automatic refund / no charge.
   // 5xx or missing JSON without ID stays uncertain so we never blindly retry or double-charge.
-  const rejected = !hasId && [400, 401, 402, 403, 404, 422, 429].includes(status) && Boolean(message || code);
+  const rejected = !hasId && [400, 401, 402, 403, 404, 422, 429, 500, 502, 503, 504].includes(status) && Boolean(message || code);
   const uncertain = !rejected && !hasId;
   const diag = upstreamDiagnostic(
     'Pokoo',

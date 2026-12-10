@@ -160,12 +160,12 @@ describe('Pokoo channel integration', () => {
       uncertain: false,
     });
 
-    // 503 upstream outage without task ID -> rejected = false, uncertain = true
+    // 503 structured error without task ID -> rejected = true, uncertain = false (auto-refund)
     vi.stubGlobal('fetch', vi.fn(async () => jsonRes({ error: { message: '上游算力临时繁忙' } }, 503)));
     await expect(submitPokooVideo(sampleChannel, payload)).rejects.toMatchObject({
       status: 503,
-      rejected: false,
-      uncertain: true,
+      rejected: true,
+      uncertain: false,
     });
   });
 

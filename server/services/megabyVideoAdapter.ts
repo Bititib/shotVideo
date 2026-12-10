@@ -160,7 +160,7 @@ export async function submitMegabyVideo(channel: MegabyChannel, payload: ReturnT
   const terminal = raw?.status === 'failed';
   const conflicting = ['queued', 'in_progress', 'completed'].includes(raw?.status);
   // Explicit client rejection envelopes, excluding timeout/conflict and proxy HTML.
-  const clientRejection = [400, 401, 402, 403, 404, 405, 413, 415, 422, 429].includes(response.status) && Boolean(detail.code || detail.message) && Boolean(raw?.error);
+  const clientRejection = [400, 401, 402, 403, 404, 405, 413, 415, 422, 429, 500, 502, 503, 504].includes(response.status) && Boolean(detail.code || detail.message) && Boolean(raw?.error);
   const rejected = !conflicting && (terminal || clientRejection || response.status < 500 && response.status !== 408 && validationCodes.includes(detail.code));
   throw new MegabyApiError(message, detail.code || 'MISSING_TASK_ID', response.status, !rejected, rejected);
 }

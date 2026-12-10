@@ -64,16 +64,22 @@ async function hussRequest(channel: HussChannel, endpoint: string, body?: unknow
   const failure = payload?.error || payload?.code && payload.code !== 0;
   if (persistent && (!response.ok || failure)) {
     const code = payload?.error?.code || payload?.code;
-    const rejected = [400,401,402,403].includes(response.status) &&
-      ['too_many_references','invalid_task_id_format','invalid_prompt','invalid_input','invalid_duration','unsupported_resolution','invalid_reference_count','invalid_api_key','model_not_allowed','request_not_allowed'].includes(code);
+    const rejected = ([400,401,402,403].includes(response.status) &&
+      ['too_many_references','invalid_task_id_format','invalid_prompt','invalid_input','invalid_duration','unsupported_resolution','invalid_reference_count','invalid_api_key','model_not_allowed','request_not_allowed'].includes(code))
+      || ([500,502,503,504].includes(response.status) && Boolean(payload?.error || payload?.message || code));
     const retry = response.headers.get('retry-after') || '';
     const delay = /^\d+$/.test(retry) ? Number(retry) * 1000 : Math.max(0, Date.parse(retry) - Date.now()) || 0;
     throw new HussApiError(hussFailure(endpoint, payload, response.status, requestId, channel.apiKey), response.status,
       !rejected || payload?.submission_uncertain === true || payload?.data?.submission_uncertain === true || Boolean(videoErrorTaskId(payload, response.headers)), delay);
   }
   if (!response.ok || failure) {
+    const explicit5xxWithoutId = generation && [500,502,503,504].includes(response.status)
+      && !videoErrorTaskId(payload, response.headers)
+      && payload?.submission_uncertain !== true && payload?.data?.submission_uncertain !== true
+      && state !== 'submission_uncertain'
+      && Boolean(payload?.error || payload?.message || payload?.code);
     throw new HussApiError(hussFailure(endpoint, payload, response.status, requestId, channel.apiKey), response.status || 502,
-      generation && (Boolean(videoErrorTaskId(payload, response.headers)) || (!persistent && response.status === 400) || response.status === 409 || response.status === 408 || response.status >= 500 || state === 'submission_uncertain'),
+      generation && !explicit5xxWithoutId && (Boolean(videoErrorTaskId(payload, response.headers)) || (!persistent && response.status === 400) || response.status === 409 || response.status === 408 || response.status >= 500 || state === 'submission_uncertain'),
       (() => { const value = response.headers.get('retry-after') || ''; return /^\d+$/.test(value) ? Number(value) * 1000 : Math.max(0, Date.parse(value) - Date.now()) || 0; })());
   }
   return payload;

@@ -370,11 +370,17 @@ describe('通联 actual specification entry and isolated billing', () => {
     expect(JSON.parse(db.select().from(contents).all().at(-1)!.metadata)).toMatchObject({videoId:'accepted-provider-error',requiresReview:true});
     expect(db.select().from(users).all()[0].balance).toBe(98);expect(fetch).toHaveBeenCalledOnce();
   });
-  it.each(['disconnect','missing','html','upstream'])('holds unknown %s without replay or refund',async kind=>{
-    enable();vi.stubGlobal('fetch',vi.fn(async()=>{if(kind==='disconnect')throw new Error('socket closed');if(kind==='html')return new Response('<html>gateway</html>',{status:502});return Response.json(kind==='missing'?{}:{error:{code:'upstream_error',message:'服务异常'}},{status:kind==='upstream'?502:200});}));
+  it.each(['disconnect','missing','html'])('holds unknown %s without replay or refund',async kind=>{
+    enable();vi.stubGlobal('fetch',vi.fn(async()=>{if(kind==='disconnect')throw new Error('socket closed');if(kind==='html')return new Response('<html>gateway</html>',{status:502});return Response.json({},{status:200});}));
     await handleSpecificationGeneration(request(),response(),'video');resumeSpecificationTasks();
     expect(fetch).toHaveBeenCalledOnce();expect(db.select().from(users).all()[0].balance).toBe(98);
     expect(JSON.parse(db.select().from(contents).all().at(-1)!.metadata)).toMatchObject({requiresReview:true});
+  });
+  it('auto-refunds structured 502 error without task ID',async()=>{
+    enable();vi.stubGlobal('fetch',vi.fn(async()=>Response.json({error:{code:'upstream_error',message:'服务异常'}},{status:502})));
+    await handleSpecificationGeneration(request(),response(),'video');
+    expect(fetch).toHaveBeenCalledOnce();expect(db.select().from(users).all()[0].balance).toBe(100);
+    expect(db.select().from(contents).all().at(-1)!.status).toBe('failed');
   });
   it('honors immediate failed task without querying or losing its ID',async()=>{
     enable();vi.stubGlobal('fetch',vi.fn(async()=>Response.json({task_no:'failed_1',status:'failed',error:{message:'立即失败'}})));
