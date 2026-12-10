@@ -38,7 +38,7 @@ const fail = (status: number, message: string): never => { throw Object.assign(n
 /** Administrator-confirmed non-acceptance; no provider POST and exactly one refund. */
 function confirmNotAccepted(contentId: number, adminId: number, confirmed: unknown, note: unknown, zonghengOnly: boolean, forceAdminRefund = false) {
   assertNoTaskIdVerification(contentId);
-  if (activeSpecificationTasks.has(contentId)) fail(409, '原任务正在提交或恢复，请等待处理结束后再退款');
+  if (!forceAdminRefund && activeSpecificationTasks.has(contentId)) fail(409, '原任务正在提交或恢复，请等待处理结束后再退款');
   if (!Number.isSafeInteger(contentId) || contentId <= 0 || !Number.isSafeInteger(adminId) || adminId <= 0) fail(400, '记录或操作人无效');
   if (confirmed !== true || typeof note !== 'string' || note.trim().length < 6 || note.length > 500) fail(400, '请先核对上游未接单，并填写核对依据');
   const resolutionNote = String(note).trim();
@@ -96,6 +96,7 @@ function confirmNotAccepted(contentId: number, adminId: number, confirmed: unkno
       adminFailureRefundResolution: resolution,
       ...(isZonghengChannel(channel) || meta.actualChannel === 'zongheng' ? { zonghengNotAcceptedResolution: resolution } : {}) };
     db.update(contents).set({status:'failed',cost:0,metadata:JSON.stringify(metadata)}).where(eq(contents.id,contentId)).run();
+    if (forceAdminRefund) activeSpecificationTasks.delete(contentId);
     return { id: contentId, status: 'failed', refundedAmount: amount, refundTarget: target, alreadyResolved: false };
   })();
 }

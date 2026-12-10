@@ -1207,6 +1207,8 @@ async function recoverImages(id: number) {
 
   let deadline = Date.now() + 20 * 60_000;
   while (Date.now() < deadline) {
+    const currentRow = db.select({ status: contents.status }).from(contents).where(eq(contents.id, id)).get();
+    if (!currentRow || ['failed', 'completed'].includes(currentRow.status || '')) return;
     let pending = false;
     let pollDelay = initial.image2proRequests ? 10000 : 8000;
     for (const job of jobs) {
