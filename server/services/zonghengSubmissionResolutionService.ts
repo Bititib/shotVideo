@@ -51,11 +51,12 @@ function confirmNotAccepted(contentId: number, adminId: number, confirmed: unkno
     if (row.status === 'failed' && row.cost === 0 && (meta.adminFailureRefundResolution || meta.zonghengNotAcceptedResolution)) {
       return { id: contentId, status: 'failed', refundedAmount: Number(meta.refundAmount) || 0, alreadyResolved: true };
     }
-    if (row.type !== 'video' || !(row.status === 'review' || row.status === 'processing' && meta.requiresReview === true)) fail(409, '仅可处理待核实的视频任务');
+    const allowedType = zonghengOnly ? row.type === 'video' : ['video', 'image'].includes(row.type);
+    if (!allowedType || !(row.status === 'review' || row.status === 'processing' && meta.requiresReview === true)) fail(409, zonghengOnly ? '仅可处理待核实的视频任务' : '仅可处理待核实的视频或图片任务');
     if (videoSubmissionPending(contentId, meta)) fail(409, '原提交仍在执行，请等待回执后核对，未执行退款');
     const channel = meta.channelId ? db.select().from(channels).where(eq(channels.id, Number(meta.channelId))).get() : null;
     if (zonghengOnly && !isZonghengChannel(channel) && meta.actualChannel !== 'zongheng') fail(409, '该入口仅处理纵横渠道的待核实任务');
-    if (!zonghengOnly && videoReviewKind(meta) !== 'submission') fail(409, '仅可处理提交待核实且未取得上游任务 ID 的视频');
+    if (!zonghengOnly && row.type === 'video' && videoReviewKind(meta) !== 'submission') fail(409, '仅可处理提交待核实且未取得上游任务 ID 的视频');
     if (meta.batchItemId) fail(409, '请通过对应批次处理该记录');
     if (meta.managedSpecification && !meta.billingReservationId) fail(409, '规格任务缺少原预扣账本，请人工核查');
     const taskIds = [meta.videoId, meta.taskId, meta.task_id, meta.upstreamTaskId, meta.upstream_task_id, meta.requestId, meta.request_id,
