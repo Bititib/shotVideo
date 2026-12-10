@@ -11,7 +11,6 @@ import { getModelSpecification } from '../services/modelRoutingService.js';
 import { filterUserModels, assertUserModelAccess } from '../services/userModelAccessService.js';
 import { PricingService } from '../services/pricingService.js';
 import { reserveUserCharge } from '../services/billingReservation.js';
-import { registerUpload, issueUploadUrl } from '../services/uploadAccess.js';
 import { extractImportUrl, importVideoFromUrl } from '../services/videoUrlImportService.js';
 import {
   analyzeVideoWithWebsiteTextModel,
@@ -151,9 +150,88 @@ function buildDynamicCatalog(userId?: number | null) {
   };
 }
 
-async function fileToDataUrl(filePath: string, mime = 'image/png'): Promise<string> {
+function detectImageMime(buf: Buffer, fallback = 'image/png'): string {
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') return 'image/webp';
+  if (buf.length >= 4 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+  return fallback;
+}
+
+async function fileToDataUrl(filePath: string, fallbackMime = 'image/png'): Promise<string> {
   const buf = await fs.readFile(filePath);
+  const mime = detectImageMime(buf, fallbackMime);
   return `data:${mime};base64,${buf.toString('base64')}`;
+}
+
+export function buildReconstructionImagePayload(params: {
+  kind: 'role' | 'frame';
+  modelId: string;
+  prompt: string;
+  aspectRatio?: string;
+  style?: string;
+  styleName?: string;
+  roleName?: string;
+  attachedRoleNames?: string[];
+  hasOriginalFrame?: boolean;
+  referenceImages: string[];
+}) {
+  const {
+    kind,
+    modelId,
+    prompt,
+    aspectRatio,
+    style,
+    styleName,
+    roleName,
+    attachedRoleNames = [],
+    hasOriginalFrame = false,
+    referenceImages,
+  } = params;
+  const roleNameHint = roleName ? `目标主体为「${roleName}」。` : '';
+  const stylePrefix = style && style !== 'original' && styleName ? `【${styleName}画风】` : '';
+  let styledPrompt: string;
+  if (kind === 'role') {
+    styledPrompt = stylePrefix
+      ? `请参考所附原片参考图中的人物/主体五官、体型与辨识特征，将其重绘为${stylePrefix}的干净单人定妆立绘（单主体居中、完整画面、禁止分屏拼图或双人对比）。${roleNameHint}${prompt}`
+      : referenceImages.length
+        ? `请严格参考所附原片参考图中的真实角色外貌、画风、3D/渲染质感、配色与服装细节，生成干净的单人定妆立绘（单主体居中、保持与原片高度一致、禁止分屏拼图或双人对比）。${roleNameHint}${prompt}`
+        : `生成干净的单人定妆立绘（单主体居中、禁止分屏拼图）：${roleNameHint}${prompt}`;
+  } else {
+    let refGuidance = '';
+    if (attachedRoleNames.length > 0 && hasOriginalFrame) {
+      refGuidance = `前 ${attachedRoleNames.length} 张参考图为本镜头出场主体的锁定形象（${attachedRoleNames.join('、')}），最后 1 张参考图为原片镜头构图参考。请严格保持与锁定主体参考图的人物/主体外观、五官、体型、服装、配色和材质高度一致，并参考原片构图与机位生成本镜头首帧：`;
+    } else if (attachedRoleNames.length > 0) {
+      refGuidance = `所附 ${attachedRoleNames.length} 张参考图为本镜头出场主体的锁定形象（${attachedRoleNames.join('、')}）。请严格保持与锁定主体参考图的人物/主体外观、五官、体型、服装、配色和材质高度一致，生成本镜头首帧：`;
+    } else if (hasOriginalFrame) {
+      refGuidance = '请参考所附原片镜头构图与画风质感，生成本镜头首帧：';
+    }
+    styledPrompt = `${stylePrefix}${refGuidance}${prompt}`;
+  }
+  return {
+    model: modelId,
+    prompt: styledPrompt,
+    aspect_ratio: aspectRatio || '9:16',
+    n: 1,
+    reference_images: referenceImages,
+  };
+}
+
+export function buildReconstructionVideoPayload(params: {
+  modelId: string;
+  prompt: string;
+  aspectRatio?: string;
+  resolution?: string;
+  duration?: number;
+  frameDataUrl: string;
+}) {
+  return {
+    model: params.modelId,
+    prompt: params.prompt,
+    aspect_ratio: params.aspectRatio || '9:16',
+    resolution: params.resolution || '720p',
+    video_length: params.duration,
+    reference_images: [params.frameDataUrl],
+  };
 }
 
 async function copyUrlToFile(resultUrl: string, destFile: string) {
@@ -387,6 +465,8 @@ const worker = createWorker(store, {
 
     if (task.kind === 'role' || task.kind === 'frame') {
       const referenceImages: string[] = [];
+      const attachedRoleNames: string[] = [];
+      let hasOriginalFrame = false;
       if (task.kind === 'role') {
         const shots: any[] = Array.isArray(state.plan?.shots) ? state.plan.shots : [];
         const matchedShots = shots.filter(s => Array.isArray(s.characters) && s.characters.includes(input.roleId));
@@ -394,45 +474,48 @@ const worker = createWorker(store, {
         for (const shot of candidateShots) {
           if (referenceImages.length >= 2) break;
           const origFile = path.join(directory, `original-${shot.id}.png`);
-          if (existsSync(origFile)) referenceImages.push(await fileToDataUrl(origFile));
+          if (existsSync(origFile)) {
+            referenceImages.push(await fileToDataUrl(origFile));
+            hasOriginalFrame = true;
+          }
         }
       } else if (task.kind === 'frame') {
         for (const ref of input.roles || []) {
           const roleRow = store.sql.prepare('SELECT * FROM tasks WHERE id=?').get(ref.taskId);
           if (roleRow) {
             const roleFile = taskFile(store, roleRow);
-            if (existsSync(roleFile)) referenceImages.push(await fileToDataUrl(roleFile));
+            if (existsSync(roleFile)) {
+              referenceImages.push(await fileToDataUrl(roleFile));
+              if (ref.name) attachedRoleNames.push(ref.name);
+            }
           }
         }
         const origFile = path.join(directory, `original-${input.original}.png`);
-        if (existsSync(origFile)) referenceImages.push(await fileToDataUrl(origFile));
+        if (existsSync(origFile)) {
+          referenceImages.push(await fileToDataUrl(origFile));
+          hasOriginalFrame = true;
+        }
       }
 
       const roleCharacter = task.kind === 'role'
         ? (state.plan?.characters || []).find((c: any) => c.id === input.roleId)
         : null;
-      const roleNameHint = roleCharacter?.name ? `目标主体为「${roleCharacter.name}」。` : '';
-      const styledPrompt = task.kind === 'role'
-        ? (input.style && input.style !== 'original' && input.styleName
-            ? `请参考所附原片参考图中的人物/主体五官、体型与辨识特征，将其重绘为【${input.styleName}画风】的干净单人定妆立绘（单主体居中、完整画面、禁止分屏拼图或双人对比）。${roleNameHint}${input.prompt}`
-            : referenceImages.length
-              ? `请严格参考所附原片参考图中的真实角色外貌、画风、3D/渲染质感、配色与服装细节，生成干净的单人定妆立绘（单主体居中、保持与原片高度一致、禁止分屏拼图或双人对比）。${roleNameHint}${input.prompt}`
-              : `生成干净的单人定妆立绘（单主体居中、禁止分屏拼图）：${roleNameHint}${input.prompt}`)
-        : (input.styleName && input.style !== 'original'
-            ? `【${input.styleName}画风】${input.prompt}`
-            : referenceImages.length
-              ? `请严格保持与参考图中的角色外观及原片画风质感高度一致：${input.prompt}`
-              : input.prompt);
+      const imagePayload = buildReconstructionImagePayload({
+        kind: task.kind,
+        modelId: input.modelId,
+        prompt: input.prompt,
+        aspectRatio: state.aspectRatio || '9:16',
+        style: input.style,
+        styleName: input.styleName,
+        roleName: roleCharacter?.name,
+        attachedRoleNames,
+        hasOriginalFrame,
+        referenceImages,
+      });
       const resultUrl = await consumeInternalSse(
         '/api/image-gen/generate',
         token,
-        {
-          model: input.modelId,
-          prompt: styledPrompt,
-          aspectRatio: state.aspectRatio || '9:16',
-          count: 1,
-          referenceImages,
-        },
+        imagePayload,
         'imageUrl',
         recordContentId,
       );
@@ -444,21 +527,19 @@ const worker = createWorker(store, {
       const frameRow = store.sql.prepare('SELECT * FROM tasks WHERE id=?').get(input.firstFrameTask);
       if (!frameRow) throw new Error('未找到已锁定的分镜首帧文件');
       const frameFile = taskFile(store, frameRow);
-      const uploadName = `recon_frame_${task.id}.png`;
-      const uploadDest = path.resolve(process.cwd(), 'data/uploads', uploadName);
-      await fs.copyFile(frameFile, uploadDest);
-      const signedFrameUrl = issueUploadUrl(registerUpload(`/uploads/${uploadName}`), `http://127.0.0.1:${env.PORT}`);
+      const frameDataUrl = await fileToDataUrl(frameFile);
+      const videoPayload = buildReconstructionVideoPayload({
+        modelId: input.modelId,
+        prompt: input.prompt,
+        aspectRatio: state.aspectRatio || '9:16',
+        resolution: input.resolution || '720p',
+        duration: input.duration,
+        frameDataUrl,
+      });
       const resultUrl = await consumeInternalSse(
         '/api/video/generate',
         token,
-        {
-          model: input.modelId,
-          prompt: input.prompt,
-          aspectRatio: state.aspectRatio || '9:16',
-          resolution: input.resolution || '720p',
-          duration: input.duration,
-          imageUrl: signedFrameUrl,
-        },
+        videoPayload,
         'videoUrl',
         recordContentId,
       );

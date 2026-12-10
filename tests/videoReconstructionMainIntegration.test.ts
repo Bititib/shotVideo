@@ -396,4 +396,50 @@ describe('Video Reconstruction Commercial Integration (Multi-Tenant, Aspect Rati
     expect(largePlan.shots).toHaveLength(95);
     expect(largePlan.shots[94].id).toBe('95');
   });
+
+  it('builds snake_case image and video generation payloads with aspect_ratio and reference_images', async () => {
+    const { buildReconstructionImagePayload, buildReconstructionVideoPayload } = await import('../server/routes/videoReconstruction');
+
+    const framePayload = buildReconstructionImagePayload({
+      kind: 'frame',
+      modelId: 'gpt-image-2.6-sunburs',
+      prompt: '厨房内玉米爸爸双手捂住胸口，身后番茄妈妈莉娜惊慌跑来。',
+      aspectRatio: '9:16',
+      style: 'original',
+      styleName: '跟随原片',
+      attachedRoleNames: ['玉米爸爸', '番茄妈妈莉娜'],
+      hasOriginalFrame: true,
+      referenceImages: ['data:image/jpeg;base64,ROLE1', 'data:image/png;base64,ROLE2', 'data:image/png;base64,ORIG'],
+    });
+
+    expect(framePayload).toMatchObject({
+      model: 'gpt-image-2.6-sunburs',
+      aspect_ratio: '9:16',
+      n: 1,
+      reference_images: ['data:image/jpeg;base64,ROLE1', 'data:image/png;base64,ROLE2', 'data:image/png;base64,ORIG'],
+    });
+    expect((framePayload as any).aspectRatio).toBeUndefined();
+    expect((framePayload as any).referenceImages).toBeUndefined();
+    expect((framePayload as any).count).toBeUndefined();
+    expect(framePayload.prompt).toContain('前 2 张参考图');
+    expect(framePayload.prompt).toContain('玉米爸爸、番茄妈妈莉娜');
+
+    const videoPayload = buildReconstructionVideoPayload({
+      modelId: 'sd-2.5',
+      prompt: '推进镜头，角色表情震惊',
+      aspectRatio: '16:9',
+      resolution: '720p',
+      duration: 4,
+      frameDataUrl: 'data:image/png;base64,FRAME1',
+    });
+
+    expect(videoPayload).toEqual({
+      model: 'sd-2.5',
+      prompt: '推进镜头，角色表情震惊',
+      aspect_ratio: '16:9',
+      resolution: '720p',
+      video_length: 4,
+      reference_images: ['data:image/png;base64,FRAME1'],
+    });
+  });
 });
