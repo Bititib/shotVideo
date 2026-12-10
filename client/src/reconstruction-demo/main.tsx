@@ -184,6 +184,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   const [autoStage, setAutoStage] = useState<{ step: number; text: string } | null>(null);
   const [slotBusy, setSlotBusy] = useState<Record<string, boolean>>({});
   const [editingKey, setEditingKey] = useState<string | null>(null);
+  const [expandedCastShotId, setExpandedCastShotId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [preview, setPreview] = useState<{ file: string; video?: boolean; caption?: string } | null>(null);
   const [prompts, setPrompts] = useState<Record<string, string>>({});
@@ -2248,6 +2249,302 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                   </div>,
                   true,
                 )}
+                {!isOverview ? (
+                  <div className="sb-card-list">
+                    {plan.shots.map((shot, shotIdx) => {
+                      const frameKey = `frame:${shot.id}`;
+                      const videoKey = `video:${shot.id}`;
+                      const frameAsset = project.assets.frame[shot.id];
+                      const videoAsset = project.assets.video[shot.id];
+                      const frameBusy = Boolean(slotBusy[frameKey]) || isWorking(frameAsset);
+                      const videoBusy = Boolean(slotBusy[videoKey]) || isWorking(videoAsset);
+                      const rolesReadyForShot = shot.characters.every(cid => project.assets.role[cid]?.confirmed);
+                      const frameLocked = Boolean(videoAsset && videoAsset.status !== 'failed');
+                      const videoLocked = Boolean(project.film && project.film.status !== 'failed');
+                      const origUrl = `/demo/projects/${project.id}/original/${shot.id}`;
+                      const framePromptText = prompts[frameKey] ?? shot.framePrompt;
+                      const videoPromptText = prompts[videoKey] ?? shot.videoPrompt;
+                      const rawDur = Number((shot.end - shot.start).toFixed(1));
+                      const isTooShort = showVideos && (shot.targetDuration ?? rawDur) < currentVideoMinSec;
+                      const castExpanded = expandedCastShotId === shot.id;
+                      const activeRoles = plan.characters.filter(r => shot.characters.includes(r.id));
+                      const snappedDuration =
+                        shot.targetDuration && currentVideoAllowedSeconds.includes(shot.targetDuration)
+                          ? shot.targetDuration
+                          : currentVideoAllowedSeconds.reduce(
+                              (best, cand) => (Math.abs(cand - rawDur) < Math.abs(best - rawDur) ? cand : best),
+                              currentVideoAllowedSeconds[0],
+                            );
+
+                      return (
+                        <article key={shot.id} className="sb-card">
+                          <header className="sb-card-head">
+                            <div className="sb-card-head-left">
+                              <span className="sb-shot-num">SHOT {shot.id}</span>
+                              <strong className="sb-card-title">{shot.title}</strong>
+                              <span className={`sb-card-time ${isTooShort ? 'is-warn' : ''}`}>
+                                {shot.start}s – {shot.end}s（原片 {rawDur}秒{isTooShort ? ' · 短于模型最小秒数' : ''}）
+                              </span>
+                            </div>
+                            <div className="sb-card-head-right">
+                              {showVideos && (
+                                <>
+                                  <select
+                                    aria-label={`镜头 ${shot.id} 生成时长`}
+                                    className="tbl-camera-select"
+                                    value={snappedDuration}
+                                    disabled={videoLocked || Boolean(autoStage)}
+                                    onChange={e => void handleSetShotDuration(shot.id, Number(e.target.value))}
+                                  >
+                                    {currentVideoAllowedSeconds.map(sec => (
+                                      <option key={sec} value={sec}>生成 {sec} 秒</option>
+                                    ))}
+                                  </select>
+                                  {modelCatalog?.cameraMovements && (
+                                    <select
+                                      aria-label={`镜头 ${shot.id} 运镜方式`}
+                                      className="tbl-camera-select"
+                                      value={shotCameras[shot.id] ?? videoAsset?.input?.camera ?? shot.camera ?? 'auto'}
+                                      disabled={videoLocked || Boolean(autoStage)}
+                                      onChange={e => setShotCameras(prev => ({ ...prev, [shot.id]: e.target.value }))}
+                                    >
+                                      {modelCatalog.cameraMovements.map(c => (
+                                        <option key={c.id} value={c.id}>运镜：{c.name}</option>
+                                      ))}
+                                    </select>
+                                  )}
+                                </>
+                              )}
+                              {!hasAnyActiveVideo && shotIdx < plan.shots.length - 1 && (
+                                <button
+                                  type="button"
+                                  className="btn-mini"
+                                  disabled={Boolean(autoStage) || Boolean(busy)}
+                                  onClick={() => void handleMergeShotNext(shot.id)}
+                                  title="将本镜与下一镜合并为一个连贯多镜片段（保留本镜已生成首帧）"
+                                >
+                                  合并下一镜
+                                </button>
+                              )}
+                              {showFrames && (
+                                !frameLocked ? (
+                                  <button
+                                    type="button"
+                                    className={`btn-mini ${frameAsset?.confirmed ? '' : 'is-primary'}`}
+                                    disabled={frameBusy || Boolean(autoStage) || !rolesReadyForShot}
+                                    onClick={() => void generateAndAutoConfirm(id, 'frame', shot.id, framePromptText)}
+                                  >
+                                    {frameBusy ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />}
+                                    {frameAsset?.file ? '重抽首帧' : '生成首帧'}
+                                  </button>
+                                ) : (
+                                  <span className="tbl-locked-tag">首帧已锁</span>
+                                )
+                              )}
+                              {showVideos && (
+                                !videoLocked ? (
+                                  <button
+                                    type="button"
+                                    className={`btn-mini ${videoAsset?.confirmed ? '' : 'is-primary'}`}
+                                    disabled={videoBusy || Boolean(autoStage) || !frameAsset?.confirmed}
+                                    onClick={() => void generateAndAutoConfirm(id, 'video', shot.id, videoPromptText)}
+                                  >
+                                    {videoBusy ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />}
+                                    {videoAsset?.file ? '重抽视频' : '生成视频'}
+                                  </button>
+                                ) : (
+                                  <span className="tbl-locked-tag">视频已锁</span>
+                                )
+                              )}
+                            </div>
+                          </header>
+
+                          <div className="sb-card-body">
+                            <div className="sb-card-media-col">
+                              {showFrames ? (
+                                <>
+                                  <span className="sb-card-col-label">原片参考（{shot.start}s）</span>
+                                  {project.hasSource ? (
+                                    <button
+                                      type="button"
+                                      className="sb-card-media-box"
+                                      onClick={() => setPreview({ kind: 'image', url: origUrl, title: `SHOT ${shot.id} 原片首帧` })}
+                                      title="点击放大查看原片帧"
+                                    >
+                                      <img src={origUrl} alt={`原片第 ${shot.id} 镜`} />
+                                      <span className="sb-media-badge is-ref">{shot.start}s</span>
+                                    </button>
+                                  ) : (
+                                    <div className="sb-card-media-box is-empty"><span>纯剧本模式</span></div>
+                                  )}
+                                </>
+                              ) : (
+                                <>
+                                  <span className="sb-card-col-label">已锁定首帧</span>
+                                  {frameAsset?.file ? (
+                                    <button
+                                      type="button"
+                                      className="sb-card-media-box"
+                                      onClick={() => setPreview({ kind: 'image', url: frameAsset.file!, title: `SHOT ${shot.id} 锁定首帧` })}
+                                      title="点击放大查看锁定首帧"
+                                    >
+                                      <img src={frameAsset.file} alt={`锁定首帧 ${shot.id}`} />
+                                      {frameAsset.confirmed && <span className="sb-media-badge is-ok"><Check size={10} /> 首帧</span>}
+                                    </button>
+                                  ) : (
+                                    <div className="sb-card-media-box is-empty">
+                                      <ImageIcon size={18} />
+                                      <span>待生成首帧</span>
+                                    </div>
+                                  )}
+                                </>
+                              )}
+                            </div>
+
+                            <div className="sb-card-director-col">
+                              <div className="sb-card-cast-row">
+                                <span className="sb-card-col-label">出镜主体</span>
+                                <div className="sb-cast-group" aria-label="出镜人物">
+                                  {activeRoles.length > 0 ? (
+                                    activeRoles.map(r => (
+                                      <span key={r.id} className="sb-role-tag is-active">
+                                        <Check size={10} /> {r.name}
+                                      </span>
+                                    ))
+                                  ) : (
+                                    <span className="sb-pill">空镜（无人）</span>
+                                  )}
+                                  {!frameLocked && plan.characters.length > 0 && (
+                                    <button
+                                      type="button"
+                                      className="sb-cast-toggle"
+                                      onClick={() => setExpandedCastShotId(castExpanded ? null : shot.id)}
+                                    >
+                                      {castExpanded ? '收起人物' : `调整人物 (${plan.characters.length})`}
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              {castExpanded && !frameLocked && (
+                                <div className="sb-cast-picker-drawer">
+                                  {plan.characters.map(r => {
+                                    const present = shot.characters.includes(r.id);
+                                    return (
+                                      <button
+                                        key={r.id}
+                                        type="button"
+                                        className={`sb-role-tag ${present ? 'is-active' : 'is-inactive'}`}
+                                        disabled={Boolean(autoStage) || frameBusy}
+                                        onClick={() => void toggleShotCharacter(shot.id, r.id)}
+                                      >
+                                        {present && <Check size={10} />}
+                                        {r.name}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+
+                              {shot.caption && (
+                                <div className="sb-card-caption">
+                                  <strong>台词：</strong>“{shot.caption}”
+                                </div>
+                              )}
+
+                              {showFrames ? (
+                                editingKey === frameKey && !frameLocked ? (
+                                  <div className="prompt-edit-box">
+                                    <textarea
+                                      aria-label={`镜头 ${shot.id} 首帧提示词`}
+                                      rows={4}
+                                      autoFocus
+                                      value={framePromptText}
+                                      onChange={e => setPrompts(prev => ({ ...prev, [frameKey]: e.target.value }))}
+                                    />
+                                    <div className="prompt-edit-actions">
+                                      <button type="button" className="btn-mini" onClick={() => setEditingKey(null)}>完成</button>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <div
+                                    className={`sb-prompt-box ${!frameLocked ? 'is-editable' : ''}`}
+                                    onClick={() => { if (!frameLocked) setEditingKey(frameKey); }}
+                                  >
+                                    <p>{framePromptText}</p>
+                                    {!frameLocked && <span className="edit-trigger"><Edit3 size={11} /> 点击微调首帧提示词</span>}
+                                  </div>
+                                )
+                              ) : (
+                                editingKey === videoKey && !videoLocked ? (
+                                  <div className="prompt-edit-box">
+                                    <textarea
+                                      aria-label={`镜头 ${shot.id} 视频提示词`}
+                                      rows={6}
+                                      autoFocus
+                                      value={videoPromptText}
+                                      onChange={e => setPrompts(prev => ({ ...prev, [videoKey]: e.target.value }))}
+                                    />
+                                    <div className="prompt-edit-actions">
+                                      <button type="button" className="btn-mini" onClick={() => setEditingKey(null)}>完成</button>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <div
+                                    className={`sb-prompt-box ${!videoLocked ? 'is-editable' : ''}`}
+                                    onClick={() => { if (!videoLocked) setEditingKey(videoKey); }}
+                                  >
+                                    <p>{videoPromptText}</p>
+                                    {!videoLocked && <span className="edit-trigger"><Edit3 size={11} /> 点击微调导演级视频提示词</span>}
+                                  </div>
+                                )
+                              )}
+                            </div>
+
+                            <div className="sb-card-output-col">
+                              {showFrames ? (
+                                <>
+                                  <span className="sb-card-col-label">复刻首帧 / 候选选版</span>
+                                  {frameAsset?.file ? (
+                                    <button
+                                      type="button"
+                                      className="sb-card-media-box"
+                                      onClick={() => setPreview({ kind: 'image', url: frameAsset.file!, title: `SHOT ${shot.id} 复刻首帧` })}
+                                    >
+                                      <img src={frameAsset.file} alt={`复刻首帧 ${shot.id}`} />
+                                      {frameAsset.confirmed && <span className="sb-media-badge is-ok"><Check size={10} /> 已采纳</span>}
+                                    </button>
+                                  ) : (
+                                    <div className="sb-card-media-box is-empty">
+                                      {frameBusy ? <Loader2 size={18} className="spin" /> : <ImageIcon size={18} />}
+                                      <span>{frameBusy ? '生成中…' : rolesReadyForShot ? '待生成首帧' : '需先锁定出场人物'}</span>
+                                    </div>
+                                  )}
+                                  {renderCandidateStrip('frame', shot.id, frameLocked)}
+                                </>
+                              ) : (
+                                <>
+                                  <span className="sb-card-col-label">复刻动态视频 / 候选选版</span>
+                                  {videoAsset?.file ? (
+                                    <div className="sb-card-media-box">
+                                      <video src={videoAsset.file} poster={frameAsset?.file || undefined} controls playsInline preload="metadata" />
+                                    </div>
+                                  ) : (
+                                    <div className="sb-card-media-box is-empty">
+                                      {videoBusy ? <Loader2 size={18} className="spin" /> : <Film size={18} />}
+                                      <span>{videoBusy ? '生成中…' : frameAsset?.confirmed ? '待生成视频' : '需先完成首帧'}</span>
+                                    </div>
+                                  )}
+                                  {renderCandidateStrip('video', shot.id, videoLocked)}
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                ) : (
                 <table className="sb-table">
                   <thead>
                     <tr>
@@ -2523,6 +2820,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                     })}
                   </tbody>
                 </table>
+                )}
               </div>
 
               {!isOverview && (
