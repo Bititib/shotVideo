@@ -39,6 +39,11 @@ type Shot = {
   title: string;
   characters: string[];
   scene?: string;
+  shotSize?: string;
+  angle?: string;
+  lighting?: string;
+  emotion?: string;
+  transition?: string;
   action?: string;
   speaker?: string;
   audio?: string;
@@ -1789,10 +1794,19 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                                     value={draftShot.scene}
                                     onChange={e => updateShotDraft({ scene: e.target.value })}
                                   />
+                                  {(shot.shotSize || shot.angle || shot.lighting || shot.emotion || shot.transition) && (
+                                    <div className="shot-cine-tags">
+                                      {shot.shotSize && <span className="shot-cine-tag">景别：{shot.shotSize}</span>}
+                                      {shot.angle && <span className="shot-cine-tag">机位：{shot.angle}</span>}
+                                      {shot.lighting && <span className="shot-cine-tag">光影：{shot.lighting}</span>}
+                                      {shot.emotion && <span className="shot-cine-tag">情绪：{shot.emotion}</span>}
+                                      {shot.transition && <span className="shot-cine-tag">转场：{shot.transition}</span>}
+                                    </div>
+                                  )}
                                   <textarea
                                     aria-label={`镜头 ${shot.id} 画面与剧情动作`}
                                     className="script-table-textarea"
-                                    rows={2}
+                                    rows={4}
                                     value={draftShot.action}
                                     onChange={e => updateShotDraft({ action: e.target.value })}
                                   />
@@ -2285,6 +2299,9 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                               <span className={`sb-card-time ${isTooShort ? 'is-warn' : ''}`}>
                                 {shot.start}s – {shot.end}s（原片 {rawDur}秒{isTooShort ? ' · 短于模型最小秒数' : ''}）
                               </span>
+                              {shot.shotSize && <span className="shot-cine-tag">{shot.shotSize}</span>}
+                              {shot.angle && <span className="shot-cine-tag">{shot.angle}</span>}
+                              {shot.emotion && <span className="shot-cine-tag">{shot.emotion}</span>}
                             </div>
                             <div className="sb-card-head-right">
                               {showVideos && (

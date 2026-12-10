@@ -45,7 +45,7 @@ export function buildReconstructionAnalysisPrompt(duration: number, videoTitle =
       "id": "role_1",
       "kind": "person",
       "name": "角色或商品名",
-      "appearance": "可复用的客观外貌/服装/材质/配色特征（中文）"
+      "appearance": "60-120字高精度客观外观设定：五官特征、发型发色、体型气质、上装/下装/鞋履/配饰材质与配色、画面渲染风格与质感（中文）"
     }
   ],
   "shots": [
@@ -55,23 +55,28 @@ export function buildReconstructionAnalysisPrompt(duration: number, videoTitle =
       "end": 5,
       "title": "镜头功能名",
       "characters": ["role_1"],
-      "scene": "昼/夜 · 场景地点 · 光影氛围",
-      "action": "纯文本舞台动作描写（不含机位运镜术语）",
+      "shotSize": "景别（大特写/特写/近景/中近景/中景/全景/远景）",
+      "angle": "机位角度（平拍/微仰拍/微俯拍/过肩/主观POV/顶拍）",
+      "lighting": "主光方向、色温、明暗对比与光影质感",
+      "emotion": "人物情绪状态与眼神/嘴角微表情变化",
+      "transition": "与下一镜的切镜方式（硬切/匹配剪辑/淡入淡出/甩镜转场）",
+      "scene": "昼/夜 · 场景地点 · 前景/中景/背景道具陈设与空间氛围",
+      "action": "50-120字详细纯文本舞台动作描写：按时间顺序写清人物起手动作、关键道具互动、物理反馈与节奏变化（不含机位运镜术语）",
       "speaker": "说话角色名 / 旁白 / 无对白",
-      "audio": "环境音、拟音或背景配乐情绪",
+      "audio": "环境底噪、具体拟音SFX与背景配乐情绪节奏",
       "camera": "push_in",
-      "framePrompt": "中文静态首帧生图提示词（60-120字）：景别、机位、构图、人物定格姿势与表情、服装材质细节、场景与光照氛围（禁写运镜和后续动作）",
-      "videoPrompt": "中文导演级图生视频提示词（80-180字）：必须写清①起幅景别与运镜轨迹（速度/方向/落幅）②承接首帧的分段动作节奏（起手→转折→落点）③人物眼神表情与肢体微动作④光影/烟雾/水花/粒子等物理与环境动态⑤保持与首帧画风及角色外观一致⑥若有台词则写明说话口型、情绪语气与环境拟音氛围",
-      "caption": "该镜头对应的口播/字幕内容（无则空字符串）"
+      "framePrompt": "80-160字中文精修静态首帧生图提示词：画风质感、景别机位、前中后景构图、人物定格姿势与表情、服装材质细节、道具与光影色温景深（禁写运镜和后续动作）",
+      "videoPrompt": "120-240字中文导演级图生视频提示词：必须按时间推进写清①起幅景别与运镜轨迹（方向/速度/落幅）②承接首帧的前段→中段→尾段分步动作节奏③人物眼神表情与肢体微动作④光影/烟雾/水花/粒子等物理与环境动态⑤保持与首帧画风及角色外观一致⑥若有台词则写明说话口型、情绪语气与环境拟音氛围",
+      "caption": "该镜头对应的原片逐字口播/字幕内容（无则空字符串）"
     }
   ]
 }
 严格要求：
-1. characters[].kind 仅允许 "person" 或 "product"，ID 仅用英文数字下划线（如 role_1、role_2）。
+1. characters[].kind 仅允许 "person" 或 "product"，ID 仅用英文数字下划线（如 role_1、role_2）。每个主体的 appearance 必须写足 60–120 字客观细节，便于生图精准还原。
 2. 【重要 · 换装/逆袭/变身分卡】如果同一人物在视频中存在明显的阶段性形象变化（如逆袭前后、变身前后、换装前后、落魄期与华丽期、年龄/妆造剧烈变化），必须拆分为各自独立的角色卡（例如 role_mom_before「番茄妈妈（逆袭前）」与 role_mom_after「番茄妈妈（逆袭后）」），并在对应镜头的 shots[].characters 中精准引用该阶段的角色 ID；每张角色卡的 appearance 只描写单一确定造型，严禁把“前期穿A、后期穿B”混写在同一张角色卡里。
 3. camera 仅允许以下 12 种之一：${CAMERA_MOVEMENTS.join('、')}。
 4. shots 必须按时间连续覆盖 0 到 ${duration} 秒（第一段 start=0，最后一段 end=${duration}，相邻段落首尾衔接不重叠）。
-5. 【重要 · 导演级视频提示词】每条 shots[].videoPrompt 严禁只写一句笼统概括，必须包含具体的镜头景别、运镜速度与方向、分步动作推进、角色微表情与物理细节、光影氛围及口型/声音节奏（不少于 80 字）；若单个镜头较长（超过 5 秒），请用“前段…中段…尾段…”写出清晰的时间节奏。
+5. 【重要 · 电影级拉片详细度】严禁敷衍或只写一句话概括！每个镜头必须完整填写真实观察到的 shotSize、angle、lighting、emotion、transition、scene、action（≥50字）、framePrompt（≥80字）、videoPrompt（≥120字）；若镜头时长超过 4 秒，videoPrompt 必须分段写出“前段…中段…尾段…”的具体时间推进细节。
 6. 所有画面描述、角色外貌、分镜提示词必须忠实于当前视频的真实画面，不得杜撰无关内容。`;
 }
 
@@ -265,11 +270,11 @@ export function normalizeAnalysisPlan(raw: any, duration: number, fallbackTitle 
 
 async function extractStoryboardContactSheet(sourcePath: string, duration: number): Promise<{ dataUrl: string; timestamps: number[] }> {
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'recon-keyframes-'));
-  const cols = duration <= 25 ? 3 : 4;
-  const rows = 3;
-  const frameCount = cols * rows; // 9 or 12 frames in 1 single contact-sheet image
-  const tileW = 360;
-  const tileH = 240;
+  const cols = duration <= 25 ? 3 : duration <= 90 ? 4 : 5;
+  const rows = duration <= 25 ? 3 : 4;
+  const frameCount = cols * rows; // 9, 16, or 20 frames in 1 single contact-sheet image
+  const tileW = 480;
+  const tileH = 320;
   const timestamps: number[] = [];
   const composites: Array<{ input: Buffer; left: number; top: number }> = [];
 
@@ -349,6 +354,7 @@ async function callOpenAiCompatibleAnalysis(options: {
       model: options.upstreamModel,
       messages: [{ role: 'user', content: options.contentParts }],
       temperature: 0.2,
+      max_tokens: 32768,
       stream: false,
     }),
     signal: AbortSignal.timeout(ANALYSIS_TIMEOUT_MS),
