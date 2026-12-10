@@ -85,8 +85,7 @@ function dedicatedBindings(sqlite: Database.Database, c: ChannelBindings): Map<s
   }
   if (isHussChannel(c) || isHayaChannel(c)) {
     const huss = isHussChannel(c);
-    const bindings = huss ? identity([HUSS_MJ_MODEL])
-      : new Map(HAYA_MODEL_IDS.map(id => [id, hayaUpstreamModelId(id)]));
+    const bindings = huss ? identity([HUSS_MJ_MODEL]) : new Map<string, string>();
     const selected = readBbHssSources(sqlite);
     for (const id of BB_HSS_KK_ENTRIES) {
       const choice = selected[id];
@@ -100,9 +99,9 @@ function dedicatedBindings(sqlite: Database.Database, c: ChannelBindings): Map<s
     }
     return bindings;
   }
-  if (isWxHaidiYueChannel(c)) return identity(WX_HAIDIYUE_MODELS);
-  if (isLongxiaChannel(c)) return identity(LONGXIA_MODELS);
-  if (isMiaowuChannel(c)) return identity(MIAOWU_DEFAULT_VIDEO_MODELS);
+  if (isWxHaidiYueChannel(c)) return new Map();
+  if (isLongxiaChannel(c)) return new Map();
+  if (isMiaowuChannel(c)) return new Map();
   if (isSnumomWanChannel(c)) return identity(SNUMOM_VIDEO_MODELS);
   if (isNewTokenChannel(c)) {
     const bindings = identity(NEWTOKEN_VIDEO_MODELS);
@@ -111,11 +110,10 @@ function dedicatedBindings(sqlite: Database.Database, c: ChannelBindings): Map<s
     return bindings;
   }
   if (isMjNewApiChannel(c)) return new Map(Object.entries(MJ_NEW_API_CATALOG_BINDINGS));
-  if (isJulunChannel(c)) return new Map([['wan3.0th', 'wan3.0th'], [JULUN_MINIMAX_H3_MODEL, JULUN_MINIMAX_H3_MODEL],
-    [JULUN_SD25_MODEL, JULUN_SD25_UPSTREAM_MODEL]]);
+  if (isJulunChannel(c)) return new Map();
   if (c.type === 'hmstudio') return new Map(Object.entries(HM_STUDIO_UPSTREAM_VIDEO_MODEL_MAP));
   if (c.type === 'gemini') return identity(GOOGLE_SYNC_MODEL_IDS);
-  if (c.type === 'sudashui' || /^https?:\/\/(?:[^/]+\.)?sudashuiapi\.com(?=[:/]|$)/i.test(c.baseUrl)) return identity(SUDA_SHUI_CATALOG_MODELS);
+  if (c.type === 'sudashui' || /^https?:\/\/(?:[^/]+\.)?sudashuiapi\.com(?=[:/]|$)/i.test(c.baseUrl)) return new Map();
   return undefined;
 }
 
@@ -144,6 +142,12 @@ export function getChannelVideoProtocol(channel: ChannelBindings): ChannelVideoP
   if (isMegabyChannel(channel)) return 'megaby';
   if (isMjNewApiChannel(channel)) return 'mjnewapi';
   if (isNewTokenChannel(channel) && /^https:\/\/newtoken\.club(?:\/v1)?\/?$/i.test(channel.baseUrl)) return 'newtoken';
+  if (isWxHaidiYueChannel(channel)) return 'wxhaidiyue';
+  if (isLongxiaChannel(channel)) return 'longxia';
+  if (isMiaowuChannel(channel)) return 'miaowu';
+  if (channel.type === 'sudashui' || /^https?:\/\/(?:[^/]+\.)?sudashuiapi\.com(?=[:/]|$)/i.test(channel.baseUrl)) return 'sudashui';
+  if (isHayaChannel(channel)) return 'haya';
+  if (isJulunChannel(channel)) return 'julun';
 }
 
 export function channelCatalogBindings(sqlite: Database.Database, channel: ChannelBindings) {

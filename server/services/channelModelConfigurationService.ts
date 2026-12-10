@@ -42,6 +42,11 @@ import { fetchAsyncVideoModels, buildAsyncVideoPayload } from './asyncVideoAdapt
 import { buildMjNewApiVideoPayload } from './mjNewApiAdapter.js';
 import { buildNewTokenVideoPayload, NEWTOKEN_SEEDANCE_PROTOCOL_MODEL } from './newTokenAdapter.js';
 import { buildMegabyVideoPayload, fetchMegabyAuthorizedModels } from './megabyVideoAdapter.js';
+import { buildWxHaidiYueVideoPayload } from './wxHaidiYueAdapter.js';
+import { buildLongxiaVideoPayload } from './longxiaVideoAdapter.js';
+import { buildMiaowuVideoPayload } from './miaowuVideoAdapter.js';
+import { buildSudaShuiVideoPayload } from './sudaShuiAdapter.js';
+import { buildJulunMinimaxH3Payload } from './julunMinimaxAdapter.js';
 import { imageSize, standardVideoFormFields } from './specificationAdapters.js';
 import { getModelSpecifications, saveModelSpecification, validateLimits } from './modelRoutingService.js';
 import { existingModelLimits } from './modelInputPresets.js';
@@ -353,6 +358,17 @@ export function previewChannelModelRequest(channelId: number, draft: ChannelMode
     ...(media.videos.length ? { reference_videos: media.videos } : {}),
     ...(media.audios.length ? { reference_audios: media.audios } : {}),
   });
+  if (protocol === 'wxhaidiyue') return preview('/v1/videos', buildWxHaidiYueVideoPayload({ model, prompt, duration: seconds, aspectRatio: ratio, ...media }));
+  if (protocol === 'longxia') return preview('/v1/videos', buildLongxiaVideoPayload({ model, configured: true, prompt, seconds, ratio, resolution, imageUrls: media.images, videoUrls: media.videos, audioUrls: media.audios }));
+  if (protocol === 'miaowu') return preview('/v1/video/generations', buildMiaowuVideoPayload({ model, prompt, seconds, ratio, resolution, imageUrls: media.images, videoUrls: media.videos, audioUrls: media.audios }));
+  if (protocol === 'sudashui') return preview('/v1/video/generations', buildSudaShuiVideoPayload({ model, prompt, duration: seconds, aspectRatio: ratio, imageUrls: media.images, videoUrls: media.videos, audioUrls: media.audios }));
+  if (protocol === 'haya') return preview('/v1/videos', {
+    model, prompt, seconds, ratio, resolution,
+    ...(media.images.length ? { images: media.images } : {}),
+    ...(media.videos.length ? { videos: media.videos } : {}),
+    ...(media.audios.length ? { audios: media.audios } : {}),
+  });
+  if (protocol === 'julun') return preview('/v1/videos', buildJulunMinimaxH3Payload({ model, prompt, seconds, ratio, imageUrls: media.images, videoUrls: media.videos, audioUrls: media.audios }));
   if (draft.kind === 'image') return preview(images ? '/v1/images/edits' : '/v1/images/generations', { model, prompt, n: 1, size: imageSize(ratio), response_format: 'url', ...(images ? { 'image[]': media.images } : {}) });
   return preview('/v1/videos', { ...standardVideoFormFields(model, prompt, { seconds, ratio, resolution }), ...(images ? { 'input_reference[]': media.images } : {}) });
 }
@@ -402,7 +418,8 @@ export async function saveChannelModelConfiguration(channelId: number, draft: Ch
   };
   assertVersion(original);
   const manual = channel.type === 'apipath' && draft.apipathManual === true;
-  const catalogEntry = channel.type === 'hmstudio'
+  const manualProtocol = Boolean(protocol && channelVideoProtocols[protocol].manualOnly);
+  const catalogEntry = channel.type === 'hmstudio' || manualProtocol
     ? { id: draft.upstreamModel, kind: draft.kind as 'video' | 'image', limits: draft.limits }
     : manual ? manualApipathEntry(channelId, draft) : (await fetchCatalog(channel)).find(entry => entry.id === draft.upstreamModel);
   if (!catalogEntry) throw fail('该上游型号未出现在此 Key 的授权目录中，或不支持在此添加', 409);

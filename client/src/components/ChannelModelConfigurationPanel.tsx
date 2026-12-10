@@ -179,7 +179,7 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
   const maxforai = data?.maxforai === true;
   const xdeal = data?.xdeal === true;
   const hmstudio = data?.hmstudio === true;
-  const manual = (apipath && draft?.apipathManual === true) || hmstudio;
+  const manual = (apipath && draft?.apipathManual === true) || hmstudio || Boolean(protocol?.manualOnly);
   const chooseFromCatalog = huss || apipath && !manual || image2pro || pokoo || maxforai || xdeal || wanfeng || yinhe || asyncVideo || data?.protocol === 'megaby' || snumom;
   const upstreamPricing = catalog?.find(entry => entry.id === draft?.upstreamModel)?.upstreamPricing;
   const availableModels = image2pro || apipath || huss || pokoo || maxforai || xdeal || yinhe ? catalog : catalog?.filter(entry => !data?.models.some(row => row.modelId !== selected?.modelId && row.upstreamModel === entry.id));

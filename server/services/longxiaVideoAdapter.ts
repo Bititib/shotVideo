@@ -19,6 +19,7 @@ export function longxiaVideoTaskUrl(baseUrl: string, taskId: string): string {
 
 export interface LongxiaVideoInput {
   model: string;
+  configured?: boolean;
   prompt: string;
   seconds: number;
   ratio: string;
@@ -70,10 +71,11 @@ function referencePrompt(prompt: string, counts: Record<string, number>): string
 }
 
 export function buildLongxiaVideoPayload(input: LongxiaVideoInput) {
-  if (!isLongxiaModel(input.model)) throw new Error('不支持的 LongXia 模型');
-  if (!Number.isInteger(input.seconds) || input.seconds < 4 || input.seconds > 25) throw new Error('LongXia 仅支持 4～25 秒的整数时长');
-  if (input.resolution !== longxiaResolution(input.model)) throw new Error(`该 LongXia 模型仅支持 ${longxiaResolution(input.model)}`);
-  if (!LONGXIA_RATIOS.includes(input.ratio)) throw new Error('LongXia 不支持该宽高比');
+  if (!input.configured && !isLongxiaModel(input.model)) throw new Error('不支持的 LongXia 模型');
+  if (!input.model?.trim()) throw new Error('缺少 LongXia 模型 ID');
+  if (!input.configured && (!Number.isInteger(input.seconds) || input.seconds < 4 || input.seconds > 25)) throw new Error('LongXia 仅支持 4～25 秒的整数时长');
+  if (!input.configured && input.resolution !== longxiaResolution(input.model)) throw new Error(`该 LongXia 模型仅支持 ${longxiaResolution(input.model)}`);
+  if (!input.configured && !LONGXIA_RATIOS.includes(input.ratio)) throw new Error('LongXia 不支持该宽高比');
   if (typeof input.prompt !== 'string' || !input.prompt.trim()) throw new Error('请输入视频描述');
   if (input.firstFrame || input.lastFrame) throw new Error('LongXia 请使用参考图片，不支持独立首尾帧参数');
   const images = input.imageUrls || [], videos = input.videoUrls || [], audios = input.audioUrls || [];

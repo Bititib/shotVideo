@@ -5,7 +5,8 @@ export const JULUN_SD25_MODEL = 'sd2.5-siyuetian-legacy';
 export const JULUN_SD25_UPSTREAM_MODEL = 'sd2.5';
 export const JULUN_HOSTNAME = 'julun.cc';
 
-export function isJulunChannel(channel: { baseUrl?: string | null } | null | undefined): boolean {
+export function isJulunChannel(channel: { type?: string | null; baseUrl?: string | null } | null | undefined): boolean {
+  if (channel?.type === 'julun') return true;
   if (!channel?.baseUrl) return false;
   try {
     return new URL(channel.baseUrl).hostname.toLowerCase() === JULUN_HOSTNAME;

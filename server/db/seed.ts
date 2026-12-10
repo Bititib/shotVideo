@@ -1829,33 +1829,28 @@ export async function initDatabase() {
       || channel.name?.includes('wx-海底月')
     );
 
-    const fixedConfig = {
-      name: WX_HAIDIYUE_CHANNEL_NAME,
-      type: WX_HAIDIYUE_CHANNEL_TYPE,
-      baseUrl: wxHaidiYueBaseUrl,
-      supportedModels: JSON.stringify(WX_HAIDIYUE_MODELS),
-      modelMapping: JSON.stringify({
-        [WX_HAIDIYUE_FACE_SPLIT_MODEL]: WX_HAIDIYUE_UPSTREAM_MODEL,
-        [WX_HAIDIYUE_MULTIMODAL_MODEL]: WX_HAIDIYUE_MULTIMODAL_MODEL,
-      }),
-      priority: 100,
-      weight: 1,
-      maxRetries: 0,
-      timeout: 120000,
-      updatedAt: new Date().toISOString(),
-    };
-
     if (!existingWxHaidiYue) {
       db.insert(channels).values({
-        ...fixedConfig,
+        name: WX_HAIDIYUE_CHANNEL_NAME,
+        type: WX_HAIDIYUE_CHANNEL_TYPE,
+        baseUrl: wxHaidiYueBaseUrl,
+        supportedModels: '[]',
+        modelMapping: '{}',
+        priority: 100,
+        weight: 1,
+        maxRetries: 0,
+        timeout: 120000,
         apiKey: wxHaidiYueApiKey,
         faceSplitEnabled: 1,
         status: wxHaidiYueApiKey ? 1 : 0,
+        updatedAt: new Date().toISOString(),
       }).run();
-      console.log(`📦 已自动创建 ${WX_HAIDIYUE_CHANNEL_NAME}（${wxHaidiYueApiKey ? '已启用' : '等待配置 API Key'}）`);
+      console.log(`📦 已自动创建 ${WX_HAIDIYUE_CHANNEL_NAME}（${wxHaidiYueApiKey ? '已启用' : '等待配置 API Key'}，请在后台手动添加模型）`);
     } else {
       const updates: Record<string, any> = {
-        ...fixedConfig, baseUrl: existingWxHaidiYue.baseUrl || wxHaidiYueBaseUrl,
+        type: WX_HAIDIYUE_CHANNEL_TYPE,
+        baseUrl: existingWxHaidiYue.baseUrl || wxHaidiYueBaseUrl,
+        updatedAt: new Date().toISOString(),
       };
       if (wxHaidiYueApiKey) {
         updates.apiKey = wxHaidiYueApiKey;
@@ -1864,7 +1859,6 @@ export async function initDatabase() {
         updates.status = 0;
       }
       db.update(channels).set(updates).where(eq(channels.id, existingWxHaidiYue.id)).run();
-      console.log(`🔄 已校准 ${WX_HAIDIYUE_CHANNEL_NAME}（${WX_HAIDIYUE_MODELS.join(', ')}）`);
     }
   } catch (err: any) {
     console.error('⚠️ 初始化 wx-海底月 sd2.5 分流渠道出错:', err.message);
@@ -1895,27 +1889,16 @@ export async function initDatabase() {
     console.error('⚠️ 清理非海底月渠道的 sd2.5 绑定出错:', err.message);
   }
 
-  // 19) 为已存在的喵呜渠道补齐 Seedance 2.5 Deal 绑定；不自动创建无密钥渠道。
+  // 19) 校准已存在的喵呜渠道类型，保留后台手动配置的模型，不再写死注入默认型号。
   try {
     const miaowuChannels = db.select().from(channels).all().filter(channel => isMiaowuChannel(channel));
     for (const channel of miaowuChannels) {
-      let supportedModels: string[] = [];
-      let modelMapping: Record<string, string> = {};
-      try { supportedModels = JSON.parse(channel.supportedModels || '[]'); } catch { }
-      try { modelMapping = JSON.parse(channel.modelMapping || '{}'); } catch { }
-      if (!Array.isArray(supportedModels)) supportedModels = [];
-      for (const modelId of MIAOWU_DEFAULT_VIDEO_MODELS) {
-        if (!supportedModels.includes(modelId)) supportedModels.push(modelId);
-        modelMapping[modelId] = modelId;
-      }
+      if (channel.type === 'miaowu') continue;
       db.update(channels).set({
         type: 'miaowu',
-        supportedModels: JSON.stringify(supportedModels),
-        modelMapping: JSON.stringify(modelMapping),
         updatedAt: new Date().toISOString(),
       }).where(eq(channels.id, channel.id)).run();
     }
-    if (miaowuChannels.length > 0) console.log('🔄 已校准喵呜渠道并绑定 Seedance 2.5 模型');
   } catch (err: any) {
     console.error('⚠️ 校准喵呜渠道模型绑定出错:', err.message);
   }
@@ -1948,28 +1931,14 @@ export async function initDatabase() {
     ensureVxLeSeedanceModel(vxLeChannel);
   }
 
-  // Register the channel without enabling paid requests until a key is configured.
+  // Register the channel without enabling paid requests or hardcoded legacy models; admins configure models in backend.
   const longxiaChannels = db.select().from(channels).all().filter(isLongxiaChannel);
   if (longxiaChannels.length === 0) {
     db.insert(channels).values({
       name: 'LongXia 视频渠道', type: 'longxia', baseUrl: LONGXIA_BASE_URL, apiKey: '', status: 0,
-      supportedModels: JSON.stringify(LONGXIA_MODELS),
-      modelMapping: JSON.stringify(Object.fromEntries(LONGXIA_MODELS.map(id => [id, id]))),
+      supportedModels: '[]',
+      modelMapping: '{}',
     }).run();
-  }
-  for (const channel of longxiaChannels) {
-    let supportedModels: string[] = [];
-    let modelMapping: Record<string, string> = {};
-    try { supportedModels = JSON.parse(channel.supportedModels || '[]'); } catch { }
-    try { modelMapping = JSON.parse(channel.modelMapping || '{}'); } catch { }
-    if (!Array.isArray(supportedModels)) supportedModels = [];
-    if (!modelMapping || typeof modelMapping !== 'object' || Array.isArray(modelMapping)) modelMapping = {};
-    for (const id of LONGXIA_MODELS) {
-      if (!supportedModels.includes(id)) supportedModels.push(id);
-      modelMapping[id] ||= id;
-    }
-    db.update(channels).set({ supportedModels: JSON.stringify(supportedModels), modelMapping: JSON.stringify(modelMapping) })
-      .where(eq(channels.id, channel.id)).run();
   }
 
   // 清除所有历史拆分的 MJNewAPI 渠道以保持干净

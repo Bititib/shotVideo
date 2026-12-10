@@ -8,14 +8,26 @@ export const MEGABY_MODEL_ROUTE_PREFIX = CHANNEL_MODEL_ROUTE_PREFIX + 'megaby-';
 export const WANFENG_MODEL_ROUTE_PREFIX = CHANNEL_MODEL_ROUTE_PREFIX + 'wanfeng-';
 export const YINHE_MODEL_ROUTE_PREFIX = CHANNEL_MODEL_ROUTE_PREFIX + 'yinhe-';
 export const HM_STUDIO_MODEL_ROUTE_PREFIX = CHANNEL_MODEL_ROUTE_PREFIX + 'hmstudio-';
+export const WX_HAIDIYUE_MODEL_ROUTE_PREFIX = CHANNEL_MODEL_ROUTE_PREFIX + 'wxhaidiyue-';
+export const LONGXIA_MODEL_ROUTE_PREFIX = CHANNEL_MODEL_ROUTE_PREFIX + 'longxia-';
+export const MIAOWU_MODEL_ROUTE_PREFIX = CHANNEL_MODEL_ROUTE_PREFIX + 'miaowu-';
+export const SUDASHUI_MODEL_ROUTE_PREFIX = CHANNEL_MODEL_ROUTE_PREFIX + 'sudashui-';
+export const HAYA_MODEL_ROUTE_PREFIX = CHANNEL_MODEL_ROUTE_PREFIX + 'haya-';
+export const JULUN_MODEL_ROUTE_PREFIX = CHANNEL_MODEL_ROUTE_PREFIX + 'julun-';
 export const channelVideoProtocols = {
-  snumom: { prefix: CHANNEL_MODEL_ROUTE_PREFIX + 'snumom-', label: 'snumom 视频 JSON', multimedia: true },
-  wanfeng: { prefix: WANFENG_MODEL_ROUTE_PREFIX, label: '晚风统一视频', multimedia: true },
-  yinhe: { prefix: YINHE_MODEL_ROUTE_PREFIX, label: '银河视频', multimedia: true },
-  'async-video': { prefix: ASYNC_VIDEO_MODEL_ROUTE_PREFIX, label: 'Vx-乐异步视频', multimedia: false },
-  mjnewapi: { prefix: MJ_NEW_API_MODEL_ROUTE_PREFIX, label: 'MJNewAPI 视频 JSON', multimedia: true },
-  newtoken: { prefix: NEW_TOKEN_MODEL_ROUTE_PREFIX, label: 'NewToken Seedance 视频', multimedia: true },
-  megaby: { prefix: MEGABY_MODEL_ROUTE_PREFIX, label: 'Megaby 视频', multimedia: true },
+  snumom: { prefix: CHANNEL_MODEL_ROUTE_PREFIX + 'snumom-', label: 'snumom 视频 JSON', multimedia: true, manualOnly: false },
+  wanfeng: { prefix: WANFENG_MODEL_ROUTE_PREFIX, label: '晚风统一视频', multimedia: true, manualOnly: false },
+  yinhe: { prefix: YINHE_MODEL_ROUTE_PREFIX, label: '银河视频', multimedia: true, manualOnly: false },
+  'async-video': { prefix: ASYNC_VIDEO_MODEL_ROUTE_PREFIX, label: 'Vx-乐异步视频', multimedia: false, manualOnly: false },
+  mjnewapi: { prefix: MJ_NEW_API_MODEL_ROUTE_PREFIX, label: 'MJNewAPI 视频 JSON', multimedia: true, manualOnly: false },
+  newtoken: { prefix: NEW_TOKEN_MODEL_ROUTE_PREFIX, label: 'NewToken Seedance 视频', multimedia: true, manualOnly: false },
+  megaby: { prefix: MEGABY_MODEL_ROUTE_PREFIX, label: 'Megaby 视频', multimedia: true, manualOnly: false },
+  wxhaidiyue: { prefix: WX_HAIDIYUE_MODEL_ROUTE_PREFIX, label: '海底月视频', multimedia: true, manualOnly: true },
+  longxia: { prefix: LONGXIA_MODEL_ROUTE_PREFIX, label: 'LongXia 视频', multimedia: true, manualOnly: true },
+  miaowu: { prefix: MIAOWU_MODEL_ROUTE_PREFIX, label: '喵呜视频', multimedia: true, manualOnly: true },
+  sudashui: { prefix: SUDASHUI_MODEL_ROUTE_PREFIX, label: '苏打水视频', multimedia: true, manualOnly: true },
+  haya: { prefix: HAYA_MODEL_ROUTE_PREFIX, label: 'Haya 视频', multimedia: true, manualOnly: true },
+  julun: { prefix: JULUN_MODEL_ROUTE_PREFIX, label: '巨轮视频', multimedia: true, manualOnly: true },
 } as const;
 export type ChannelVideoProtocol = keyof typeof channelVideoProtocols;
 export const STANDARD_CHANNEL_IMAGE_RATIOS = ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3'] as const;

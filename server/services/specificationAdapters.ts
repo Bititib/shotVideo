@@ -63,7 +63,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { RouteCandidate } from './modelRoutingService.js';
 import type { RoutingInput } from '../../shared/modelRouting.js';
-import { CHANNEL_MODEL_ROUTE_PREFIX, MEGABY_MODEL_ROUTE_PREFIX, MJ_NEW_API_MODEL_ROUTE_PREFIX, NEW_TOKEN_MODEL_ROUTE_PREFIX } from '../../shared/channelModelConfiguration.js';
+import { CHANNEL_MODEL_ROUTE_PREFIX, HAYA_MODEL_ROUTE_PREFIX, JULUN_MODEL_ROUTE_PREFIX, LONGXIA_MODEL_ROUTE_PREFIX, MEGABY_MODEL_ROUTE_PREFIX, MJ_NEW_API_MODEL_ROUTE_PREFIX, NEW_TOKEN_MODEL_ROUTE_PREFIX } from '../../shared/channelModelConfiguration.js';
 import { buildHmStudioVideoPayload, buildHmStudioImageForm, hmStudioCreateUrl, hmStudioTaskUrl, normalizeHmStudioTask } from './hmStudioAdapter.js';
 import { HAYA_XG_SEEDANCE_20_MODEL, hayaPublicModelId, validateHayaVideoInput } from '../../shared/hayaVideo.js';
 import { buildSiYueTianSeedance25VideoPayload, getSiYueTianC2Model, getSiYueTianSeedance25VideoSpec } from './siYueTianVideoModels.js';
@@ -618,9 +618,10 @@ export async function submitSpecificationVideo(target: RouteCandidate, request: 
       firstFrame: request.firstFrame, lastFrame: request.lastFrame, localMediaBaseUrl: request.publicBaseUrl, face: true });
     url = hmStudioCreateUrl(c.baseUrl, 'video');
   } else if (isHayaChannel(c)) {
-    if (hayaPublicModelId(model) === HAYA_XG_SEEDANCE_20_MODEL && request.body.content !== undefined) unsupported('此规格入口请使用 reference_images 和 audio_urls 传递素材');
-    if (model === HAYA_MO_MODEL) validateHayaMoInput({ ...request, ...i, model, images: request.images, videos: request.videos, audios: request.audios, metadata: request.body.metadata, content: request.body.content });
-    const validation = model === HAYA_MO_MODEL ? null : validateHayaVideoInput(model, { seconds: i.seconds, resolution: i.resolution, ratio: i.ratio, imageCount: request.images.length, videoCount: request.videos.length, audioCount: request.audios.length, firstFrame: request.firstFrame, lastFrame: request.lastFrame, metadata: request.body.metadata });
+    const hayaManual = target.route.id.startsWith(HAYA_MODEL_ROUTE_PREFIX);
+    if (!hayaManual && hayaPublicModelId(model) === HAYA_XG_SEEDANCE_20_MODEL && request.body.content !== undefined) unsupported('此规格入口请使用 reference_images 和 audio_urls 传递素材');
+    if (!hayaManual && model === HAYA_MO_MODEL) validateHayaMoInput({ ...request, ...i, model, images: request.images, videos: request.videos, audios: request.audios, metadata: request.body.metadata, content: request.body.content });
+    const validation = hayaManual || model === HAYA_MO_MODEL ? null : validateHayaVideoInput(model, { seconds: i.seconds, resolution: i.resolution, ratio: i.ratio, imageCount: request.images.length, videoCount: request.videos.length, audioCount: request.audios.length, firstFrame: request.firstFrame, lastFrame: request.lastFrame, metadata: request.body.metadata });
     if (validation) unsupported(validation);
     const options = { baseUrl: c.baseUrl, apiKey: c.apiKey, publicBaseUrl: request.publicBaseUrl,
       ...(model === HAYA_MO_MODEL ? { maxFileBytes: 30 * 1024 * 1024, imageDimensions: false } : {}) };
@@ -642,7 +643,7 @@ export async function submitSpecificationVideo(target: RouteCandidate, request: 
       faceSplit: request.body.local_face_processed ? false : request.body.face_split ?? Boolean(c.faceSplitEnabled) });
     url = wxHaidiYueCreateUrl(c.baseUrl);
   } else if (isLongxiaChannel(c)) {
-    payload = buildLongxiaVideoPayload({ model, prompt: request.prompt, seconds: i.seconds, ratio: i.ratio, resolution: i.resolution,
+    payload = buildLongxiaVideoPayload({ model, configured: target.route.id.startsWith(LONGXIA_MODEL_ROUTE_PREFIX), prompt: request.prompt, seconds: i.seconds, ratio: i.ratio, resolution: i.resolution,
       imageUrls: request.images.map(s => s.startsWith('data:') ? s : publishSpecificationAsset(s, request.publicBaseUrl)),
       videoUrls: request.videos, audioUrls: request.audios.map(s => s.startsWith('data:') ? s : publishSpecificationAsset(s, request.publicBaseUrl)),
       firstFrame: request.firstFrame, lastFrame: request.lastFrame });
@@ -681,6 +682,9 @@ export async function submitSpecificationVideo(target: RouteCandidate, request: 
       firstFrame: request.firstFrame ? publishSpecificationAsset(request.firstFrame, request.publicBaseUrl) : undefined, lastFrame: request.lastFrame ? publishSpecificationAsset(request.lastFrame, request.publicBaseUrl) : undefined,
       complianceEnabled: request.body.compliance_enabled, complianceMode: request.body.compliance_mode });
     url = newTokenVideoCreateUrl(c.baseUrl);
+  } else if (target.route.id.startsWith(JULUN_MODEL_ROUTE_PREFIX)) {
+    payload = buildJulunMinimaxH3Payload({ model, prompt: request.prompt, seconds: i.seconds, ratio: i.ratio,
+      imageUrls: refs(request.images), videoUrls: refs(request.videos), audioUrls: refs(request.audios) });
   } else if (!standard && isJulunMinimaxH3Model(exec)) {
     if (request.images.length > 9 || request.videos.length > 3 || request.audios.length > 3 || i.resolution !== '768p' || ![10,15].includes(i.seconds)) unsupported('巨轮 H3 线路素材、时长或分辨率不匹配');
     payload = buildJulunMinimaxH3Payload({ model, prompt: request.prompt, seconds: i.seconds, ratio: i.ratio,
