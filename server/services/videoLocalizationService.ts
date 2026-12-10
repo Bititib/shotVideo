@@ -30,6 +30,15 @@ import { isLongxiaChannel } from './longxiaVideoAdapter.js';
 import { isMiaowuChannel, shouldSendMiaowuAuthorization } from './miaowuVideoAdapter.js';
 import { isWxHaidiYueChannel, shouldSendWxHaidiYueAuthorization } from './wxHaidiYueAdapter.js';
 import { siYueTianVideoCredential, siYueTianVideoOrigin } from './siYueTianMinimaxAdapter.js';
+import { isSnumomWanChannel, snumomContentUrl } from './snumomWanAdapter.js';
+
+function isSameOriginAsChannel(url: string, baseUrl: string): boolean {
+  try {
+    return new URL(url).origin === new URL(baseUrl).origin;
+  } catch {
+    return false;
+  }
+}
 
 export function originalVideoPathFor(filePath: string): string {
   const extension = path.extname(filePath);
@@ -86,9 +95,11 @@ export async function downloadAndLocalizeVideo(
     ? shouldSendHmStudioAuthorization(url, channel.baseUrl)
     : isWxHaidiYueChannel(channel)
       ? shouldSendWxHaidiYueAuthorization(url, channel.baseUrl)
-      : (isMiaowuChannel(channel) || isLongxiaChannel(channel))
-        ? shouldSendMiaowuAuthorization(url, channel.baseUrl)
-        : true;
+      : isSnumomWanChannel(channel)
+        ? isSameOriginAsChannel(url, channel.baseUrl)
+        : (isMiaowuChannel(channel) || isLongxiaChannel(channel))
+          ? shouldSendMiaowuAuthorization(url, channel.baseUrl)
+          : isSameOriginAsChannel(url, channel?.baseUrl || '');
   if (channel?.apiKey && maySendAuthorization) headers.Authorization = `Bearer ${channel.apiKey}`;
 
   const uploadDir = path.join(process.cwd(), 'data', 'uploads', 'videos');
@@ -135,6 +146,11 @@ export async function downloadAndLocalizeVideo(
     if (isFunAiChannel(channel) && [401, 403, 404].includes(response.status) && url !== funAiTaskUrl(channel.baseUrl, videoId) + '/content') {
       response = await fetch(funAiTaskUrl(channel.baseUrl, videoId) + '/content', {
         headers: { Authorization: 'Bearer ' + channel.apiKey }, signal: AbortSignal.timeout(300_000), redirect: 'error',
+      });
+    }
+    if (isSnumomWanChannel(channel) && [400, 401, 403, 404].includes(response.status) && url !== snumomContentUrl(channel.baseUrl, videoId)) {
+      response = await fetch(snumomContentUrl(channel.baseUrl, videoId), {
+        headers: { Authorization: 'Bearer ' + channel.apiKey }, signal: AbortSignal.timeout(300_000),
       });
     }
     if (!response.ok && isApipathChannel(channel)) throw new Error(await responseDiagnostic('通联', '成品下载', response, channel.apiKey));
