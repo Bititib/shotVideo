@@ -52,7 +52,8 @@ function confirmNotAccepted(contentId: number, adminId: number, confirmed: unkno
       return { id: contentId, status: 'failed', refundedAmount: Number(meta.refundAmount) || 0, alreadyResolved: true };
     }
     const allowedType = zonghengOnly ? row.type === 'video' : ['video', 'image'].includes(row.type);
-    if (!allowedType || !(row.status === 'review' || row.status === 'processing' && meta.requiresReview === true)) fail(409, zonghengOnly ? '仅可处理待核实的视频任务' : '仅可处理待核实的视频或图片任务');
+    const reviewableStatus = row.status === 'review' || ['queued', 'pending', 'processing'].includes(String(row.status || '')) && meta.requiresReview === true;
+    if (!allowedType || !reviewableStatus) fail(409, zonghengOnly ? '仅可处理待核实的视频任务' : '仅可处理待核实的视频或图片任务');
     if (videoSubmissionPending(contentId, meta)) fail(409, '原提交仍在执行，请等待回执后核对，未执行退款');
     const channel = meta.channelId ? db.select().from(channels).where(eq(channels.id, Number(meta.channelId))).get() : null;
     if (zonghengOnly && !isZonghengChannel(channel) && meta.actualChannel !== 'zongheng') fail(409, '该入口仅处理纵横渠道的待核实任务');

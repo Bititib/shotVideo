@@ -440,7 +440,7 @@ export default function ContentsPage() {
     const reviewableType = item.type === 'video'
       ? videoReviewKind(metadata) === 'submission'
       : item.type === 'image';
-    return reviewableType && (item.status === 'review' || item.status === 'processing' && metadata.requiresReview === true)
+    return reviewableType && (item.status === 'review' || ['queued', 'pending', 'processing'].includes(item.status) && metadata.requiresReview === true)
       && !getUpstreamTaskId(metadata) && taskIds.length === 0
       && !resultUrls.some(url => typeof url === 'string' && url.trim())
       && !metadata.batchItemId && (!metadata.managedSpecification || Boolean(metadata.billingReservationId))
