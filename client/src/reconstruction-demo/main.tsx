@@ -1308,7 +1308,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                     >
                       <div className="dropzone-icon"><UploadCloud size={24} /></div>
                       <h3>拖拽参考视频到这里，或点击上传</h3>
-                      <p>支持 MP4 / MOV / WebM，最大 150 MB</p>
+                      <p>支持 MP4 / MOV / WebM，不限大小与时长</p>
                       <div className="dropzone-btns">
                         <button type="button" className="btn-secondary" onClick={() => fileInput.current?.click()}>
                           选择本地视频

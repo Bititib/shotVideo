@@ -610,7 +610,7 @@ function assertProjectAccess(state: any, req: AuthRequest) {
 }
 
 const router = Router();
-const upload = multer({ dest: dataDir, limits: { fileSize: 150 * 1024 * 1024, files: 1 } });
+const upload = multer({ dest: dataDir, limits: { files: 1 } });
 const wrap = (handler: (req: AuthRequest, res: Response) => Promise<any> | any) =>
   (req: Request, res: Response, next: NextFunction) =>
     Promise.resolve().then(() => handler(req as AuthRequest, res)).catch(next);
@@ -690,9 +690,6 @@ async function createProjectFromVideoFile(
   const duration = Number(info.format?.duration);
   if (!info.streams?.some((s: any) => s.codec_type === 'video') || !Number.isFinite(duration) || duration <= 0) {
     throw store.error('无法识别有效的视频流或时长，请确认上传或导入的是有效视频文件', 422);
-  }
-  if (fileSize > 150 * 1024 * 1024) {
-    throw store.error('原片超过 150 MB 上限', 422);
   }
   const id = store.create(title.slice(0, 100), '', {
     aspectRatio: detectAspectRatio(info),

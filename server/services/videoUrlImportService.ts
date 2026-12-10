@@ -16,7 +16,7 @@ export const SAMPLE_IMPORT_URLS = new Set([
   '/demo/sample.mp4',
 ]);
 
-export const MAX_IMPORT_BYTES = 150 * 1024 * 1024;
+export const MAX_IMPORT_BYTES = Number.POSITIVE_INFINITY;
 const DIRECT_DOWNLOAD_TIMEOUT_MS = 90_000;
 const YTDLP_TIMEOUT_MS = 120_000;
 const PARSER_API_TIMEOUT_MS = 30_000;
@@ -437,8 +437,6 @@ async function downloadWithYtDlp(
     '--no-progress',
     '--socket-timeout',
     '25',
-    '--max-filesize',
-    '150M',
     '-f',
     'bv*[ext=mp4][height<=1080]+ba[ext=m4a]/b[ext=mp4][height<=1080]/bv*[height<=1080]+ba/b[height<=1080]/best[ext=mp4]/best',
     '--merge-output-format',

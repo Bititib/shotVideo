@@ -21,7 +21,6 @@ export function findActiveTextChannelsForModel(modelId: string) {
   });
 }
 
-const OPENAI_DIRECT_VIDEO_MAX_BYTES = 150 * 1024 * 1024;
 const ANALYSIS_TIMEOUT_MS = 300_000;
 
 export function buildReconstructionAnalysisPrompt(duration: number, videoTitle = '', keyframeTimestamps?: number[]): string {
@@ -502,38 +501,36 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
   let usage: TextUsageMetrics | undefined;
   let usedMode: 'video_url' | 'keyframes' = 'keyframes';
 
-  if (stat.size <= OPENAI_DIRECT_VIDEO_MAX_BYTES) {
-    try {
-      const sizeMb = (stat.size / 1048576).toFixed(1);
-      onProgress?.({
-        phase: 'direct_video',
-        message: `2/4 正在上传完整原片（${sizeMb} MB · ${duration}s）至 ${modelId}，等待大模型分析画面与声音…`,
-        percent: 32,
-      });
-      const videoBuf = await fs.readFile(sourcePath);
-      const dataUrl = `data:video/mp4;base64,${videoBuf.toString('base64')}`;
-      const promptText = buildReconstructionAnalysisPrompt(duration, videoTitle);
-      const res = await callOpenAiCompatibleAnalysis({
-        url: chatUrl,
-        apiKey: channel.apiKey,
-        upstreamModel,
-        contentParts: [
-          { type: 'text', text: promptText },
-          { type: 'video_url', video_url: { url: dataUrl } },
-        ],
-        fetchFn,
-      });
-      rawText = res.text;
-      usage = res.usage;
-      usedMode = 'video_url';
-    } catch (err: any) {
-      // Fall back to timestamped keyframes when upstream rejects video_url or payload size.
-      const status = Number(err?.httpStatus || 0);
-      if (status === 401 || status === 403 || status === 429) {
-        throw err;
-      }
-      rawText = '';
+  try {
+    const sizeMb = (stat.size / 1048576).toFixed(1);
+    onProgress?.({
+      phase: 'direct_video',
+      message: `2/4 正在上传完整原片（${sizeMb} MB · ${duration}s）至 ${modelId}，等待大模型分析画面与声音…`,
+      percent: 32,
+    });
+    const videoBuf = await fs.readFile(sourcePath);
+    const dataUrl = `data:video/mp4;base64,${videoBuf.toString('base64')}`;
+    const promptText = buildReconstructionAnalysisPrompt(duration, videoTitle);
+    const res = await callOpenAiCompatibleAnalysis({
+      url: chatUrl,
+      apiKey: channel.apiKey,
+      upstreamModel,
+      contentParts: [
+        { type: 'text', text: promptText },
+        { type: 'video_url', video_url: { url: dataUrl } },
+      ],
+      fetchFn,
+    });
+    rawText = res.text;
+    usage = res.usage;
+    usedMode = 'video_url';
+  } catch (err: any) {
+    // Fall back to timestamped keyframes when upstream rejects video_url or payload size.
+    const status = Number(err?.httpStatus || 0);
+    if (status === 401 || status === 403 || status === 429) {
+      throw err;
     }
+    rawText = '';
   }
 
   if (!rawText) {

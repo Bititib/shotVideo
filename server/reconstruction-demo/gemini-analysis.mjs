@@ -3,7 +3,7 @@ import path from 'node:path';
 import { probe } from './media.mjs';
 
 export const DEFAULT_INLINE_LIMIT_BYTES = 18 * 1024 * 1024;
-export const DEFAULT_MAX_FILE_BYTES = 150 * 1024 * 1024;
+export const DEFAULT_MAX_FILE_BYTES = Number.POSITIVE_INFINITY;
 export const CHARACTER_KINDS = ['person', 'product'];
 export const CAMERA_MOVEMENTS = [
   'auto', 'static', 'push_in', 'pull_out', 'pan_left', 'pan_right',
