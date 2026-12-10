@@ -1012,7 +1012,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   ];
 
   return (
-    <div className="studio-shell">
+    <div className="studio-shell recon-studio-shell">
       {/* Minimal Modern Top Navigation */}
       <header className="studio-topbar">
         <div className="topbar-left">

@@ -43,7 +43,8 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .spin { animation: spin 0.9s linear infinite; }
 
 /* ── Top Navigation Bar (48px Warm Ivory Header) ── */
-.studio-shell { min-height: 100vh; display: flex; flex-direction: column; background: var(--canvas); }
+.studio-shell { min-height: 100vh; width: 100%; overflow-x: clip; display: flex; flex-direction: column; background: var(--canvas); }
+.recon-studio-shell { position: static !important; inset: auto !important; z-index: auto !important; }
 .studio-shell input,
 .studio-shell select,
 .studio-shell textarea {
@@ -112,8 +113,11 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .project-switcher:hover, .project-switcher:focus { border-color: var(--primary); background: var(--surface); }
 
 .studio-main {
-  width: min(1560px, 100%);
-  margin: 0 auto;
+  width: 100%;
+  max-width: 1480px;
+  min-width: 0;
+  align-self: center;
+  margin-inline: auto;
   padding: 20px 24px 56px;
   flex: 1;
 }
@@ -127,8 +131,10 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
   border-bottom: 1px solid var(--border);
 }
 .workflow-stepper-inner {
-  width: min(1280px, 100%);
-  margin: 0 auto;
+  width: 100%;
+  max-width: 1480px;
+  min-width: 0;
+  margin-inline: auto;
   padding: 0 24px;
   display: flex;
   align-items: center;
@@ -1190,7 +1196,7 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .loading-state-card h2 { font-size: 15px; font-weight: 600; margin-bottom: 3px; color: var(--text); }
 .loading-state-card p { font-size: 12.5px; color: var(--text-muted); }
 
-.storyboard-page { display: flex; flex-direction: column; gap: 20px; }
+.storyboard-page { display: flex; flex-direction: column; gap: 20px; width: 100%; min-width: 0; }
 
 /* Quiet Borderless Project Header Strip */
 .project-bar {
@@ -1304,7 +1310,7 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .btn-glass:hover { background: var(--surface-subtle); border-color: var(--primary); }
 
 /* ── Studio Sections ── */
-.studio-section { display: flex; flex-direction: column; gap: 10px; scroll-margin-top: 108px; }
+.studio-section { display: flex; flex-direction: column; gap: 10px; scroll-margin-top: 108px; width: 100%; min-width: 0; }
 .film-showcase { scroll-margin-top: 108px; }
 .section-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
 .section-bar-title { display: flex; align-items: center; gap: 10px; }
@@ -1443,7 +1449,7 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .section-bar-btns { display: flex; align-items: center; gap: 8px; }
 
 /* ── Character Cast Cards (Sharp 6px Warm Ivory Cards) ── */
-.cast-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.cast-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; width: 100%; min-width: 0; }
 .cast-card {
   display: grid;
   grid-template-columns: 96px minmax(0, 1fr);
