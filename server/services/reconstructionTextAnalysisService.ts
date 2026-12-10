@@ -60,8 +60,8 @@ export function buildReconstructionAnalysisPrompt(duration: number, videoTitle =
       "speaker": "说话角色名 / 旁白 / 无对白",
       "audio": "环境音、拟音或背景配乐情绪",
       "camera": "push_in",
-      "framePrompt": "中文静态首帧生图提示词：景别、机位、构图、人物定格姿势、场景与光照",
-      "videoPrompt": "中文动态图生视频提示词：承接首帧开始的动作、运镜轨迹与环境微动",
+      "framePrompt": "中文静态首帧生图提示词（60-120字）：景别、机位、构图、人物定格姿势与表情、服装材质细节、场景与光照氛围（禁写运镜和后续动作）",
+      "videoPrompt": "中文导演级图生视频提示词（80-180字）：必须写清①起幅景别与运镜轨迹（速度/方向/落幅）②承接首帧的分段动作节奏（起手→转折→落点）③人物眼神表情与肢体微动作④光影/烟雾/水花/粒子等物理与环境动态⑤保持与首帧画风及角色外观一致⑥若有台词则写明说话口型、情绪语气与环境拟音氛围",
       "caption": "该镜头对应的口播/字幕内容（无则空字符串）"
     }
   ]
@@ -71,7 +71,8 @@ export function buildReconstructionAnalysisPrompt(duration: number, videoTitle =
 2. 【重要 · 换装/逆袭/变身分卡】如果同一人物在视频中存在明显的阶段性形象变化（如逆袭前后、变身前后、换装前后、落魄期与华丽期、年龄/妆造剧烈变化），必须拆分为各自独立的角色卡（例如 role_mom_before「番茄妈妈（逆袭前）」与 role_mom_after「番茄妈妈（逆袭后）」），并在对应镜头的 shots[].characters 中精准引用该阶段的角色 ID；每张角色卡的 appearance 只描写单一确定造型，严禁把“前期穿A、后期穿B”混写在同一张角色卡里。
 3. camera 仅允许以下 12 种之一：${CAMERA_MOVEMENTS.join('、')}。
 4. shots 必须按时间连续覆盖 0 到 ${duration} 秒（第一段 start=0，最后一段 end=${duration}，相邻段落首尾衔接不重叠）。
-5. 所有画面描述、角色外貌、分镜提示词必须忠实于当前视频的真实画面，不得杜撰无关内容。`;
+5. 【重要 · 导演级视频提示词】每条 shots[].videoPrompt 严禁只写一句笼统概括，必须包含具体的镜头景别、运镜速度与方向、分步动作推进、角色微表情与物理细节、光影氛围及口型/声音节奏（不少于 80 字）；若单个镜头较长（超过 5 秒），请用“前段…中段…尾段…”写出清晰的时间节奏。
+6. 所有画面描述、角色外貌、分镜提示词必须忠实于当前视频的真实画面，不得杜撰无关内容。`;
 }
 
 function tryParseLooseJson(candidate: string): any | null {

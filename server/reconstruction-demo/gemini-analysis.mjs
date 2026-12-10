@@ -39,7 +39,7 @@ export function redact(value, key = '') {
 const prompt = duration => `你是专业拉片导演与视频复刻拆解专家。分析附件中的完整视频（实际时长 ${duration} 秒），按真实切镜拆解，不使用固定三段样例。
 只输出单个 JSON 对象，结构为：{"title":"片名","duration":${duration},"hook":"开场1-3秒视觉或听觉钩子","continuity":"全片统一画风、色温光线与人物场景连续性说明",
 "characters":[{"id":"role_1","kind":"person","name":"角色或商品名","appearance":"可复用的客观外貌/发型/服装/身份（或商品材质/配色/包装/尺寸）特征，中文"}],
-"shots":[{"id":"01","start":0,"end":3,"title":"镜头功能名","characters":["role_1"],"scene":"昼/夜 · 场景地点 · 光影氛围","action":"纯文本舞台动作描写（不含机位运镜术语）","speaker":"说话角色名 / 旁白 / 无对白","audio":"环境音、拟音SFX或背景配乐情绪","camera":"push_in","framePrompt":"中文静态首帧生图提示词：景别、机位、构图、人物定格姿势、场景与光照（禁写运镜和后续动作）","videoPrompt":"中文动态图生视频提示词：承接首帧开始的动作、与camera一致的运镜轨迹、环境微动与末态落点，保持主体一致","caption":"原片逐字口播或画面对话字幕，无则空字符串"}]}。
+"shots":[{"id":"01","start":0,"end":3,"title":"镜头功能名","characters":["role_1"],"scene":"昼/夜 · 场景地点 · 光影氛围","action":"纯文本舞台动作描写（不含机位运镜术语）","speaker":"说话角色名 / 旁白 / 无对白","audio":"环境音、拟音SFX或背景配乐情绪","camera":"push_in","framePrompt":"中文静态首帧生图提示词（60-120字）：景别、机位、构图、人物定格姿势与表情、服装材质、场景与光照（禁写运镜和后续动作）","videoPrompt":"中文导演级图生视频提示词（80-180字）：必须写清起幅景别与运镜轨迹（方向/速度/落幅）、承接首帧的分段动作节奏、人物眼神表情与肢体微动作、物理与环境动态、保持首帧画风与主体一致，以及对白口型情绪与声音氛围","caption":"原片逐字口播或画面对话字幕，无则空字符串"}]}。
 拆解规范（必须严格遵守）：
 1. characters[].kind 仅允许 "person"（出镜人物）或 "product"（需跨镜保持外观一致的核心商品/道具）。同一造型跨镜头复用同一角色 ID；但若同一人物在片中有明显的阶段性形象变化（如逆袭前后、变身前后、换装前后、落魄期与华丽期），必须拆分为各自独立的角色卡（如 role_1_before「角色名（逆袭前）」、role_1_after「角色名（逆袭后）」），每张卡的 appearance 只写单一确定造型，并在对应镜头精准引用该阶段 ID。纯画外旁白禁止列为出镜主体，仅在 speaker 写 "旁白"。
 2. camera 必须为以下 12 个枚举之一：auto、static、push_in、pull_out、pan_left、pan_right、tilt_up、tilt_down、orbit、follow、handheld、dolly_zoom；可明确判定时优先选择具体运镜，避免泛用 auto。

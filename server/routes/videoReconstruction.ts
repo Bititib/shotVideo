@@ -223,10 +223,40 @@ export function buildReconstructionVideoPayload(params: {
   resolution?: string;
   duration?: number;
   frameDataUrl: string;
+  cameraName?: string;
+  styleName?: string;
+  style?: string;
+  characterAnchors?: string[];
+  caption?: string;
+  audio?: string;
 }) {
+  const basePrompt = params.prompt.trim();
+  const isStructured = basePrompt.includes('【连贯多镜叙事') || basePrompt.includes('【分段时间轴');
+  let finalPrompt = basePrompt;
+  if (!isStructured) {
+    const parts: string[] = [];
+    if (params.style && params.style !== 'original' && params.styleName) {
+      parts.push(`【${params.styleName}画风】`);
+    }
+    if (params.cameraName && params.cameraName !== '自动运镜' && !basePrompt.includes(params.cameraName)) {
+      parts.push(`【运镜方式】${params.cameraName}。`);
+    }
+    if (params.characterAnchors?.length) {
+      parts.push(`【主体外观锁定】${params.characterAnchors.join('；')}。`);
+    }
+    parts.push(`【核心动作与镜头推进】${basePrompt}`);
+    if (params.caption?.trim() && !basePrompt.includes(params.caption.trim())) {
+      parts.push(`【人物台词与口型】“${params.caption.trim()}”，说话口型与神态情绪自然同步。`);
+    }
+    if (params.audio?.trim() && !basePrompt.includes(params.audio.trim())) {
+      parts.push(`【环境音效与氛围】${params.audio.trim()}。`);
+    }
+    parts.push('全程保持与首帧画面及角色外观高度一致，光影、表情微动与物理细节自然连贯。');
+    finalPrompt = parts.join('\n');
+  }
   return {
     model: params.modelId,
-    prompt: params.prompt,
+    prompt: finalPrompt,
     aspect_ratio: params.aspectRatio || '9:16',
     resolution: params.resolution || '720p',
     video_length: params.duration,
@@ -528,6 +558,14 @@ const worker = createWorker(store, {
       if (!frameRow) throw new Error('未找到已锁定的分镜首帧文件');
       const frameFile = taskFile(store, frameRow);
       const frameDataUrl = await fileToDataUrl(frameFile);
+      const shotObj = (state.plan?.shots || []).find((s: any) => s.id === String(task.slot));
+      const charMap = new Map<string, any>((state.plan?.characters || []).map((c: any) => [c.id, c]));
+      const characterAnchors = Array.isArray(shotObj?.characters)
+        ? shotObj.characters
+            .map((cid: string) => charMap.get(cid))
+            .filter(Boolean)
+            .map((c: any) => `${c.name}（${c.appearance}）`)
+        : [];
       const videoPayload = buildReconstructionVideoPayload({
         modelId: input.modelId,
         prompt: input.prompt,
@@ -535,6 +573,12 @@ const worker = createWorker(store, {
         resolution: input.resolution || '720p',
         duration: input.duration,
         frameDataUrl,
+        cameraName: input.cameraName,
+        style: input.style,
+        styleName: input.styleName,
+        characterAnchors,
+        caption: shotObj?.caption,
+        audio: shotObj?.audio,
       });
       const resultUrl = await consumeInternalSse(
         '/api/video/generate',
@@ -717,6 +761,35 @@ router.post('/projects/:id/aspect-ratio', wrap((req, res) => {
 router.post('/projects/:id/audio-mode', wrap((req, res) => {
   assertProjectAccess(store.project(req.params.id), req);
   res.json(store.setAudioMode(req.params.id, req.body?.audioMode));
+}));
+
+router.post('/projects/:id/merge-shots', wrap((req, res) => {
+  assertProjectAccess(store.project(req.params.id), req);
+  const catalog = buildDynamicCatalog(req.userId || null);
+  const selectedVideo = catalog.video.find((m: any) => m.id === req.body?.videoModel);
+  const allowedSeconds = Array.isArray(req.body?.allowedSeconds) && req.body.allowedSeconds.length
+    ? req.body.allowedSeconds
+    : selectedVideo?.allowedSeconds || [5, 10];
+  res.json(store.mergeShotsForDuration(req.params.id, {
+    allowedSeconds,
+    maxSeconds: req.body?.maxSeconds,
+    videoModel: selectedVideo?.id || req.body?.videoModel,
+  }));
+}));
+
+router.post('/projects/:id/shots/:shotId/merge-next', wrap((req, res) => {
+  assertProjectAccess(store.project(req.params.id), req);
+  const catalog = buildDynamicCatalog(req.userId || null);
+  const selectedVideo = catalog.video.find((m: any) => m.id === req.body?.videoModel);
+  const allowedSeconds = Array.isArray(req.body?.allowedSeconds) && req.body.allowedSeconds.length
+    ? req.body.allowedSeconds
+    : selectedVideo?.allowedSeconds || [5, 10];
+  res.json(store.mergeShotWithNext(req.params.id, req.params.shotId, { allowedSeconds }));
+}));
+
+router.post('/projects/:id/shots/:shotId/duration', wrap((req, res) => {
+  assertProjectAccess(store.project(req.params.id), req);
+  res.json(store.setShotDuration(req.params.id, req.params.shotId, req.body?.duration));
 }));
 
 router.post('/projects/:id/characters', wrap((req, res) => {

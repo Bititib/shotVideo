@@ -431,15 +431,73 @@ describe('Video Reconstruction Commercial Integration (Multi-Tenant, Aspect Rati
       resolution: '720p',
       duration: 4,
       frameDataUrl: 'data:image/png;base64,FRAME1',
+      cameraName: '缓慢推进',
+      characterAnchors: ['玉米爸爸（肌肉玉米男性）'],
+      caption: '救命啊',
+      audio: '油锅滋滋声',
     });
 
-    expect(videoPayload).toEqual({
+    expect(videoPayload).toMatchObject({
       model: 'sd-2.5',
-      prompt: '推进镜头，角色表情震惊',
       aspect_ratio: '16:9',
       resolution: '720p',
       video_length: 4,
       reference_images: ['data:image/png;base64,FRAME1'],
     });
+    expect(videoPayload.prompt).toContain('【运镜方式】缓慢推进');
+    expect(videoPayload.prompt).toContain('【主体外观锁定】玉米爸爸（肌肉玉米男性）');
+    expect(videoPayload.prompt).toContain('【人物台词与口型】“救命啊”');
+    expect(videoPayload.prompt).toContain('【环境音效与氛围】油锅滋滋声');
+  });
+
+  it('merges short shots by video model duration (4-15s vs 4-30s), generates rich multi-beat prompts, and preserves opening frames', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'recon-merge-test-'));
+    const store = createStore(dir);
+    try {
+      const pid = store.create('短镜合并测试', '', { aspectRatio: '9:16', userId: 1 });
+      const plan = {
+        title: '玉米爸爸厨房意外',
+        duration: 20,
+        hook: '油锅炸薯条突发意外',
+        continuity: '3D皮克斯暖光厨房',
+        characters: [
+          { id: 'corn', kind: 'person', name: '玉米爸爸', appearance: '拟人化肌肉玉米男性' },
+          { id: 'tomato', kind: 'person', name: '番茄妈妈莉娜', appearance: '红发番茄女性' },
+        ],
+        shots: [
+          { id: '01', start: 0, end: 2, title: '油锅炸薯条', characters: ['corn'], camera: 'push_in', action: '倒薯条进油锅', audio: '油锅滋滋声', framePrompt: '厨房正面中景', videoPrompt: '薯条落锅溅起油花', caption: '' },
+          { id: '02', start: 2, end: 6, title: '爆裂化为爆米花', characters: ['corn', 'tomato'], camera: 'handheld', action: '胸口爆出爆米花', audio: '爆裂声', framePrompt: '厨房全景', videoPrompt: '爆米花喷涌而出', caption: 'Lina, ayúdame!' },
+          { id: '03', start: 6, end: 9, title: '莉娜痛哭', characters: ['tomato'], camera: 'pull_out', action: '跌坐痛哭', audio: '哭泣声', framePrompt: '地板微俯拍', videoPrompt: '捧起爆米花仰头大哭', caption: '' },
+          { id: '04', start: 9, end: 20, title: '夜色客厅悼念', characters: ['tomato'], camera: 'push_in', action: '母子相拥安慰', audio: '柔和钢琴', framePrompt: '夜色客厅', videoPrompt: '拥抱安慰缓缓推进', caption: '' },
+        ],
+      };
+      store.sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify(plan), pid);
+
+      // Seedance 2.0 (4-15s): 2+4+3=9s (clip 1) and 11s (clip 2)
+      const sd20Allowed = Array.from({ length: 12 }, (_, i) => i + 4);
+      const merged20 = store.mergeShotsForDuration(pid, { allowedSeconds: sd20Allowed, videoModel: 'seedance-2.0' });
+      expect(merged20.plan.shots).toHaveLength(2);
+      expect(merged20.plan.shots[0].id).toBe('01');
+      expect(merged20.plan.shots[0].start).toBe(0);
+      expect(merged20.plan.shots[0].end).toBe(9);
+      expect(merged20.plan.shots[0].targetDuration).toBe(9);
+      expect(merged20.plan.shots[0].characters).toEqual(['corn', 'tomato']);
+      expect(merged20.plan.shots[0].videoPrompt).toContain('【连贯多镜叙事 · 共 9 秒（3 个自然切镜）】');
+      expect(merged20.plan.shots[0].videoPrompt).toContain('Lina, ayúdame!');
+      expect(merged20.plan.shots[1].targetDuration).toBe(11);
+
+      // Seedance 2.5 / WAN 3.0 (4-30s): all 20s pack into 1 coherent clip
+      const sd25Allowed = Array.from({ length: 27 }, (_, i) => i + 4);
+      const merged25 = store.mergeShotsForDuration(pid, { allowedSeconds: sd25Allowed, videoModel: 'seedance-2.5' });
+      expect(merged25.plan.shots).toHaveLength(1);
+      expect(merged25.plan.shots[0].targetDuration).toBe(20);
+
+      // Manual duration override
+      const updatedDur = store.setShotDuration(pid, '01', 15);
+      expect(updatedDur.plan.shots[0].targetDuration).toBe(15);
+    } finally {
+      store.sql.close();
+      await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
   });
 });

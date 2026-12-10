@@ -5,6 +5,110 @@ import path from 'node:path';
 import { styles, generationModels, cameraMovements, aspectRatios, audioModes } from './fixtures.mjs';
 import { parsePlainScriptToPlan } from './script-parser.mjs';
 
+function snapDurationToAllowed(rawSeconds, allowedSeconds) {
+  const list = Array.isArray(allowedSeconds)
+    ? [...new Set(allowedSeconds.map(Number).filter(n => Number.isFinite(n) && n > 0))].sort((a, b) => a - b)
+    : [];
+  const target = Math.max(1, Number(rawSeconds) || 4);
+  if (!list.length) return Math.round(target);
+  let best = list[0];
+  let bestDiff = Math.abs(best - target);
+  for (const cand of list) {
+    const diff = Math.abs(cand - target);
+    if (diff < bestDiff || (diff === bestDiff && cand > best)) {
+      best = cand;
+      bestDiff = diff;
+    }
+  }
+  return best;
+}
+
+function buildMergedShot(group, characters, allowedSeconds) {
+  const first = group[0];
+  const last = group[group.length - 1];
+  const rawSpan = Math.max(0.5, Number((last.end - first.start).toFixed(2)));
+  const targetDuration = snapDurationToAllowed(rawSpan, allowedSeconds);
+  if (group.length === 1) {
+    return { ...first, targetDuration };
+  }
+  const charIds = [...new Set(group.flatMap(s => Array.isArray(s.characters) ? s.characters : []))];
+  const charMap = new Map((characters || []).map(c => [c.id, c]));
+  const charSummary = charIds
+    .map(cid => {
+      const c = charMap.get(cid);
+      return c ? `${c.name}（${c.appearance}）` : '';
+    })
+    .filter(Boolean)
+    .join('；');
+  const camLabel = id => cameraMovements.find(c => c.id === id)?.name || '缓慢推进';
+  const baseStart = first.start;
+  const beats = group.map(s => {
+    const relStart = Math.max(0, Number((s.start - baseStart).toFixed(1)));
+    const relEnd = Math.max(relStart + 0.5, Number((s.end - baseStart).toFixed(1)));
+    const body = (s.videoPrompt || s.action || s.title || '').trim();
+    const line = s.caption && s.caption.trim() ? `；台词：“${s.caption.trim()}”（口型与情绪同步）` : '';
+    return `- ${relStart}s-${relEnd}s（${camLabel(s.camera)}·${s.title}）：${body}${line}`;
+  });
+  const audios = [...new Set(group.map(s => (s.audio || '').trim()).filter(Boolean))];
+  const captions = group.map(s => (s.caption || '').trim()).filter(Boolean);
+  const actions = group.map(s => (s.action || s.title || '').trim()).filter(Boolean);
+  const mergedTitle = `${first.title} → ${last.title}`.slice(0, 48);
+  const richVideoPrompt = [
+    `【连贯多镜叙事 · 共 ${targetDuration} 秒（${group.length} 个自然切镜）】`,
+    charSummary ? `【出场主体锁定】${charSummary}` : '',
+    '【分段时间轴与镜头动作】',
+    ...beats,
+    audios.length ? `【声音与氛围】${audios.join('；')}` : '',
+    '【画面一致性要求】全程保持与首帧及锁定主体完全一致的画风、材质、人物五官服装与光影色温，镜头切换自然流畅，动作表情与物理细节饱满连贯。',
+  ].filter(Boolean).join('\n');
+
+  return {
+    ...first,
+    end: last.end,
+    targetDuration,
+    title: mergedTitle,
+    characters: charIds,
+    action: actions.join('；'),
+    audio: audios.join('；'),
+    caption: captions.join(' / '),
+    videoPrompt: richVideoPrompt,
+  };
+}
+
+function packShotsByDuration(shots, allowedSeconds, maxSecondsOverride) {
+  const list = Array.isArray(allowedSeconds)
+    ? [...new Set(allowedSeconds.map(Number).filter(n => Number.isFinite(n) && n > 0))].sort((a, b) => a - b)
+    : [5, 10];
+  const minS = list[0] || 4;
+  const maxS = Math.max(minS, Math.min(list[list.length - 1] || 15, Number(maxSecondsOverride) > 0 ? Number(maxSecondsOverride) : Infinity));
+  const groups = [];
+  for (const shot of shots) {
+    const dur = Math.max(0.5, shot.end - shot.start);
+    if (!groups.length) {
+      groups.push([shot]);
+      continue;
+    }
+    const cur = groups[groups.length - 1];
+    const curDur = cur[cur.length - 1].end - cur[0].start;
+    if (curDur + dur <= maxS && (curDur < minS || dur < minS || curDur + dur <= maxS)) {
+      cur.push(shot);
+    } else {
+      groups.push([shot]);
+    }
+  }
+  if (groups.length >= 2) {
+    const tail = groups[groups.length - 1];
+    const prev = groups[groups.length - 2];
+    const tailDur = tail[tail.length - 1].end - tail[0].start;
+    const prevDur = prev[prev.length - 1].end - prev[0].start;
+    if (tailDur < minS && prevDur + tailDur <= maxS) {
+      prev.push(...tail);
+      groups.pop();
+    }
+  }
+  return groups;
+}
+
 export function createStore(root) {
   let analysisProvider;
   let modelProvider;
@@ -80,7 +184,13 @@ export function createStore(root) {
       resolution = body.resolution === undefined ? resolutions[0] : body.resolution;
       if (!resolutions.includes(resolution)) throw error('所选清晰度不受该模型支持', 422);
     }
-    return { modelId: chosen.id, model: chosen.name, resolution, real: Boolean(chosen.real) };
+    return {
+      modelId: chosen.id,
+      model: chosen.name,
+      resolution,
+      real: Boolean(chosen.real),
+      ...(kind === 'video' && Array.isArray(chosen.allowedSeconds) ? { allowedSeconds: chosen.allowedSeconds } : {}),
+    };
   }
   function prepare(id, kind, slot, body) {
     if (['analysis','film'].includes(kind) && slot !== 'main') throw error('分析与成片只能使用项目主任务', 422);
@@ -131,7 +241,7 @@ export function createStore(root) {
     if (slotInFlight(id, kind, slot).length) throw error('该素材还有候选正在生成，请等待完成后再抽卡');
     const style = styles.find(item => item.id === state.style);
     let prompt = body.prompt;
-    if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 2400) throw error('请填写 2400 字以内的提示词', 422);
+    if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 4800) throw error('请填写 4800 字以内的提示词', 422);
     prompt = prompt.trim();
     const picked = pickModel(kind, body);
     if (kind === 'role') {
@@ -157,8 +267,15 @@ export function createStore(root) {
       const frame = requireConfirmed(state.assets.frame[slot], '请先确认该段生成的首帧');
       const cam = body.camera === undefined ? cameraMovements[0] : cameraMovements.find(item => item.id === body.camera);
       if (!cam) throw error('所选运镜方式不受支持', 422);
+      const explicitDur = Number(body.duration) > 0
+        ? Number(body.duration)
+        : (Number(shot.targetDuration) > 0 ? Number(shot.targetDuration) : null);
+      const rawDur = explicitDur ?? (shot.end - shot.start);
+      const duration = picked.real && Array.isArray(picked.allowedSeconds) && picked.allowedSeconds.length
+        ? snapDurationToAllowed(rawDur, picked.allowedSeconds)
+        : rawDur;
       return { prompt, firstFrameTask: frame.id, style: style.id, styleName: style.name,
-        duration: shot.end - shot.start, camera: cam.id, cameraName: cam.name, ...picked };
+        duration, camera: cam.id, cameraName: cam.name, ...picked };
     }
     throw error('无效的步骤', 422);
   }
@@ -483,6 +600,56 @@ export function createStore(root) {
         });
         const nextPlan = { ...state.plan, title: nextTitle, hook: nextHook, continuity: nextContinuity, scriptText: '', shots: nextShots };
         sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify(nextPlan), id);
+        return project(id);
+      }).immediate();
+    },
+    mergeShotsForDuration(id, { allowedSeconds, maxSeconds, videoModel } = {}) {
+      return sql.transaction(() => {
+        const state = project(id);
+        if (!state.plan || !Array.isArray(state.plan.shots) || !state.plan.shots.length) throw error('请先完成视频拉片分析');
+        if (sql.prepare("SELECT 1 FROM tasks WHERE project=? AND kind IN ('video','film') AND status!='failed'").get(id)) {
+          throw error('已有生成中的分镜视频或成片，无法再合并分镜；请新建项目或在生成视频前合并');
+        }
+        const groups = packShotsByDuration(state.plan.shots, allowedSeconds, maxSeconds);
+        const mergedShots = groups.map(group => buildMergedShot(group, state.plan.characters, allowedSeconds));
+        const nextPlan = {
+          ...state.plan,
+          ...(videoModel ? { videoModel } : {}),
+          shots: mergedShots,
+        };
+        sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify(nextPlan), id);
+        return project(id);
+      }).immediate();
+    },
+    mergeShotWithNext(id, shotId, { allowedSeconds } = {}) {
+      return sql.transaction(() => {
+        const state = project(id);
+        if (!state.plan || !Array.isArray(state.plan.shots)) throw error('请先完成视频拉片分析');
+        if (sql.prepare("SELECT 1 FROM tasks WHERE project=? AND kind IN ('video','film') AND status!='failed'").get(id)) {
+          throw error('已有分镜视频或成片，无法合并分镜');
+        }
+        const idx = state.plan.shots.findIndex(s => s.id === String(shotId));
+        if (idx < 0 || idx >= state.plan.shots.length - 1) throw error('当前已是最后一个分镜，无法继续向后合并', 422);
+        const merged = buildMergedShot([state.plan.shots[idx], state.plan.shots[idx + 1]], state.plan.characters, allowedSeconds);
+        const nextShots = [
+          ...state.plan.shots.slice(0, idx),
+          merged,
+          ...state.plan.shots.slice(idx + 2),
+        ];
+        sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify({ ...state.plan, shots: nextShots }), id);
+        return project(id);
+      }).immediate();
+    },
+    setShotDuration(id, shotId, duration) {
+      return sql.transaction(() => {
+        const state = project(id);
+        if (!state.plan || !Array.isArray(state.plan.shots)) throw error('请先完成视频拉片分析');
+        const sec = Number(duration);
+        if (!Number.isInteger(sec) || sec < 1 || sec > 60) throw error('视频时长须为 1–60 的整数秒', 422);
+        const idx = state.plan.shots.findIndex(s => s.id === String(shotId));
+        if (idx < 0) throw error('分镜不存在', 404);
+        const nextShots = state.plan.shots.map((s, i) => (i === idx ? { ...s, targetDuration: sec } : s));
+        sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify({ ...state.plan, shots: nextShots }), id);
         return project(id);
       }).immediate();
     },

@@ -35,6 +35,7 @@ type Shot = {
   id: string;
   start: number;
   end: number;
+  targetDuration?: number;
   title: string;
   characters: string[];
   scene?: string;
@@ -379,11 +380,16 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
         kind === 'video' && camObj && camObj.id !== 'auto' && camObj.promptHint && !promptText.includes(camObj.name)
           ? `【${camObj.name}】${promptText}`
           : promptText;
+      const shotObj = kind === 'video' ? project?.plan?.shots?.find(s => s.id === slot) : undefined;
       const body = {
         prompt: effectivePrompt,
         model: settings.model,
         count,
-        ...(kind === 'video' ? { resolution: videoSettings.resolution, camera: cameraId } : {}),
+        ...(kind === 'video' ? {
+          resolution: videoSettings.resolution,
+          camera: cameraId,
+          ...(shotObj?.targetDuration ? { duration: shotObj.targetDuration } : {}),
+        } : {}),
       };
       await api(`${endpoint}/quote`, body);
       const reply = await api<Project & { taskIds: string[] }>(`${endpoint}/generate`, { ...body, requestKey: crypto.randomUUID() });
@@ -561,6 +567,81 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   const showVideos = isOverview || currentStepSlug === 'videos';
   const showFilm = isOverview || currentStepSlug === 'film';
   const showStoryboard = showFrames || showVideos;
+
+  const currentVideoModel = modelCatalog?.video?.find(m => m.id === videoSettings.model) || modelCatalog?.video?.[0];
+  const currentVideoAllowedSeconds = currentVideoModel?.allowedSeconds?.length ? currentVideoModel.allowedSeconds : [5, 10];
+  const currentVideoMinSec = Math.min(...currentVideoAllowedSeconds);
+  const currentVideoMaxSec = Math.max(...currentVideoAllowedSeconds);
+  const hasAnyActiveVideo = Boolean(
+    project?.plan?.shots?.some(s => {
+      const v = project.assets.video[s.id];
+      return v && !FAILED.includes(v.status);
+    }) || (project?.film && !FAILED.includes(project.film.status)),
+  );
+  const shortShotsCount = (project?.plan?.shots || []).filter(s => (s.targetDuration ?? (s.end - s.start)) < currentVideoMinSec).length;
+
+  const handleSmartMergeShots = async () => {
+    if (!project) return;
+    setError('');
+    setBusy('正在按视频模型时长智能合并短镜…');
+    try {
+      const updated = await api<Project>(`/projects/${project.id}/merge-shots`, {
+        videoModel: videoSettings.model,
+        allowedSeconds: currentVideoAllowedSeconds,
+      });
+      setProject(updated);
+      if (updated.plan) {
+        const nextPrompts: Record<string, string> = {};
+        for (const r of updated.plan.characters) nextPrompts[`role:${r.id}`] = r.appearance;
+        for (const s of updated.plan.shots) {
+          nextPrompts[`frame:${s.id}`] = s.framePrompt;
+          nextPrompts[`video:${s.id}`] = s.videoPrompt;
+        }
+        setPrompts(nextPrompts);
+      }
+    } catch (e: any) {
+      setError(e?.message || '智能合并短镜失败');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleMergeShotNext = async (shotId: string) => {
+    if (!project) return;
+    setError('');
+    setBusy('正在合并相邻分镜…');
+    try {
+      const updated = await api<Project>(`/projects/${project.id}/shots/${shotId}/merge-next`, {
+        videoModel: videoSettings.model,
+        allowedSeconds: currentVideoAllowedSeconds,
+      });
+      setProject(updated);
+      if (updated.plan) {
+        setPrompts(prev => {
+          const next = { ...prev };
+          for (const s of updated.plan!.shots) {
+            next[`video:${s.id}`] = s.videoPrompt;
+          }
+          return next;
+        });
+      }
+    } catch (e: any) {
+      setError(e?.message || '合并分镜失败');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleSetShotDuration = async (shotId: string, duration: number) => {
+    if (!project) return;
+    setError('');
+    try {
+      const updated = await api<Project>(`/projects/${project.id}/shots/${shotId}/duration`, { duration });
+      setProject(updated);
+    } catch (e: any) {
+      setError(e?.message || '更新时长失败');
+    }
+  };
 
   function jumpToStep(stepNum: number) {
     setActiveNavStep(stepNum);
@@ -1924,7 +2005,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                       <div className="add-role-footer">
                         <div className="add-role-shots">
                           <span>关联出镜镜头：</span>
-                          {plan.shots.map(shot => {
+                          {plan.shots.map((shot, shotIdx) => {
                             const locked = Boolean(project.assets.frame[shot.id] && project.assets.frame[shot.id].status !== 'failed');
                             const checked = productShots.includes(shot.id);
                             return (
@@ -1977,7 +2058,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                   <div className="add-role-footer">
                     <div className="add-role-shots">
                       <span>关联出镜镜头：</span>
-                      {plan.shots.map(shot => {
+                      {plan.shots.map((shot, shotIdx) => {
                         const locked = Boolean(project.assets.frame[shot.id] && project.assets.frame[shot.id].status !== 'failed');
                         const checked = newRoleShots.includes(shot.id);
                         return (
@@ -2140,15 +2221,31 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                 )}
                 {showVideos && renderModelBar(
                   'video',
-                  <button
-                    type="button"
-                    className={isOverview ? 'btn-secondary' : 'btn-primary-action'}
-                    disabled={Boolean(autoStage) || Boolean(busy) || framesReadyCount < plan.shots.length}
-                    onClick={() => void runBatchKind('video')}
-                    title={framesReadyCount < plan.shots.length ? '请先在第 04 步完成全部镜头首帧' : '批量生成全部分镜视频'}
-                  >
-                    <Film size={13} /> 一键生成全部视频
-                  </button>,
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    {!hasAnyActiveVideo && plan.shots.length > 1 && (
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        disabled={Boolean(autoStage) || Boolean(busy)}
+                        onClick={() => void handleSmartMergeShots()}
+                        title={`当前模型支持 ${currentVideoMinSec}–${currentVideoMaxSec} 秒，将相邻短镜合并为连贯多镜段落并自动生成导演级分镜提示词（保留已生成的开场首帧）`}
+                      >
+                        <Sparkles size={13} />
+                        {shortShotsCount > 0
+                          ? `按 ${currentVideoMinSec}–${currentVideoMaxSec}s 智能合并（${shortShotsCount} 镜过短）`
+                          : `按 ${currentVideoMinSec}–${currentVideoMaxSec}s 合并连贯段`}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className={isOverview ? 'btn-secondary' : 'btn-primary-action'}
+                      disabled={Boolean(autoStage) || Boolean(busy) || framesReadyCount < plan.shots.length}
+                      onClick={() => void runBatchKind('video')}
+                      title={framesReadyCount < plan.shots.length ? '请先在第 04 步完成全部镜头首帧' : '批量生成全部分镜视频'}
+                    >
+                      <Film size={13} /> 一键生成全部视频
+                    </button>
+                  </div>,
                   true,
                 )}
                 <table className="sb-table">
@@ -2169,7 +2266,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                     </tr>
                   </thead>
                   <tbody>
-                    {plan.shots.map(shot => {
+                    {plan.shots.map((shot, shotIdx) => {
                       const frameKey = `frame:${shot.id}`;
                       const videoKey = `video:${shot.id}`;
                       const frameAsset = project.assets.frame[shot.id];
@@ -2190,7 +2287,39 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                             <div className="tbl-shot-meta">
                               <span className="sb-shot-num">SHOT {shot.id}</span>
                               <strong>{shot.title}</strong>
-                              <span className="tbl-shot-time">{shot.start}s – {shot.end}s（{shot.end - shot.start}秒）</span>
+                              <span className="tbl-shot-time">{shot.start}s – {shot.end}s（原片 {Number((shot.end - shot.start).toFixed(1))}秒）</span>
+                              {showVideos && (
+                                <select
+                                  aria-label={`镜头 ${shot.id} 生成时长`}
+                                  className="tbl-camera-select"
+                                  style={{ marginTop: '4px', fontSize: '11px' }}
+                                  value={
+                                    shot.targetDuration && currentVideoAllowedSeconds.includes(shot.targetDuration)
+                                      ? shot.targetDuration
+                                      : currentVideoAllowedSeconds.reduce((best, cand) =>
+                                          Math.abs(cand - (shot.end - shot.start)) < Math.abs(best - (shot.end - shot.start)) ? cand : best,
+                                        currentVideoAllowedSeconds[0])
+                                  }
+                                  disabled={videoLocked || Boolean(autoStage)}
+                                  onChange={e => void handleSetShotDuration(shot.id, Number(e.target.value))}
+                                >
+                                  {currentVideoAllowedSeconds.map(sec => (
+                                    <option key={sec} value={sec}>生成 {sec} 秒</option>
+                                  ))}
+                                </select>
+                              )}
+                              {!hasAnyActiveVideo && shotIdx < plan.shots.length - 1 && (
+                                <button
+                                  type="button"
+                                  className="btn-mini"
+                                  style={{ marginTop: '4px', fontSize: '11px', padding: '2px 6px' }}
+                                  disabled={Boolean(autoStage) || Boolean(busy)}
+                                  onClick={() => void handleMergeShotNext(shot.id)}
+                                  title="将本镜与下一镜合并为一个连贯多镜片段（保留本镜已生成首帧）"
+                                >
+                                  合并下一镜
+                                </button>
+                              )}
                             </div>
                           </td>
 
