@@ -315,6 +315,7 @@ export function extractSnumomTaskId(
 }
 
 export function snumomContentUrl(baseUrl: string, taskId: string): string {
-  return `${baseUrl.replace(/\/+$/, '')}/v1/videos/${encodeURIComponent(taskId)}/content`;
+  const cleanBase = baseUrl.replace(/\/+$/, '').replace(/\/v1$/i, '');
+  return `${cleanBase}/v1/videos/${encodeURIComponent(taskId)}/content`;
 }
 import { upstreamDiagnostic } from './upstreamDiagnostic.js';

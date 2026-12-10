@@ -148,13 +148,20 @@ export async function downloadAndLocalizeVideo(
         headers: { Authorization: 'Bearer ' + channel.apiKey }, signal: AbortSignal.timeout(300_000), redirect: 'error',
       });
     }
+    let primaryFailure = '';
     if (isSnumomWanChannel(channel) && [400, 401, 403, 404].includes(response.status) && url !== snumomContentUrl(channel.baseUrl, videoId)) {
+      const snippet = (await response.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 160);
+      primaryFailure = `primary ${response.status} ${response.statusText}${snippet ? ` (${snippet})` : ''}`;
       response = await fetch(snumomContentUrl(channel.baseUrl, videoId), {
         headers: { Authorization: 'Bearer ' + channel.apiKey }, signal: AbortSignal.timeout(300_000),
       });
     }
     if (!response.ok && isApipathChannel(channel)) throw new Error(await responseDiagnostic('通联', '成品下载', response, channel.apiKey));
-    if (!response.ok) throw new Error(`Failed to fetch video from upstream: ${response.status} ${response.statusText}`);
+    if (!response.ok) {
+      const snippet = (await response.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 160);
+      const detail = `${response.status} ${response.statusText}${snippet ? ` (${snippet})` : ''}`;
+      throw new Error(`Failed to fetch video from upstream: ${primaryFailure ? `${primaryFailure}; fallback ${detail}` : detail}`);
+    }
 
     buffer = Buffer.from(await response.arrayBuffer());
     contentType = (response.headers.get('content-type') || '').toLowerCase();

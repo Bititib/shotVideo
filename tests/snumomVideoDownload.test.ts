@@ -43,7 +43,7 @@ describe('snumom video download localization', () => {
       id: 14,
       name: 'snumom WAN3.0 渠道',
       type: 'snumom',
-      baseUrl: 'https://snumom.example.com',
+      baseUrl: 'https://snumom.example.com/v1',
       apiKey: 'sk-snumom-secret',
     });
   });
