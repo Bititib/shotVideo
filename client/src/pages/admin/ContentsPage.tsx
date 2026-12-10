@@ -220,11 +220,14 @@ export default function ContentsPage() {
     navigate('/app/video?replicate=' + item.id);
   };
 
-  const handleConfirmNotAccepted = async (item: ContentItem) => {
-    if (!window.confirm(`确认记录 #${item.id} 的上游已明确拒绝或未接单？将标记失败并把 ¥${Number(item.cost).toFixed(2)} 退回原扣款来源。若上游实际已接单，请先补录并查询原任务。`)) return;
+  const handleConfirmNotAccepted = async (item: ContentItem, forceAdminRefund = false) => {
+    const confirmText = forceAdminRefund
+      ? `确认已核对上游对记录 #${item.id} 无记录或已失效？将强制标记失败并把 ¥${Number(item.cost).toFixed(2)} 全额退回原扣款来源。`
+      : `确认记录 #${item.id} 的上游已明确拒绝或未接单？将标记失败并把 ¥${Number(item.cost).toFixed(2)} 退回原扣款来源。若上游实际已接单，请先补录并查询原任务。`;
+    if (!window.confirm(confirmText)) return;
     setConfirmingUnacceptedId(item.id);
     try {
-      const result = await adminApi.failReviewedContentAndRefund(item.id);
+      const result = await adminApi.failReviewedContentAndRefund(item.id, forceAdminRefund);
       const refreshed = await adminApi.getContent(item.id);
       setPreviewItem(current => current?.id === item.id ? { ...current, ...refreshed } : current);
       await fetchContents();
@@ -443,6 +446,16 @@ export default function ContentsPage() {
     return reviewableType && (item.status === 'review' || ['queued', 'pending', 'processing'].includes(item.status) && metadata.requiresReview === true)
       && !getUpstreamTaskId(metadata) && taskIds.length === 0
       && !resultUrls.some(url => typeof url === 'string' && url.trim())
+      && !metadata.batchItemId && (!metadata.managedSpecification || Boolean(metadata.billingReservationId))
+      && !metadata.queueRefunded && !['refunded', 'settled'].includes(metadata.billingStatus);
+  };
+
+  const canForceFailReviewedAndRefund = (item: ContentItem) => {
+    const metadata = parseMeta(item.metadata);
+    return ['video', 'image'].includes(item.type)
+      && (item.status === 'review' || ['queued', 'pending', 'processing'].includes(item.status) && metadata.requiresReview === true)
+      && !canFailReviewedVideoAndRefund(item)
+      && !(typeof item.resultUrl === 'string' && item.resultUrl.trim())
       && !metadata.batchItemId && (!metadata.managedSpecification || Boolean(metadata.billingReservationId))
       && !metadata.queueRefunded && !['refunded', 'settled'].includes(metadata.billingStatus);
   };
@@ -816,9 +829,16 @@ export default function ContentsPage() {
                         </pre>
                         {canFailReviewedVideoAndRefund(previewItem) && (
                             <button type="button" disabled={confirmingUnacceptedId === previewItem.id || recoveringId === previewItem.id}
-                              onClick={() => { void handleConfirmNotAccepted(previewItem); }}
+                              onClick={() => { void handleConfirmNotAccepted(previewItem, false); }}
                               className="mt-3 rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200 disabled:opacity-50">
                               {confirmingUnacceptedId === previewItem.id ? '正在处理退款…' : '一键失败并退款'}
+                            </button>
+                          )}
+                        {canForceFailReviewedAndRefund(previewItem) && (
+                            <button type="button" disabled={confirmingUnacceptedId === previewItem.id || recoveringId === previewItem.id}
+                              onClick={() => { void handleConfirmNotAccepted(previewItem, true); }}
+                              className="mt-3 rounded-lg border border-red-400/30 bg-red-500/10 px-3 py-2 text-xs text-red-200 disabled:opacity-50">
+                              {confirmingUnacceptedId === previewItem.id ? '正在处理退款…' : '人工确认失败并退款'}
                             </button>
                           )}
                         {failure.failedAt && (

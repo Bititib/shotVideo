@@ -36,7 +36,7 @@ function refundLegacyFunds(row: any, meta: Record<string, any>, amount: number):
 
 const fail = (status: number, message: string): never => { throw Object.assign(new Error(message), { status }); };
 /** Administrator-confirmed non-acceptance; no provider POST and exactly one refund. */
-function confirmNotAccepted(contentId: number, adminId: number, confirmed: unknown, note: unknown, zonghengOnly: boolean) {
+function confirmNotAccepted(contentId: number, adminId: number, confirmed: unknown, note: unknown, zonghengOnly: boolean, forceAdminRefund = false) {
   assertNoTaskIdVerification(contentId);
   if (activeSpecificationTasks.has(contentId)) fail(409, '原任务正在提交或恢复，请等待处理结束后再退款');
   if (!Number.isSafeInteger(contentId) || contentId <= 0 || !Number.isSafeInteger(adminId) || adminId <= 0) fail(400, '记录或操作人无效');
@@ -54,17 +54,21 @@ function confirmNotAccepted(contentId: number, adminId: number, confirmed: unkno
     const allowedType = zonghengOnly ? row.type === 'video' : ['video', 'image'].includes(row.type);
     const reviewableStatus = row.status === 'review' || ['queued', 'pending', 'processing'].includes(String(row.status || '')) && meta.requiresReview === true;
     if (!allowedType || !reviewableStatus) fail(409, zonghengOnly ? '仅可处理待核实的视频任务' : '仅可处理待核实的视频或图片任务');
-    if (videoSubmissionPending(contentId, meta)) fail(409, '原提交仍在执行，请等待回执后核对，未执行退款');
+    if (!forceAdminRefund && videoSubmissionPending(contentId, meta)) fail(409, '原提交仍在执行，请等待回执后核对，未执行退款');
     const channel = meta.channelId ? db.select().from(channels).where(eq(channels.id, Number(meta.channelId))).get() : null;
     if (zonghengOnly && !isZonghengChannel(channel) && meta.actualChannel !== 'zongheng') fail(409, '该入口仅处理纵横渠道的待核实任务');
-    if (!zonghengOnly && row.type === 'video' && videoReviewKind(meta) !== 'submission') fail(409, '仅可处理提交待核实且未取得上游任务 ID 的视频');
+    if (!zonghengOnly && !forceAdminRefund && row.type === 'video' && videoReviewKind(meta) !== 'submission') fail(409, '仅可处理提交待核实且未取得上游任务 ID 的视频');
     if (meta.batchItemId) fail(409, '请通过对应批次处理该记录');
     if (meta.managedSpecification && !meta.billingReservationId) fail(409, '规格任务缺少原预扣账本，请人工核查');
     const taskIds = [meta.videoId, meta.taskId, meta.task_id, meta.upstreamTaskId, meta.upstream_task_id, meta.requestId, meta.request_id,
       ...(Array.isArray(meta.upstreamTaskIds) ? meta.upstreamTaskIds : []), ...(Array.isArray(meta.recoveryTaskIds) ? meta.recoveryTaskIds : [])];
     const resultUrls = [row.resultUrl, meta.upstreamResultUrl, ...(Array.isArray(meta.recoverySourceUrls) ? meta.recoverySourceUrls : [])];
-    if (taskIds.some(id => typeof id === 'string' ? id.trim() && !isTaskIdPlaceholder(id) : Boolean(id))
-      || findVideoSubmissionReceipt(contentId) || resultUrls.some(url => typeof url === 'string' && url.trim())) fail(409, '记录已有任务 ID 或结果，请先查询原任务');
+    if (forceAdminRefund) {
+      if (typeof row.resultUrl === 'string' && row.resultUrl.trim()) fail(409, '记录已有本地成品，不能执行失败退款');
+    } else if (taskIds.some(id => typeof id === 'string' ? id.trim() && !isTaskIdPlaceholder(id) : Boolean(id))
+      || findVideoSubmissionReceipt(contentId) || resultUrls.some(url => typeof url === 'string' && url.trim())) {
+      fail(409, '记录已有任务 ID 或结果，请先查询原任务');
+    }
     if (meta.queueRefunded || ['refunded','settled'].includes(meta.billingStatus)) fail(409, '记录已结算，请刷新核查');
     const amount = Number(row.cost);
     if (!Number.isFinite(amount) || amount < 0 || Math.abs(amount * 1e6 - Math.round(amount * 1e6)) > 0.0001) fail(409, '预扣金额异常，请人工核查');
@@ -100,8 +104,15 @@ export function confirmZonghengNotAccepted(contentId: number, adminId: number, c
   return confirmNotAccepted(contentId, adminId, confirmed, note, true);
 }
 
-export function confirmReviewedVideoFailureAndRefund(contentId: number, adminId: number, confirmed: unknown) {
-  return confirmNotAccepted(contentId, adminId, confirmed, '管理员确认上游未接单并执行失败退款', false);
+export function confirmReviewedVideoFailureAndRefund(contentId: number, adminId: number, confirmed: unknown, forceAdminRefund = false) {
+  return confirmNotAccepted(
+    contentId,
+    adminId,
+    confirmed,
+    forceAdminRefund ? '管理员人工核对上游无记录或已失效，确认失败并全额退款' : '管理员确认上游未接单并执行失败退款',
+    false,
+    forceAdminRefund,
+  );
 }
 
 /** Only call for a proven unsent request, explicit rejection, or an upstream failed task. */
