@@ -237,12 +237,18 @@ export function normalizeAnalysisPlan(raw: any, duration: number, fallbackTitle 
       ? s.videoPrompt.trim().slice(0, 2400)
       : `${action}，保持主体与场景连续`;
 
+    const optField = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 2400) : '');
     shots.push({
       id: String(i + 1).padStart(2, '0'),
       start,
       end,
       title: shotTitle,
       characters: shotChars,
+      shotSize: optField(s.shotSize),
+      angle: optField(s.angle),
+      lighting: optField(s.lighting),
+      emotion: optField(s.emotion),
+      transition: optField(s.transition),
       scene,
       action,
       speaker: typeof s.speaker === 'string' && s.speaker.trim() ? s.speaker.trim().slice(0, 2400) : '旁白',
@@ -265,6 +271,39 @@ export function normalizeAnalysisPlan(raw: any, duration: number, fallbackTitle 
     },
     safeDuration,
   );
+}
+
+const COMPRESS_ANALYSIS_THRESHOLD_BYTES = 12 * 1024 * 1024;
+
+async function compressVideoForAnalysis(sourcePath: string): Promise<{ filePath: string; cleanupDir: string; sizeBytes: number } | null> {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'recon-analysis-proxy-'));
+  const outPath = path.join(tempDir, 'proxy.mp4');
+  try {
+    await ffmpeg([
+      '-y',
+      '-i', sourcePath,
+      '-vf', "scale='min(640,iw)':-2",
+      '-r', '12',
+      '-c:v', 'libx264',
+      '-preset', 'veryfast',
+      '-crf', '30',
+      '-c:a', 'aac',
+      '-b:a', '64k',
+      '-ac', '1',
+      '-movflags', '+faststart',
+      '-threads', '2',
+      outPath,
+    ]);
+    const st = await fs.stat(outPath);
+    if (st.size > 0) {
+      return { filePath: outPath, cleanupDir: tempDir, sizeBytes: st.size };
+    }
+    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    return null;
+  } catch {
+    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    return null;
+  }
 }
 
 async function extractStoryboardContactSheet(sourcePath: string, duration: number): Promise<{ dataUrl: string; timestamps: number[] }> {
@@ -489,26 +528,50 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
             completionTokens: result.evidence.usageMetadata.candidatesTokenCount,
           }
         : undefined;
-    return { ...result, usage: geminiUsage };
+    return {
+      ...result,
+      plan: { ...result.plan, analysisMode: 'gemini_file' },
+      usage: geminiUsage,
+    };
   }
 
-  // Path B: OpenAI-compatible multimodal channel (tries direct video_url for small clips, falls back to timestamped keyframes)
+  // Path B: OpenAI-compatible multimodal channel (tries direct video_url — with automatic lightweight 480p proxy for large videos — falls back to timestamped keyframes only if upstream rejects)
   const chatUrl = buildOpenAiChatUrl(channel.baseUrl, channel.type);
   const stat = await fs.stat(sourcePath);
   markSending?.();
 
   let rawText = '';
   let usage: TextUsageMetrics | undefined;
-  let usedMode: 'video_url' | 'keyframes' = 'keyframes';
+  let usedMode: 'video_url' | 'video_url_compressed' | 'keyframes' = 'keyframes';
+  let fallbackReason = '';
+
+  let uploadSourcePath = sourcePath;
+  let proxyCleanupDir = '';
+  let compressed = false;
 
   try {
-    const sizeMb = (stat.size / 1048576).toFixed(1);
+    if (stat.size > COMPRESS_ANALYSIS_THRESHOLD_BYTES) {
+      onProgress?.({
+        phase: 'compress_video',
+        message: `2/4 原片 ${(stat.size / 1048576).toFixed(1)} MB，正在生成轻量音视频分析副本（保留完整画面与人声音轨）…`,
+        percent: 24,
+      });
+      const proxy = await compressVideoForAnalysis(sourcePath);
+      if (proxy && proxy.sizeBytes < stat.size) {
+        uploadSourcePath = proxy.filePath;
+        proxyCleanupDir = proxy.cleanupDir;
+        compressed = true;
+      }
+    }
+
+    const effectiveSize = compressed ? (await fs.stat(uploadSourcePath)).size : stat.size;
+    const sizeMb = (effectiveSize / 1048576).toFixed(1);
     onProgress?.({
       phase: 'direct_video',
-      message: `2/4 正在上传完整原片（${sizeMb} MB · ${duration}s）至 ${modelId}，等待大模型分析画面与声音…`,
+      message: `2/4 正在上传${compressed ? '轻量音视频副本' : '完整原片'}（${sizeMb} MB · ${duration}s）至 ${modelId}，等待大模型分析画面与声音…`,
       percent: 32,
     });
-    const videoBuf = await fs.readFile(sourcePath);
+    const videoBuf = await fs.readFile(uploadSourcePath);
     const dataUrl = `data:video/mp4;base64,${videoBuf.toString('base64')}`;
     const promptText = buildReconstructionAnalysisPrompt(duration, videoTitle);
     const res = await callOpenAiCompatibleAnalysis({
@@ -523,14 +586,19 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
     });
     rawText = res.text;
     usage = res.usage;
-    usedMode = 'video_url';
+    usedMode = compressed ? 'video_url_compressed' : 'video_url';
   } catch (err: any) {
     // Fall back to timestamped keyframes when upstream rejects video_url or payload size.
     const status = Number(err?.httpStatus || 0);
     if (status === 401 || status === 403 || status === 429) {
       throw err;
     }
+    fallbackReason = String(err?.message || '上游未接受视频直传').slice(0, 200);
     rawText = '';
+  } finally {
+    if (proxyCleanupDir) {
+      await fs.rm(proxyCleanupDir, { recursive: true, force: true }).catch(() => {});
+    }
   }
 
   if (!rawText) {
@@ -563,7 +631,11 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
 
   onProgress?.({ phase: 'parsing', message: '3/4 模型已返回结果，正在解析并校验分镜时间轴…', percent: 75 });
   const parsed = extractJsonObjectFromText(rawText);
-  const plan = normalizeAnalysisPlan(parsed, duration, videoTitle);
+  const plan = {
+    ...normalizeAnalysisPlan(parsed, duration, videoTitle),
+    analysisMode: usedMode,
+    ...(fallbackReason ? { analysisFallbackReason: fallbackReason } : {}),
+  };
   onProgress?.({ phase: 'parsed', message: `3/4 剧本拆解完成（共 ${plan.shots.length} 镜），准备截取原片参考帧…`, percent: 80 });
 
   return {

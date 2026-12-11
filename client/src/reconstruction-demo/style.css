@@ -1778,6 +1778,89 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
   color: var(--text-secondary);
 }
 
+/* ── Analysis Summary & Multi-Level Linkage Controls ── */
+.analysis-summary-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.analysis-summary-left,
+.analysis-summary-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.analysis-mode-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.analysis-mode-badge.is-direct {
+  background: var(--success-bg);
+  border: 1px solid var(--success-border);
+  color: var(--success);
+}
+.analysis-mode-badge.is-fallback {
+  background: #fff7ed;
+  border: 1px solid #fdba74;
+  color: #9a3412;
+}
+.analysis-fallback-hint {
+  font-size: 11px;
+  color: #9a3412;
+  max-width: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.analysis-summary-meta {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.cast-shots-links {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+.shot-link-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.shot-link-chip:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: var(--surface);
+}
+.sb-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 8px 14px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
 /* ── Structured Product & Storyline Rewrite Card ── */
 .script-rewrite-card {
   border-radius: var(--radius-lg);

@@ -460,11 +460,13 @@ const worker = createWorker(store, {
         const shot = result.plan.shots[i];
         const pct = 80 + Math.round(((i + 1) / Math.max(1, totalShots)) * 18);
         updateTaskProgress(`4/4 正在截取原片分镜参考帧 (${i + 1}/${totalShots})…`, pct);
+        const span = Math.max(0, Number(shot.end) - Number(shot.start));
+        const stableTs = Number((Number(shot.start) + Math.min(0.4, span * 0.25)).toFixed(2));
         await ffmpeg([
-          '-ss', String(shot.start),
+          '-ss', String(stableTs),
           '-i', source,
           '-frames:v', '1',
-          '-vf', 'scale=360:-2',
+          '-vf', 'scale=720:-2',
           '-threads', '1',
           path.join(directory, `original-${shot.id}.png`),
         ]);

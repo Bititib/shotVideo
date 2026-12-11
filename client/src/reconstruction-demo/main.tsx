@@ -210,6 +210,8 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   const [rewriteAudienceTone, setRewriteAudienceTone] = useState('');
   const [rewriteLanguage, setRewriteLanguage] = useState('中文');
   const [rewriteRebuildChars, setRewriteRebuildChars] = useState(true);
+  const [rewritePanelOpen, setRewritePanelOpen] = useState(false);
+  const [shotFilter, setShotFilter] = useState<'all' | 'pending' | 'short'>('all');
   const [scriptCopied, setScriptCopied] = useState(false);
   const [scriptDirty, setScriptDirty] = useState(false);
   const [scriptSavedNotice, setScriptSavedNotice] = useState(false);
@@ -798,6 +800,14 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
       setProject(updated);
       syncPlanToLocalDrafts(updated);
     });
+  }
+
+  function jumpToShotCard(stepNum: 4 | 5, shotId: string) {
+    jumpToStep(stepNum);
+    setShotFilter('all');
+    setTimeout(() => {
+      document.getElementById(`shot-card-${shotId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 80);
   }
 
   async function handleRestoreOriginalScript() {
@@ -1695,7 +1705,45 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                 </div>
               )}
 
-              {/* Structured Product Selling Points & Storyline Rewrite Workbench */}
+              {/* Analysis Mode & Multi-Level Linkage Summary Bar */}
+              <div className="analysis-summary-strip">
+                <div className="analysis-summary-left">
+                  <span className={`analysis-mode-badge ${(plan as any).analysisMode === 'keyframes' ? 'is-fallback' : 'is-direct'}`}>
+                    {(plan as any).analysisMode === 'video_url'
+                      ? '完整音视频直传分析'
+                      : (plan as any).analysisMode === 'video_url_compressed'
+                        ? '轻量音视频直传分析（保留人声音轨）'
+                        : (plan as any).analysisMode === 'gemini_file'
+                          ? 'Gemini 完整音视频文件分析'
+                          : (plan as any).analysisMode === 'keyframes'
+                            ? '关键帧拼图兜底分析'
+                            : '原片剧本拆解结果'}
+                  </span>
+                  {(plan as any).analysisFallbackReason && (
+                    <span className="analysis-fallback-hint" title={(plan as any).analysisFallbackReason}>
+                      直传降级原因：{(plan as any).analysisFallbackReason}
+                    </span>
+                  )}
+                  <span className="analysis-summary-meta">
+                    共 {plan.shots.length} 镜 · {plan.characters.length} 个主体 · {plan.duration.toFixed(1)} 秒
+                  </span>
+                </div>
+                <div className="analysis-summary-right">
+                  <button
+                    type="button"
+                    className={`btn-mini ${rewritePanelOpen ? '' : 'is-primary'}`}
+                    onClick={() => setRewritePanelOpen(v => !v)}
+                  >
+                    <Sparkles size={12} /> {rewritePanelOpen ? '收起二创面板' : '按产品卖点 & 剧情走线二创'}
+                  </button>
+                  <button type="button" className="btn-mini" onClick={() => jumpToStep(3)}>
+                    锁定 {plan.characters.length} 个主体 <ArrowRight size={12} />
+                  </button>
+                </div>
+              </div>
+
+              {/* Structured Product Selling Points & Storyline Rewrite Workbench (Collapsible) */}
+              {rewritePanelOpen && (
               <div className="script-rewrite-card">
                 <div className="script-rewrite-card-head">
                   <div className="script-rewrite-card-title">
@@ -1834,6 +1882,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                   </div>
                 </div>
               </div>
+              )}
 
               {/* Unified Document Card (Toolbar + Plain Text or Table) */}
               <div className="plain-script-doc">
@@ -1964,7 +2013,25 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                                 <div className="tbl-shot-meta">
                                   <span className="sb-shot-num">第 {idx + 1} 场</span>
                                   <strong>{draftShot.title}</strong>
-                                  <span className="tbl-shot-time">{shot.start}s – {shot.end}s（{shot.end - shot.start}秒）</span>
+                                  <span className="tbl-shot-time">{shot.start}s – {shot.end}s（{Number((shot.end - shot.start).toFixed(1))}秒）</span>
+                                  {shot.characters.length > 0 && (
+                                    <div className="sb-cast-group" style={{ marginTop: '4px' }}>
+                                      {shot.characters.map(cid => {
+                                        const c = plan.characters.find(r => r.id === cid);
+                                        return c ? (
+                                          <button
+                                            key={cid}
+                                            type="button"
+                                            className="shot-link-chip"
+                                            onClick={() => jumpToStep(3)}
+                                            title="点击前往第 03 步查看或锁定该主体立绘"
+                                          >
+                                            {c.name}
+                                          </button>
+                                        ) : null;
+                                      })}
+                                    </div>
+                                  )}
                                 </div>
                               </td>
                               <td>
@@ -2326,7 +2393,26 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                               </span>
                               <h3>{role.name}</h3>
                             </div>
-                            <span className="cast-shots">出镜：{usedInShots}</span>
+                            <div className="cast-shots-links">
+                              <span className="cast-shots">出镜：</span>
+                              {plan.shots.filter(s => s.characters.includes(role.id)).length > 0 ? (
+                                plan.shots
+                                  .filter(s => s.characters.includes(role.id))
+                                  .map(s => (
+                                    <button
+                                      key={s.id}
+                                      type="button"
+                                      className="shot-link-chip"
+                                      onClick={() => jumpToShotCard(4, s.id)}
+                                      title={`点击跳转到第 04 步分镜 SHOT ${s.id}`}
+                                    >
+                                      镜 {s.id}
+                                    </button>
+                                  ))
+                              ) : (
+                                <span className="cast-shots">暂未绑定镜头</span>
+                              )}
+                            </div>
                           </div>
                           {!lockedByFrame && (
                             <div className="cast-card-actions">
@@ -2414,15 +2500,31 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
               <div className="sb-table-wrap">
                 {showFrames && renderModelBar(
                   'image',
-                  <button
-                    type="button"
-                    className="btn-primary-action"
-                    disabled={Boolean(autoStage) || Boolean(busy) || rolesReadyCount < plan.characters.length}
-                    onClick={() => void runBatchKind('frame')}
-                    title={rolesReadyCount < plan.characters.length ? '请先在第 03 步生成并锁定全部角色立绘' : '批量生成全部镜头首帧'}
-                  >
-                    <Sparkles size={13} /> 一键生成全部首帧
-                  </button>,
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    {!hasAnyActiveVideo && plan.shots.length > 1 && (
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        disabled={Boolean(autoStage) || Boolean(busy)}
+                        onClick={() => void handleSmartMergeShots()}
+                        title={`先按目标视频模型合法时长（${currentVideoMinSec}–${currentVideoMaxSec}s）合并过短分镜，省去多余首帧抽卡费用`}
+                      >
+                        <Sparkles size={13} />
+                        {shortShotsCount > 0
+                          ? `按 ${currentVideoMinSec}–${currentVideoMaxSec}s 合并短镜（${shortShotsCount} 镜过短）`
+                          : `按 ${currentVideoMinSec}–${currentVideoMaxSec}s 合并连贯段`}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn-primary-action"
+                      disabled={Boolean(autoStage) || Boolean(busy) || rolesReadyCount < plan.characters.length}
+                      onClick={() => void runBatchKind('frame')}
+                      title={rolesReadyCount < plan.characters.length ? '请先在第 03 步生成并锁定全部角色立绘' : '批量生成全部镜头首帧'}
+                    >
+                      <Sparkles size={13} /> 一键生成全部首帧
+                    </button>
+                  </div>,
                   true,
                 )}
                 {showVideos && renderModelBar(
@@ -2455,8 +2557,50 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                   true,
                 )}
                 {!isOverview ? (
+                  <>
+                  <div className="sb-filter-bar">
+                    <div className="gen-seg-control" aria-label="分镜筛选">
+                      <button
+                        type="button"
+                        className={`gen-seg-btn ${shotFilter === 'all' ? 'is-active' : ''}`}
+                        onClick={() => setShotFilter('all')}
+                      >
+                        全部 ({plan.shots.length})
+                      </button>
+                      <button
+                        type="button"
+                        className={`gen-seg-btn ${shotFilter === 'pending' ? 'is-active' : ''}`}
+                        onClick={() => setShotFilter('pending')}
+                      >
+                        待生成 ({plan.shots.filter(s => !(showVideos ? project.assets.video[s.id]?.confirmed : project.assets.frame[s.id]?.confirmed)).length})
+                      </button>
+                      {shortShotsCount > 0 && (
+                        <button
+                          type="button"
+                          className={`gen-seg-btn ${shotFilter === 'short' ? 'is-active' : ''}`}
+                          onClick={() => setShotFilter('short')}
+                        >
+                          过短镜头 &lt;{currentVideoMinSec}s ({shortShotsCount})
+                        </button>
+                      )}
+                    </div>
+                    <button type="button" className="btn-mini" onClick={() => jumpToStep(3)}>
+                      <ArrowLeft size={11} /> 返回调整主体 ({rolesReadyCount}/{plan.characters.length})
+                    </button>
+                  </div>
                   <div className="sb-card-list">
-                    {plan.shots.map((shot, shotIdx) => {
+                    {plan.shots
+                      .map((shot, shotIdx) => ({ shot, shotIdx }))
+                      .filter(({ shot }) => {
+                        if (shotFilter === 'pending') {
+                          return !(showVideos ? project.assets.video[shot.id]?.confirmed : project.assets.frame[shot.id]?.confirmed);
+                        }
+                        if (shotFilter === 'short') {
+                          return (shot.targetDuration ?? (shot.end - shot.start)) < currentVideoMinSec;
+                        }
+                        return true;
+                      })
+                      .map(({ shot, shotIdx }) => {
                       const frameKey = `frame:${shot.id}`;
                       const videoKey = `video:${shot.id}`;
                       const frameAsset = project.assets.frame[shot.id];
@@ -2482,7 +2626,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                             );
 
                       return (
-                        <article key={shot.id} className="sb-card">
+                        <article key={shot.id} id={`shot-card-${shot.id}`} className="sb-card">
                           <header className="sb-card-head">
                             <div className="sb-card-head-left">
                               <span className="sb-shot-num">SHOT {shot.id}</span>
@@ -2615,9 +2759,15 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                                 <div className="sb-cast-group" aria-label="出镜人物">
                                   {activeRoles.length > 0 ? (
                                     activeRoles.map(r => (
-                                      <span key={r.id} className="sb-role-tag is-active">
+                                      <button
+                                        key={r.id}
+                                        type="button"
+                                        className="sb-role-tag is-active"
+                                        onClick={() => jumpToStep(3)}
+                                        title="点击前往第 03 步查看或调整该主体立绘"
+                                      >
                                         <Check size={10} /> {r.name}
-                                      </span>
+                                      </button>
                                     ))
                                   ) : (
                                     <span className="sb-pill">空镜（无人）</span>
@@ -2752,6 +2902,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                       );
                     })}
                   </div>
+                  </>
                 ) : (
                 <table className="sb-table">
                   <thead>
