@@ -1777,6 +1777,118 @@ fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
   font-size: 11px;
   color: var(--text-secondary);
 }
+
+/* ── Structured Product & Storyline Rewrite Card ── */
+.script-rewrite-card {
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.script-rewrite-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.script-rewrite-card-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--primary);
+  font-size: 13px;
+}
+.script-rewrite-card-title strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.script-rewrite-card-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.script-rewrite-grid-top {
+  display: grid;
+  grid-template-columns: 1fr 1.3fr 180px;
+  gap: 10px;
+}
+.script-rewrite-grid-body {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.script-rewrite-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.script-rewrite-field span {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.script-rewrite-field input,
+.script-rewrite-field select,
+.script-rewrite-field textarea {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: #fcfbf7;
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.55;
+  outline: none;
+}
+.script-rewrite-field input:focus,
+.script-rewrite-field select:focus,
+.script-rewrite-field textarea:focus {
+  border-color: var(--primary);
+  background: var(--surface);
+}
+.script-rewrite-field textarea {
+  resize: vertical;
+  min-height: 76px;
+}
+.script-rewrite-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.script-rewrite-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.script-rewrite-checkbox input {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--primary);
+}
+.script-rewrite-foot-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+@media (max-width: 900px) {
+  .script-rewrite-grid-top,
+  .script-rewrite-grid-body {
+    grid-template-columns: 1fr;
+  }
+}
 .sb-card-head-right {
   display: flex;
   align-items: center;

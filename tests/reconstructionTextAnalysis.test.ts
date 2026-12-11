@@ -195,4 +195,100 @@ describe('reconstructionTextAnalysisService', () => {
     expect(rewritten.shots[0].caption).toBe('下一代健康监测，从这一秒开始');
     expect(rewritten.shots[1].characters).toEqual(['role_1']);
   });
+
+  it('supports structured product selling points, storyline brief, character rebuild, and originalPlan snapshot', () => {
+    const basePlan = {
+      title: '原片：番茄妈妈逆袭',
+      duration: 10,
+      hook: '原片钩子',
+      continuity: '原片画风',
+      characters: [{ id: 'corn', kind: 'person', name: '玉米爸爸', appearance: '肌肉玉米人' }],
+      shots: [
+        {
+          id: '01', start: 0, end: 5, title: '旧开场', characters: ['corn'],
+          scene: '厨房', action: '炸薯条', speaker: '旁白', audio: '油锅声',
+          camera: 'push_in', framePrompt: '旧首帧', videoPrompt: '旧视频', caption: '',
+        },
+        {
+          id: '02', start: 5, end: 10, title: '旧结尾', characters: ['corn'],
+          scene: '客厅', action: '相拥', speaker: '旁白', audio: '钢琴',
+          camera: 'pull_out', framePrompt: '旧首帧2', videoPrompt: '旧视频2', caption: '',
+        },
+      ],
+    };
+
+    const brief = {
+      productName: 'Monbrizz 五宝茶',
+      sellingPoints: '0糖0脂、真材实料、熬夜回血、独立三角茶包',
+      storyline: '加班疲惫痛点开场 → 泡一包五宝茶瞬间焕活 → 同事追问种草下单',
+      audienceTone: '职场打工人、轻喜剧反差',
+      language: '中文',
+      rebuildCharacters: true,
+    };
+
+    const prompt = buildScriptRewritePrompt(basePlan, brief);
+    expect(prompt).toContain('Monbrizz 五宝茶');
+    expect(prompt).toContain('0糖0脂');
+    expect(prompt).toContain('加班疲惫痛点开场');
+    expect(prompt).toContain('同步重构全新的 characters');
+
+    const rewritten = mergeRewrittenPlan(
+      basePlan,
+      {
+        title: '熬夜打工人回血秘籍 · 五宝茶',
+        hook: '深夜工位黑眼圈特写，一杯热茶蒸汽升腾',
+        continuity: '暖光都市写实质感',
+        characters: [
+          { id: 'worker_1', kind: 'person', name: '熬夜小陈', appearance: '28岁职场男性，略带黑眼圈，穿米灰色卫衣，桌前堆满文件' },
+          { id: 'tea_prod', kind: 'product', name: 'Monbrizz 五宝茶', appearance: '墨绿色国风礼盒包装，内含透明独立三角茶包，冲泡后呈琥珀色茶汤' },
+        ],
+        shots: [
+          {
+            id: '01',
+            characters: ['worker_1', 'tea_prod'],
+            title: '深夜痛点与冲泡特写',
+            shotSize: '中近景',
+            angle: '平拍',
+            lighting: '桌面暖台灯侧光',
+            emotion: '疲惫转惊喜',
+            transition: '硬切',
+            scene: '深夜办公室工位',
+            action: '小陈揉着太阳穴撕开三角茶包放入玻璃杯，倒入热水茶汤瞬间舒展。',
+            speaker: '旁白',
+            audio: '键盘敲击声转热水冲泡滋润声',
+            camera: 'push_in',
+            framePrompt: '写实中近景，熬夜小陈手持Monbrizz五宝茶包准备冲泡，桌面暖光柔和。',
+            videoPrompt: '镜头缓缓推近玻璃杯，热水注入琥珀色茶汤翻涌升腾热气，小陈闻香展露舒展笑容。',
+            caption: '天天熬夜垮成这样？试下这杯0糖0脂五宝茶！',
+          },
+          {
+            id: '02',
+            characters: ['worker_1', 'tea_prod'],
+            title: '元气焕新与产品定格',
+            shotSize: '近景',
+            angle: '微仰拍',
+            lighting: '清晨通透日光',
+            emotion: '精神饱满自信',
+            transition: '淡出',
+            scene: '明亮办公区',
+            action: '次日清晨小陈精神饱满举杯微笑，前景清晰展示墨绿色五宝茶礼盒。',
+            speaker: '熬夜小陈',
+            audio: '轻快节拍背景音',
+            camera: 'pull_out',
+            framePrompt: '清晨明亮办公区，小陈元气微笑举杯，前景五宝茶礼盒细节清晰。',
+            videoPrompt: '镜头平稳拉远，阳光掠过茶杯与礼盒包装，小陈自然点头推荐。',
+            caption: '真材实料独立茶包，打工人闭眼冲！',
+          },
+        ],
+      },
+      brief,
+    );
+
+    expect(rewritten.characters.map((c: any) => c.id)).toEqual(['worker_1', 'tea_prod']);
+    expect(rewritten.characters[1].kind).toBe('product');
+    expect(rewritten.shots[0].characters).toEqual(['worker_1', 'tea_prod']);
+    expect(rewritten.shots[0].shotSize).toBe('中近景');
+    expect(rewritten.originalPlan.title).toBe('原片：番茄妈妈逆袭');
+    expect(rewritten.originalPlan.characters[0].id).toBe('corn');
+  });
 });

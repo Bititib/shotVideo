@@ -580,13 +580,42 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
   };
 }
 
-export function buildScriptRewritePrompt(plan: any, theme: string): string {
+export type ScriptRewriteBrief = {
+  theme?: string;
+  productName?: string;
+  sellingPoints?: string;
+  storyline?: string;
+  audienceTone?: string;
+  language?: string;
+  rebuildCharacters?: boolean;
+};
+
+function normalizeRewriteBrief(input: string | ScriptRewriteBrief): ScriptRewriteBrief {
+  if (typeof input === 'string') return { theme: input.trim(), rebuildCharacters: false };
+  return {
+    theme: typeof input.theme === 'string' ? input.theme.trim() : '',
+    productName: typeof input.productName === 'string' ? input.productName.trim() : '',
+    sellingPoints: typeof input.sellingPoints === 'string' ? input.sellingPoints.trim() : '',
+    storyline: typeof input.storyline === 'string' ? input.storyline.trim() : '',
+    audienceTone: typeof input.audienceTone === 'string' ? input.audienceTone.trim() : '',
+    language: typeof input.language === 'string' ? input.language.trim() : '',
+    rebuildCharacters: Boolean(input.rebuildCharacters),
+  };
+}
+
+export function buildScriptRewritePrompt(plan: any, rawBrief: string | ScriptRewriteBrief): string {
+  const brief = normalizeRewriteBrief(rawBrief);
   const compactShots = (plan.shots || []).map((s: any) => ({
     id: s.id,
     start: s.start,
     end: s.end,
     title: s.title,
     characters: s.characters,
+    shotSize: s.shotSize,
+    angle: s.angle,
+    lighting: s.lighting,
+    emotion: s.emotion,
+    transition: s.transition,
     scene: s.scene,
     action: s.action,
     speaker: s.speaker,
@@ -595,47 +624,111 @@ export function buildScriptRewritePrompt(plan: any, theme: string): string {
     caption: s.caption,
   }));
 
-  return `你是专业短视频二创编剧与分镜导演。请保留原片的镜头数量（共 ${compactShots.length} 镜）、每镜起止时间、节奏结构与主体 ID，围绕新主题「${theme}」彻底重写全片剧本、台词、音效与生图/生视频提示词。
-原片参考结构（JSON）：
+  const briefLines: string[] = [];
+  if (brief.theme) briefLines.push(`- 二创总方向/主题：${brief.theme}`);
+  if (brief.productName) briefLines.push(`- 目标产品/品牌名称：${brief.productName}`);
+  if (brief.sellingPoints) briefLines.push(`- 核心产品卖点与转化痛点：\n${brief.sellingPoints}`);
+  if (brief.storyline) briefLines.push(`- 目标剧情走线与反转设计：\n${brief.storyline}`);
+  if (brief.audienceTone) briefLines.push(`- 目标受众与情绪/人设基调：${brief.audienceTone}`);
+  if (brief.language) briefLines.push(`- 口播台词语言：${brief.language}`);
+
+  const characterInstruction = brief.rebuildCharacters
+    ? `请根据用户的产品与剧情走线，**同步重构全新的 characters 主体与商品列表**（包含出镜人物 kind="person" 与核心商品/道具 kind="product"，每张卡 appearance 写足 60-120 字高精度外观/材质/配色描述），并在每个 shots[].characters 中精准引用新主体 ID。`
+    : `请保留原片的 characters 主体 ID 列表（不要增删或改写主体 ID），在现有主体基础上围绕用户需求重写剧情与提示词。`;
+
+  const characterJsonField = brief.rebuildCharacters
+    ? `  "characters": [
+    {
+      "id": "英文数字下划线ID（如 role_1、prod_1）",
+      "kind": "person 或 product",
+      "name": "新角色或产品名称",
+      "appearance": "60-120字高精度客观外观/材质/配色/渲染质感描述"
+    }
+  ],
+`
+    : '';
+
+  const shotCharactersField = brief.rebuildCharacters
+    ? `      "characters": ["引用上方 characters 中的新主体 ID"],\n`
+    : '';
+
+  return `你是顶级短视频带货二创编剧与分镜导演。请完整保留原片的爆款节奏结构、镜头数量（共 ${compactShots.length} 镜）和每镜起止时间，根据下方用户提供的产品卖点与剧情走线，彻底二创改写全片分镜剧本、口播台词、音效氛围以及生图/生视频提示词。
+
+【用户二创需求】
+${briefLines.join('\n')}
+
+【主体处理要求】
+${characterInstruction}
+
+【原片拉片参考结构（JSON）】
 ${JSON.stringify({ title: plan.title, duration: plan.duration, hook: plan.hook, continuity: plan.continuity, characters: plan.characters, shots: compactShots })}
 
 只输出单个合法 JSON 对象（不要输出 Markdown 代码块或任何额外解释），结构为：
 {
-  "title": "新片名（简洁有力，紧扣新主题）",
-  "hook": "新的开场 1-3 秒钩子",
-  "continuity": "新的全片统一画风、色温光线与主体连续性说明",
-  "shots": [
+  "title": "新片名（简洁有力，紧扣产品与剧情主题）",
+  "hook": "新的开场 1-3 秒强钩子",
+  "continuity": "新的全片统一画风、色温光线与人物/产品视觉连续性说明",
+${characterJsonField}  "shots": [
     {
       "id": "必须与原片对应镜头的 id 完全一致",
-      "title": "新镜头功能名",
-      "scene": "新场景 · 昼/夜 · 光影氛围",
-      "action": "新的舞台动作描写（不含机位运镜术语）",
-      "speaker": "说话人或旁白",
-      "audio": "新的环境音/音效/配乐情绪",
+${shotCharactersField}      "title": "新镜头功能名",
+      "shotSize": "景别（大特写/特写/近景/中近景/中景/全景/远景）",
+      "angle": "机位角度（平拍/微仰拍/微俯拍/过肩/主观POV/顶拍）",
+      "lighting": "主光方向、色温与光影质感",
+      "emotion": "人物情绪与微表情变化",
+      "transition": "切镜方式（硬切/匹配剪辑/淡入淡出/甩镜转场）",
+      "scene": "新场景 · 昼/夜 · 前中后景陈设与氛围",
+      "action": "50-120字详细舞台动作与产品互动描写（不含机位运镜术语）",
+      "speaker": "说话角色名 / 旁白 / 无对白",
+      "audio": "环境底噪、拟音 SFX 与配乐情绪节奏",
       "camera": "沿用或微调为以下 12 种之一：${CAMERA_MOVEMENTS.join('、')}",
-      "framePrompt": "中文静态首帧生图提示词（景别、机位、构图、人物姿势、场景光照）",
-      "videoPrompt": "中文动态图生视频提示词（承接首帧开始的动作与运镜轨迹）",
-      "caption": "新的口播或字幕台词"
+      "framePrompt": "80-160字中文精修静态首帧生图提示词（画风质感、景别机位、构图、人物定格姿势与产品细节、光照色温）",
+      "videoPrompt": "120-240字中文导演级动态图生视频提示词（起幅→前段→中段→尾段动作推进、运镜轨迹、物理细节、口型情绪与主体一致性）",
+      "caption": "新的口播或画面台词（紧扣产品卖点与剧情走线，无则空字符串）"
     }
   ]
 }
-严格要求：shots 数组长度必须为 ${compactShots.length}，每个镜头 id 必须与原片一一对应。`;
+严格要求：shots 数组长度必须为 ${compactShots.length}，每个镜头 id 必须与原片一一对应；严禁敷衍简写。`;
 }
 
-export function mergeRewrittenPlan(plan: any, raw: any, theme: string) {
+export function mergeRewrittenPlan(plan: any, raw: any, rawBrief: string | ScriptRewriteBrief) {
+  const brief = normalizeRewriteBrief(rawBrief);
   if (!raw || typeof raw !== 'object') {
     throw new Error('模型返回的改写结果无效');
   }
 
+  const fallbackLabel = brief.productName || brief.theme || brief.storyline || '二创剧本';
   const nextTitle = typeof raw.title === 'string' && raw.title.trim()
     ? raw.title.trim().slice(0, 150)
-    : `${theme.slice(0, 60)} · 二创剧本`;
+    : `${fallbackLabel.slice(0, 60)} · 二创剧本`;
   const nextHook = typeof raw.hook === 'string' && raw.hook.trim()
     ? raw.hook.trim().slice(0, 2400)
     : (plan.hook || '');
   const nextContinuity = typeof raw.continuity === 'string' && raw.continuity.trim()
     ? raw.continuity.trim().slice(0, 2400)
     : (plan.continuity || '');
+
+  let nextCharacters = plan.characters;
+  const safeCharId = (id: unknown) => typeof id === 'string' && /^[\w-]{1,50}$/.test(id.trim()) && !['__proto__', 'prototype', 'constructor'].includes(id.trim());
+  if (brief.rebuildCharacters && Array.isArray(raw.characters) && raw.characters.length > 0) {
+    const seen = new Set<string>();
+    const rebuilt: any[] = [];
+    for (let i = 0; i < raw.characters.length && rebuilt.length < 30; i++) {
+      const c = raw.characters[i];
+      if (!c || typeof c !== 'object') continue;
+      const cid = safeCharId(c.id) ? c.id.trim() : `role_${i + 1}`;
+      if (seen.has(cid)) continue;
+      const name = typeof c.name === 'string' && c.name.trim() ? c.name.trim().slice(0, 100) : `主体 ${i + 1}`;
+      const appearance = typeof c.appearance === 'string' && c.appearance.trim() ? c.appearance.trim().slice(0, 2400) : `${name}，清晰写实主体形象`;
+      const kind = c.kind === 'product' ? 'product' : 'person';
+      seen.add(cid);
+      rebuilt.push({ id: cid, kind, name, appearance });
+    }
+    if (rebuilt.length > 0) {
+      nextCharacters = rebuilt;
+    }
+  }
+  const validRoleIds = new Set<string>((nextCharacters || []).map((c: any) => c.id));
 
   const rawShots = Array.isArray(raw.shots) ? raw.shots : [];
   if (!rawShots.length) {
@@ -647,25 +740,41 @@ export function mergeRewrittenPlan(plan: any, raw: any, theme: string) {
     if (item && typeof item.id === 'string') byId.set(item.id.trim(), item);
   }
 
+  const optStr = (val: unknown, fallback = '') =>
+    typeof val === 'string' && val.trim() ? val.trim().slice(0, 2400) : fallback;
+
   const nextShots = (plan.shots || []).map((orig: any, idx: number) => {
     const patch = byId.get(orig.id) || rawShots[idx] || {};
     const title = typeof patch.title === 'string' && patch.title.trim() ? patch.title.trim().slice(0, 150) : orig.title;
-    const scene = typeof patch.scene === 'string' && patch.scene.trim() ? patch.scene.trim().slice(0, 2400) : (orig.scene || '主场景');
-    const action = typeof patch.action === 'string' && patch.action.trim() ? patch.action.trim().slice(0, 2400) : (orig.action || title);
-    const speaker = typeof patch.speaker === 'string' && patch.speaker.trim() ? patch.speaker.trim().slice(0, 2400) : (orig.speaker || '旁白');
+    const scene = optStr(patch.scene, orig.scene || '主场景');
+    const action = optStr(patch.action, orig.action || title);
+    const speaker = optStr(patch.speaker, orig.speaker || '旁白');
     const audio = typeof patch.audio === 'string' ? patch.audio.trim().slice(0, 2400) : (orig.audio || '');
     const caption = typeof patch.caption === 'string' ? patch.caption.slice(0, 2400) : (orig.caption || '');
-    const framePrompt = typeof patch.framePrompt === 'string' && patch.framePrompt.trim()
-      ? patch.framePrompt.trim().slice(0, 2400)
-      : `${scene}，${action}`;
-    const videoPrompt = typeof patch.videoPrompt === 'string' && patch.videoPrompt.trim()
-      ? patch.videoPrompt.trim().slice(0, 2400)
-      : `${action}，保持主体与场景连续`;
+    const framePrompt = optStr(patch.framePrompt, `${scene}，${action}`);
+    const videoPrompt = optStr(patch.videoPrompt, `${action}，保持主体与场景连续`);
     const camera = typeof patch.camera === 'string' && patch.camera.trim() ? patch.camera.trim() : (orig.camera || 'auto');
+    const shotSize = optStr(patch.shotSize, orig.shotSize || '');
+    const angle = optStr(patch.angle, orig.angle || '');
+    const lighting = optStr(patch.lighting, orig.lighting || '');
+    const emotion = optStr(patch.emotion, orig.emotion || '');
+    const transition = optStr(patch.transition, orig.transition || '');
+
+    let shotChars: string[] = Array.isArray(orig.characters) ? orig.characters.filter((id: string) => validRoleIds.has(id)) : [];
+    if (brief.rebuildCharacters && Array.isArray(patch.characters)) {
+      const filtered = [...new Set(patch.characters.filter((id: unknown) => typeof id === 'string' && validRoleIds.has(id)))];
+      shotChars = filtered as string[];
+    }
 
     return {
       ...orig,
+      characters: shotChars,
       title,
+      shotSize,
+      angle,
+      lighting,
+      emotion,
+      transition,
       scene,
       action,
       speaker,
@@ -683,21 +792,33 @@ export function mergeRewrittenPlan(plan: any, raw: any, theme: string) {
       duration: plan.duration,
       hook: nextHook,
       continuity: nextContinuity,
-      characters: plan.characters,
+      characters: nextCharacters,
       shots: nextShots,
     },
     plan.duration,
   );
-  return { ...validated, scriptText: '' };
+  const originalSnapshot = plan.originalPlan || {
+    title: plan.title,
+    duration: plan.duration,
+    hook: plan.hook || '',
+    continuity: plan.continuity || '',
+    characters: plan.characters || [],
+    shots: plan.shots || [],
+  };
+  return { ...validated, scriptText: '', originalPlan: originalSnapshot };
 }
 
 export async function rewriteScriptWithWebsiteTextModel(options: {
   modelId: string;
   plan: any;
-  theme: string;
+  theme?: string;
+  brief?: ScriptRewriteBrief;
   fetchFn?: typeof fetch;
 }): Promise<{ plan: any; usage?: TextUsageMetrics }> {
-  const { modelId, plan, theme, fetchFn } = options;
+  const { modelId, plan, fetchFn } = options;
+  const effectiveBrief: ScriptRewriteBrief = options.brief
+    ? normalizeRewriteBrief(options.brief)
+    : normalizeRewriteBrief(options.theme || '');
   const channels = findActiveTextChannelsForModel(modelId);
   if (!channels.length) {
     throw new Error(`模型「${modelId}」当前没有已启用的可用渠道，请在后台「渠道管理」检查绑定状态`);
@@ -705,7 +826,7 @@ export async function rewriteScriptWithWebsiteTextModel(options: {
 
   const channel = channels[0];
   const upstreamModel = channel.modelMapping?.[modelId] || modelId;
-  const promptText = buildScriptRewritePrompt(plan, theme);
+  const promptText = buildScriptRewritePrompt(plan, effectiveBrief);
 
   let rawText = '';
   let usage: TextUsageMetrics | undefined;
@@ -725,7 +846,7 @@ export async function rewriteScriptWithWebsiteTextModel(options: {
           },
           body: JSON.stringify({
             contents: [{ role: 'user', parts: [{ text: promptText }] }],
-            generationConfig: { responseMimeType: 'application/json', temperature: 0.5 },
+            generationConfig: { responseMimeType: 'application/json', temperature: 0.5, maxOutputTokens: 32768 },
           }),
           signal: AbortSignal.timeout(ANALYSIS_TIMEOUT_MS),
         });
@@ -762,6 +883,6 @@ export async function rewriteScriptWithWebsiteTextModel(options: {
   }
 
   const parsed = extractJsonObjectFromText(rawText);
-  const merged = mergeRewrittenPlan(plan, parsed, theme);
+  const merged = mergeRewrittenPlan(plan, parsed, effectiveBrief);
   return { plan: merged, usage };
 }

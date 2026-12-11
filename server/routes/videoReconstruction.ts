@@ -844,11 +844,23 @@ router.post('/projects/:id/script/rewrite', wrap(async (req, res) => {
   if (!state.plan) throw store.error('请先完成视频拉片分析', 422);
 
   const theme = typeof req.body?.theme === 'string' ? req.body.theme.trim() : '';
-  if (!theme || theme.length > 300) throw store.error('请输入 300 字以内的二创改写主题', 422);
+  const productName = typeof req.body?.productName === 'string' ? req.body.productName.trim() : '';
+  const sellingPoints = typeof req.body?.sellingPoints === 'string' ? req.body.sellingPoints.trim() : '';
+  const storyline = typeof req.body?.storyline === 'string' ? req.body.storyline.trim() : '';
+  const audienceTone = typeof req.body?.audienceTone === 'string' ? req.body.audienceTone.trim() : '';
+  const language = typeof req.body?.language === 'string' ? req.body.language.trim() : '';
+  const totalLen = theme.length + productName.length + sellingPoints.length + storyline.length + audienceTone.length;
+  if (!totalLen) throw store.error('请至少填写产品名称、核心卖点、剧情走线或二创主题中的一项', 422);
+  if (totalLen > 12_000) throw store.error('二创需求内容总计不能超过 12,000 字', 422);
+
+  const hasDownstreamAssets = Boolean(
+    store.sql.prepare("SELECT 1 FROM tasks WHERE project=? AND kind IN ('role','frame','video','film') AND status!='failed'").get(req.params.id),
+  );
+  const rebuildCharacters = req.body?.rebuildCharacters === true && !hasDownstreamAssets;
 
   const requestedModelId = typeof req.body?.modelId === 'string' ? req.body.modelId.trim() : '';
   if (requestedModelId === 'mock-local') {
-    return res.json(store.rewriteScript(req.params.id, req.body));
+    return res.json(store.rewriteScript(req.params.id, { ...req.body, theme: theme || productName || storyline || sellingPoints }));
   }
 
   const catalog = buildDynamicCatalog(req.userId ?? null);
@@ -874,19 +886,36 @@ router.post('/projects/:id/script/rewrite', wrap(async (req, res) => {
     userId,
     chosenModelId,
     `一键复刻二创改写 (${chosenModelId})`,
+    12_000,
     8_000,
-    4_000,
     async () => {
       const rewriteRes = await rewriteScriptWithWebsiteTextModel({
         modelId: chosenModelId,
         plan: state.plan,
-        theme,
+        brief: { theme, productName, sellingPoints, storyline, audienceTone, language, rebuildCharacters },
       });
       return { result: rewriteRes.plan, usage: rewriteRes.usage };
     },
   );
 
   store.sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify(rewrittenPlan), req.params.id);
+  res.json(store.project(req.params.id));
+}));
+
+router.post('/projects/:id/script/restore', wrap((req, res) => {
+  const state = store.project(req.params.id);
+  assertProjectAccess(state, req);
+  if (!state.plan?.originalPlan) throw store.error('当前剧本已是原片拆解版本，无需还原', 409);
+  const hasDownstreamAssets = Boolean(
+    store.sql.prepare("SELECT 1 FROM tasks WHERE project=? AND kind IN ('role','frame','video','film') AND status!='failed'").get(req.params.id),
+  );
+  const origCharIds = new Set((state.plan.originalPlan.characters || []).map((c: any) => c.id));
+  const curCharIds = new Set((state.plan.characters || []).map((c: any) => c.id));
+  const charsChanged = origCharIds.size !== curCharIds.size || [...origCharIds].some(cid => !curCharIds.has(cid));
+  if (hasDownstreamAssets && charsChanged) {
+    throw store.error('当前二创主体已生成立绘或分镜素材，无法直接还原原片主体；请新建项目或保留当前主体', 409);
+  }
+  store.sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify({ ...state.plan.originalPlan, scriptText: '' }), req.params.id);
   res.json(store.project(req.params.id));
 }));
 

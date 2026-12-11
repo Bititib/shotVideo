@@ -204,6 +204,12 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   } | null>(null);
   const [scriptViewMode, setScriptViewMode] = useState<'screenplay' | 'table'>('screenplay');
   const [rewriteTheme, setRewriteTheme] = useState('');
+  const [rewriteProductName, setRewriteProductName] = useState('');
+  const [rewriteSellingPoints, setRewriteSellingPoints] = useState('');
+  const [rewriteStoryline, setRewriteStoryline] = useState('');
+  const [rewriteAudienceTone, setRewriteAudienceTone] = useState('');
+  const [rewriteLanguage, setRewriteLanguage] = useState('中文');
+  const [rewriteRebuildChars, setRewriteRebuildChars] = useState(true);
   const [scriptCopied, setScriptCopied] = useState(false);
   const [scriptDirty, setScriptDirty] = useState(false);
   const [scriptSavedNotice, setScriptSavedNotice] = useState(false);
@@ -695,43 +701,111 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
     });
   }
 
-  async function handleRewriteScript(themeOverride?: string) {
-    const themeText = (themeOverride ?? rewriteTheme).trim();
-    if (!id || !themeText) return;
-    setRewriteTheme(themeText);
-    await run('正在调用文本模型按新主题改写全片剧本', async () => {
+  function buildFullScriptExportText(curPlan: Plan, markdown: boolean): string {
+    const lines: string[] = [];
+    if (markdown) {
+      lines.push(`# ${curPlan.title}`);
+      lines.push('');
+      lines.push(`- **总时长**：${curPlan.duration.toFixed(1)} 秒 · **共 ${curPlan.shots.length} 场**`);
+      if (curPlan.hook) lines.push(`- **开场钩子**：${curPlan.hook}`);
+      if (curPlan.continuity) lines.push(`- **画风与连续性**：${curPlan.continuity}`);
+      lines.push('');
+      lines.push('## 出场人物与商品主体');
+      for (const c of curPlan.characters) {
+        lines.push(`- **${c.name}**（${c.kind === 'product' ? '商品/道具' : '人物'} · \`${c.id}\`）：${c.appearance}`);
+      }
+      lines.push('');
+      lines.push('## 分镜剧本');
+      for (const s of curPlan.shots) {
+        lines.push(`### SHOT ${s.id}｜${s.title}（${s.start}s – ${s.end}s）`);
+        const meta = [s.shotSize && `景别：${s.shotSize}`, s.angle && `机位：${s.angle}`, s.lighting && `光影：${s.lighting}`, s.emotion && `情绪：${s.emotion}`, s.transition && `转场：${s.transition}`].filter(Boolean);
+        if (meta.length) lines.push(`- **镜头语言**：${meta.join(' · ')}`);
+        if (s.scene) lines.push(`- **场景**：${s.scene}`);
+        lines.push(`- **动作剧情**：${s.action || s.framePrompt}`);
+        if (s.caption) lines.push(`- **${s.speaker || '旁白'}**：“${s.caption}”`);
+        if (s.audio) lines.push(`- **音效氛围**：${s.audio}`);
+        lines.push(`- **首帧提示词**：${s.framePrompt}`);
+        lines.push(`- **视频提示词**：${s.videoPrompt}`);
+        lines.push('');
+      }
+      return lines.join('\n');
+    }
+    return scriptDraft?.scriptText || formatPlainScript(curPlan);
+  }
+
+  function downloadTextFile(filename: string, content: string) {
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+
+  function syncPlanToLocalDrafts(updated: Project) {
+    if (!updated.plan) return;
+    const shotsMap: Record<string, { title: string; scene: string; action: string; speaker: string; caption: string; audio: string }> = {};
+    const nextPrompts: Record<string, string> = {};
+    for (const r of updated.plan.characters) {
+      nextPrompts[`role:${r.id}`] = r.appearance;
+    }
+    for (const s of updated.plan.shots) {
+      shotsMap[s.id] = {
+        title: s.title,
+        scene: s.scene || '',
+        action: s.action || s.framePrompt,
+        speaker: s.speaker || '旁白',
+        caption: s.caption || '',
+        audio: s.audio || '',
+      };
+      nextPrompts[`frame:${s.id}`] = s.framePrompt;
+      nextPrompts[`video:${s.id}`] = s.videoPrompt;
+    }
+    setPrompts(nextPrompts);
+    setScriptDraft({
+      projectId: updated.id,
+      title: updated.plan.title,
+      hook: updated.plan.hook || '',
+      continuity: updated.plan.continuity || '',
+      scriptText: formatPlainScript(updated.plan),
+      shots: shotsMap,
+    });
+    setScriptDirty(false);
+    setScriptSavedNotice(true);
+  }
+
+  async function handleRewriteScript(preset?: { theme?: string; productName?: string; sellingPoints?: string; storyline?: string; audienceTone?: string }) {
+    const effectiveTheme = (preset?.theme ?? rewriteTheme).trim();
+    const effectiveProduct = (preset?.productName ?? rewriteProductName).trim();
+    const effectiveSelling = (preset?.sellingPoints ?? rewriteSellingPoints).trim();
+    const effectiveStory = (preset?.storyline ?? rewriteStoryline).trim();
+    const effectiveTone = (preset?.audienceTone ?? rewriteAudienceTone).trim();
+    if (!id || (!effectiveTheme && !effectiveProduct && !effectiveSelling && !effectiveStory)) return;
+    await run('正在调用文本模型按产品卖点与剧情走线生成二创剧本', async () => {
       const updated = await api<Project>(`/projects/${id}/script/rewrite`, {
-        theme: themeText,
+        theme: effectiveTheme,
+        productName: effectiveProduct,
+        sellingPoints: effectiveSelling,
+        storyline: effectiveStory,
+        audienceTone: effectiveTone,
+        language: rewriteLanguage,
+        rebuildCharacters: rewriteRebuildChars && !anyAssetGenerated,
         ...(analysisModel ? { modelId: analysisModel } : {}),
       });
       setProject(updated);
-      if (updated.plan) {
-        const shotsMap: Record<string, { title: string; scene: string; action: string; speaker: string; caption: string; audio: string }> = {};
-        const nextPrompts: Record<string, string> = { ...prompts };
-        for (const s of updated.plan.shots) {
-          shotsMap[s.id] = {
-            title: s.title,
-            scene: s.scene || '',
-            action: s.action || s.framePrompt,
-            speaker: s.speaker || '旁白',
-            caption: s.caption || '',
-            audio: s.audio || '',
-          };
-          nextPrompts[`frame:${s.id}`] = s.framePrompt;
-          nextPrompts[`video:${s.id}`] = s.videoPrompt;
-        }
-        setPrompts(nextPrompts);
-        setScriptDraft({
-          projectId: updated.id,
-          title: updated.plan.title,
-          hook: updated.plan.hook || '',
-          continuity: updated.plan.continuity || '',
-          scriptText: formatPlainScript(updated.plan),
-          shots: shotsMap,
-        });
-        setScriptDirty(false);
-        setScriptSavedNotice(true);
-      }
+      syncPlanToLocalDrafts(updated);
+    });
+  }
+
+  async function handleRestoreOriginalScript() {
+    if (!id) return;
+    await run('正在还原原片拆解剧本', async () => {
+      const updated = await api<Project>(`/projects/${id}/script/restore`, {});
+      setProject(updated);
+      syncPlanToLocalDrafts(updated);
     });
   }
 
@@ -1621,51 +1695,144 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                 </div>
               )}
 
-              {/* AI One-Click Script Rewrite Bar */}
-              <div className="script-rewrite-bar">
-                <span className="script-rewrite-label"><Sparkles size={13} /> 二创改写</span>
-                <input
-                  aria-label="二创改写主题"
-                  className="script-rewrite-input"
-                  value={rewriteTheme}
-                  onChange={e => setRewriteTheme(e.target.value)}
-                  placeholder="保留原片分镜节奏与时长，输入新主题重写全片剧本…"
-                  onKeyDown={e => { if (e.key === 'Enter' && rewriteTheme.trim()) void handleRewriteScript(); }}
-                />
-                <div className="script-rewrite-presets">
-                  {['精品手冲咖啡广告', '都市悬疑反转短剧', '治愈情感独白'].map(preset => (
-                    <button
-                      key={preset}
-                      type="button"
-                      className="tbl-camera-chip"
-                      disabled={Boolean(busy) || Boolean(autoStage)}
-                      onClick={() => void handleRewriteScript(preset)}
-                    >
-                      {preset}
-                    </button>
-                  ))}
+              {/* Structured Product Selling Points & Storyline Rewrite Workbench */}
+              <div className="script-rewrite-card">
+                <div className="script-rewrite-card-head">
+                  <div className="script-rewrite-card-title">
+                    <Sparkles size={14} />
+                    <strong>产品卖点 & 剧情走线二创工作台</strong>
+                    <span className="script-rewrite-card-sub">保留原片高完播切镜节奏与时长，按你的产品卖点与剧情走线重写全片剧本、台词与分镜提示词</span>
+                  </div>
+                  <div className="script-rewrite-presets">
+                    {[
+                      {
+                        label: '痛点反转带货',
+                        storyline: '前3秒抛出现实生活痛点冲突 → 中段情绪爆发/意外反转 → 自然植入产品演示核心功效 → 结局逆袭焕新 + 口播引导下单',
+                        audienceTone: '真实生活感、先抑后扬、强反差种草',
+                      },
+                      {
+                        label: '剧情软植入种草',
+                        storyline: '日常人物冲突开场 → 关键时刻用产品化解尴尬/痛点 → 周围人惊艳追问产品 → 结尾自然种草留白',
+                        audienceTone: '轻喜剧节奏、代入感强、不生硬',
+                      },
+                      {
+                        label: '悬疑爽剧改编',
+                        storyline: '开场抛出强悬念钩子 → 误会升级与压迫感拉满 → 关键证据/产品道具逆转局势 → 高燃打脸收尾',
+                        audienceTone: '电影级张力、节奏紧凑、高爽感',
+                      },
+                    ].map(preset => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        className="tbl-camera-chip"
+                        disabled={Boolean(busy) || Boolean(autoStage)}
+                        onClick={() => {
+                          setRewriteStoryline(preset.storyline);
+                          setRewriteAudienceTone(preset.audienceTone);
+                        }}
+                        title="点击一键填入该剧情走线模板"
+                      >
+                        模板：{preset.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <select
-                  aria-label="二创改写文本模型"
-                  className="script-rewrite-model-select"
-                  value={analysisModel}
-                  onChange={e => setAnalysisModel(e.target.value)}
-                  disabled={!modelCatalog?.text?.length || Boolean(busy) || Boolean(autoStage)}
-                >
-                  {(modelCatalog?.text || []).map(m => (
-                    <option key={m.id} value={m.id}>
-                      {m.name}{m.tag ? ` · ${m.tag}` : ''}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  disabled={!rewriteTheme.trim() || Boolean(busy) || Boolean(autoStage)}
-                  onClick={() => void handleRewriteScript()}
-                >
-                  <Wand2 size={13} /> 改写剧本
-                </button>
+
+                <div className="script-rewrite-grid-top">
+                  <label className="script-rewrite-field">
+                    <span>产品 / 品牌名称</span>
+                    <input
+                      aria-label="产品或品牌名称"
+                      value={rewriteProductName}
+                      onChange={e => setRewriteProductName(e.target.value)}
+                      placeholder="例如：Monbrizz 五宝茶 / 玻色因紧致精华"
+                    />
+                  </label>
+                  <label className="script-rewrite-field">
+                    <span>目标受众与情绪基调</span>
+                    <input
+                      aria-label="目标受众与情绪基调"
+                      value={rewriteAudienceTone}
+                      onChange={e => setRewriteAudienceTone(e.target.value)}
+                      placeholder="例如：25-40岁职场女性、先抑后扬、真实种草感"
+                    />
+                  </label>
+                  <label className="script-rewrite-field">
+                    <span>口播 / 台词语言</span>
+                    <select
+                      aria-label="口播台词语言"
+                      value={rewriteLanguage}
+                      onChange={e => setRewriteLanguage(e.target.value)}
+                    >
+                      <option value="中文">中文（默认）</option>
+                      <option value="英文（English）">英文（English）</option>
+                      <option value="西班牙语（Español）">西班牙语（Español）</option>
+                      <option value="日语（日本語）">日语（日本語）</option>
+                      <option value="保持原片语言">保持原片语言</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div className="script-rewrite-grid-body">
+                  <label className="script-rewrite-field">
+                    <span>核心产品卖点 / 痛点 / 种草话术</span>
+                    <textarea
+                      aria-label="核心产品卖点"
+                      rows={3}
+                      value={rewriteSellingPoints}
+                      onChange={e => setRewriteSellingPoints(e.target.value)}
+                      placeholder="粘贴产品核心功效、成分、价格优势、用户痛点、必提口播卖点或品牌名（不限字数）…"
+                    />
+                  </label>
+                  <label className="script-rewrite-field">
+                    <span>目标剧情走线 / 反转设计</span>
+                    <textarea
+                      aria-label="目标剧情走线"
+                      rows={3}
+                      value={rewriteStoryline}
+                      onChange={e => setRewriteStoryline(e.target.value)}
+                      placeholder="描述你想要的剧情推进，例如：开场遭遇熬夜垮脸被同事嘲笑 → 闺蜜推荐产品演示质地吸收 → 7天后逆袭惊艳全场 → 引导点击下方链接…"
+                    />
+                  </label>
+                </div>
+
+                <div className="script-rewrite-card-foot">
+                  <label className="script-rewrite-checkbox" title={anyAssetGenerated ? '已有生成的人物立绘或分镜图，为避免素材错位已自动锁定原主体' : '勾选后将同步把第 03 步主体/商品卡替换为你的新产品与新角色'}>
+                    <input
+                      type="checkbox"
+                      checked={rewriteRebuildChars && !anyAssetGenerated}
+                      disabled={Boolean(anyAssetGenerated) || Boolean(busy) || Boolean(autoStage)}
+                      onChange={e => setRewriteRebuildChars(e.target.checked)}
+                    />
+                    <span>
+                      同步重构主体与商品卡
+                      {anyAssetGenerated ? '（已生成立绘/首帧，当前仅改写剧情与台词）' : '（自动把原片主体替换为你的产品与新角色）'}
+                    </span>
+                  </label>
+                  <div className="script-rewrite-foot-actions">
+                    <select
+                      aria-label="二创改写文本模型"
+                      className="script-rewrite-model-select"
+                      value={analysisModel}
+                      onChange={e => setAnalysisModel(e.target.value)}
+                      disabled={!modelCatalog?.text?.length || Boolean(busy) || Boolean(autoStage)}
+                    >
+                      {(modelCatalog?.text || []).map(m => (
+                        <option key={m.id} value={m.id}>
+                          {m.name}{m.tag ? ` · ${m.tag}` : ''}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      className="btn-primary-action"
+                      disabled={(!rewriteProductName.trim() && !rewriteSellingPoints.trim() && !rewriteStoryline.trim() && !rewriteTheme.trim()) || Boolean(busy) || Boolean(autoStage)}
+                      onClick={() => void handleRewriteScript()}
+                    >
+                      <Wand2 size={13} /> 按卖点与走线生成二创剧本
+                    </button>
+                  </div>
+                </div>
               </div>
 
               {/* Unified Document Card (Toolbar + Plain Text or Table) */}
@@ -1695,19 +1862,43 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                     {!scriptDirty && scriptSavedNotice && <span className="script-status-tag is-saved"><Check size={11} /> 已保存</span>}
                   </div>
                   <div className="plain-script-actions">
-                    {scriptViewMode === 'screenplay' && (
+                    <button
+                      type="button"
+                      className="btn-mini"
+                      onClick={() => {
+                        const text = buildFullScriptExportText(plan, false);
+                        void navigator.clipboard?.writeText(text).then(() => {
+                          setScriptCopied(true);
+                          setTimeout(() => setScriptCopied(false), 1800);
+                        });
+                      }}
+                    >
+                      {scriptCopied ? <Check size={12} /> : <FileText size={12} />}
+                      {scriptCopied ? '已复制' : '复制剧本'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-mini"
+                      onClick={() => downloadTextFile(`${plan.title || '提取剧本'}.txt`, buildFullScriptExportText(plan, false))}
+                    >
+                      <Download size={12} /> 导出 TXT
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-mini"
+                      onClick={() => downloadTextFile(`${plan.title || '提取剧本'}.md`, buildFullScriptExportText(plan, true))}
+                    >
+                      <Download size={12} /> 导出 MD
+                    </button>
+                    {(plan as any).originalPlan && (
                       <button
                         type="button"
                         className="btn-mini"
-                        onClick={() => {
-                          void navigator.clipboard?.writeText(scriptDraft.scriptText).then(() => {
-                            setScriptCopied(true);
-                            setTimeout(() => setScriptCopied(false), 1800);
-                          });
-                        }}
+                        disabled={Boolean(busy) || Boolean(autoStage)}
+                        onClick={() => void handleRestoreOriginalScript()}
+                        title="恢复到最初拆解出来的原片剧本版本"
                       >
-                        {scriptCopied ? <Check size={12} /> : <FileText size={12} />}
-                        {scriptCopied ? '已复制' : '复制全文'}
+                        <RefreshCw size={12} /> 还原原片剧本
                       </button>
                     )}
                     <button
