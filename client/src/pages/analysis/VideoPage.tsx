@@ -37,6 +37,7 @@ import { isOmniVideoEditModel, isSnumomGrokImagineVideoModel, isWxHaidiYueVideoM
 import { getContentFailureInfo } from '../../utils/contentFailure';
 import { findUnreadableImageIndexes, isSupportedImageFile, MOBILE_IMAGE_ACCEPT, normalizeImageFile } from '../../utils/imageNormalization';
 import { groupTt25ModelCards, tt25Resolution, type VideoModelCard } from '../../utils/tt25ModelCards';
+import { VIDEO_PROMPT_MODES, type VideoPromptOptimizeMode } from '../../../../shared/studioSkills';
 
 interface VideoTask {
   id: string;
@@ -615,6 +616,52 @@ export default function VideoPage() {
   const [assetsLoaded, setAssetsLoaded] = useState(false);
   const [cursorPos, setCursorPos] = useState<number | null>(null);
   const [isMaximized, setIsMaximized] = useState(false);
+  const [promptOptimizeMode, setPromptOptimizeMode] = useState<VideoPromptOptimizeMode>('seedance25');
+  const [optimizingPrompt, setOptimizingPrompt] = useState(false);
+  const [optimizeNotice, setOptimizeNotice] = useState<string | null>(null);
+
+  const handleOptimizeVideoPrompt = async () => {
+    if (!guard()) return;
+    if (!prompt.trim()) {
+      setError('请先输入一段画面想法或基础提示词，再点击 AI 导演优化');
+      return;
+    }
+    setOptimizingPrompt(true);
+    setError(null);
+    setOptimizeNotice(null);
+    try {
+      const token = useAuthStore.getState().token;
+      const resp = await fetch('/api/analysis/optimize-video-prompt', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          prompt: prompt.trim(),
+          duration,
+          aspectRatio,
+          referenceImageCount: referenceImages.length,
+          mode: promptOptimizeMode,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || '提示词优化失败');
+      if (typeof data.optimizedPrompt === 'string' && data.optimizedPrompt.trim()) {
+        setPrompt(data.optimizedPrompt);
+        setIsMaximized(true);
+        const modeLabel = VIDEO_PROMPT_MODES.find(m => m.id === promptOptimizeMode)?.label || '导演规范';
+        const replacedNote = data.replacedSensitiveWords > 0 ? `，已自动柔化 ${data.replacedSensitiveWords} 处敏感词` : '';
+        const warningNote = data.warning ? `（${data.warning}）` : '';
+        setOptimizeNotice(`已按「${modeLabel}」优化${replacedNote}${warningNote}`);
+        window.setTimeout(() => setOptimizeNotice(null), 5000);
+      }
+    } catch (e: any) {
+      setError(e?.message || '提示词优化失败，请稍后重试');
+    } finally {
+      setOptimizingPrompt(false);
+    }
+  };
 
   useEffect(() => {
     if (!applyFeedback) return;
@@ -2139,12 +2186,36 @@ export default function VideoPage() {
                 </div>
 
                 {/* 标题栏 */}
-                <div className="flex items-center justify-between px-4 py-2 border-b border-white/[0.04] text-[11px] text-zinc-500 bg-white/[0.01]">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-white/[0.04] text-[11px] text-zinc-500 bg-white/[0.01]">
                   <span className="flex items-center gap-1.5 font-medium">
                     <Sparkles className="w-3 h-3 text-indigo-400" />
                     提示词脚本编辑器
+                    {optimizeNotice && (
+                      <span className="ml-1 text-[10px] text-emerald-600 font-normal">· {optimizeNotice}</span>
+                    )}
                   </span>
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <select
+                      aria-label="选择 AI 导演优化模式"
+                      value={promptOptimizeMode}
+                      onChange={e => setPromptOptimizeMode(e.target.value as VideoPromptOptimizeMode)}
+                      disabled={optimizingPrompt}
+                      className="rounded-md border border-[#dcc8b2] bg-[#faf3ea] px-2 py-0.5 text-[11px] text-[#5e4638] focus:outline-none focus:border-[#b86a44] cursor-pointer"
+                    >
+                      {VIDEO_PROMPT_MODES.map(m => (
+                        <option key={m.id} value={m.id}>{m.label}</option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={optimizingPrompt || !prompt.trim()}
+                      onClick={handleOptimizeVideoPrompt}
+                      title="按 Seedance 2.5 / WAN 3.0 导演规范重写为多镜头、强运镜动态提示词，并自动过滤敏感词"
+                      className="flex items-center gap-1 rounded-md border border-[#c98b63]/50 bg-[#f6e7d8] hover:bg-[#edd4be] disabled:opacity-50 px-2.5 py-0.5 text-[11px] font-medium text-[#7c3f29] transition-colors cursor-pointer select-none"
+                    >
+                      {optimizingPrompt ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                      <span>{optimizingPrompt ? '导演优化中…' : 'AI 导演优化'}</span>
+                    </button>
                     <span className="font-mono">
                       {prompt.length} 字符
                     </span>

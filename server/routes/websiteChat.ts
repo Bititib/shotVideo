@@ -7,6 +7,7 @@ import { handleChatCompletion, type WebsiteChatReply } from './v1.js';
 import { chatAttachmentLimit, chatVideoMaxBytes, type ChatEvent } from '../../shared/websiteChat.js';
 import { ChannelService } from '../services/channelService.js';
 import { channelSupportsChatImages, prepareChatAttachment } from '../services/websiteChatAttachments.js';
+import { getExpertChatSkill } from '../../shared/studioSkills.js';
 
 const router = Router();
 router.use(authMiddleware);
@@ -59,7 +60,8 @@ router.post('/conversations/:id/turns', (req, res, next) => {
   });
 }, async (req: AuthRequest, res, next) => {
   const { id } = req.params;
-  const { requestId, model, question } = req.body ?? {};
+  const { requestId, model, question, skillId } = req.body ?? {};
+  const activeSkill = typeof skillId === 'string' && skillId.trim() ? getExpertChatSkill(skillId.trim()) : undefined;
   const create = req.is('multipart/form-data') ? req.body.create === 'true' ? true : req.body.create === 'false' ? false : undefined : req.body?.create;
   const files = (req.files || []) as Express.Multer.File[];
   if (!uuid.test(id) || typeof requestId !== 'string' || !uuid.test(requestId) || typeof model !== 'string' ||
@@ -94,7 +96,10 @@ router.post('/conversations/:id/turns', (req, res, next) => {
     };
     try {
       res.flushHeaders();
-      req.body = { model: selected.internalId, messages: claim.messages, stream: true };
+      const outboundMessages = activeSkill
+        ? [{ role: 'system', content: activeSkill.systemPrompt }, ...claim.messages]
+        : claim.messages;
+      req.body = { model: selected.internalId, messages: outboundMessages, stream: true };
       await handleChatCompletion(req, res, {
         userId: req.userId!, deadline: claim.deadline, imageCount: claim.imageCount,
         reserve: (cost, modelId, snapshot) => reserveChatTurn.immediate(req.userId!, id, requestId, cost, modelId, snapshot),

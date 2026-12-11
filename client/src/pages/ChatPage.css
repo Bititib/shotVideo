@@ -163,3 +163,44 @@
 
 .chat-composer-send:not(:disabled):hover { background: var(--earth-primary-hover); }
 .chat-composer-send:disabled { background: var(--earth-primary-soft); color: var(--earth-muted); }
+
+.chat-skill-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid var(--earth-line);
+  background: var(--earth-surface);
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-shrink: 0;
+}
+.chat-skill-bar::-webkit-scrollbar { display: none; }
+
+.chat-skill-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex: 0 0 auto;
+  height: 1.875rem;
+  padding: 0 0.7rem;
+  border-radius: 999px;
+  border: 1px solid var(--earth-line);
+  background: var(--earth-surface-raised);
+  color: var(--earth-ink);
+  font-size: 0.75rem;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+.chat-skill-pill:hover:not(:disabled) {
+  border-color: var(--earth-primary);
+  color: var(--earth-primary);
+}
+.chat-skill-pill.is-active {
+  border-color: var(--earth-primary);
+  background: var(--earth-primary);
+  color: var(--earth-surface-raised);
+}
+.chat-skill-pill:disabled { opacity: 0.5; cursor: not-allowed; }

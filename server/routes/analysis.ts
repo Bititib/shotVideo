@@ -28,6 +28,9 @@ import { randomBytes, randomUUID } from 'crypto';
 import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import { resolveBatchArchiveFile, streamVideoZip } from '../services/videoBatchArchive.js';
+import { optimizeVideoPromptWithSkill } from '../services/studioSkillService.js';
+import { findActiveTextChannelsForModel } from '../services/reconstructionTextAnalysisService.js';
+import { VIDEO_PROMPT_MODES, type VideoPromptOptimizeMode } from '../../shared/studioSkills.js';
 
 const router = Router();
 router.use('/image-jobs', imageAnalysisJobsRouter);
@@ -731,5 +734,68 @@ router.post('/generate-tts',
     });
   }
 );
+
+// 视频提示词 AI 导演优化（Seedance 2.5 / WAN 3.0 / 带货 TVC / 动作打斗 / 写实实拍规范）
+router.post('/optimize-video-prompt', authMiddleware, async (req: AuthRequest, res: Response) => {
+  try {
+    const rawPrompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
+    if (!rawPrompt) {
+      return res.status(400).json({ error: '请先输入视频画面想法或基础提示词' });
+    }
+    if (rawPrompt.length > 6000) {
+      return res.status(400).json({ error: '提示词内容不能超过 6,000 字' });
+    }
+    const duration = Math.max(4, Math.min(45, Math.round(Number(req.body?.duration) || 10)));
+    const aspectRatio = typeof req.body?.aspectRatio === 'string' && req.body.aspectRatio.trim()
+      ? req.body.aspectRatio.trim()
+      : '16:9';
+    const referenceImageCount = Math.max(0, Math.min(9, Math.round(Number(req.body?.referenceImageCount) || 0)));
+    const rawMode = typeof req.body?.mode === 'string' ? req.body.mode.trim() : 'seedance25';
+    const validModes = new Set<string>(VIDEO_PROMPT_MODES.map(m => m.id));
+    const mode = (validModes.has(rawMode) ? rawMode : 'seedance25') as VideoPromptOptimizeMode;
+
+    // 优先自动选择用户可访问且已启用真实渠道的文本模型
+    let chosenModelId = '';
+    try {
+      const enabledModels = getEnabledPublicModels();
+      const accessible = filterUserModels(req.userId, enabledModels as any[]);
+      const textCandidates = accessible.filter((m: any) => {
+        const caps = Array.isArray(m.capabilities) ? m.capabilities : [];
+        return caps.includes('text') && findActiveTextChannelsForModel(m.modelId).length > 0;
+      });
+      const preferred = textCandidates.find((m: any) => /gemini/i.test(m.modelId)) || textCandidates[0];
+      if (preferred) chosenModelId = preferred.modelId;
+    } catch {
+      chosenModelId = '';
+    }
+
+    try {
+      const result = await optimizeVideoPromptWithSkill({
+        modelId: chosenModelId || undefined,
+        prompt: rawPrompt,
+        duration,
+        aspectRatio,
+        referenceImageCount,
+        mode,
+      });
+      return res.json(result);
+    } catch (upstreamError: any) {
+      console.warn('[optimize-video-prompt] 上游文本模型优化失败，降级使用规范模板:', upstreamError?.message || upstreamError);
+      const fallback = await optimizeVideoPromptWithSkill({
+        prompt: rawPrompt,
+        duration,
+        aspectRatio,
+        referenceImageCount,
+        mode,
+      });
+      return res.json({
+        ...fallback,
+        warning: '文本模型暂时繁忙，已使用本地 Seedance 2.5 规范模板完成结构化整理',
+      });
+    }
+  } catch (error: any) {
+    return res.status(error?.status || 500).json({ error: error?.message || '提示词优化失败' });
+  }
+});
 
 export default router;

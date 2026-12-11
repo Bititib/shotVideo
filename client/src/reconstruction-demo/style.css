@@ -2370,3 +2370,87 @@ dialog :is(img, video) { max-width: 84vw; max-height: 78vh; object-fit: contain;
     padding: 8px 12px;
   }
 }
+
+/* ── Panel Auditor Report Card ── */
+.audit-report-card {
+  margin: 0 0 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  box-shadow: 0 1px 3px rgba(60, 50, 35, 0.05);
+}
+.audit-report-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.audit-report-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--text);
+}
+.audit-report-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.audit-grade-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  border: 1px solid var(--border);
+}
+.audit-grade-badge.is-a { background: #e8f5e9; color: #2e6b34; border-color: #b7dfb9; }
+.audit-grade-badge.is-b { background: #eef4e6; color: #46602d; border-color: #c7d9b4; }
+.audit-grade-badge.is-c { background: #fff5e1; color: #8c5a12; border-color: #ebd09c; }
+.audit-grade-badge.is-d { background: #fdecec; color: #9c2b2b; border-color: #ebb9b9; }
+.audit-issue-list {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.audit-shot-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+}
+.audit-shot-jump {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-subtle);
+  color: var(--primary);
+  font-weight: 600;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.audit-shot-jump:hover { border-color: var(--primary); background: var(--surface); }
+.audit-shot-issues {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.audit-issue-pill {
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.audit-issue-pill.is-high { background: #fdf0ed; color: #9a3426; border: 1px solid #ecc6be; }
+.audit-issue-pill.is-medium { background: #faf5e6; color: #7c5c19; border: 1px solid #e6d7ae; }

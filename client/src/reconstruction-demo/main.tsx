@@ -18,6 +18,7 @@ import {
   Plus,
   RefreshCw,
   Save,
+  ShieldCheck,
   Sparkles,
   Trash2,
   UploadCloud,
@@ -212,6 +213,24 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   const [rewriteRebuildChars, setRewriteRebuildChars] = useState(true);
   const [rewritePanelOpen, setRewritePanelOpen] = useState(false);
   const [shotFilter, setShotFilter] = useState<'all' | 'pending' | 'short'>('all');
+  const [auditReport, setAuditReport] = useState<{
+    totalShots: number;
+    averageScore: number;
+    grade: 'A' | 'B' | 'C' | 'D';
+    minModelSeconds: number;
+    maxModelSeconds: number;
+    lowScoreShotIds: string[];
+    summary: string;
+    shots: Array<{
+      shotId: string;
+      title: string;
+      duration: number;
+      score: number;
+      issues: Array<{ code: string; severity: 'high' | 'medium'; message: string }>;
+    }>;
+  } | null>(null);
+  const [auditing, setAuditing] = useState(false);
+  const [fixingAudit, setFixingAudit] = useState(false);
   const [scriptCopied, setScriptCopied] = useState(false);
   const [scriptDirty, setScriptDirty] = useState(false);
   const [scriptSavedNotice, setScriptSavedNotice] = useState(false);
@@ -257,6 +276,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   }, [id]);
 
   useEffect(() => {
+    setAuditReport(null);
     if (!id) { setProject(null); return; }
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
@@ -525,6 +545,56 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
       await run('正在拆解视频分镜', async () => {
         await ensureBreakdown(targetId, selectedStyle);
       });
+    }
+  }
+
+  async function handleAuditStoryboard() {
+    if (!project?.plan) return;
+    setAuditing(true);
+    setError('');
+    try {
+      const report = await api<any>(`/projects/${project.id}/audit`, {
+        method: 'POST',
+        body: JSON.stringify({ videoModel: videoSettings.model }),
+      });
+      setAuditReport(report);
+    } catch (e: any) {
+      setError(e?.message || '分镜质检失败');
+    } finally {
+      setAuditing(false);
+    }
+  }
+
+  async function handleFixAuditShots() {
+    if (!project?.plan || !auditReport?.lowScoreShotIds?.length) return;
+    setFixingAudit(true);
+    setError('');
+    try {
+      const res = await api<{ project: Project; fixedCount: number; audit: any }>(`/projects/${project.id}/audit/fix`, {
+        method: 'POST',
+        body: JSON.stringify({
+          videoModel: videoSettings.model,
+          modelId: analysisModel,
+          shotIds: auditReport.lowScoreShotIds,
+        }),
+      });
+      setProject(res.project);
+      if (res.project.plan) {
+        const nextPrompts: Record<string, string> = {};
+        const nextCams: Record<string, string> = {};
+        for (const s of res.project.plan.shots) {
+          nextPrompts[`frame:${s.id}`] = s.framePrompt;
+          nextPrompts[`video:${s.id}`] = s.videoPrompt;
+          if (s.camera) nextCams[s.id] = s.camera;
+        }
+        setPrompts(prev => ({ ...prev, ...nextPrompts }));
+        setShotCameras(prev => ({ ...prev, ...nextCams }));
+      }
+      setAuditReport(res.audit);
+    } catch (e: any) {
+      setError(e?.message || '一键 AI 修复低分镜失败');
+    } finally {
+      setFixingAudit(false);
     }
   }
 
@@ -2500,6 +2570,16 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                 {showFrames && renderModelBar(
                   'image',
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={auditing || fixingAudit || Boolean(autoStage) || Boolean(busy)}
+                      onClick={() => void handleAuditStoryboard()}
+                      title="按 Seedance 2.5 / WAN 3.0 导演规范检查每个分镜的时长、首帧完整度、动态运镜、台词同步与敏感词"
+                    >
+                      {auditing ? <Loader2 size={13} className="spin" /> : <ShieldCheck size={13} />}
+                      {auditing ? '质检中…' : '分镜质检'}
+                    </button>
                     {!hasAnyActiveVideo && plan.shots.length > 1 && (
                       <button
                         type="button"
@@ -2529,6 +2609,16 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                 {showVideos && renderModelBar(
                   'video',
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={auditing || fixingAudit || Boolean(autoStage) || Boolean(busy)}
+                      onClick={() => void handleAuditStoryboard()}
+                      title="按 Seedance 2.5 / WAN 3.0 导演规范检查每个分镜的时长、首帧完整度、动态运镜、台词同步与敏感词"
+                    >
+                      {auditing ? <Loader2 size={13} className="spin" /> : <ShieldCheck size={13} />}
+                      {auditing ? '质检中…' : '分镜质检'}
+                    </button>
                     {!hasAnyActiveVideo && plan.shots.length > 1 && (
                       <button
                         type="button"
@@ -2587,6 +2677,61 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                       <ArrowLeft size={11} /> 返回调整主体 ({rolesReadyCount}/{plan.characters.length})
                     </button>
                   </div>
+                  {auditReport && (
+                    <section className="audit-report-card" aria-label="分镜质检报告">
+                      <div className="audit-report-head">
+                        <div className="audit-report-title">
+                          <span className={`audit-grade-badge is-${auditReport.grade.toLowerCase()}`}>
+                            {auditReport.grade} 级 · {auditReport.averageScore} 分
+                          </span>
+                          <strong>{auditReport.summary}</strong>
+                        </div>
+                        <div className="audit-report-actions">
+                          {auditReport.lowScoreShotIds.length > 0 && (
+                            <button
+                              type="button"
+                              className="btn-accent-soft"
+                              disabled={fixingAudit || Boolean(autoStage) || Boolean(busy)}
+                              onClick={() => void handleFixAuditShots()}
+                            >
+                              {fixingAudit ? <Loader2 size={12} className="spin" /> : <Wand2 size={12} />}
+                              {fixingAudit ? 'AI 修复中…' : `一键 AI 修复低分镜 (${auditReport.lowScoreShotIds.length})`}
+                            </button>
+                          )}
+                          <button type="button" className="btn-mini" onClick={() => setAuditReport(null)} aria-label="收起质检报告">
+                            <X size={12} />
+                          </button>
+                        </div>
+                      </div>
+                      {auditReport.shots.some(s => s.issues.length > 0) && (
+                        <div className="audit-issue-list">
+                          {auditReport.shots
+                            .filter(s => s.issues.length > 0)
+                            .map(s => (
+                              <div key={s.shotId} className="audit-shot-row">
+                                <button
+                                  type="button"
+                                  className="audit-shot-jump"
+                                  onClick={() => {
+                                    setShotFilter('all');
+                                    document.getElementById(`shot-card-${s.shotId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                  }}
+                                >
+                                  SHOT {s.shotId}（{s.score}分）
+                                </button>
+                                <div className="audit-shot-issues">
+                                  {s.issues.map((iss, idx) => (
+                                    <span key={idx} className={`audit-issue-pill is-${iss.severity}`}>
+                                      {iss.message}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            ))}
+                        </div>
+                      )}
+                    </section>
+                  )}
                   <div className="sb-card-list">
                     {plan.shots
                       .map((shot, shotIdx) => ({ shot, shotIdx }))

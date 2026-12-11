@@ -18,6 +18,10 @@ import {
   rewriteScriptWithWebsiteTextModel,
   type TextUsageMetrics,
 } from '../services/reconstructionTextAnalysisService.js';
+import {
+  auditReconstructionStoryboard,
+  fixLowScoreShotsWithSkill,
+} from '../services/studioSkillService.js';
 import { sqlite } from '../db/index.js';
 import { env } from '../config/env.js';
 // @ts-ignore
@@ -930,6 +934,74 @@ router.post('/projects/:id/script/restore', wrap((req, res) => {
   }
   store.sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify({ ...state.plan.originalPlan, scriptText: '' }), req.params.id);
   res.json(store.project(req.params.id));
+}));
+
+router.post('/projects/:id/audit', wrap((req, res) => {
+  const state = store.project(req.params.id);
+  assertProjectAccess(state, req);
+  if (!state.plan) throw store.error('请先完成视频拉片分析', 422);
+  const videoModelId = typeof req.body?.videoModel === 'string' ? req.body.videoModel.trim() : '';
+  const catalog = buildDynamicCatalog(req.userId ?? null);
+  const pickedVideo = catalog.video.find((m: any) => m.id === videoModelId) || catalog.video.find((m: any) => m.real) || catalog.video[0];
+  const allowedSeconds = Array.isArray(pickedVideo?.allowedSeconds) ? pickedVideo.allowedSeconds : undefined;
+  res.json(auditReconstructionStoryboard(state.plan, allowedSeconds));
+}));
+
+router.post('/projects/:id/audit/fix', wrap(async (req, res) => {
+  const state = store.project(req.params.id);
+  assertProjectAccess(state, req);
+  if (!state.plan) throw store.error('请先完成视频拉片分析', 422);
+
+  const videoModelId = typeof req.body?.videoModel === 'string' ? req.body.videoModel.trim() : '';
+  const catalog = buildDynamicCatalog(req.userId ?? null);
+  const pickedVideo = catalog.video.find((m: any) => m.id === videoModelId) || catalog.video.find((m: any) => m.real) || catalog.video[0];
+  const allowedSeconds = Array.isArray(pickedVideo?.allowedSeconds) ? pickedVideo.allowedSeconds : undefined;
+
+  const preAudit = auditReconstructionStoryboard(state.plan, allowedSeconds);
+  const requestedIds: string[] = Array.isArray(req.body?.shotIds) && req.body.shotIds.length
+    ? req.body.shotIds.map(String)
+    : preAudit.lowScoreShotIds;
+  if (!requestedIds.length) {
+    return res.json({ project: state, fixedCount: 0, audit: preAudit });
+  }
+
+  const realTextModels = catalog.text.filter((m: any) => m.real);
+  const requestedModelId = typeof req.body?.modelId === 'string' ? req.body.modelId.trim() : '';
+  const chosenModelId = requestedModelId
+    ? (realTextModels.find((m: any) => m.id === requestedModelId)?.id || '')
+    : (realTextModels.find((m: any) => /gemini/i.test(m.id))?.id || realTextModels[0]?.id || '');
+
+  if (!chosenModelId) {
+    throw store.error('当前未启用可用的文本模型，请在后台「模型管理」启用后再使用一键 AI 修复低分镜', 422);
+  }
+  if (req.userId) {
+    assertUserModelAccess(req.userId, chosenModelId);
+  }
+
+  const userId = req.userId || Number(state.userId || 0) || null;
+  const fixed = await runWithTextModelBilling(
+    userId,
+    chosenModelId,
+    `一键复刻分镜质检修复 (${chosenModelId})`,
+    8_000,
+    6_000,
+    async () => {
+      const fixRes = await fixLowScoreShotsWithSkill({
+        modelId: chosenModelId,
+        plan: state.plan,
+        shotIds: requestedIds,
+      });
+      return { result: fixRes, usage: fixRes.usage };
+    },
+  );
+
+  store.sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify(fixed.plan), req.params.id);
+  const postAudit = auditReconstructionStoryboard(fixed.plan, allowedSeconds);
+  res.json({
+    project: store.project(req.params.id),
+    fixedCount: fixed.fixedCount,
+    audit: postAudit,
+  });
 }));
 
 router.post('/projects/:id/:kind/:slot/quote', wrap((req, res) => {

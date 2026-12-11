@@ -11,7 +11,7 @@ export const chatApi = {
 
 export async function streamChatTurn(
   id: string,
-  input: { requestId: string; model: string; question: string; create: boolean; files?: File[] },
+  input: { requestId: string; model: string; question: string; create: boolean; files?: File[]; skillId?: string },
   onDelta: (text: string) => void,
   signal: AbortSignal,
 ): Promise<ChatTurn> {
@@ -21,7 +21,9 @@ export async function streamChatTurn(
   let body: string | FormData;
   if (files?.length) {
     const form = new FormData();
-    for (const [key, value] of Object.entries(fields)) form.append(key, String(value));
+    for (const [key, value] of Object.entries(fields)) {
+      if (value !== undefined) form.append(key, String(value));
+    }
     for (const file of files) form.append('attachments', file);
     body = form;
   } else {

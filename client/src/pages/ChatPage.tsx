@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
-import { ArrowUp, ChevronDown, FileText, Image as ImageIcon, MessageCircle, Plus, Trash2, Upload, Video, X } from 'lucide-react';
+import { ArrowUp, ChevronDown, FileText, Image as ImageIcon, MessageCircle, Plus, Sparkles, Trash2, Upload, Video, X } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
 import { chatApi, streamChatTurn } from '../api/chat';
 import { useAuthStore } from '../stores/authStore';
 import { chatAttachmentAccept, chatAttachmentLimit, chatAttachmentMaxBytes, chatImageExtension, chatVideoExtension, chatVideoMaxBytes, type ChatAttachment, type ChatConversation, type ChatModel, type ChatTurn } from '../../../shared/websiteChat';
+import { EXPERT_CHAT_SKILLS, getExpertChatSkill } from '../../../shared/studioSkills';
 import './ChatPage.css';
 
 const button = 'rounded-lg px-3 py-2 text-sm text-[var(--earth-ink)] hover:bg-[var(--earth-primary-soft)] disabled:cursor-not-allowed disabled:opacity-40';
@@ -75,6 +76,8 @@ function ChatWorkspace() {
   const [history, setHistory] = useState<ChatConversation[]>([]);
   const [view, setView] = useState<{ id: string; turns: ChatTurn[] }>();
   const [model, setModel] = useState('');
+  const [skillId, setSkillId] = useState('');
+  const activeSkill = useMemo(() => (skillId ? getExpertChatSkill(skillId) : undefined), [skillId]);
   const [input, setInput] = useState('');
   const [files, setFiles] = useState<File[]>([]);
   const filePicker = useRef<HTMLInputElement>(null);
@@ -180,7 +183,7 @@ function ChatWorkspace() {
     const update = (change: (turn: ChatTurn) => ChatTurn) => setView(current => current?.id === id
       ? { id, turns: current.turns.map(turn => turn.id === requestId ? change(turn) : turn) } : current);
     try {
-      const turn = await streamChatTurn(id, { requestId, model, question, create: !activeId, files },
+      const turn = await streamChatTurn(id, { requestId, model, question, create: !activeId, files, ...(skillId ? { skillId } : {}) },
         delta => update(current => ({ ...current, answer: current.answer + delta })), controller.signal);
       update(() => turn);
     } catch (failure) {
@@ -274,16 +277,54 @@ function ChatWorkspace() {
           <Upload aria-hidden="true" className="size-6" /> 松开鼠标添加附件
         </div>}
         <header className="flex min-h-14 shrink-0 items-center justify-between gap-3 border-b border-[var(--earth-line)] px-4 py-1 md:px-5">
-          <h1 className="text-lg font-semibold text-[var(--earth-ink)]">大模型对话</h1>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <h1 className="text-lg font-semibold text-[var(--earth-ink)] shrink-0">大模型对话</h1>
+            {activeSkill && (
+              <span className="truncate rounded-full border border-[var(--earth-primary)]/30 bg-[var(--earth-primary-soft)] px-2.5 py-0.5 text-xs font-medium text-[var(--earth-primary)]">
+                {activeSkill.name}
+              </span>
+            )}
+          </div>
           {activeId && <button type="button" className={button} aria-label="删除当前对话" disabled={sending || running || deleting || activeId !== view?.id} onClick={remove}><Trash2 className="size-4" /></button>}
         </header>
+
+        <div className="chat-skill-bar" role="toolbar" aria-label="创作专家 Skill 模式">
+          <button
+            type="button"
+            className={`chat-skill-pill ${!skillId ? 'is-active' : ''}`}
+            disabled={sending}
+            onClick={() => setSkillId('')}
+          >
+            通用助手
+          </button>
+          {EXPERT_CHAT_SKILLS.map(skill => (
+            <button
+              key={skill.id}
+              type="button"
+              title={skill.description}
+              className={`chat-skill-pill ${skillId === skill.id ? 'is-active' : ''}`}
+              disabled={sending}
+              onClick={() => setSkillId(skill.id)}
+            >
+              <Sparkles className="size-3" aria-hidden="true" />
+              {skill.name}
+            </button>
+          ))}
+        </div>
 
         <div ref={transcript} className="chat-transcript" aria-label="对话消息"
           onScroll={() => { const box = transcript.current; if (box) follow.current = box.scrollHeight - box.scrollTop - box.clientHeight < 72; }}>
           <div className="chat-transcript-inner">
             {!turns.length && <div className="chat-empty text-[var(--earth-muted)]">
               <MessageCircle aria-hidden="true" className="size-8 text-[var(--earth-primary)]" />
-              <p>{activeId && activeId !== view?.id ? '正在读取对话…' : '输入消息，开始对话'}</p>
+              <p className="font-medium text-[var(--earth-ink)]">
+                {activeId && activeId !== view?.id
+                  ? '正在读取对话…'
+                  : activeSkill
+                    ? `${activeSkill.name}已就绪`
+                    : '输入消息，开始对话'}
+              </p>
+              {activeSkill && <p className="max-w-md text-center text-xs leading-relaxed text-[var(--earth-muted)]">{activeSkill.description}</p>}
             </div>}
             {turns.map(turn => <article key={turn.id} className="min-w-0 space-y-3">
               <div className="ml-auto w-fit max-w-[90%] rounded-2xl bg-[var(--earth-primary-soft)] px-4 py-3 text-[var(--earth-ink)]">
@@ -328,7 +369,7 @@ function ChatWorkspace() {
             }} />
             <button type="button" className="chat-composer-attach" aria-label="添加图片或文档" title="添加图片、PDF 或 Word 文档"
               disabled={attachmentPickerDisabled} onClick={() => filePicker.current?.click()}><Plus className="size-5" /></button>
-            <textarea aria-label="消息" placeholder="输入消息" className="chat-composer-input"
+            <textarea aria-label="消息" placeholder={activeSkill?.placeholder || '输入消息'} className="chat-composer-input"
               rows={1} value={input} onChange={event => setInput(event.target.value)}
               onKeyDown={event => {
                 if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
