@@ -444,10 +444,10 @@ describe('Video Reconstruction Commercial Integration (Multi-Tenant, Aspect Rati
       video_length: 4,
       reference_images: ['data:image/png;base64,FRAME1'],
     });
-    expect(videoPayload.prompt).toContain('【运镜方式】缓慢推进');
-    expect(videoPayload.prompt).toContain('【主体外观锁定】玉米爸爸（肌肉玉米男性）');
-    expect(videoPayload.prompt).toContain('【人物台词与口型】“救命啊”');
-    expect(videoPayload.prompt).toContain('【环境音效与氛围】油锅滋滋声');
+    expect(videoPayload.prompt).toContain('主体：玉米爸爸');
+    expect(videoPayload.prompt).toContain('音乐：根据画面氛围生成匹配的背景音乐与对应音效');
+    expect(videoPayload.prompt).toContain('参考：@图片1 作为首帧');
+    expect(videoPayload.prompt).toContain('镜头1 ｜ 0.0-4.0s ｜ 缓慢推进，推进镜头，角色表情震惊，人物开口说道：“救命啊”（对白口型同步）');
   });
 
   it('merges short shots by video model duration (4-15s vs 4-30s), generates rich multi-beat prompts, and preserves opening frames', async () => {
@@ -482,8 +482,12 @@ describe('Video Reconstruction Commercial Integration (Multi-Tenant, Aspect Rati
       expect(merged20.plan.shots[0].end).toBe(9);
       expect(merged20.plan.shots[0].targetDuration).toBe(9);
       expect(merged20.plan.shots[0].characters).toEqual(['corn', 'tomato']);
-      expect(merged20.plan.shots[0].videoPrompt).toContain('【连贯多镜叙事 · 共 9 秒（3 个自然切镜）】');
+      expect(merged20.plan.shots[0].videoPrompt).toContain('主体：玉米爸爸、番茄妈妈莉娜');
+      expect(merged20.plan.shots[0].videoPrompt).toContain('参考：@图片1 作为首帧');
+      expect(merged20.plan.shots[0].videoPrompt).toContain('镜头1 ｜ 0.0-2.0s ｜');
+      expect(merged20.plan.shots[0].videoPrompt).toContain('镜头2 ｜ 2.0-6.0s ｜');
       expect(merged20.plan.shots[0].videoPrompt).toContain('Lina, ayúdame!');
+      expect(merged20.plan.shots[0].videoPrompt).toContain('（对白口型同步）');
       expect(merged20.plan.shots[1].targetDuration).toBe(11);
 
       // Seedance 2.5 / WAN 3.0 (4-30s): all 20s pack into 1 coherent clip

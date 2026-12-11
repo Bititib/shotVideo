@@ -33,33 +33,30 @@ function buildMergedShot(group, characters, allowedSeconds) {
   }
   const charIds = [...new Set(group.flatMap(s => Array.isArray(s.characters) ? s.characters : []))];
   const charMap = new Map((characters || []).map(c => [c.id, c]));
-  const charSummary = charIds
-    .map(cid => {
-      const c = charMap.get(cid);
-      return c ? `${c.name}（${c.appearance}）` : '';
-    })
-    .filter(Boolean)
-    .join('；');
+  const charShortNames = charIds
+    .map(cid => charMap.get(cid)?.name)
+    .filter(Boolean);
+  const sceneShortNames = [...new Set(group.map(s => (s.scene || '').split(/[·，,]/)[0]?.trim()).filter(Boolean))];
   const camLabel = id => cameraMovements.find(c => c.id === id)?.name || '缓慢推进';
   const baseStart = first.start;
-  const beats = group.map(s => {
+  const beats = group.map((s, idx) => {
     const relStart = Math.max(0, Number((s.start - baseStart).toFixed(1)));
     const relEnd = Math.max(relStart + 0.5, Number((s.end - baseStart).toFixed(1)));
     const body = (s.videoPrompt || s.action || s.title || '').trim();
-    const line = s.caption && s.caption.trim() ? `；台词：“${s.caption.trim()}”（口型与情绪同步）` : '';
-    return `- ${relStart}s-${relEnd}s（${camLabel(s.camera)}·${s.title}）：${body}${line}`;
+    const sizePrefix = s.shotSize ? `${s.shotSize}` : '';
+    const line = s.caption && s.caption.trim() ? `，人物开口说道：“${s.caption.trim()}”（对白口型同步）` : '';
+    return `镜头${idx + 1} ｜ ${relStart.toFixed(1)}-${relEnd.toFixed(1)}s ｜ ${sizePrefix}${camLabel(s.camera)}，${body}${line}`;
   });
   const audios = [...new Set(group.map(s => (s.audio || '').trim()).filter(Boolean))];
   const captions = group.map(s => (s.caption || '').trim()).filter(Boolean);
   const actions = group.map(s => (s.action || s.title || '').trim()).filter(Boolean);
   const mergedTitle = `${first.title} → ${last.title}`.slice(0, 48);
   const richVideoPrompt = [
-    `【连贯多镜叙事 · 共 ${targetDuration} 秒（${group.length} 个自然切镜）】`,
-    charSummary ? `【出场主体锁定】${charSummary}` : '',
-    '【分段时间轴与镜头动作】',
+    charShortNames.length ? `主体：${charShortNames.join('、')}` : '',
+    sceneShortNames.length ? `场景：${sceneShortNames.join(' → ')}` : '',
+    '音乐：根据画面氛围生成匹配的背景音乐与对应音效',
+    '参考：@图片1 作为首帧',
     ...beats,
-    audios.length ? `【声音与氛围】${audios.join('；')}` : '',
-    '【画面一致性要求】全程保持与首帧及锁定主体完全一致的画风、材质、人物五官服装与光影色温，镜头切换自然流畅，动作表情与物理细节饱满连贯。',
   ].filter(Boolean).join('\n');
 
   return {
@@ -248,12 +245,21 @@ export function createStore(root) {
       const role = state.plan.characters.find(role => role.id === slot);
       if (!role) throw error('角色不存在', 404);
       if (roleUsedByFrames(id, slot)) throw error('该角色图已用于首帧，请新建项目尝试其他版本');
+      // Persist edited character appearance back to plan so Step 4/5 stay in sync
+      if (prompt !== role.appearance) {
+        const nextChars = state.plan.characters.map(c => (c.id === slot ? { ...c, appearance: prompt } : c));
+        sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify({ ...state.plan, characters: nextChars }), id);
+      }
       return { prompt, roleId: slot, style: style.id, styleName: style.name, ...picked };
     }
     const shot = state.plan.shots.find(shot => shot.id === slot);
     if (!shot) throw error('片段不存在', 404);
     if (kind === 'frame') {
       if (latest(id, 'video', slot)?.status !== 'failed' && latest(id, 'video', slot)) throw error('该首帧已用于视频');
+      if (prompt !== shot.framePrompt) {
+        const nextShots = state.plan.shots.map(s => (s.id === slot ? { ...s, framePrompt: prompt } : s));
+        sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify({ ...state.plan, shots: nextShots }), id);
+      }
       const roles = shot.characters.map(roleId => {
         const role = state.plan.characters.find(role => role.id === roleId);
         const asset = requireConfirmed(state.assets.role[roleId], '请先确认角色图「' + role.name + '」');
@@ -264,6 +270,10 @@ export function createStore(root) {
     }
     if (kind === 'video') {
       if (state.film && state.film.status !== 'failed') throw error('该分镜已用于合成');
+      if (prompt !== shot.videoPrompt) {
+        const nextShots = state.plan.shots.map(s => (s.id === slot ? { ...s, videoPrompt: prompt } : s));
+        sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify({ ...state.plan, shots: nextShots }), id);
+      }
       const frame = requireConfirmed(state.assets.frame[slot], '请先确认该段生成的首帧');
       const cam = body.camera === undefined ? cameraMovements[0] : cameraMovements.find(item => item.id === body.camera);
       if (!cam) throw error('所选运镜方式不受支持', 422);
@@ -497,8 +507,23 @@ export function createStore(root) {
           const nextSpeaker = typeof patch.speaker === 'string' ? patch.speaker.trim().slice(0, 60) : (shot.speaker || '旁白');
           const nextAudio = typeof patch.audio === 'string' ? patch.audio.trim().slice(0, 400) : (shot.audio || '');
           const nextCaption = typeof patch.caption === 'string' ? patch.caption.trim().slice(0, 2400) : shot.caption;
-          const nextFramePrompt = typeof patch.framePrompt === 'string' && patch.framePrompt.trim() ? patch.framePrompt.trim().slice(0, 2400) : shot.framePrompt;
-          const nextVideoPrompt = typeof patch.videoPrompt === 'string' && patch.videoPrompt.trim() ? patch.videoPrompt.trim().slice(0, 2400) : shot.videoPrompt;
+          const sceneChanged = nextScene !== (shot.scene || '');
+          const actionChanged = nextAction !== (shot.action || '');
+          const captionChanged = nextCaption !== (shot.caption || '');
+          let nextFramePrompt = typeof patch.framePrompt === 'string' && patch.framePrompt.trim()
+            ? patch.framePrompt.trim().slice(0, 2400)
+            : shot.framePrompt;
+          let nextVideoPrompt = typeof patch.videoPrompt === 'string' && patch.videoPrompt.trim()
+            ? patch.videoPrompt.trim().slice(0, 4800)
+            : shot.videoPrompt;
+          // Keep downstream frame/video prompts synced when user edits scene/action/caption in Step 2 without explicit prompt override
+          if (!(typeof patch.framePrompt === 'string' && patch.framePrompt.trim()) && (sceneChanged || actionChanged)) {
+            nextFramePrompt = `${nextScene ? `${nextScene}，` : ''}${nextAction || nextTitle}`.slice(0, 2400);
+          }
+          if (!(typeof patch.videoPrompt === 'string' && patch.videoPrompt.trim()) && (sceneChanged || actionChanged || captionChanged)) {
+            const dialogueSuffix = nextCaption ? `，人物开口说道：“${nextCaption}”（对白口型同步）` : '';
+            nextVideoPrompt = `${nextAction || nextTitle}${dialogueSuffix}`.slice(0, 4800);
+          }
           return {
             ...shot,
             title: nextTitle,

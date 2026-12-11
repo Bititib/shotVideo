@@ -227,32 +227,35 @@ export function buildReconstructionVideoPayload(params: {
   styleName?: string;
   style?: string;
   characterAnchors?: string[];
+  characterNames?: string[];
+  sceneName?: string;
   caption?: string;
   audio?: string;
 }) {
   const basePrompt = params.prompt.trim();
-  const isStructured = basePrompt.includes('【连贯多镜叙事') || basePrompt.includes('【分段时间轴');
+  const isStructured = basePrompt.includes('镜头1 ｜') || basePrompt.includes('【连贯多镜叙事') || basePrompt.includes('【分段时间轴');
   let finalPrompt = basePrompt;
   if (!isStructured) {
-    const parts: string[] = [];
-    if (params.style && params.style !== 'original' && params.styleName) {
-      parts.push(`【${params.styleName}画风】`);
-    }
-    if (params.cameraName && params.cameraName !== '自动运镜' && !basePrompt.includes(params.cameraName)) {
-      parts.push(`【运镜方式】${params.cameraName}。`);
-    }
-    if (params.characterAnchors?.length) {
-      parts.push(`【主体外观锁定】${params.characterAnchors.join('；')}。`);
-    }
-    parts.push(`【核心动作与镜头推进】${basePrompt}`);
-    if (params.caption?.trim() && !basePrompt.includes(params.caption.trim())) {
-      parts.push(`【人物台词与口型】“${params.caption.trim()}”，说话口型与神态情绪自然同步。`);
-    }
-    if (params.audio?.trim() && !basePrompt.includes(params.audio.trim())) {
-      parts.push(`【环境音效与氛围】${params.audio.trim()}。`);
-    }
-    parts.push('全程保持与首帧画面及角色外观高度一致，光影、表情微动与物理细节自然连贯。');
-    finalPrompt = parts.join('\n');
+    const durLabel = Number(params.duration) > 0 ? Number(params.duration).toFixed(1) : '5.0';
+    const shortNames = params.characterNames?.length
+      ? params.characterNames
+      : (params.characterAnchors || []).map(a => a.split(/[（(]/)[0].trim()).filter(Boolean);
+    const camPrefix = params.cameraName && params.cameraName !== '自动运镜' && !basePrompt.includes(params.cameraName)
+      ? `${params.cameraName}，`
+      : '';
+    const stylePrefix = params.style && params.style !== 'original' && params.styleName
+      ? `【${params.styleName}画风】`
+      : '';
+    const dialoguePart = params.caption?.trim() && !basePrompt.includes(params.caption.trim())
+      ? `，人物开口说道：“${params.caption.trim()}”（对白口型同步）`
+      : '';
+    const lines: string[] = [];
+    if (shortNames.length) lines.push(`主体：${shortNames.join('、')}`);
+    if (params.sceneName?.trim()) lines.push(`场景：${params.sceneName.trim()}`);
+    lines.push('音乐：根据画面氛围生成匹配的背景音乐与对应音效');
+    lines.push('参考：@图片1 作为首帧');
+    lines.push(`镜头1 ｜ 0.0-${durLabel}s ｜ ${stylePrefix}${camPrefix}${basePrompt}${dialoguePart}`);
+    finalPrompt = lines.join('\n');
   }
   return {
     model: params.modelId,
@@ -568,6 +571,12 @@ const worker = createWorker(store, {
             .filter(Boolean)
             .map((c: any) => `${c.name}（${c.appearance}）`)
         : [];
+      const characterNames = Array.isArray(shotObj?.characters)
+        ? shotObj.characters
+            .map((cid: string) => charMap.get(cid)?.name)
+            .filter(Boolean)
+        : [];
+      const sceneName = typeof shotObj?.scene === 'string' ? shotObj.scene.split(/[·，,]/)[0]?.trim() : '';
       const videoPayload = buildReconstructionVideoPayload({
         modelId: input.modelId,
         prompt: input.prompt,
@@ -579,6 +588,8 @@ const worker = createWorker(store, {
         style: input.style,
         styleName: input.styleName,
         characterAnchors,
+        characterNames,
+        sceneName,
         caption: shotObj?.caption,
         audio: shotObj?.audio,
       });

@@ -75,7 +75,7 @@ export function buildReconstructionAnalysisPrompt(duration: number, videoTitle =
 2. 【重要 · 换装/逆袭/变身分卡】如果同一人物在视频中存在明显的阶段性形象变化（如逆袭前后、变身前后、换装前后、落魄期与华丽期、年龄/妆造剧烈变化），必须拆分为各自独立的角色卡（例如 role_mom_before「番茄妈妈（逆袭前）」与 role_mom_after「番茄妈妈（逆袭后）」），并在对应镜头的 shots[].characters 中精准引用该阶段的角色 ID；每张角色卡的 appearance 只描写单一确定造型，严禁把“前期穿A、后期穿B”混写在同一张角色卡里。
 3. camera 仅允许以下 12 种之一：${CAMERA_MOVEMENTS.join('、')}。
 4. shots 必须按时间连续覆盖 0 到 ${duration} 秒（第一段 start=0，最后一段 end=${duration}，相邻段落首尾衔接不重叠）。
-5. 【重要 · 电影级拉片详细度】严禁敷衍或只写一句话概括！每个镜头必须完整填写真实观察到的 shotSize、angle、lighting、emotion、transition、scene、action（≥50字）、framePrompt（≥80字）、videoPrompt（≥120字）；若镜头时长超过 4 秒，videoPrompt 必须分段写出“前段…中段…尾段…”的具体时间推进细节。
+5. 【重要 · 电影级拉片与视频化三要素】严禁敷衍或写成静帧描述！每个镜头必须完整填写真实观察到的 shotSize、angle、lighting、emotion、transition、scene、action（≥50字）、framePrompt（≥80字）、videoPrompt（≥100字）；每条 videoPrompt 必须满足“视频化三要素”：①至少1个强动词写出可拍的连续动作过程（3秒以上至少2个递进动作）；②明确的镜头运动方向与速度；③至少1个环境/光线动态（衣摆吹动、烟雾、油花、光影流转等）。禁止在 videoPrompt 中写“本镜为下文铺垫”等不可拍的抽象剧情解说，有台词时直接写入并标注（对白口型同步）。
 6. 所有画面描述、角色外貌、分镜提示词必须忠实于当前视频的真实画面，不得杜撰无关内容。`;
 }
 
@@ -760,7 +760,7 @@ ${shotCharactersField}      "title": "新镜头功能名",
     }
   ]
 }
-严格要求：shots 数组长度必须为 ${compactShots.length}，每个镜头 id 必须与原片一一对应；严禁敷衍简写。`;
+严格要求：shots 数组长度必须为 ${compactShots.length}，每个镜头 id 必须与原片一一对应；遵循“复刻爆款结构与情绪节拍，不照搬原片内容”原则；每条 videoPrompt 必须只写可拍的会动画面（强动词动作过程 + 镜头运动方向速度 + 环境/光线动态），有对白时写入并标注（对白口型同步），禁止写抽象剧情解说或敷衍简写。`;
 }
 
 export function mergeRewrittenPlan(plan: any, raw: any, rawBrief: string | ScriptRewriteBrief) {

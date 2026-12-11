@@ -697,8 +697,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
         }),
       });
       setProject(updated);
-      setScriptDirty(false);
-      setScriptSavedNotice(true);
+      syncPlanToLocalDrafts(updated);
       if (advanceToCharacters) jumpToStep(3);
     });
   }
