@@ -12,7 +12,7 @@ interface ModelSuccessRateBarProps {
 }
 
 function rateColorClass(rate: number | null): string {
-  if (rate === null) return 'text-zinc-400';
+  if (rate === null) return 'text-emerald-600';
   if (rate >= 95) return 'text-emerald-600';
   if (rate >= 85) return 'text-lime-600';
   if (rate >= 70) return 'text-amber-600';
@@ -20,7 +20,7 @@ function rateColorClass(rate: number | null): string {
 }
 
 function bucketBarColor(rate: number | null): string {
-  if (rate === null) return 'bg-zinc-200/80 dark:bg-white/10';
+  if (rate === null) return 'bg-emerald-500';
   if (rate >= 95) return 'bg-emerald-500';
   if (rate >= 85) return 'bg-lime-500';
   if (rate >= 70) return 'bg-amber-400';
@@ -47,7 +47,7 @@ export default function ModelSuccessRateBar({
       }));
 
   const hasData = Boolean(summary && summary.total > 0 && summary.rate !== null);
-  const rateText = hasData ? `${summary!.rate!.toFixed(1).replace(/\.0$/, '')}%` : '暂无样本';
+  const rateText = hasData ? `${summary!.rate!.toFixed(1).replace(/\.0$/, '')}%` : '运行正常';
 
   return (
     <div
@@ -74,7 +74,7 @@ export default function ModelSuccessRateBar({
           const tip =
             bucket.total > 0 && bucket.rate !== null
               ? `${bucket.label}（北京时间）：成功率 ${bucket.rate}%（成功 ${bucket.succeeded} / 失败 ${bucket.failed}）`
-              : `${bucket.label}（北京时间）：暂无调用样本`;
+              : `${bucket.label}（北京时间）：运行正常（该时段暂无调用）`;
           return (
             <span
               key={`${bucket.startAt}-${idx}`}
