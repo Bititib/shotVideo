@@ -7,6 +7,12 @@ import { developerApi } from '../api/developer';
 import { useAuthStore } from '../stores/authStore';
 import type { DeveloperEndpoint, DeveloperModel, DeveloperModelCatalog, DeveloperModelKind } from '../../../shared/developerModels';
 import { formatModelPrice, modelExample } from '../utils/apiModelExamples';
+import ModelSuccessRateBar from '../components/ModelSuccessRateBar';
+import {
+  SUCCESS_RATE_WINDOWS,
+  type ModelSuccessRateSummary,
+  type SuccessRateWindow,
+} from '../../../shared/modelSuccessRate';
 import './ApiModelsPage.css';
 
 interface KeyOption { id: number; name: string; tokenKeyMasked: string; status: number; expiresAt: string | null }
@@ -74,6 +80,8 @@ export default function ApiModelsPage({ embedded = false }: { embedded?: boolean
   const [kind, setKind] = useState('all');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
+  const [rateWindow, setRateWindow] = useState<SuccessRateWindow>('24h');
+  const [successRates, setSuccessRates] = useState<Record<string, ModelSuccessRateSummary>>({});
   const keyCatalogReady = !tokenId || isAuthenticated && !keysLoading && !keysError;
   const noticeTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(noticeTimer.current), []);
@@ -110,6 +118,14 @@ export default function ApiModelsPage({ embedded = false }: { embedded?: boolean
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [tokenId, keyCatalogReady, revision, isAuthenticated]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void developerApi.getModelSuccessRates(rateWindow, controller.signal)
+      .then(res => { if (!controller.signal.aborted && res?.models) setSuccessRates(res.models); })
+      .catch(() => { /* ignore non-blocking stats failure */ });
+    return () => controller.abort();
+  }, [rateWindow, revision]);
+
   async function copy(value: string) {
     try { await navigator.clipboard.writeText(value); setNotice('已复制'); }
     catch { setNotice('复制失败，请手动选择并复制'); }
@@ -132,7 +148,14 @@ export default function ApiModelsPage({ embedded = false }: { embedded?: boolean
       </select></label> : <button className="api-model-button" onClick={loginForPrices}><KeyRound size={14} />登录后查看价格</button>}<button className="api-model-button" disabled={busy} onClick={() => setRevision(value => value + 1)}><RefreshCw size={15} className={busy ? 'animate-spin' : ''} />刷新</button>
     </div>
     <div className="api-model-toolbar"><div className="api-model-filters" aria-label="模型类型">{(['all', 'text', 'image', 'video', 'tts', 'music', 'other'] as const).filter(value => value === 'all' || items.some(model => model.kinds.includes(value))).map(value => <button key={value} aria-pressed={kind === value} onClick={() => setKind(value)}>{value === 'all' ? '全部模型' : labels[value]}<span>{value === 'all' ? items.length : items.filter(model => model.kinds.includes(value)).length}</span></button>)}</div>
-      <label className="api-model-search"><Search size={16} /><input aria-label="搜索模型" placeholder="搜索模型名称或 ID" value={search} onChange={event => setSearch(event.target.value)} /></label></div>
+      <div className="api-model-toolbar-right">
+        <div className="api-model-window-switch" role="group" aria-label="成功率统计时间段">
+          {SUCCESS_RATE_WINDOWS.map(w => (
+            <button key={w.id} type="button" aria-pressed={rateWindow === w.id} onClick={() => setRateWindow(w.id)}>{w.label}</button>
+          ))}
+        </div>
+        <label className="api-model-search"><Search size={16} /><input aria-label="搜索模型" placeholder="搜索模型名称或 ID" value={search} onChange={event => setSearch(event.target.value)} /></label>
+      </div></div>
     {keysError && <p role="status" className="api-model-muted">{keysError}，仍可浏览公开目录。<button className="api-model-link" onClick={() => setRevision(value => value + 1)}>重新加载密钥</button></p>}
     {error && <div className="api-model-error" role="alert"><p>{error}</p><button className="api-model-link" onClick={() => setRevision(value => value + 1)}>重新加载</button></div>}
     {busy ? <div className="api-model-empty" role="status"><RefreshCw className="animate-spin" size={24} /><p>正在加载模型目录…</p></div> : !error && !filtered.length ? <div className="api-model-empty"><Layers3 size={30} /><h2>{items.length ? '没有匹配的模型' : tokenId ? '当前 Key 暂无可访问模型' : '暂无已开放的模型'}</h2><p>{items.length ? '尝试其他关键词或模型类型。' : tokenId ? '请检查模型是否已启用及密钥授权，或切换 API Key。' : '模型开放后将展示在此处。'}</p>{items.length > 0 && <button className="api-model-button" onClick={() => { setSearch(''); setKind('all'); }}>清除筛选</button>}</div> : !error && <div className="api-model-list"><table aria-label="API 模型列表">
@@ -141,7 +164,7 @@ export default function ApiModelsPage({ embedded = false }: { embedded?: boolean
         <td className="api-model-name-cell"><h2>{model.name}</h2><div className="api-model-row-id"><code>{model.id}</code><button className="api-model-icon" aria-label={`复制 ${model.name} 的调用 ID`} onClick={() => copy(model.id)}><Copy size={14} /></button></div>{model.description && <p className="api-model-row-description">{model.description}</p>}</td>
         <td className="api-model-type-cell"><div className="api-model-badges">{model.kinds.map(value => <span key={value}>{labels[value]}</span>)}</div></td>
         <td className="api-model-price-cell" data-label="调用价格">{isAuthenticated ? <><strong>{formatModelPrice(model.pricing)}</strong>{model.pricing && Object.keys(model.pricing.resolution_prices).length > 0 && <small>分辨率价格见详情</small>}{model.pricing?.operation_prices&&<small>各操作价格见详情</small>}</> : <span className="api-model-muted">登录后可见</span>}</td>
-        <td className="api-model-state-cell"><span className={`api-model-status ${model.available ? 'is-available' : ''}`}><i />{model.available ? '可用' : model.endpoints.length ? '暂不可用' : 'API 暂未开放'}</span>{model.health && <small>{healthLabels[model.health.state]}</small>}</td>
+        <td className="api-model-state-cell"><span className={`api-model-status ${model.available ? 'is-available' : ''}`}><i />{model.available ? '可用' : model.endpoints.length ? '暂不可用' : 'API 暂未开放'}</span>{model.health && <small>{healthLabels[model.health.state]}</small>}<div className="api-model-rate-wrap"><ModelSuccessRateBar compact summary={successRates[model.id] || successRates[model.canonicalId]} window={rateWindow} /></div></td>
         <td className="api-model-action-cell"><button className="api-model-link" onClick={() => setSelectedId(model.canonicalId)}>详情与示例<ArrowRight size={15} /></button></td>
       </tr>)}</tbody>
     </table></div>}

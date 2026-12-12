@@ -24,6 +24,11 @@
 .api-model-filters span { font-size:10px; opacity:.75; }
 .api-model-search { display:flex; align-items:center; gap:8px; padding:0 12px; border:1px solid var(--earth-line); border-radius:8px; background:var(--earth-surface-raised); color:var(--earth-muted); }
 .api-model-search input { width:190px; padding:10px 0; background:transparent; border:0; color:var(--earth-ink); font-size:12px; min-width:0; }
+.api-model-toolbar-right { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.api-model-window-switch { display:inline-flex; align-items:center; gap:2px; padding:3px; border:1px solid var(--earth-line); border-radius:8px; background:var(--earth-surface-raised); }
+.api-model-window-switch button { padding:6px 9px; border-radius:6px; font-size:11px; color:var(--earth-muted); border:0; background:transparent; }
+.api-model-window-switch button[aria-pressed=true] { background:var(--earth-primary-soft); color:var(--earth-primary); font-weight:600; }
+.api-model-rate-wrap { margin-top:8px; }
 .api-model-connection.is-embedded { padding:0; border:0; border-radius:0; background:transparent; align-items:flex-end; }
 .api-model-connection.is-embedded .api-model-key { max-width:420px; }
 .api-model-list { border-top:1px solid var(--earth-line); }
