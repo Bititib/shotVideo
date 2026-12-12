@@ -1,3 +1,4 @@
+import { MAX_SOURCE_VIDEO_BYTES } from '../../../../shared/videoUpload';
 import { generationProblemSummary } from '../../../../shared/generationMessages';
 import React, { useState, useRef } from 'react';
 import { PlaySquare, UploadCloud, RefreshCw, FileText, Tag, MessageCircle, Music, Wand2, X } from 'lucide-react';
@@ -13,6 +14,7 @@ export default function GeneralPage() {
   const [title, setTitle] = useState('');
   const [urlInput, setUrlInput] = useState('');
   const [isFetchingUrl, setIsFetchingUrl] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [result, setResult] = useState<any>(null);
   const [error, setError] = useState<string | null>(null);
@@ -20,7 +22,7 @@ export default function GeneralPage() {
   const fileRef = useRef<HTMLInputElement>(null);
 
   const handleFile = (f: File) => {
-    if (f.size > 150 * 1024 * 1024) { setError('视频过大，请上传小于150MB的视频。'); return; }
+    if (f.size > MAX_SOURCE_VIDEO_BYTES) { setError('视频过大，请上传不超过 5 GB的视频。'); return; }
     setFile(f); setPreviewUrl(URL.createObjectURL(f)); setError(null);
   };
 
@@ -43,9 +45,9 @@ export default function GeneralPage() {
   const handleAnalyze = async () => {
     if (!file) { setError('请先上传视频'); return; }
     if (!guard()) return;
-    setIsAnalyzing(true); setError(null); setResult(null);
+    setUploadProgress(0); setIsAnalyzing(true); setError(null); setResult(null);
     try {
-      const data = await analysisApi.analyzeGeneral(file, title, selectedModel || undefined);
+      const data = await analysisApi.analyzeGeneral(file, title, selectedModel || undefined, setUploadProgress);
       setResult(data);
     } catch (e: any) { setError(e.message); } finally { setIsAnalyzing(false); }
   };
@@ -85,7 +87,7 @@ export default function GeneralPage() {
                 <button onClick={e => { e.stopPropagation(); reset(); }} className="absolute top-2 right-2 bg-red-500/80 p-1.5 rounded-full"><X className="w-3 h-3" /></button>
               </div>
             ) : (
-              <div className="text-center"><UploadCloud className="w-8 h-8 text-zinc-600 mx-auto mb-2" /><p className="text-xs text-zinc-500">拖拽或点击上传视频</p><p className="text-[10px] text-zinc-600 mt-1">支持 MP4/MOV/AVI/WebM，最大150MB</p></div>
+              <div className="text-center"><UploadCloud className="w-8 h-8 text-zinc-600 mx-auto mb-2" /><p className="text-xs text-zinc-500">拖拽或点击上传视频</p><p className="text-[10px] text-zinc-600 mt-1">支持 MP4/MOV/AVI/WebM，最大 5 GB</p></div>
             )}
           </div>
 
@@ -97,7 +99,8 @@ export default function GeneralPage() {
 
           <ModelSelector value={selectedModel} onChange={setSelectedModel} />
 
-          {error && <div className="mb-4 bg-red-500/10 border border-red-500/20 rounded-xl px-4 py-3 text-sm text-red-400">{generationProblemSummary(error)}</div>}
+          {isAnalyzing && uploadProgress > 0 && uploadProgress < 100 && <p role="status">正在上传视频 {uploadProgress}%</p>}
+      {error && <div className="mb-4 bg-red-500/10 border border-red-500/20 rounded-xl px-4 py-3 text-sm text-red-400">{generationProblemSummary(error)}</div>}
 
           <div className="flex gap-3 mt-auto">
             <button onClick={handleAnalyze} disabled={!file || isAnalyzing} className="flex-1 bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-500 hover:to-purple-500 text-white font-medium py-3 rounded-xl transition-all disabled:opacity-50 flex items-center justify-center gap-2">

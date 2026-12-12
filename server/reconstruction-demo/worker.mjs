@@ -88,7 +88,11 @@ export function createWorker(store, { settings, analysisTransport, externalExecu
       store.sql.prepare("UPDATE tasks SET status='completed',error=NULL WHERE id=?").run(task.id);
     } catch (error) {
       const sent = store.sql.prepare('SELECT phase FROM analysis_attempts WHERE task_id=?').get(task.id);
-      const taskStatus = error.taskStatus || (input.mode === 'real' && sent ? 'result_error' : 'failed');
+      const savedInput = JSON.parse(store.sql.prepare('SELECT input FROM tasks WHERE id=?').get(task.id)?.input || '{}');
+      const interrupted = savedInput.real && (savedInput.dispatchStarted || savedInput.contentId);
+      const taskStatus = error.taskStatus || (sent
+        ? (sent.phase === 'sending' ? 'needs_review' : 'result_error')
+        : interrupted ? 'needs_review' : 'failed');
       const message = redact(error.message);
       store.sql.prepare('UPDATE tasks SET status=?,error=? WHERE id=?').run(taskStatus, message, task.id);
       console.error('[reconstruction-demo]', task.id, message);
@@ -116,9 +120,11 @@ export function createWorker(store, { settings, analysisTransport, externalExecu
         const input = JSON.parse(task.input);
         const sent = store.sql.prepare('SELECT phase FROM analysis_attempts WHERE task_id=?').get(task.id);
         const receipt = path.join(store.root, task.project, task.id + '.receipt.json');
-        const unknown = input.mode === 'real' && sent && !existsSync(receipt);
+        const unknown = (input.mode === 'website-text' && sent)
+          || (input.mode === 'real' && sent && !existsSync(receipt))
+          || (input.real && input.dispatchStarted && !input.contentId);
         store.sql.prepare('UPDATE tasks SET status=?,error=? WHERE id=?').run(unknown ? 'needs_review' : 'queued',
-          unknown ? '进程中断：原分析已开始发送，但没有完整回执；请核对上游记录，不会自动重发' : null, task.id);
+          unknown ? '进程中断：原任务已开始发送，请核对原回执及结算，不会自动重发' : null, task.id);
       }
       timer = setInterval(() => void tick().catch(console.error), 160);
       timer.unref();

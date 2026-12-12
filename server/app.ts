@@ -1,3 +1,5 @@
+import videoUploads from './routes/videoUploads.js';
+import { sqlite } from './db/index.js';
 import musicAdminRoutes from './routes/musicAdmin.js';
 import musicRoutes from './routes/music.js';
 import { protectUploads } from './middleware/uploadAccess.js';
@@ -63,7 +65,16 @@ export async function createApp() {
   app.use(compression());
   // Body parsing
   app.use(express.json({ limit: '150mb' }));
-  app.get('/api/health', (_req, res) => { res.setHeader('Cache-Control', 'no-store'); res.json({ status: 'ok' }); });
+  app.get('/api/health', async (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      sqlite.prepare('SELECT 1 FROM contents LIMIT 1').get();
+      const disk = await fs.promises.statfs(path.resolve('data'));
+      if (disk.bavail * disk.bsize < 256 * 1024 ** 2) return res.status(503).json({ status: 'low_disk' });
+      res.json({ status: 'ok' });
+    } catch { res.status(503).json({ status: 'storage_unavailable' }); }
+  });
+  app.use('/api/video-uploads', videoUploads);
   app.use('/reference-assets', publicReferences());
   app.use('/plugin-updates/video_plugin_site_api', pluginUpdateRouter());
 

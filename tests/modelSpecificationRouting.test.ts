@@ -147,7 +147,8 @@ describe('specification matching and cost routing', () => {
 describe('safe submission failure classification', () => {
   it('fails over explicit unaccepted capacity/auth failures but retains uncertain submissions', () => {
     expect(adapters.submissionFailure(429, '{"error":"rate limit"}').retrySafe).toBe(true);
-    expect(adapters.submissionFailure(503, 'service unavailable').retrySafe).toBe(true);
+    // An unstructured gateway response provides no guarantee the image POST was rejected.
+    expect(adapters.submissionFailure(503, 'service unavailable')).toMatchObject({ retrySafe: false, uncertain: true });
     expect(adapters.submissionFailure(503, 'service unavailable', undefined, true)).toMatchObject({ retrySafe: false, uncertain: true });
     expect(adapters.submissionFailure(401, 'invalid API key').blocked).toBe(true);
     expect(adapters.submissionFailure(408, 'request timeout').uncertain).toBe(true);

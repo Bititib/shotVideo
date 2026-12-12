@@ -37,11 +37,9 @@ function formatBeijingRange(startMs: number, endMs: number, window: SuccessRateW
   const s = new Date(startMs + BEIJING_OFFSET_MS);
   const e = new Date(endMs + BEIJING_OFFSET_MS);
   if (window === '7d') {
-    const sm = pad2(s.getUTCMonth() + 1);
-    const sd = pad2(s.getUTCDate());
-    const sh = pad2(s.getUTCHours());
-    const eh = pad2(e.getUTCHours());
-    return `${sm}/${sd} ${sh}:00–${eh}:00`;
+    const stamp = (d: Date) => pad2(d.getUTCMonth() + 1) + '/' + pad2(d.getUTCDate()) + ' ' +
+      pad2(d.getUTCHours()) + ':' + pad2(d.getUTCMinutes());
+    return stamp(s) + '–' + stamp(e);
   }
   return `${pad2(s.getUTCHours())}:${pad2(s.getUTCMinutes())}–${pad2(e.getUTCHours())}:${pad2(e.getUTCMinutes())}`;
 }

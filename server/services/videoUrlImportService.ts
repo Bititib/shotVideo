@@ -1,3 +1,4 @@
+import { MAX_SOURCE_VIDEO_BYTES, VIDEO_TRANSFER_TIMEOUT_MS } from '../../shared/videoUpload.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import dns from 'node:dns/promises';
@@ -16,9 +17,9 @@ export const SAMPLE_IMPORT_URLS = new Set([
   '/demo/sample.mp4',
 ]);
 
-export const MAX_IMPORT_BYTES = Number.POSITIVE_INFINITY;
-const DIRECT_DOWNLOAD_TIMEOUT_MS = 90_000;
-const YTDLP_TIMEOUT_MS = 120_000;
+export const MAX_IMPORT_BYTES = MAX_SOURCE_VIDEO_BYTES;
+const DIRECT_DOWNLOAD_TIMEOUT_MS = VIDEO_TRANSFER_TIMEOUT_MS;
+const YTDLP_TIMEOUT_MS = VIDEO_TRANSFER_TIMEOUT_MS;
 const PARSER_API_TIMEOUT_MS = 30_000;
 const MAX_REDIRECTS = 6;
 const BROWSER_USER_AGENT =
@@ -350,7 +351,7 @@ async function downloadDirectVideo(
       } catch {
         // ignore
       }
-      throw new VideoImportError('远程视频超过 150 MB 大小上限', 422, 'FILE_TOO_LARGE');
+      throw new VideoImportError('远程视频超过 5 GB 大小上限', 422, 'FILE_TOO_LARGE');
     }
 
     if (!response.body) {
@@ -364,7 +365,7 @@ async function downloadDirectVideo(
     nodeStream.on('data', (chunk: Buffer) => {
       downloaded += chunk.length;
       if (downloaded > MAX_IMPORT_BYTES) {
-        nodeStream.destroy(new VideoImportError('远程视频超过 150 MB 大小上限', 422, 'FILE_TOO_LARGE'));
+        nodeStream.destroy(new VideoImportError('远程视频超过 5 GB 大小上限', 422, 'FILE_TOO_LARGE'));
       }
     });
 
@@ -414,7 +415,7 @@ function summarizeYtDlpError(stderr: string, platform: VideoPlatform): string {
     return `暂不支持解析该链接页面，请确认粘贴的是单条视频链接，或先下载到本地后上传。`;
   }
   if (/file is larger than max-filesize/i.test(stderr)) {
-    return '该视频体积超过 150 MB 导入上限，请导入 150 MB 以内的短视频';
+    return '该视频体积超过 5 GB 导入上限，请导入 5 GB 以内的短视频';
   }
   return `${label}视频解析下载失败${clean ? `：${clean}` : '，请确认链接公开可访问或改用本地上传'}`;
 }
@@ -433,6 +434,7 @@ async function downloadWithYtDlp(
   const outputTemplate = path.join(tempDir, 'media.%(ext)s');
   const args = [
     '--no-playlist',
+    '--max-filesize', String(MAX_IMPORT_BYTES),
     '--no-warnings',
     '--no-progress',
     '--socket-timeout',
@@ -521,7 +523,7 @@ async function downloadWithYtDlp(
     throw new VideoImportError('解析到的视频文件为空', 422, 'EMPTY_FILE');
   }
   if (stat.size > MAX_IMPORT_BYTES) {
-    throw new VideoImportError('远程视频超过 150 MB 大小上限', 422, 'FILE_TOO_LARGE');
+    throw new VideoImportError('远程视频超过 5 GB 大小上限', 422, 'FILE_TOO_LARGE');
   }
 
   return {

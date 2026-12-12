@@ -9,10 +9,11 @@ interface ModelSuccessRateBarProps {
   summary?: ModelSuccessRateSummary | null;
   window: SuccessRateWindow;
   compact?: boolean;
+  state?: 'loading' | 'ready' | 'error';
 }
 
 function rateColorClass(rate: number | null): string {
-  if (rate === null) return 'text-emerald-600';
+  if (rate === null) return 'text-slate-500';
   if (rate >= 95) return 'text-emerald-600';
   if (rate >= 85) return 'text-lime-600';
   if (rate >= 70) return 'text-amber-600';
@@ -20,7 +21,7 @@ function rateColorClass(rate: number | null): string {
 }
 
 function bucketBarColor(rate: number | null): string {
-  if (rate === null) return 'bg-emerald-500';
+  if (rate === null) return 'bg-slate-300';
   if (rate >= 95) return 'bg-emerald-500';
   if (rate >= 85) return 'bg-lime-500';
   if (rate >= 70) return 'bg-amber-400';
@@ -31,8 +32,14 @@ export default function ModelSuccessRateBar({
   summary,
   window,
   compact = false,
+  state = 'ready',
 }: ModelSuccessRateBarProps) {
   const windowLabel = SUCCESS_RATE_WINDOWS.find(w => w.id === window)?.label || '近 24 小时';
+  if (state !== 'ready') return (
+    <div className="text-[11px] lx-muted" role="status">
+      {windowLabel}成功率 · {state === 'loading' ? '加载中' : '读取失败，请刷新'}
+    </div>
+  );
   const bucketCount = window === '7d' ? 14 : 12;
   const buckets = summary?.buckets?.length
     ? summary.buckets
@@ -47,7 +54,7 @@ export default function ModelSuccessRateBar({
       }));
 
   const hasData = Boolean(summary && summary.total > 0 && summary.rate !== null);
-  const rateText = hasData ? `${summary!.rate!.toFixed(1).replace(/\.0$/, '')}%` : '运行正常';
+  const rateText = hasData ? `${summary!.rate!.toFixed(1).replace(/\.0$/, '')}%` : '暂无数据';
 
   return (
     <div
@@ -74,7 +81,7 @@ export default function ModelSuccessRateBar({
           const tip =
             bucket.total > 0 && bucket.rate !== null
               ? `${bucket.label}（北京时间）：成功率 ${bucket.rate}%（成功 ${bucket.succeeded} / 失败 ${bucket.failed}）`
-              : `${bucket.label}（北京时间）：运行正常（该时段暂无调用）`;
+              : `${bucket.label}（北京时间）：该时段暂无已结束任务`;
           return (
             <span
               key={`${bucket.startAt}-${idx}`}

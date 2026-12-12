@@ -176,7 +176,7 @@ describe('Megaby channel integration', () => {
     expect(record, JSON.stringify(res.body)).toMatchObject({ status, cost: status === 'completed' ? 2 : 0 });
     expect(JSON.parse((vi.mocked(fetch).mock.calls[0][1] as any).body).duration).toBe(5);
     expect(db.select().from(users).all()[0].balance).toBe(status === 'completed' ? 98 : 100);
-    if (status === 'completed') expect(downloadAndLocalizeVideo).toHaveBeenCalledWith(MEGABY_BASE_URL + '/v1/videos/videos-mini_job/content', 'videos-mini_job', modelId, channelId, null);
+    if (status === 'completed') expect(downloadAndLocalizeVideo).toHaveBeenCalledWith(MEGABY_BASE_URL + '/v1/videos/videos-mini_job/content', 'videos-mini_job', modelId, channelId, null, expect.any(Function));
     else expect(JSON.parse(record.metadata)).toMatchObject({ error: expect.stringContaining('unsupported_material'), billingStatus: 'refunded' });
   });
   it('refunds an explicit HTTP 200 submission rejection with its native error code', async () => {
@@ -250,7 +250,7 @@ it('restores a persisted completed receipt without querying or submitting again'
   resumeSpecificationTasks();
   await vi.waitFor(() => expect(db.select().from(contents).where(eq(contents.id, id)).get()?.status).toBe('completed'));
   expect(upstream).not.toHaveBeenCalled();
-  expect(downloadAndLocalizeVideo).toHaveBeenCalledWith('https://cdn.example/complete.mp4', 'saved-job', modelId, channelId, null);
+  expect(downloadAndLocalizeVideo).toHaveBeenCalledWith('https://cdn.example/complete.mp4', 'saved-job', modelId, channelId, null, expect.any(Function));
 });
 
 it('preserves the HTTP status of a temporary Megaby query failure', async () => {

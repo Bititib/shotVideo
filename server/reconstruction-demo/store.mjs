@@ -106,7 +106,7 @@ function packShotsByDuration(shots, allowedSeconds, maxSecondsOverride) {
   return groups;
 }
 
-export function createStore(root) {
+export function createStore(root, { presentTask } = {}) {
   let analysisProvider;
   let modelProvider;
   const activeCatalog = () => (modelProvider ? modelProvider() : generationModels);
@@ -140,12 +140,15 @@ export function createStore(root) {
     const versions = { role: {}, frame: {}, video: {} };
     let analysis = null;
     let film = null;
+    let hasPaidTask = false;
     for (const task of tasks) {
       const input = JSON.parse(task.input);
       const item = { id: task.id, status: task.status, confirmed: Boolean(task.confirmed), error: task.error,
-        file: task.status === 'completed' ? '/demo/media/' + task.id : null, input, cost: input.mode === 'real' ? null : 0,
+        file: task.status === 'completed' ? '/demo/media/' + task.id : null, input, cost: input.mode === 'real' || input.real ? null : 0,
         created: task.created,
         evidence: task.kind === 'analysis' ? JSON.parse(sql.prepare('SELECT evidence FROM analysis_attempts WHERE task_id=?').get(task.id)?.evidence || 'null') : null };
+      if (item.cost === null) hasPaidTask = true;
+      presentTask?.(item);
       if (task.kind === 'analysis') analysis = item;
       else if (task.kind === 'film') film = item;
       else (versions[task.kind][task.slot] ||= []).push(item);
@@ -161,7 +164,7 @@ export function createStore(root) {
       aspectRatio: row.aspect_ratio || '9:16', audioMode: row.audio_mode || 'original',
       userId: row.user_id || 0, orgId: row.org_id || null,
       hasSource,
-      analysis, film, assets, versions, cost: analysis?.input.mode === 'real' ? null : 0,
+      analysis, film, assets, versions, cost: hasPaidTask ? null : 0,
       source: hasSource ? '/demo/projects/' + id + '/source' : '', created: row.created, taskCount: tasks.length };
   }
   function requireConfirmed(asset, message) {
@@ -192,6 +195,9 @@ export function createStore(root) {
   function prepare(id, kind, slot, body) {
     if (['analysis','film'].includes(kind) && slot !== 'main') throw error('分析与成片只能使用项目主任务', 422);
     const state = project(id);
+    if (['role','frame','video'].includes(kind) && ['needs_review','result_error'].includes(latest(id, kind, slot)?.status)) {
+      throw error('该位置已有待核实的生成记录，请先核对原任务', 409);
+    }
     if (kind === 'analysis') {
       if (state.plan) throw error('此项目已完成拉片');
       const previous = latest(id, 'analysis', slot);

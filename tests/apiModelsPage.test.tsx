@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import '@testing-library/jest-dom/vitest';
 import { MemoryRouter } from 'react-router-dom';
 vi.mock('../client/src/api/tokens', () => ({ tokensApi: { getTokens: vi.fn() } }));
-vi.mock('../client/src/api/developer', () => ({ developerApi: { getModels: vi.fn(), getPublicModels: vi.fn(), getStandardModels: vi.fn() } }));
+vi.mock('../client/src/api/developer', () => ({ developerApi: { getModelSuccessRates: vi.fn(async (window: string) => ({window, models:{}})), getModels: vi.fn(), getPublicModels: vi.fn(), getStandardModels: vi.fn() } }));
 const auth = vi.hoisted(() => ({ isAuthenticated: true, openLoginModal: vi.fn() }));
 vi.mock('../client/src/stores/authStore', () => ({ useAuthStore: () => auth }));
 import { tokensApi } from '../client/src/api/tokens';
@@ -33,6 +33,24 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('API model catalog page', () => {
+  it('distinguishes an open endpoint from a healthy one and shows empty buckets in grey', async () => {
+    const row = catalog(0,'Public model');
+    row.items[0].health = {state:'unavailable'} as any;
+    vi.mocked(developerApi.getStandardModels).mockResolvedValueOnce({...row,token:null});
+    open();
+    expect(await screen.findByText('近期异常')).toBeInTheDocument();
+    expect(screen.getByText('已开放')).toBeInTheDocument();
+    expect(screen.queryByText('可用')).toBeNull();
+    const bars = await screen.findByRole('img',{name:/分时段成功率/});
+    expect(bars.children).toHaveLength(12);
+    for (const bar of bars.children) expect(bar).toHaveClass('bg-slate-300');
+  });
+  it('distinguishes an unavailable statistics endpoint from an empty sample', async () => {
+    vi.mocked(developerApi.getModelSuccessRates).mockRejectedValueOnce(new Error('offline'));
+    open();
+    expect(await screen.findByText(/读取失败，请刷新/)).toBeInTheDocument();
+    expect(screen.queryByRole('img',{name:/分时段成功率/})).toBeNull();
+  });
   it('filters models, opens details and copies an example with a placeholder key', async () => {
     open();
     await screen.findByRole('heading', { name: 'Public model' });

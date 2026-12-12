@@ -1,3 +1,5 @@
+import { videoJsonStream } from './videoJsonStream.js';
+import { VIDEO_TRANSFER_TIMEOUT_MS } from '../../shared/videoUpload.js';
 import { Type } from '@google/genai';
 import fs from 'fs';
 import path from 'node:path';
@@ -28,7 +30,7 @@ interface ModelConfig {
   apiKey: string | null;
 }
 
-function geminiEndpoints(modelConfig?: ModelConfig): GeminiEndpoint[] {
+function geminiEndpoints(modelConfig?: Pick<ModelConfig, 'modelId' | 'apiKey'>): GeminiEndpoint[] {
   let channelsList: any[] = [];
   try { channelsList = ChannelService.findChannelsByType('gemini'); } catch {}
   return resolveGeminiEndpoints(channelsList, env, modelConfig?.apiKey, getRotatableGeminiKeysForChannel);
@@ -42,7 +44,7 @@ function geminiHeaders(apiKey: string, extra: Record<string, string> = {}) {
   return { 'x-goog-api-key': apiKey, 'Authorization': `Bearer ${apiKey}`, ...extra };
 }
 
-export async function withGeminiKeyFailover<T>(modelConfig: ModelConfig | undefined, fn: (endpoint: GeminiEndpoint) => Promise<T>): Promise<T> {
+export async function withGeminiKeyFailover<T>(modelConfig: Pick<ModelConfig, 'modelId' | 'apiKey'> | undefined, fn: (endpoint: GeminiEndpoint) => Promise<T>): Promise<T> {
   const candidates = geminiEndpoints(modelConfig);
   let lastError: unknown;
   for (let i = 0; i < candidates.length; i++) {
@@ -297,19 +299,13 @@ export class AIService {
     kind: 'image' | 'video',
   ) {
     try {
-      const buffer = await fs.promises.readFile(file.path);
       const mimeType = file.mimetype || (kind === 'video' ? 'video/mp4' : 'image/jpeg');
-      const dataUrl = `data:${mimeType};base64,${buffer.toString('base64')}`;
-      const mediaPart = kind === 'video'
-        ? { type: 'video_url', video_url: { url: dataUrl } }
-        : { type: 'image_url', image_url: { url: dataUrl } };
-      const res = await fetch(`${target.baseUrl}/v1/chat/completions`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${target.apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
+      const payload = (base64: string) => {
+        const dataUrl = `data:${mimeType};base64,${base64}`;
+        const mediaPart = kind === 'video'
+          ? { type: 'video_url', video_url: { url: dataUrl } }
+          : { type: 'image_url', image_url: { url: dataUrl } };
+        return {
           model: target.upstreamModel,
           messages: [{
             role: 'user',
@@ -318,9 +314,20 @@ export class AIService {
               mediaPart,
             ],
           }],
-        }),
-        signal: AbortSignal.timeout(180_000),
-      });
+        };
+      };
+      const video = kind === 'video' ? await videoJsonStream(file.path, payload) : null;
+      const request = video?.request ?? { body: JSON.stringify(payload((await fs.promises.readFile(file.path)).toString('base64'))) };
+      const res = await fetch(`${target.baseUrl}/v1/chat/completions`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${target.apiKey}`,
+          ...(video ? { 'Content-Length': video.contentLength } : {}),
+          'Content-Type': 'application/json',
+        },
+        ...request,
+        signal: AbortSignal.timeout(video ? VIDEO_TRANSFER_TIMEOUT_MS : 180_000),
+      }).finally(() => video?.stream.destroy());
       if (!res.ok) {
         throw Object.assign(new Error(await responseDiagnostic('OpenAI-compatible', '多模态分析', res, target.apiKey)), {
           upstreamStatus: res.status,
@@ -706,18 +713,19 @@ export class AIService {
     }
 
     // Step 2: 上传文件二进制内容
-    const fileBuffer = fs.readFileSync(filePath);
+    const fileStream = fs.createReadStream(filePath);
     const uploadRes = await fetch(uploadUrl, {
       method: 'POST',
-      ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
       headers: {
         'X-Goog-Upload-Offset': '0',
         'X-Goog-Upload-Command': 'upload, finalize',
         'Content-Length': fileSize.toString(),
         'Authorization': `Bearer ${apiKey}`,
       },
-      body: fileBuffer,
-    });
+      body: fileStream as unknown as BodyInit,
+      duplex: 'half',
+      signal: AbortSignal.timeout(timeoutMs ?? VIDEO_TRANSFER_TIMEOUT_MS),
+    } as RequestInit & { duplex: 'half' }).finally(() => fileStream.destroy());
 
     if (!uploadRes.ok) {
       throw new Error(await responseDiagnostic('Gemini', '上传文件数据失败', uploadRes, apiKey));

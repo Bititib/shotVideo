@@ -1,9 +1,22 @@
+import { MAX_SOURCE_VIDEO_BYTES } from '../../shared/videoUpload.js';
 import { Router, Request, Response } from 'express';
 import { authMiddleware } from '../middleware/auth.js';
-import { Readable } from 'stream';
+import { Readable, Transform } from 'stream';
+import { pipeline } from 'node:stream/promises';
 import ytdl from '@distube/ytdl-core';
 
 const router = Router();
+
+async function streamVideo(input: Readable, res: Response) {
+  let bytes = 0;
+  await pipeline(input, new Transform({
+    transform(chunk, _encoding, done) {
+      bytes += chunk.length;
+      if (bytes > MAX_SOURCE_VIDEO_BYTES) return done(new Error('视频文件超过 5 GB'));
+      done(null, chunk);
+    },
+  }), res);
+}
 
 // 视频提取代理
 router.post('/video', authMiddleware, async (req: Request, res: Response) => {
@@ -27,19 +40,14 @@ router.post('/video', authMiddleware, async (req: Request, res: Response) => {
 
         res.setHeader('Content-Type', 'video/mp4');
         if (format.contentLength) {
-          if (parseInt(format.contentLength) > 150 * 1024 * 1024) {
-            throw new Error('视频文件过大，当前支持最高150MB。');
+          if (parseInt(format.contentLength) > MAX_SOURCE_VIDEO_BYTES) {
+            throw new Error('视频文件过大，当前支持最高5 GB。');
           }
           res.setHeader('Content-Length', format.contentLength);
         }
 
         const videoStream = ytdl.downloadFromInfo(info, { format });
-        videoStream.pipe(res);
-        videoStream.on('error', (err) => {
-          console.error('Youtube stream error:', err);
-          if (!res.headersSent) res.status(500).json({ error: '视频流传输失败' });
-          else res.end();
-        });
+        await streamVideo(videoStream, res);
         return;
       } catch (e: any) {
         if (e.message.includes('Sign in to confirm')) {
@@ -65,21 +73,16 @@ router.post('/video', authMiddleware, async (req: Request, res: Response) => {
     }
 
     const contentLength = videoRes.headers.get('content-length');
-    if (contentLength && parseInt(contentLength) > 150 * 1024 * 1024) {
-      throw new Error('视频文件过大，当前支持最高150MB。');
+    if (contentLength && parseInt(contentLength) > MAX_SOURCE_VIDEO_BYTES) {
+      await videoRes.body?.cancel();
+      throw new Error('视频文件过大，当前支持最高5 GB。');
     }
 
     res.setHeader('Content-Type', contentType.startsWith('video/') ? contentType : 'video/mp4');
     if (contentLength) res.setHeader('Content-Length', contentLength);
 
     if (videoRes.body) {
-      const readable = Readable.fromWeb(videoRes.body as any);
-      readable.pipe(res);
-      readable.on('error', (err) => {
-        console.error('Stream error:', err);
-        if (!res.headersSent) res.status(500).json({ error: '视频流传输失败' });
-        else res.end();
-      });
+      await streamVideo(Readable.fromWeb(videoRes.body as any), res);
     } else {
       throw new Error('No video body');
     }

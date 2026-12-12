@@ -1,3 +1,4 @@
+import { MAX_SOURCE_VIDEO_BYTES } from '../../../../shared/videoUpload';
 import { generationProblemSummary } from '../../../../shared/generationMessages';
 import React, { useState, useRef } from 'react';
 import { ShoppingBag, UploadCloud, RefreshCw, Target, Zap, X, Wand2, ShoppingCart, Image as ImageIcon } from 'lucide-react';
@@ -14,6 +15,7 @@ export default function EcommercePage() {
   const [title, setTitle] = useState('');
   const [urlInput, setUrlInput] = useState('');
   const [isFetchingUrl, setIsFetchingUrl] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [result, setResult] = useState<any>(null);
   const [error, setError] = useState<string | null>(null);
@@ -29,7 +31,7 @@ export default function EcommercePage() {
   const replRef = useRef<HTMLInputElement>(null);
 
   const handleFile = (f: File) => {
-    if (f.size > 150 * 1024 * 1024) { setError('视频过大'); return; }
+    if (f.size > MAX_SOURCE_VIDEO_BYTES) { setError('视频最大 5 GB'); return; }
     setFile(f); setPreviewUrl(URL.createObjectURL(f)); setError(null);
   };
 
@@ -65,9 +67,9 @@ export default function EcommercePage() {
   const handleAnalyze = async () => {
     if (!file) return;
     if (!guard()) return;
-    setIsAnalyzing(true); setError(null); setResult(null); setProductFrame(null);
+    setUploadProgress(0); setIsAnalyzing(true); setError(null); setResult(null); setProductFrame(null);
     try {
-      const data = await analysisApi.analyzeEcommerce(file, title, selectedModel || undefined);
+      const data = await analysisApi.analyzeEcommerce(file, title, selectedModel || undefined, setUploadProgress);
       setResult(data);
       // 自动截取产品最佳展示帧
       if (data.bestProductShotTimestamp !== undefined && file) {
@@ -145,7 +147,7 @@ export default function EcommercePage() {
                 <button onClick={e => { e.stopPropagation(); reset(); }} className="absolute top-2 right-2 bg-red-500/80 p-1.5 rounded-full"><X className="w-3 h-3" /></button>
               </div>
             ) : (
-              <div className="text-center"><UploadCloud className="w-8 h-8 text-zinc-600 mx-auto mb-2" /><p className="text-xs text-zinc-500">拖拽或点击上传带货视频</p></div>
+              <div className="text-center"><UploadCloud className="w-8 h-8 text-zinc-600 mx-auto mb-2" /><p className="text-xs text-zinc-500">拖拽或点击上传带货视频（最大 5 GB）</p></div>
             )}
           </div>
 
@@ -156,7 +158,8 @@ export default function EcommercePage() {
 
           <ModelSelector value={selectedModel} onChange={setSelectedModel} />
 
-          {error && <div className="mb-4 bg-red-500/10 border border-red-500/20 rounded-xl px-4 py-3 text-sm text-red-400">{generationProblemSummary(error)}</div>}
+          {isAnalyzing && uploadProgress > 0 && uploadProgress < 100 && <p role="status">正在上传视频 {uploadProgress}%</p>}
+      {error && <div className="mb-4 bg-red-500/10 border border-red-500/20 rounded-xl px-4 py-3 text-sm text-red-400">{generationProblemSummary(error)}</div>}
 
           <div className="flex gap-3 mt-auto">
             <button onClick={handleAnalyze} disabled={!file || isAnalyzing} className="flex-1 bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-500 hover:to-pink-500 text-white font-medium py-3 rounded-xl transition-all disabled:opacity-50 flex items-center justify-center gap-2">

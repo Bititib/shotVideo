@@ -112,7 +112,7 @@ export default function App() {
           <Route path="profile" element={<ProtectedRoute><ProfilePage /></ProtectedRoute>} />
         </Route>
         <Route path="/app/video/studio" element={<VideoStudioPage />} />
-        <Route path="/app/video-reconstruction/*" element={<VideoReconstructionPage />} />
+        <Route path="/app/video-reconstruction/*" element={<ProtectedRoute><VideoReconstructionPage /></ProtectedRoute>} />
         <Route path="/app/canvas" element={<CanvasPage />} />
 
         {/* Admin — 仍需登录+超级管理员权限 */}

@@ -168,25 +168,22 @@ export function submissionFailure(status: number, text: string, channel?: { type
   // The MJ contract defines HTTP 402 as a precharge rejection, even if a log ID is attached.
   // Classify by status, not provider wording or the presence of a diagnostic identifier.
   if (isMjChannel(channel) && status === 402) return new SpecificationUpstreamError(
-    upstreamDiagnostic('MJ', '上游积分不足 (HTTP 402)', text, '', status, headers?.get('x-request-id') || undefined), true, false, false, status, true);
+    upstreamDiagnostic('MJ', '上游积分不足 (HTTP 402)',
+      !text.trim() || /^\s*</.test(text) ? '上游积分不足 (HTTP 402)' : text, '', status, headers?.get('x-request-id') || undefined), true, false, false, status, true);
   // A gateway timeout/server error can happen AFTER the provider created a job.
   // Only explicit rejections without a task identifier are eligible for retry.
   let payload: any;
   try { payload = JSON.parse(text); } catch {}
   const task = videoSubmission ? videoErrorTaskId(payload, headers)
     : payload?.task_id || payload?.taskId || payload?.request_id || payload?.id || payload?.data?.task_id || payload?.data?.id;
-  const explicit5xxJson = !task && [500, 502, 503, 504].includes(status) && payload && typeof payload === 'object' && !Array.isArray(payload)
-    && !/<!doctype\s+html|<html\b/i.test(text) && Boolean(payload.error || payload.message || payload.code || payload.detail);
-  const rejected = !task && ([401, 402, 429].includes(status) || (status === 403 && /api.?key|unauthori[sz]ed|余额|quota|credit/i.test(text))
-    || (!videoSubmission && status === 503 && /unavailable|maintenance|维护|不可用|overload|capacity|busy/i.test(text))
-    || explicit5xxJson);
+  const rejected = !task && ([401, 402, 429].includes(status) || (status === 403 && /api.?key|unauthori[sz]ed|余额|quota|credit/i.test(text)));
   const blocked = [401, 402].includes(status) || (status === 403 && rejected);
   if ([502, 504, 524].includes(status) && /<!doctype\s+html|<html\b/i.test(text)) {
     return new SpecificationUpstreamError(upstreamDiagnostic(channel?.type || 'OpenAI-compatible', '上游网关响应超时，任务可能已受理或完成；请勿重复提交', text, '', status, headers?.get('x-request-id') || undefined), false, true, false, status);
   }
   const uncertain = Boolean(task) || status === 408 || status >= 500 && !rejected;
   return new SpecificationUpstreamError(upstreamDiagnostic(channel?.type || 'OpenAI-compatible', '提交', text, '', status, headers?.get('x-request-id') || undefined),
-    rejected && !explicit5xxJson, uncertain, blocked, status, !uncertain);
+    rejected, uncertain, blocked, status, !uncertain);
 }
 export function publishSpecificationAsset(source: string, baseUrl: string): string {
   if (!source.startsWith('data:')) return publishReferenceUrl(source, baseUrl);
@@ -242,7 +239,11 @@ async function post(url: string, channel: any, payload: unknown, onStarting: () 
     onResponse?.(evidenceFor(undefined, response.headers, response.status, 'response_unreadable')); throw new SpecificationUpstreamError(error.message, false, true);
   }
   onResponse?.(evidenceFor(result, response.headers, response.status, 'response_without_id'));
-  if(channel.configuredSnumom && extractSnumomTaskId(result,response.headers)) {
+  // Snumom can return a terminal generation in its initial 2xx response.
+  // Keep the receipt before considering its failure details.
+  const terminalSnumom = channel.videoSubmission && isSnumomWanChannel(channel)
+    && ['failed', 'completed'].includes(String(result?.status).toLowerCase());
+  if ((channel.configuredSnumom || terminalSnumom) && extractSnumomTaskId(result,response.headers)) {
     const receipt=result && typeof result==='object'?result:{id:extractSnumomTaskId(result,response.headers)};
     onParsed?.(receipt,response.headers);
     return receipt;

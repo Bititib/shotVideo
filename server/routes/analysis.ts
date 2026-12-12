@@ -1,3 +1,4 @@
+import { sourceVideo } from './videoUploads.js';
 import { registerUpload } from '../services/uploadAccess.js';
 import { imageAnalysisJobsRouter } from './imageAnalysisJobs.js';
 import { prepareVideoForDelivery } from '../services/videoCompatibilityService.js';
@@ -290,7 +291,7 @@ router.post('/general',
   authMiddleware,
   tierMiddleware('general'),
   quotaMiddleware,
-  upload.single('file'),
+  sourceVideo,
   async (req: TierRequest, res: Response) => {
     await handleAnalysis(req, res, 'general', async () => {
       const { videoTitle } = req.body;
@@ -578,7 +579,7 @@ router.post('/ecommerce',
   authMiddleware,
   tierMiddleware('ecommerce'),
   quotaMiddleware,
-  upload.single('file'),
+  sourceVideo,
   async (req: TierRequest, res: Response) => {
     await handleAnalysis(req, res, 'ecommerce', async () => {
       const { videoTitle } = req.body;

@@ -81,6 +81,7 @@ export default function ApiModelsPage({ embedded = false }: { embedded?: boolean
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
   const [rateWindow, setRateWindow] = useState<SuccessRateWindow>('24h');
+  const [rateState, setRateState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [successRates, setSuccessRates] = useState<Record<string, ModelSuccessRateSummary>>({});
   const keyCatalogReady = !tokenId || isAuthenticated && !keysLoading && !keysError;
   const noticeTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -120,10 +121,28 @@ export default function ApiModelsPage({ embedded = false }: { embedded?: boolean
   }, [tokenId, keyCatalogReady, revision, isAuthenticated]);
   useEffect(() => {
     const controller = new AbortController();
-    void developerApi.getModelSuccessRates(rateWindow, controller.signal)
-      .then(res => { if (!controller.signal.aborted && res?.models) setSuccessRates(res.models); })
-      .catch(() => { /* ignore non-blocking stats failure */ });
-    return () => controller.abort();
+    setSuccessRates({});
+    setRateState('loading');
+    let pending = false;
+    async function refreshRates() {
+      if (pending || controller.signal.aborted) return;
+      pending = true;
+      try {
+        const result = await developerApi.getModelSuccessRates(rateWindow, controller.signal);
+        if (controller.signal.aborted) return;
+        if (!result?.models || result.window !== rateWindow) throw new Error('时段不匹配');
+        setSuccessRates(result.models);
+        setRateState('ready');
+      } catch {
+        if (!controller.signal.aborted) {
+          setSuccessRates({});
+          setRateState('error');
+        }
+      } finally { pending = false; }
+    }
+    void refreshRates();
+    const timer = window.setInterval(() => { if (!document.hidden) void refreshRates(); }, 60_000);
+    return () => { controller.abort(); window.clearInterval(timer); };
   }, [rateWindow, revision]);
 
   async function copy(value: string) {
@@ -164,7 +183,7 @@ export default function ApiModelsPage({ embedded = false }: { embedded?: boolean
         <td className="api-model-name-cell"><h2>{model.name}</h2><div className="api-model-row-id"><code>{model.id}</code><button className="api-model-icon" aria-label={`复制 ${model.name} 的调用 ID`} onClick={() => copy(model.id)}><Copy size={14} /></button></div>{model.description && <p className="api-model-row-description">{model.description}</p>}</td>
         <td className="api-model-type-cell"><div className="api-model-badges">{model.kinds.map(value => <span key={value}>{labels[value]}</span>)}</div></td>
         <td className="api-model-price-cell" data-label="调用价格">{isAuthenticated ? <><strong>{formatModelPrice(model.pricing)}</strong>{model.pricing && Object.keys(model.pricing.resolution_prices).length > 0 && <small>分辨率价格见详情</small>}{model.pricing?.operation_prices&&<small>各操作价格见详情</small>}</> : <span className="api-model-muted">登录后可见</span>}</td>
-        <td className="api-model-state-cell"><span className={`api-model-status ${model.available ? 'is-available' : ''}`}><i />{model.available ? '可用' : model.endpoints.length ? '暂不可用' : 'API 暂未开放'}</span>{model.health && <small>{healthLabels[model.health.state]}</small>}<div className="api-model-rate-wrap"><ModelSuccessRateBar compact summary={successRates[model.id] || successRates[model.canonicalId]} window={rateWindow} /></div></td>
+        <td className="api-model-state-cell"><span className={`api-model-status ${model.available && !['unavailable','degraded'].includes(model.health?.state || '') ? 'is-available' : ''}`}><i />{model.available ? (['unavailable','degraded'].includes(model.health?.state || '') ? '已开放' : '可用') : model.endpoints.length ? '暂不可用' : 'API 暂未开放'}</span>{model.health && <small>{healthLabels[model.health.state]}</small>}<div className="api-model-rate-wrap"><ModelSuccessRateBar compact state={rateState} summary={successRates[model.id] || successRates[model.canonicalId]} window={rateWindow} /></div></td>
         <td className="api-model-action-cell"><button className="api-model-link" onClick={() => setSelectedId(model.canonicalId)}>详情与示例<ArrowRight size={15} /></button></td>
       </tr>)}</tbody>
     </table></div>}

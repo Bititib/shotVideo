@@ -1,0 +1,241 @@
+import { videoBody } from '../client/src/api/videoUpload.js';
+import { videoJsonStream } from '../server/services/videoJsonStream.js';
+import { execFileSync } from 'node:child_process';
+import { ChannelService } from '../server/services/channelService.js';
+import { analyzeVideoWithWebsiteTextModel } from '../server/services/reconstructionTextAnalysisService.js';
+import { beforeEach, describe, it, expect, vi, afterAll } from 'vitest';
+import { createServer } from 'node:http';
+import { type AddressInfo } from 'node:net';
+import express from 'express';
+import { createHash } from 'node:crypto';
+import jwt from 'jsonwebtoken';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+vi.mock('../server/db/index.js', async () => (await import('./helpers/memoryDatabase.js')).createMemoryDatabase());
+vi.mock('../server/config/env.js', () => ({ env: { JWT_SECRET: 'test-only-key', NODE_ENV:'test' } }));
+const mocks = vi.hoisted(() => ({ store: null as any }));
+vi.mock('../server/reconstruction-demo/store.mjs', async importActual => {
+  const mod = await importActual<any>();
+  return { ...mod, createStore: (_root: string, options: any) => mocks.store = mod.createStore(fs.mkdtempSync(path.join(os.tmpdir(), 'recon-check-')), options) };
+});
+import { sqlite, db } from '../server/db/index.js';
+import { users, tiers, models, modelPricing } from '../server/db/schema.js';
+import { runWithTextModelBilling } from '../server/services/reconstructionBilling.js';
+import { PricingService } from '../server/services/pricingService.js';
+import { authMiddleware } from '../server/middleware/auth.js';
+import uploads, { sourceVideo } from '../server/routes/videoUploads.js';
+import { MAX_SOURCE_VIDEO_BYTES, VIDEO_CHUNK_BYTES } from '../shared/videoUpload.js';
+import { createWorker } from '../server/reconstruction-demo/worker.mjs';
+import reconstruction from '../server/routes/videoReconstruction.js';
+
+const app = express();
+app.use(express.json());
+app.use('/demo', reconstruction);
+app.use('/api/video-reconstruction', reconstruction);
+app.use('/uploads', uploads);
+app.post('/consume', authMiddleware, sourceVideo, (req,res) => res.json({ size: req.file!.size, tail: fs.readFileSync(req.file!.path,'utf8').slice(-3) }));
+app.use((err:any, req:any, res:any, next:any) => res.status(err.status || 500).json({error:err.message}));
+const server = createServer(app);
+await new Promise<void>(resolve => server.listen(0,'127.0.0.1',resolve));
+const origin = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+const token = (userId:number) => jwt.sign({userId},'test-only-key');
+const auth = (userId:number) => ({Authorization:'Bearer '+token(userId)});
+const post = (url:string, body:any,userId=1) => fetch(origin+url,{method:'POST', headers:{...auth(userId),'Content-Type':'application/json'},body:JSON.stringify(body)});
+afterAll(async () => {
+  server.close();
+  mocks.store.sql.close();
+  fs.rmSync(mocks.store.root,{recursive:true,force:true});
+});
+beforeEach(()=>{
+  sqlite.exec('DELETE FROM users;DELETE FROM tiers;DELETE FROM models;DELETE FROM model_pricing;DELETE FROM user_model_pricing;DROP TABLE IF EXISTS billing_reservations;');
+  db.insert(tiers).values({id:1,name:'test',displayName:'test'}).run();
+  for(const id of [1,2]) db.insert(users).values({id,username:'u'+id,email:id+'@example.invalid',passwordHash:'test',balance:10,tierId:1}).run();
+  db.insert(models).values({id:20,modelId:'sample-text',displayName:'Sample',capabilities:'["text"]'}).run();
+  db.insert(modelPricing).values({modelPattern:'sample-text',billingType:'per_call',inputPrice:1}).run();
+  sqlite.exec("INSERT INTO user_model_pricing(user_id,model_id,billing_type,input_price,output_price,extra_params,updated_by) VALUES(1,20,'per_call',0.3,0,'{}',1)");
+});
+const wallet = () => (sqlite.prepare('SELECT balance FROM users WHERE id=1').get() as any).balance;
+const receipt = () => sqlite.prepare('SELECT amount,actual,state FROM billing_reservations').get();
+describe('reconstruction isolation and real ledger',()=>{
+  it('uses the displayed custom price and never charges the default price',async()=>{
+    expect(PricingService.getPublicPricingForModels(['sample-text'],1)[0].unit_price).toBe(.3);
+    await runWithTextModelBilling(1,'sample-text','analysis',20,10,async send=>{send();return {result:true}});
+    expect(wallet()).toBeCloseTo(9.7);
+    expect(receipt()).toMatchObject({state:'settled',amount:.3,actual:.3});
+  });
+  it('settles tokens against the initial snapshot during a price change',async()=>{
+    sqlite.exec("UPDATE user_model_pricing SET billing_type='per_token', input_price=100, output_price=200");
+    await runWithTextModelBilling(1,'sample-text','analysis',10000,10000,async send=>{
+      send();
+      sqlite.exec('UPDATE user_model_pricing SET input_price=1,output_price=1');
+      return {result:true,usage:{promptTokens:5000,completionTokens:5000}};
+    });
+    expect(receipt()).toMatchObject({state:'settled',amount:3,actual:1.5});
+    expect(wallet()).toBe(8.5);
+  });
+  it.each(['local','rejected','interrupted'])('distinguishes %s before releasing funds',async phase=>{
+    await expect(runWithTextModelBilling(1,'sample-text','analysis',20,10,async send=>{
+      if(phase!=='local') send();
+      throw Object.assign(new Error(phase),{confirmedRejection:phase==='rejected'});
+    })).rejects.toThrow(phase);
+    expect(receipt()).toMatchObject({state:phase==='interrupted'?'review':'refunded'});
+    expect(wallet()).toBeCloseTo(phase==='interrupted'?9.7:10);
+  });
+  it('prevents concurrent debit and replay of an uncertain project request', async () => {
+    const duplicate = vi.fn();
+    const submit = (executor: any) => runWithTextModelBilling(1,'sample-text','rewrite',1,1,executor,{ projectId:'pending' });
+    const first = submit(async (send: () => void) => {
+      send();
+      await expect(submit(duplicate)).rejects.toMatchObject({status:409});
+      throw new Error('interrupted');
+    });
+    await expect(first).rejects.toMatchObject({taskStatus:'needs_review'});
+    await expect(submit(duplicate)).rejects.toMatchObject({status:409});
+    expect(duplicate).not.toHaveBeenCalled();
+    expect(wallet()).toBeCloseTo(9.7);
+  });
+  it.each([400, 503, 0])('sends one request and reconciles an actual analysis on status %i',async status=>{
+    const sourcePath=path.join(mocks.store.root,'clip.mp4');
+    execFileSync('ffmpeg',['-loglevel','error','-y','-f','lavfi','-i','color=black:size=128x128:duration=1',sourcePath]);
+    const channels=vi.spyOn(ChannelService,'findChannelsForModel').mockReturnValue([
+      {type:'openai',apiKey:'secret-sample',baseUrl:'https://example.invalid'}
+    ] as any);
+    const fetchFn=vi.fn(async()=>{
+      if(!status) throw new Error('timeout');
+      return Response.json({error:{message:'bad input secret-sample',code:'demo_code'}},{status});
+    });
+    try {
+      const create = runWithTextModelBilling(1,'sample-text','analysis',20,10,async markSending=>({
+        result:await analyzeVideoWithWebsiteTextModel({modelId:'sample-text',sourcePath,receiptPath:sourcePath+'.json',markSending,fetchFn}),
+      }));
+      await expect(create).rejects.toMatchObject({taskStatus:status===400?'failed':'needs_review'});
+      if(status) {
+        await expect(create).rejects.toThrow('demo_code');
+        await expect(create).rejects.not.toThrow('secret-sample');
+      }
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+      expect(receipt()).toMatchObject({state:status===400?'refunded':'review'});
+      expect(wallet()).toBeCloseTo(status===400?10:9.7);
+    } finally { channels.mockRestore(); }
+  });
+  it('blocks an ownerless paid task before execution',async()=>{
+    const run=vi.fn();
+    await expect(runWithTextModelBilling(0,'sample-text','analysis',20,10,run)).rejects.toMatchObject({status:403});
+    expect(run).not.toHaveBeenCalled();
+  });
+  it('guards both mounts, project list, source, tasks, and media cookies',async()=>{
+    const id=mocks.store.create('private','',{userId:1});
+    fs.writeFileSync(path.join(mocks.store.root,id,'source.mp4'),'video');
+    mocks.store.create('legacy','',{userId:0});
+    mocks.store.sql.prepare("INSERT INTO tasks(id,project,kind,slot,status,request_key,input) VALUES('movie',?,'film','main','completed','test','{}')").run(id);
+    mocks.store.sql.prepare("INSERT INTO tasks(id,project,kind,slot,status,request_key,input,error) VALUES('private-analysis',?,'analysis','main','failed','private-key',?,?)")
+      .run(id,JSON.stringify({real:true,mode:'website-text',upstreamModel:'hidden-model'}),'HTTP 400 code=BAD_INPUT request_id=internal-sample');
+    const publicView = await (await fetch(origin+'/demo/projects/'+id,{headers:auth(1)})).json();
+    expect(publicView.cost).toBeNull();
+    expect(publicView.analysis.error).toContain('BAD_INPUT');
+    expect(JSON.stringify(publicView)).not.toMatch(/internal-sample|hidden-model/);
+    expect(mocks.store.latest(id,'analysis','main').error).toContain('internal-sample');
+    for(const mount of ['/demo','/api/video-reconstruction']){
+      const base=origin+mount;
+      expect((await fetch(base+'/projects')).status).toBe(401);
+      expect(await (await fetch(base+'/projects',{headers:auth(2)})).json()).toEqual([]);
+      expect((await fetch(base+'/projects/'+id,{headers:auth(2)})).status).toBe(403);
+      expect((await post(mount+'/projects/'+id+'/style',{},2)).status).toBe(403);
+      expect((await fetch(base+'/media/movie',{headers:{cookie:'media_session='+token(2)}})).status).toBe(403);
+      expect((await fetch(base+'/projects/'+id+'/source',{headers:{cookie:'media_session='+token(1)}})).status).toBe(200);
+      expect((await fetch(base+'/projects/'+id+'/source')).status).toBe(401);
+    }
+  });
+  it('keeps the saved content ID after an interrupted stream and blocks a fresh submission',async()=>{
+    const {sql}=mocks.store;
+    const id=mocks.store.create('interrupted-stream','',{userId:1});
+    sql.prepare("INSERT INTO tasks(id,project,kind,slot,status,request_key,input) VALUES('stream',?,'video','01','queued','original','{}')").run(id);
+    const worker=createWorker(mocks.store,{externalExecutor:async()=>{
+      sql.prepare("UPDATE tasks SET input=? WHERE id='stream'").run(JSON.stringify({real:true,dispatchStarted:1,contentId:100}));
+      throw new Error('stream interrupted');
+    }});
+    await worker.tick();
+    await worker.idle();
+    expect(mocks.store.latest(id,'video','01')).toMatchObject({status:'needs_review',input:expect.stringContaining('100')});
+    expect(()=>mocks.store.prepare(id,'video','01',{})).toThrow('待核实');
+  });
+  it('does not repeat interrupted analysis or dispatch after restart',async()=>{
+    const {sql}=mocks.store;
+    const id=mocks.store.create('restart','',{userId:1});
+    for (const [kind,input] of [['analysis',{mode:'website-text'}],['video',{real:true,dispatchStarted:1}]] as const) {
+      sql.prepare("INSERT INTO tasks(id,project,kind,slot,status,request_key,input) VALUES(?,?,?,'main','running',?,?)").run(kind,id,kind,kind,JSON.stringify(input));
+    }
+    sql.exec("INSERT INTO analysis_attempts(task_id,phase) VALUES ('analysis','sending')");
+    const externalExecutor=vi.fn();
+    const worker=createWorker(mocks.store,{externalExecutor});
+    worker.start();worker.stop();await worker.idle();
+    expect(externalExecutor).not.toHaveBeenCalled();
+    expect(sql.prepare("SELECT count(*) AS n FROM tasks WHERE project=? AND status='needs_review'").get(id)).toEqual({n:2});
+  });
+  it.each([131072,131073,131074])('preserves all %i video bytes and UTF-8 content length across block boundaries',async length=>{
+    const filename=path.join(mocks.store.root,'blocks.mp4');
+    const data=Buffer.alloc(length,173);
+    fs.writeFileSync(filename,data);
+    const payload=(body:string)=>({title:'镜头',url:'data:video/mp4;base64,'+body});
+    const {stream,contentLength}=await videoJsonStream(filename,payload);
+    const buffers=[];
+    for await(const chunk of stream) buffers.push(chunk);
+    const json=Buffer.concat(buffers);
+    expect(json.length).toEqual(Number(contentLength));
+    expect(JSON.parse(json.toString())).toEqual(payload(data.toString('base64')));
+  });
+  it('resumes the browser upload after a lost chunk response without repeating the accepted block',async()=>{
+    const send=globalThis.fetch;
+    const offsets: number[]=[];
+    const progress: number[]=[];
+    const form = new FormData();
+    form.append('file',new File([new Uint8Array(VIDEO_CHUNK_BYTES),'end'],'demo.mp4',{type:'video/mp4'}));
+    form.append('modelId','sample-text');
+    vi.stubGlobal('localStorage',{getItem:()=>token(1)});
+    vi.stubGlobal('fetch',async (url:string, init:RequestInit)=>{
+      const response = await send(origin+url.replace('/api/video-uploads','/uploads'),init);
+      if(url.endsWith('/chunk')){
+        offsets.push(Number((init.body as FormData).get('offset')));
+        if(offsets.length===1) {
+          await response.text();
+          throw new Error('lost response');
+        }
+      }
+      return response;
+    });
+    let body;
+    try { body=await videoBody(form,n=>progress.push(n)); }
+    finally { vi.unstubAllGlobals(); }
+    expect(body).toMatchObject({modelId:'sample-text',size:VIDEO_CHUNK_BYTES+3});
+    expect(offsets).toEqual([0,VIDEO_CHUNK_BYTES]);
+    expect(progress.at(-1)).toBe(100);
+    expect(await (await post('/consume',body)).json()).toEqual({size:VIDEO_CHUNK_BYTES+3,tail:'end'});
+  });
+  it('accepts the exact 5 GiB declared boundary, resumes by owner, and consumes once',async()=>{
+    const uploadId=createHash('sha256').update(crypto.randomUUID()).digest('hex');
+    const part=(content:string,offset:number,total:number)=>{
+      const data=new FormData();
+      data.append('chunk',new Blob([content]),'video.part');
+      data.append('uploadId',uploadId); data.append('offset',String(offset)); data.append('total',String(total));
+      data.append('digest',createHash('sha256').update(content).digest('hex'));
+      return fetch(origin+'/uploads/chunk',{method:'POST',headers:auth(1),body:data});
+    };
+    expect((await part('one',0,MAX_SOURCE_VIDEO_BYTES+1)).status).toBe(413);
+    expect((await post('/uploads/status',{uploadId,total:MAX_SOURCE_VIDEO_BYTES})).status).toBe(200);
+    const total=VIDEO_CHUNK_BYTES+3;
+    const block='a'.repeat(VIDEO_CHUNK_BYTES);
+    expect((await part('one',0,total)).status).toBe(400);
+    expect((await part(block,0,total)).status).toBe(200);
+    expect((await part(block,0,total)).status).toBe(409);
+    expect(await (await post('/uploads/status',{uploadId,total},2)).json()).toEqual({offset:0});
+    expect(await (await post('/uploads/status',{uploadId,total:total+1})).json()).toEqual({offset:0});
+    fs.appendFileSync(path.join('data/video-inbox','1-'+uploadId+'-'+total+'.part'),'x');
+    expect(await (await post('/uploads/status',{uploadId,total})).json()).toEqual({offset:VIDEO_CHUNK_BYTES});
+    expect((await part('two',VIDEO_CHUNK_BYTES,total)).status).toBe(200);
+    const finish={uploadId,size:total,filename:'sample.mp4',mimetype:'video/mp4'};
+    expect((await post('/consume',finish,2)).status).toBe(409);
+    expect(await (await post('/consume',finish)).json()).toEqual({size:total,tail:'two'});
+    expect((await post('/consume',finish)).status).toBe(409);
+  });
+});

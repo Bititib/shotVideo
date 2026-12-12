@@ -1,3 +1,9 @@
+import { publicGenerationReason } from '../../shared/generationErrorPrivacy.js';
+import { sourceVideo } from './videoUploads.js';
+import { MAX_SOURCE_VIDEO_BYTES } from '../../shared/videoUpload.js';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { createWriteStream } from 'node:fs';
 import express, { Router, Request, Response, NextFunction } from 'express';
 import multer from 'multer';
 import fs from 'node:fs/promises';
@@ -5,18 +11,19 @@ import { existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
 import jwt from 'jsonwebtoken';
-import { optionalAuthMiddleware, type AuthRequest } from '../middleware/auth.js';
+import { authMiddleware, type AuthRequest } from '../middleware/auth.js';
 import { getEnabledPublicModels } from '../services/modelCatalogService.js';
 import { getModelSpecification } from '../services/modelRoutingService.js';
 import { filterUserModels, assertUserModelAccess } from '../services/userModelAccessService.js';
 import { PricingService } from '../services/pricingService.js';
-import { reserveUserCharge } from '../services/billingReservation.js';
+import { mediaUser } from './media.js';
+import { quoteVideoRequest } from '../services/videoQuoteService.js';
+import { runWithTextModelBilling } from '../services/reconstructionBilling.js';
 import { extractImportUrl, importVideoFromUrl } from '../services/videoUrlImportService.js';
 import {
   analyzeVideoWithWebsiteTextModel,
   findActiveTextChannelsForModel,
   rewriteScriptWithWebsiteTextModel,
-  type TextUsageMetrics,
 } from '../services/reconstructionTextAnalysisService.js';
 import {
   auditReconstructionStoryboard,
@@ -271,25 +278,22 @@ export function buildReconstructionVideoPayload(params: {
   };
 }
 
-async function copyUrlToFile(resultUrl: string, destFile: string) {
+async function copyUrlToFile(resultUrl: string, destFile: string, token: string) {
   if (resultUrl.startsWith('data:')) {
     const m = resultUrl.match(/^data:[^;]+;base64,(.+)$/);
     if (!m) throw new Error('无效的 data URL 结果');
     await fs.writeFile(destFile, Buffer.from(m[1], 'base64'));
     return;
   }
-  const cleanRel = resultUrl.replace(/^https?:\/\/[^/]+/, '').replace(/^\/api\/uploads\//, '/uploads/').split('?')[0];
-  if (cleanRel.startsWith('/uploads/')) {
-    const localUpload = path.resolve(process.cwd(), 'data', cleanRel.slice(1));
-    if (existsSync(localUpload)) {
-      await fs.copyFile(localUpload, destFile);
-      return;
-    }
-  }
-  const fullUrl = resultUrl.startsWith('http') ? resultUrl : `http://127.0.0.1:${env.PORT}${resultUrl}`;
-  const res = await fetch(fullUrl, { signal: AbortSignal.timeout(60_000) });
+  const origin = 'http://127.0.0.1:' + env.PORT;
+  const url = new URL(resultUrl, origin);
+  const res = await fetch(url, {
+    signal: AbortSignal.timeout(60_000),
+    ...(url.origin === origin ? { headers: { Authorization: 'Bearer ' + token } } : {}),
+  });
   if (!res.ok) throw new Error(`下载生成结果失败 (HTTP ${res.status})`);
-  await fs.writeFile(destFile, Buffer.from(await res.arrayBuffer()));
+  if (!res.body) throw new Error('成品下载响应为空');
+  await pipeline(Readable.fromWeb(res.body as any), createWriteStream(destFile));
 }
 
 async function pollExistingContent(contentId: number, token: string): Promise<string> {
@@ -297,11 +301,15 @@ async function pollExistingContent(contentId: number, token: string): Promise<st
     const res = await fetch(`http://127.0.0.1:${env.PORT}/api/contents/${contentId}`, {
       headers: { Authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(10_000),
-    });
+    }).catch(() => null);
+    if (!res) {
+      await new Promise(resolve => setTimeout(resolve, 4_000));
+      continue;
+    }
     const content: any = await res.json().catch(() => ({}));
     if (res.ok && content.status === 'completed' && content.resultUrl) return content.resultUrl;
     if (res.ok && content.status === 'failed') {
-      throw new Error(content.metadata?.error || content.error || '上游任务执行失败');
+      throw Object.assign(new Error(content.metadata?.error || content.error || '原生成记录已失败'), { taskStatus: 'failed' });
     }
     if (res.ok && (content.status === 'review' || content.metadata?.requiresReview)) {
       throw Object.assign(new Error('原生成任务回执待核实，已冻结预扣并禁止自动重发'), { taskStatus: 'needs_review' });
@@ -327,7 +335,15 @@ async function consumeInternalSse(
   });
   if (!response.ok) {
     const payload: any = await response.json().catch(() => ({}));
-    throw new Error(payload.error || `提交生成失败 (HTTP ${response.status})`);
+    const id = Number(payload.contentId);
+    if (Number.isSafeInteger(id) && id > 0) {
+      onContentCreated(id);
+      return pollExistingContent(id, token);
+    }
+    const rejected = [400,401,402,403,413,422,429].includes(response.status) && typeof payload.error === 'string';
+    throw Object.assign(new Error(payload.error || '提交生成失败 (HTTP ' + response.status + ')'), {
+      taskStatus: rejected ? 'failed' : 'needs_review',
+    });
   }
   const reader = response.body?.getReader();
   if (!reader) {
@@ -346,13 +362,15 @@ async function consumeInternalSse(
       if (!line.startsWith('data: ') || line === 'data: [DONE]') continue;
       let event: any = {};
       try { event = JSON.parse(line.slice(6)); } catch { continue; }
-      if (event.contentId && Number(event.contentId) !== contentId) {
+      if (Number.isSafeInteger(Number(event.contentId)) && Number(event.contentId) > 0 && !contentId) {
         contentId = Number(event.contentId);
         onContentCreated(contentId);
       }
       if (event.type === 'error') {
         if (contentId) return await pollExistingContent(contentId, token);
-        throw new Error(event.message || '生成失败');
+        throw Object.assign(new Error(event.message || '生成服务未提供错误详情'), {
+          taskStatus: event.requiresReview ? 'needs_review' : 'failed',
+        });
       }
       if (event[resultField]) lastResult = event[resultField];
       if (resultField === 'imageUrl' && Array.isArray(event.imageUrls) && event.imageUrls[0]) {
@@ -365,66 +383,29 @@ async function consumeInternalSse(
   throw Object.assign(new Error('生成连接中断且未收到明确结果，请核对使用记录'), { taskStatus: 'needs_review' });
 }
 
-const store = createStore(dataDir);
+const store = createStore(dataDir, {
+  // Keep the original receipt in SQLite for reconciliation. Only the model
+  // selected on this site and the sanitized error belong in project responses.
+  presentTask(item: any) {
+    if (item.error) item.error = publicGenerationReason(item.error);
+    if (item.evidence) {
+      const { mode, transportMode, shots, duration } = item.evidence;
+      item.evidence = { mode, transportMode, shots, duration };
+    }
+    for (const key of ['baseUrl','apiKey','upstreamModel','channelId','dispatchStarted']) delete item.input[key];
+  },
+});
 const settings = analysisSettings(store, websiteAnalysisCatalog(appDbPath));
 store.configureAnalysis(settings);
 store.configureModels(() => buildDynamicCatalog(null));
 
-async function runWithTextModelBilling<T>(
-  userId: number | null | undefined,
-  modelId: string,
-  operation: string,
-  estimatedPromptTokens: number,
-  estimatedCompletionTokens: number,
-  executor: () => Promise<{ result: T; usage?: TextUsageMetrics }>,
-): Promise<T> {
-  if (!userId || userId <= 0 || !modelId || modelId === 'mock-local') {
-    const { result } = await executor();
-    return result;
-  }
-
-  const quote = PricingService.quote(
-    modelId,
-    {
-      promptTokens: estimatedPromptTokens,
-      completionTokens: estimatedCompletionTokens,
-      count: 1,
-    },
-    userId,
-  );
-  const reservedCost = quote.cost;
-  const reservation = reservedCost > 0
-    ? reserveUserCharge(userId, reservedCost, operation, { modelId, userId, billingType: quote.billingType })
-    : null;
-
-  try {
-    const { result, usage } = await executor();
-    if (reservation) {
-      if (quote.billingType === 'per_token') {
-        if (usage && Number.isFinite(usage.promptTokens) && Number.isFinite(usage.completionTokens)) {
-          const actual = PricingService.quote(
-            modelId,
-            { promptTokens: usage.promptTokens, completionTokens: usage.completionTokens },
-            userId,
-          ).cost;
-          reservation.settle(actual);
-        } else {
-          reservation.review();
-        }
-      } else {
-        reservation.settle(reservedCost);
-      }
-    }
-    return result;
-  } catch (err) {
-    reservation?.cancel();
-    throw err;
-  }
-}
-
 const worker = createWorker(store, {
   settings,
   async externalExecutor({ task, input, state, directory, temp }: any) {
+    if (input.mode === 'real' && task.kind === 'analysis') {
+      if (existsSync(path.join(directory, task.id + '.receipt.json'))) return false;
+      throw Object.assign(new Error('旧版分析任务需核实原项目归属和计费，未重新提交'), { taskStatus: 'needs_review' });
+    }
     if (task.kind === 'analysis' && input.mode === 'website-text' && input.modelId) {
       const source = path.join(directory, 'source.mp4');
       const receipt = path.join(directory, `${task.id}.receipt.json`);
@@ -441,7 +422,7 @@ const worker = createWorker(store, {
         `一键复刻拉片拆解 (${input.modelId})`,
         20_000,
         4_000,
-        async () => {
+        async markSubmitted => {
           const analysisRes = await analyzeVideoWithWebsiteTextModel({
             modelId: input.modelId,
             sourcePath: source,
@@ -451,6 +432,7 @@ const worker = createWorker(store, {
               updateTaskProgress(p.message, p.percent);
             },
             markSending() {
+              markSubmitted();
               store.sql
                 .prepare("INSERT INTO analysis_attempts(task_id,phase) VALUES (?,'sending') ON CONFLICT(task_id) DO UPDATE SET phase='sending'")
                 .run(task.id);
@@ -458,6 +440,7 @@ const worker = createWorker(store, {
           });
           return { result: analysisRes, usage: analysisRes.usage };
         },
+        { taskId: task.id, projectId: task.project },
       );
       store.sql
         .prepare("UPDATE analysis_attempts SET phase='received',evidence=? WHERE task_id=?")
@@ -485,19 +468,20 @@ const worker = createWorker(store, {
 
     if (!input.real || !['role', 'frame', 'video'].includes(task.kind)) return false;
     const ownerId = Number(state.userId || 0);
-    const user = (ownerId
-      ? sqlite.prepare('SELECT id, role, org_id FROM users WHERE id=? AND is_active=1').get(ownerId)
-      : sqlite.prepare("SELECT id, role, org_id FROM users WHERE role='admin' AND is_active=1 ORDER BY id LIMIT 1").get()) as any;
+    const user = sqlite.prepare('SELECT id, role, org_id FROM users WHERE id=? AND is_active=1').get(ownerId) as any;
     if (!user) throw new Error('请先登录有效账号后再使用真实计费渠道生成');
     const token = jwt.sign({ userId: user.id, role: user.role, orgId: user.org_id || null }, env.JWT_SECRET, { expiresIn: '2h' });
 
     // Recovery path: if contentId was already created before a restart, never re-submit!
     if (input.contentId) {
       const url = await pollExistingContent(Number(input.contentId), token);
-      await copyUrlToFile(url, temp);
+      await copyUrlToFile(url, temp, token);
       return true;
     }
 
+    const markDispatch = () => {
+      store.sql.prepare("UPDATE tasks SET input=json_set(input,'$.dispatchStarted',1) WHERE id=?").run(task.id);
+    };
     const recordContentId = (contentId: number) => {
       store.sql.prepare("UPDATE tasks SET input=json_set(input,'$.contentId',?) WHERE id=?").run(contentId, task.id);
     };
@@ -551,6 +535,7 @@ const worker = createWorker(store, {
         hasOriginalFrame,
         referenceImages,
       });
+      markDispatch();
       const resultUrl = await consumeInternalSse(
         '/api/image-gen/generate',
         token,
@@ -558,7 +543,7 @@ const worker = createWorker(store, {
         'imageUrl',
         recordContentId,
       );
-      await copyUrlToFile(resultUrl, temp);
+      await copyUrlToFile(resultUrl, temp, token);
       return true;
     }
 
@@ -597,6 +582,7 @@ const worker = createWorker(store, {
         caption: shotObj?.caption,
         audio: shotObj?.audio,
       });
+      markDispatch();
       const resultUrl = await consumeInternalSse(
         '/api/video/generate',
         token,
@@ -604,7 +590,7 @@ const worker = createWorker(store, {
         'videoUrl',
         recordContentId,
       );
-      await copyUrlToFile(resultUrl, temp);
+      await copyUrlToFile(resultUrl, temp, token);
       return true;
     }
 
@@ -620,19 +606,19 @@ function getSamplePath() {
 worker.start();
 
 function assertProjectAccess(state: any, req: AuthRequest) {
-  if (!req.userId || !state.userId) return;
-  if (state.userId === req.userId || req.userRole === 'admin') return;
-  if (req.orgId && state.orgId && req.orgId === state.orgId) return;
+  if (req.userId && state.userId === req.userId) return;
+  // Cross-owner admin access is read-only, including legacy projects.
+  if (['GET', 'HEAD'].includes(req.method) && req.userId && ['admin', 'super_admin'].includes(req.userRole || '')) return;
   throw store.error('无权访问此复刻项目', 403);
 }
 
 const router = Router();
-const upload = multer({ dest: dataDir, limits: { files: 1 } });
+const upload = multer({ dest: dataDir, limits: { files: 1, fileSize: 150 * 1024 ** 2 } });
 const wrap = (handler: (req: AuthRequest, res: Response) => Promise<any> | any) =>
   (req: Request, res: Response, next: NextFunction) =>
     Promise.resolve().then(() => handler(req as AuthRequest, res)).catch(next);
 
-router.use(optionalAuthMiddleware);
+
 
 router.get('/health', (_req, res) => {
   res.json({
@@ -642,9 +628,7 @@ router.get('/health', (_req, res) => {
   });
 });
 
-router.get('/analysis-configuration', wrap((_req, res) => res.json(settings.get())));
 router.get('/styles', (_req, res) => res.json(styles));
-router.get('/generation-models', wrap((req, res) => res.json(buildDynamicCatalog(req.userId ?? null))));
 router.use('/fixtures', express.static(fixtureRoot));
 
 router.get('/sample.mp4', wrap(async (_req, res) => {
@@ -652,10 +636,29 @@ router.get('/sample.mp4', wrap(async (_req, res) => {
   res.type('video/mp4').sendFile(sample);
 }));
 
+// Both mounts share this guard. Media elements use the existing HttpOnly session.
+router.use((req: AuthRequest, res, next) => {
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.vary('Authorization');
+  res.vary('Cookie');
+  if (['GET', 'HEAD'].includes(req.method) && !req.headers.authorization &&
+      /^\/(?:media\/[^/]+|projects\/[^/]+\/(?:source|original\/[^/]+))\/?$/.test(req.path)) {
+    const userId = mediaUser(req);
+    if (!userId) return res.status(401).json({ error: '请先登录' });
+    req.userId = userId;
+    req.userRole = (sqlite.prepare('SELECT role FROM users WHERE id=?').get(userId) as any)?.role;
+    return next();
+  }
+  return authMiddleware(req, res, next);
+});
+
+router.get('/analysis-configuration', wrap((_req, res) => res.json(settings.get())));
+router.get('/generation-models', wrap((req, res) => res.json(buildDynamicCatalog(req.userId ?? null))));
+
 router.get('/projects', wrap((req, res) => {
-  if (req.userId && req.userRole !== 'admin') {
+  if (!['admin', 'super_admin'].includes(req.userRole || '')) {
     const rows = store.sql
-      .prepare('SELECT id,name,created FROM projects WHERE user_id=? OR user_id=0 ORDER BY rowid DESC')
+      .prepare('SELECT id,name,created FROM projects WHERE user_id=? ORDER BY rowid DESC')
       .all(req.userId);
     return res.json(rows);
   }
@@ -672,10 +675,10 @@ router.post('/projects/sample', wrap(async (req, res) => {
   const sample = await getSamplePath();
   const preset = req.body?.preset === 'duo' ? 'duo' : '';
   const id = store.create(preset === 'duo' ? '雨夜来信 · 双人示例素材' : '雨夜来信 · 示例素材', preset, {
-    userId: req.userId || 0,
+    userId: req.userId!,
     orgId: req.orgId || null,
   });
-  await fs.copyFile(sample, path.join(dataDir, id, 'source.mp4'));
+  await fs.copyFile(sample, path.join(store.root, id, 'source.mp4'));
   res.status(201).json(store.project(id));
 }));
 
@@ -683,7 +686,7 @@ router.post('/projects/from-script', wrap((req, res) => {
   const catalog = buildDynamicCatalog(req.userId || null);
   const selectedVideo = catalog.video.find((m: any) => m.id === req.body?.videoModel);
   const id = store.createFromScript(req.body, {
-    userId: req.userId || 0,
+    userId: req.userId!,
     orgId: req.orgId || null,
     aspectRatio: req.body?.aspectRatio,
     videoModel: selectedVideo?.id || req.body?.videoModel,
@@ -698,6 +701,7 @@ async function createProjectFromVideoFile(
   fileSize: number,
   req: AuthRequest,
 ) {
+  if (fileSize > MAX_SOURCE_VIDEO_BYTES) throw store.error('视频最大 5 GB', 413);
   let info: any;
   try {
     info = await probe(filePath);
@@ -710,10 +714,16 @@ async function createProjectFromVideoFile(
   }
   const id = store.create(title.slice(0, 100), '', {
     aspectRatio: detectAspectRatio(info),
-    userId: req.userId || 0,
+    userId: req.userId!,
     orgId: req.orgId || null,
   });
-  await fs.copyFile(filePath, path.join(dataDir, id, 'source.mp4'));
+  const target = path.join(store.root, id, 'source.mp4');
+  try {
+    await fs.rename(filePath, target);
+  } catch (error: any) {
+    if (error.code !== 'EXDEV') throw error;
+    await fs.copyFile(filePath, target);
+  }
   return store.project(id);
 }
 
@@ -721,8 +731,8 @@ router.post('/projects/import', wrap(async (req, res) => {
   const extracted = extractImportUrl(req.body?.url);
   if (extracted.kind === 'sample') {
     const sample = await getSamplePath();
-    const id = store.create('链接导入 · 示例视频', '', { userId: req.userId || 0, orgId: req.orgId || null });
-    await fs.copyFile(sample, path.join(dataDir, id, 'source.mp4'));
+    const id = store.create('链接导入 · 示例视频', '', { userId: req.userId!, orgId: req.orgId || null });
+    await fs.copyFile(sample, path.join(store.root, id, 'source.mp4'));
     return res.status(201).json(store.project(id));
   }
 
@@ -735,7 +745,7 @@ router.post('/projects/import', wrap(async (req, res) => {
   }
 }));
 
-router.post('/projects/upload', upload.single('file'), wrap(async (req, res) => {
+router.post('/projects/upload', sourceVideo, wrap(async (req, res) => {
   if (!req.file) throw store.error('请上传视频', 422);
   try {
     const project = await createProjectFromVideoFile(req.file.path, req.file.originalname, req.file.size, req);
@@ -748,7 +758,7 @@ router.post('/projects/upload', upload.single('file'), wrap(async (req, res) => 
 router.get('/projects/:id/source', wrap((req, res) => {
   const state = store.project(req.params.id);
   assertProjectAccess(state, req);
-  const file = path.join(dataDir, state.id, 'source.mp4');
+  const file = path.join(store.root, state.id, 'source.mp4');
   if (!existsSync(file)) throw store.error('纯剧本模式无原片视频', 404);
   res.type('video/mp4').sendFile(file);
 }));
@@ -757,7 +767,7 @@ router.get('/projects/:id/original/:shot', wrap((req, res) => {
   const state = store.project(req.params.id);
   assertProjectAccess(state, req);
   if (!state.plan?.shots.some((shot: any) => shot.id === req.params.shot)) throw store.error('原片首帧不存在', 404);
-  const file = path.join(dataDir, state.id, 'original-' + req.params.shot + '.png');
+  const file = path.join(store.root, state.id, 'original-' + req.params.shot + '.png');
   if (!existsSync(file)) throw store.error('原片首帧不存在', 404);
   res.type('image/png').sendFile(file);
 }));
@@ -812,9 +822,9 @@ router.post('/projects/:id/characters', wrap((req, res) => {
 }));
 
 router.post('/projects/:id/subjects/upload', upload.single('file'), wrap(async (req, res) => {
-  assertProjectAccess(store.project(req.params.id), req);
   if (!req.file) throw store.error('请上传商品/主体图片（JPG / PNG / WebP）', 422);
   try {
+    assertProjectAccess(store.project(req.params.id), req);
     let pngBuffer: Buffer;
     try {
       pngBuffer = await sharp(req.file.path)
@@ -833,7 +843,7 @@ router.post('/projects/:id/subjects/upload', upload.single('file'), wrap(async (
       appearance: req.body?.appearance,
       shots,
     });
-    await fs.writeFile(path.join(dataDir, req.params.id, taskId + '.png'), pngBuffer);
+    await fs.writeFile(path.join(store.root, req.params.id, taskId + '.png'), pngBuffer);
     res.status(201).json(store.project(req.params.id));
   } finally {
     await fs.rm(req.file.path, { force: true });
@@ -898,21 +908,23 @@ router.post('/projects/:id/script/rewrite', wrap(async (req, res) => {
     assertUserModelAccess(req.userId, chosenModelId);
   }
 
-  const userId = req.userId || Number(state.userId || 0) || null;
+  const userId = req.userId!;
   const rewrittenPlan = await runWithTextModelBilling(
     userId,
     chosenModelId,
     `一键复刻二创改写 (${chosenModelId})`,
     12_000,
     8_000,
-    async () => {
+    async markSubmitted => {
       const rewriteRes = await rewriteScriptWithWebsiteTextModel({
         modelId: chosenModelId,
+        markSending: markSubmitted,
         plan: state.plan,
         brief: { theme, productName, sellingPoints, storyline, audienceTone, language, rebuildCharacters },
       });
       return { result: rewriteRes.plan, usage: rewriteRes.usage };
     },
+    { projectId: state.id },
   );
 
   store.sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify(rewrittenPlan), req.params.id);
@@ -978,21 +990,23 @@ router.post('/projects/:id/audit/fix', wrap(async (req, res) => {
     assertUserModelAccess(req.userId, chosenModelId);
   }
 
-  const userId = req.userId || Number(state.userId || 0) || null;
+  const userId = req.userId!;
   const fixed = await runWithTextModelBilling(
     userId,
     chosenModelId,
     `一键复刻分镜质检修复 (${chosenModelId})`,
     8_000,
     6_000,
-    async () => {
+    async markSubmitted => {
       const fixRes = await fixLowScoreShotsWithSkill({
         modelId: chosenModelId,
+        markSending: markSubmitted,
         plan: state.plan,
         shotIds: requestedIds,
       });
       return { result: fixRes, usage: fixRes.usage };
     },
+    { projectId: state.id },
   );
 
   store.sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify(fixed.plan), req.params.id);
@@ -1009,16 +1023,15 @@ router.post('/projects/:id/:kind/:slot/quote', wrap((req, res) => {
   const input = store.prepare(req.params.id, req.params.kind, req.params.slot, req.body);
   let cost = 0;
   if (input.real && input.modelId) {
-    const count = Number(req.body?.count || 1);
-    const quoteFn = (PricingService as any).quotePrice;
-    cost = typeof quoteFn === 'function'
-      ? quoteFn.call(
-          PricingService,
-          input.modelId,
-          { count, seconds: (input.duration || 0) * count, resolution: input.resolution || undefined },
-          req.userId ?? null,
-        ).cost
-      : PricingService.calculateCost(input.modelId, count, (input.duration || 0) * count);
+    const count = req.body?.count ?? 1;
+    if (!Number.isSafeInteger(count) || count < 1) throw store.error('无效的生成数量', 422);
+    assertUserModelAccess(req.userId, input.modelId);
+    const usage = { count: 1, seconds: input.duration, resolution: input.resolution,
+      ...(req.params.kind === 'analysis' ? { promptTokens: 20_000, completionTokens: 4_000 } : {}) };
+    const unit = req.params.kind === 'video'
+      ? quoteVideoRequest({ model: input.modelId, seconds: input.duration, resolution: input.resolution || '720p' }, req.userId)
+      : PricingService.quote(input.modelId, usage, req.params.kind === 'analysis', req.userId);
+    cost = Math.round(unit.cost * count * 1e6) / 1e6;
   }
   res.json({ cost, input, model: input.model, currency: 'CNY' });
 }));
@@ -1034,6 +1047,9 @@ router.post('/projects/:id/:kind/:slot/generate', wrap((req, res) => {
   ) {
     assertUserModelAccess(req.userId, req.body.analysisModel.trim());
   }
+  if (req.params.kind === 'analysis' && !String(req.body?.analysisModel || '').trim() && settings.get().selected.mode === 'real') {
+    throw store.error('请明确选择当前账号可用的分析模型', 422);
+  }
   const taskIds = store.enqueueBatch(req.params.id, req.params.kind, req.params.slot, req.body);
   res.json({ ...store.project(req.params.id), taskId: taskIds[0], taskIds });
   void worker.tick().catch(console.error);
@@ -1047,8 +1063,9 @@ router.post('/projects/:id/:kind/:slot/confirm', wrap((req, res) => {
 router.get('/media/:id', wrap((req, res) => {
   const row = store.sql.prepare("SELECT * FROM tasks WHERE id=? AND status='completed'").get(req.params.id) as any;
   if (!row || row.kind === 'analysis') throw store.error('素材尚未完成', 404);
+  assertProjectAccess(store.project(row.project), req);
   if (req.query.captions === '1' && row.kind === 'film') {
-    return res.type('text/vtt').sendFile(path.join(dataDir, row.project, 'captions.vtt'));
+    return res.type('text/vtt').sendFile(path.join(store.root, row.project, 'captions.vtt'));
   }
   const file = taskFile(store, row);
   if (req.query.download === '1') {
@@ -1059,8 +1076,8 @@ router.get('/media/:id', wrap((req, res) => {
 
 router.use((error: any, _req: Request, res: Response, next: NextFunction) => {
   if (res.headersSent) return next(error);
-  const message = error.code === 'LIMIT_FILE_SIZE' ? '视频不能超过 150 MB' : error.message || '处理失败';
-  res.status(error.status || 400).json({ error: message });
+  const message = error.code === 'LIMIT_FILE_SIZE' ? '主体图片不能超过 150 MB' : error.message || '处理失败';
+  res.status(error.status || 400).json({ error: publicGenerationReason(message) });
 });
 
 export default router;

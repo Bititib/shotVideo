@@ -4,7 +4,8 @@ vi.mock('../server/db/index.js', async () => {
   const { default: Database } = await import('better-sqlite3');
   const sqlite = new Database(':memory:');
   sqlite.exec(`CREATE TABLE users(id INTEGER PRIMARY KEY,role TEXT,org_id INTEGER,is_active INTEGER,balance REAL,username TEXT DEFAULT 'test');
-    CREATE TABLE contents(id INTEGER PRIMARY KEY,user_id INTEGER,type TEXT DEFAULT 'video',status TEXT,cost REAL DEFAULT 0,result_url TEXT,metadata TEXT);`);
+    CREATE TABLE settings(id INTEGER PRIMARY KEY,key TEXT UNIQUE,value TEXT,label TEXT,updated_at TEXT);
+    CREATE TABLE contents(id INTEGER PRIMARY KEY,model_id TEXT,user_id INTEGER,type TEXT DEFAULT 'video',status TEXT,cost REAL DEFAULT 0,result_url TEXT,metadata TEXT);`);
   return { sqlite };
 });
 vi.mock('../server/config/env.js', () => ({ env: { PORT: 9876, JWT_SECRET: 'isolated-test-secret' } }));

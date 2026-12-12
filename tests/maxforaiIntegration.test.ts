@@ -175,12 +175,12 @@ describe('MaxForAI channel integration', () => {
       uncertain: false,
     });
 
-    // Structured 503 error without ID -> rejected = true, uncertain = false (auto-refund)
+    // Generic 503 outage without ID -> uncertain = true, rejected = false
     vi.stubGlobal('fetch', vi.fn(async () => jsonRes({ error: { message: '服务暂不可用' } }, 503)));
     await expect(submitMaxforaiVideo(sampleChannel, payload, 'mf-order-004')).rejects.toMatchObject({
       status: 503,
-      rejected: true,
-      uncertain: false,
+      rejected: false,
+      uncertain: true,
     });
   });
 

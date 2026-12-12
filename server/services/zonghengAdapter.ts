@@ -164,12 +164,13 @@ export async function submitZonghengVideo(base: string, apiKey: string, input: Z
           { reason: response.ok ? 'invalid_task_response' : 'http_error', httpStatus, elapsedMs: Date.now() - startedAt }) : undefined;
       return { taskId, pollDelay: 20_000, initialTask, warning };
     }
+    const conflictingReceipt = Boolean(videoErrorTaskId(job, response.headers) || v6kTaskId(job?.data));
     if (!response.ok) throw new ZonghengSubmissionError(upstreamDiagnostic('V6K', '提交', { error_code: job?.error_code ?? job?.error?.code ?? job?.code, error_detail: job?.error_detail, error: job?.error, message: job?.message }, apiKey, response.status, response.headers.get('x-request-id') || undefined),
-      Boolean(videoErrorTaskId(job, response.headers)) || ['queued','in_progress','completed','failed','unknown'].includes(job?.status) || response.status === 408 || response.status >= 500,
+      conflictingReceipt || ['queued','in_progress','completed','failed','unknown'].includes(job?.status) || response.status === 408 || response.status >= 500,
       { reason: 'http_error', httpStatus, elapsedMs: Date.now() - startedAt,
-        safeRateLimitRejection: response.status === 429 && job?.status === undefined && !videoErrorTaskId(job, response.headers)
+        safeRateLimitRejection: response.status === 429 && job?.status === undefined && !conflictingReceipt
           && typeof job?.error?.code === 'string' && Boolean(job.error.code.trim()) && typeof job?.error?.message === 'string' });
-    const explicitError = !videoErrorTaskId(job, response.headers) && !['queued','in_progress','completed','unknown'].includes(job?.status) && (Boolean(job?.error) || job?.success === false
+    const explicitError = !conflictingReceipt && !['queued','in_progress','completed','unknown'].includes(job?.status) && (Boolean(job?.error) || job?.success === false
       || job?.code !== undefined && ![0,200,'0','200','success','ok'].includes(job.code));
     throw new ZonghengSubmissionError(explicitError ? zonghengError(job).split(apiKey).join('[REDACTED]') : '未返回有效任务 ID 或状态，请核实原订单', !explicitError,
       { reason: explicitError ? 'http_error' : 'invalid_task_response', httpStatus, elapsedMs: Date.now() - startedAt });

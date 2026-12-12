@@ -1,3 +1,4 @@
+import { cleanupVideoUploads } from './routes/videoUploads.js';
 import { startMusicWorker } from './services/musicGenerationService.js';
 import { startImageAnalysisWorker } from './services/imageAnalysisJobs.js';
 import { startUpstreamPriceMonitorScheduler } from './services/priceMonitorService.js';
@@ -22,7 +23,7 @@ async function main() {
   const app = await createApp();
 
   // 启动
-  app.listen(env.PORT, '0.0.0.0', async () => {
+  const server = app.listen(env.PORT, '0.0.0.0', async () => {
     console.log(`✅ 服务器运行于 http://localhost:${env.PORT}`);
     console.log(`📦 环境: ${env.NODE_ENV}`);
 
@@ -49,6 +50,11 @@ async function main() {
       console.error('⚠️ [video-recover] 恢复视频任务失败:', e.message);
     }
   });
+  // Requests are bounded per chunk. Legacy direct multipart clients also get a finite transfer window.
+  server.requestTimeout = 2 * 60 * 60_000;
+  const cleanInbox = () => cleanupVideoUploads().catch(e => console.error('[upload-cleanup]', e.message));
+  void cleanInbox();
+  setInterval(cleanInbox, 3600_000).unref();
 }
 
 main().catch(err => {

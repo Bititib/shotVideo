@@ -4152,9 +4152,8 @@ export function resumeAllPendingVideoTasks() {
   console.log('🔍 [video-recover] Scanning for queued and processing video tasks...');
   try {
     const pendingTasks = db.select().from(contents)
-      .where(eq(contents.type, 'video'))
-      .all()
-      .filter(record => record.status === 'queued' || record.status === 'processing' || record.status === 'review');
+      .where(and(eq(contents.type, 'video'), inArray(contents.status, ['queued', 'processing', 'review'])))
+      .all();
     console.log(`🔍 [video-recover] Found ${pendingTasks.length} pending video tasks to recover`);
 
     pendingTasks.forEach((record: any) => {

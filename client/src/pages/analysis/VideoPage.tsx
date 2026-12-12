@@ -1,3 +1,4 @@
+import { getAuthSession } from '../../api/authSession';
 import { isSiYueTianManagedVideoModel, siYueTianManagedVideoInputErrors } from '../../../../shared/siYueTianManagedVideo.js';
 import { videoTaskPhase } from '../../../../shared/videoTaskPhase';
 import { isSnumomWanVideoModel } from '../../../../shared/snumomWanNsfw';
@@ -630,7 +631,7 @@ export default function VideoPage() {
     setError(null);
     setOptimizeNotice(null);
     try {
-      const token = useAuthStore.getState().token;
+      const token = getAuthSession().token;
       const resp = await fetch('/api/analysis/optimize-video-prompt', {
         method: 'POST',
         headers: {
@@ -887,9 +888,16 @@ export default function VideoPage() {
 
   useEffect(() => {
 
+    setHistory([]);
+    setHistoryTotal(0);
+    setHistoryPage(1);
+    setTasks([]);
+    if (!quoteUser?.id) return;
+    let active = true;
     // 加载历史与生产中生成记录
     contentApi.getMyContents({ type: 'video', page: 1, pageSize: VIDEO_HISTORY_PAGE_SIZE })
       .then((res: any) => {
+        if (!active) return;
         const items = res?.items || res?.data || [];
         const parsed = items.map((item: any) => {
           let meta = {};
@@ -928,11 +936,13 @@ export default function VideoPage() {
         });
       })
       .catch((loadError) => {
+        if (!active) return;
         console.error('Failed to load video history:', loadError);
         setError('历史视频加载失败，请刷新页面重试');
       });
 
-  }, []);
+    return () => { active = false; };
+  }, [quoteUser?.id]);
 
   // 素材库可能很大，仅在用户首次打开 @ 素材选择器时读取。
   useEffect(() => {

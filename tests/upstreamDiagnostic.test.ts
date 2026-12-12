@@ -43,8 +43,12 @@ describe('upstream diagnostics', () => {
   });
   it('retains details through display and removes credentials', async () => {
     const response = Response.json({ error: { code: 'QUOTA', message: '额度不足 secret-value' } }, { status: 403, headers: { 'x-request-id': 'r123' } });
-    const detail = publicGenerationError(await responseDiagnostic('FunAI', '查询异常', response, 'secret-value'));
-    for (const value of ['403', 'QUOTA', '额度不足', 'r123']) expect(detail).toContain(value);
+    const diagnostic = await responseDiagnostic('FunAI', '查询异常', response, 'secret-value');
+    expect(diagnostic).toContain('r123');
+    expect(diagnostic).not.toContain('secret-value');
+    const detail = publicGenerationError(diagnostic);
+    for (const value of ['403', 'QUOTA', '额度不足']) expect(detail).toContain(value);
+    expect(detail).not.toContain('r123');
     expect(detail).not.toContain('secret-value');
   });
   it('keeps both LongXia error code and message', () => {

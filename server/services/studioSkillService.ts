@@ -1,3 +1,4 @@
+import { textSubmissionError } from './reconstructionTextResponse.js';
 import {
   sanitizeVideoPromptWords,
   type VideoPromptOptimizeMode,
@@ -25,6 +26,7 @@ async function runTextCompletion(options: {
   temperature?: number;
   maxTokens?: number;
   jsonMode?: boolean;
+  markSending?: () => void;
   fetchFn?: typeof fetch;
 }): Promise<{ text: string; usage?: TextUsageMetrics }> {
   const channels = findActiveTextChannelsForModel(options.modelId);
@@ -42,6 +44,7 @@ async function runTextCompletion(options: {
       async ({ baseUrl, apiKey }) => {
         const effectiveBase = (baseUrl || cleanBase).replace(/\/+$/, '').replace(/\/v1beta$/i, '');
         const url = `${effectiveBase}/v1beta/models/${encodeURIComponent(upstreamModel)}:generateContent`;
+        options.markSending?.();
         const resp = await fetchFn(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
@@ -56,10 +59,7 @@ async function runTextCompletion(options: {
           }),
           signal: AbortSignal.timeout(OPTIMIZE_TIMEOUT_MS),
         });
-        if (!resp.ok) {
-          const body = await resp.text().catch(() => '');
-          throw new Error(`文本模型请求失败（HTTP ${resp.status}${body ? `：${body.slice(0, 200)}` : ''}）`);
-        }
+        if (!resp.ok) throw await textSubmissionError(resp, 'Gemini', apiKey);
         const json: any = await resp.json();
         const text = (json?.candidates?.[0]?.content?.parts || [])
           .filter((p: any) => typeof p?.text === 'string')
@@ -76,6 +76,7 @@ async function runTextCompletion(options: {
   }
 
   const chatUrl = buildOpenAiChatUrl(channel.baseUrl, channel.type);
+  options.markSending?.();
   const resp = await fetchFn(chatUrl, {
     method: 'POST',
     headers: {
@@ -94,10 +95,7 @@ async function runTextCompletion(options: {
     }),
     signal: AbortSignal.timeout(OPTIMIZE_TIMEOUT_MS),
   });
-  if (!resp.ok) {
-    const body = await resp.text().catch(() => '');
-    throw new Error(`文本模型请求失败（HTTP ${resp.status}${body ? `：${body.slice(0, 200)}` : ''}）`);
-  }
+  if (!resp.ok) throw await textSubmissionError(resp, 'OpenAI-compatible', channel.apiKey);
   const data: any = await resp.json();
   const content = data?.choices?.[0]?.message?.content;
   const text = (typeof content === 'string'
@@ -155,6 +153,7 @@ export async function optimizeVideoPromptWithSkill(options: {
   aspectRatio?: string;
   referenceImageCount?: number;
   mode?: VideoPromptOptimizeMode;
+  markSending?: () => void;
   fetchFn?: typeof fetch;
 }): Promise<{ optimizedPrompt: string; replacedSensitiveWords: number; usedModel: string; usage?: TextUsageMetrics }> {
   const raw = options.prompt.trim();
@@ -176,7 +175,8 @@ export async function optimizeVideoPromptWithSkill(options: {
       userPrompt: `请将以下视频想法优化为专业导演级多镜头提示词（目标时长 ${dur} 秒，画幅 ${ratio}）：\n\n${raw}`,
       temperature: 0.45,
       maxTokens: 4096,
-      fetchFn: options.fetchFn,
+      markSending: options.markSending,
+    fetchFn: options.fetchFn,
     });
     const cleaned = res.text.replace(/^```[\w-]*\s*/i, '').replace(/\s*```$/i, '').trim();
     if (cleaned) {
@@ -355,6 +355,7 @@ export async function fixLowScoreShotsWithSkill(options: {
   modelId: string;
   plan: any;
   shotIds: string[];
+  markSending?: () => void;
   fetchFn?: typeof fetch;
 }): Promise<{ plan: any; fixedCount: number; usage?: TextUsageMetrics }> {
   const targetSet = new Set(options.shotIds.map(String));
@@ -388,6 +389,7 @@ export async function fixLowScoreShotsWithSkill(options: {
     temperature: 0.4,
     maxTokens: 16384,
     jsonMode: true,
+    markSending: options.markSending,
     fetchFn: options.fetchFn,
   });
 

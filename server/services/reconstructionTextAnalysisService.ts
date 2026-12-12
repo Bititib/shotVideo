@@ -1,3 +1,7 @@
+import { videoJsonStream } from './videoJsonStream.js';
+import { VIDEO_TRANSFER_TIMEOUT_MS } from '../../shared/videoUpload.js';
+import { upstreamDiagnostic } from './upstreamDiagnostic.js';
+import { textSubmissionError } from './reconstructionTextResponse.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -379,44 +383,46 @@ async function callOpenAiCompatibleAnalysis(options: {
   apiKey: string;
   upstreamModel: string;
   contentParts: any[];
+  videoPath?: string;
+  markSending?: () => void;
   fetchFn?: typeof fetch;
 }): Promise<{ text: string; usage?: TextUsageMetrics }> {
   const fetchFn = options.fetchFn || fetch;
+  const payload = (base64?: string) => ({
+    model: options.upstreamModel,
+    messages: [{ role: 'user', content: base64 ? [
+      ...options.contentParts,
+      { type: 'video_url', video_url: { url: 'data:video/mp4;base64,' + base64 } },
+    ] : options.contentParts }],
+    temperature: 0.2,
+    max_tokens: 32768,
+    stream: false,
+  });
+  const video = options.videoPath ? await videoJsonStream(options.videoPath, payload) : null;
+  options.markSending?.();
   const res = await fetchFn(options.url, {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${options.apiKey}`,
+      Authorization: 'Bearer ' + options.apiKey,
       'Content-Type': 'application/json',
+      ...(video ? { 'Content-Length': video.contentLength } : {}),
     },
-    body: JSON.stringify({
-      model: options.upstreamModel,
-      messages: [{ role: 'user', content: options.contentParts }],
-      temperature: 0.2,
-      max_tokens: 32768,
-      stream: false,
-    }),
-    signal: AbortSignal.timeout(ANALYSIS_TIMEOUT_MS),
-  });
+    ...(video?.request ?? { body: JSON.stringify(payload()) }),
+    signal: AbortSignal.timeout(video ? VIDEO_TRANSFER_TIMEOUT_MS : ANALYSIS_TIMEOUT_MS),
+  }).finally(() => video?.stream.destroy());
 
-  if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    const snippet = body.slice(0, 300).replace(/\s+/g, ' ');
-    const err: any = new Error(`文本模型请求失败（HTTP ${res.status}${snippet ? `：${snippet}` : ''}）`);
-    err.httpStatus = res.status;
-    throw err;
-  }
+  if (!res.ok) throw await textSubmissionError(res, 'OpenAI-compatible', options.apiKey);
 
   const rawBody = await res.text();
   let data: any;
   try {
     data = JSON.parse(rawBody);
   } catch {
-    throw new Error(`文本模型返回非 JSON 响应：${rawBody.slice(0, 200).replace(/\s+/g, ' ')}`);
+    throw new Error(upstreamDiagnostic('OpenAI-compatible', '文本响应非 JSON', rawBody, options.apiKey, res.status));
   }
 
   if (data?.error) {
-    const errMsg = typeof data.error === 'string' ? data.error : data.error.message || JSON.stringify(data.error).slice(0, 240);
-    throw new Error(`上游模型返回错误：${errMsg}`);
+    throw new Error(upstreamDiagnostic('OpenAI-compatible', '文本响应', data, options.apiKey, res.status));
   }
 
   const choice = data?.choices?.[0];
@@ -489,7 +495,7 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
   }
   const duration = Math.max(1, Math.round(rawDuration * 10) / 10);
 
-  // Path A: Gemini native channel (supports full video inlineData <= 18MB or File API up to 150MB)
+  // Path A: Gemini native channel
   if (channel.type === 'gemini') {
     onProgress?.({
       phase: 'uploading',
@@ -520,12 +526,12 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
     );
     onProgress?.({ phase: 'parsed', message: `3/4 模型拆解完成（共 ${result.plan?.shots?.length || 0} 镜），准备截取参考帧…`, percent: 78 });
     const geminiUsage =
-      result?.evidence?.usageMetadata &&
-      Number.isSafeInteger(result.evidence.usageMetadata.promptTokenCount) &&
-      Number.isSafeInteger(result.evidence.usageMetadata.candidatesTokenCount)
+      result?.evidence?.usage &&
+      Number.isSafeInteger(result.evidence.usage.promptTokenCount) &&
+      Number.isSafeInteger(result.evidence.usage.candidatesTokenCount)
         ? {
-            promptTokens: result.evidence.usageMetadata.promptTokenCount,
-            completionTokens: result.evidence.usageMetadata.candidatesTokenCount,
+            promptTokens: result.evidence.usage.promptTokenCount,
+            completionTokens: result.evidence.usage.candidatesTokenCount,
           }
         : undefined;
     return {
@@ -538,8 +544,6 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
   // Path B: OpenAI-compatible multimodal channel (tries direct video_url — with automatic lightweight 480p proxy for large videos — falls back to timestamped keyframes only if upstream rejects)
   const chatUrl = buildOpenAiChatUrl(channel.baseUrl, channel.type);
   const stat = await fs.stat(sourcePath);
-  markSending?.();
-
   let rawText = '';
   let usage: TextUsageMetrics | undefined;
   let usedMode: 'video_url' | 'video_url_compressed' | 'keyframes' = 'keyframes';
@@ -571,16 +575,15 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
       message: `2/4 正在上传${compressed ? '轻量音视频副本' : '完整原片'}（${sizeMb} MB · ${duration}s）至 ${modelId}，等待大模型分析画面与声音…`,
       percent: 32,
     });
-    const videoBuf = await fs.readFile(uploadSourcePath);
-    const dataUrl = `data:video/mp4;base64,${videoBuf.toString('base64')}`;
     const promptText = buildReconstructionAnalysisPrompt(duration, videoTitle);
     const res = await callOpenAiCompatibleAnalysis({
+      markSending,
+      videoPath: uploadSourcePath,
       url: chatUrl,
       apiKey: channel.apiKey,
       upstreamModel,
       contentParts: [
         { type: 'text', text: promptText },
-        { type: 'video_url', video_url: { url: dataUrl } },
       ],
       fetchFn,
     });
@@ -588,11 +591,8 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
     usage = res.usage;
     usedMode = compressed ? 'video_url_compressed' : 'video_url';
   } catch (err: any) {
-    // Fall back to timestamped keyframes when upstream rejects video_url or payload size.
-    const status = Number(err?.httpStatus || 0);
-    if (status === 401 || status === 403 || status === 429) {
-      throw err;
-    }
+    // Never repeat an ambiguous POST. Only a confirmed size rejection permits fallback.
+    if (err?.httpStatus !== 413 || !err?.confirmedRejection) throw err;
     fallbackReason = String(err?.message || '上游未接受视频直传').slice(0, 200);
     rawText = '';
   } finally {
@@ -607,7 +607,10 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
       message: `2/4 上游暂未接受视频直传，正在用 FFmpeg 抽取关键帧拼图…`,
       percent: 42,
     });
-    const { dataUrl, timestamps } = await extractStoryboardContactSheet(sourcePath, duration);
+    const { dataUrl, timestamps } = await extractStoryboardContactSheet(sourcePath, duration).catch(error => {
+      // The first submission was definitively rejected and the second has not started.
+      throw Object.assign(error, { confirmedRejection: true, taskStatus: 'failed' });
+    });
     onProgress?.({
       phase: 'keyframes_model',
       message: `2/4 已发送 ${timestamps.length} 格关键帧总览图至 ${modelId}，等待大模型拆解分镜…`,
@@ -885,6 +888,7 @@ export async function rewriteScriptWithWebsiteTextModel(options: {
   plan: any;
   theme?: string;
   brief?: ScriptRewriteBrief;
+  markSending?: () => void;
   fetchFn?: typeof fetch;
 }): Promise<{ plan: any; usage?: TextUsageMetrics }> {
   const { modelId, plan, fetchFn } = options;
@@ -910,6 +914,7 @@ export async function rewriteScriptWithWebsiteTextModel(options: {
       async ({ baseUrl, apiKey }) => {
         const effectiveBase = (baseUrl || cleanBase).replace(/\/+$/, '').replace(/\/v1beta$/i, '');
         const url = `${effectiveBase}/v1beta/models/${encodeURIComponent(upstreamModel)}:generateContent`;
+        options.markSending?.();
         const resp = await (fetchFn || fetch)(url, {
           method: 'POST',
           headers: {
@@ -922,10 +927,7 @@ export async function rewriteScriptWithWebsiteTextModel(options: {
           }),
           signal: AbortSignal.timeout(ANALYSIS_TIMEOUT_MS),
         });
-        if (!resp.ok) {
-          const body = await resp.text().catch(() => '');
-          throw new Error(`二创改写失败（HTTP ${resp.status}${body ? `：${body.slice(0, 240)}` : ''}）`);
-        }
+        if (!resp.ok) throw await textSubmissionError(resp, 'Gemini', apiKey);
         const json: any = await resp.json();
         const text = (json?.candidates?.[0]?.content?.parts || [])
           .filter((p: any) => typeof p?.text === 'string')
@@ -943,6 +945,7 @@ export async function rewriteScriptWithWebsiteTextModel(options: {
     usage = res.usage;
   } else {
     const chatUrl = buildOpenAiChatUrl(channel.baseUrl, channel.type);
+    options.markSending?.();
     const res = await callOpenAiCompatibleAnalysis({
       url: chatUrl,
       apiKey: channel.apiKey,

@@ -3,7 +3,7 @@ import type { ModelSpecification } from '../../shared/modelRouting.js';
 import { SI_YUE_TIAN_MANAGED_VIDEO_MODELS } from '../../shared/siYueTianManagedVideo.js';
 import { isSiYueTianVideoHost } from '../../shared/siYueTianMinimax.js';
 import { SI_YUE_TIAN_C2_MODELS, SI_YUE_TIAN_SEEDANCE_25_VIDEO_MODELS } from './siYueTianVideoModels.js';
-import { SI_YUE_TIAN_IMAGE_MODELS } from './siYueTianImageAdapter.js';
+import { SI_YUE_TIAN_IMAGE_MODELS } from '../../shared/siYueTianImageModels.js';
 
 export const SI_YUE_TIAN_LEGACY_CATALOG_MODELS = [
   'seedance-2.0', 'sd2-mini', ...SI_YUE_TIAN_C2_MODELS.map(spec => spec.id),

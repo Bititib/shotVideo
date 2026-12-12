@@ -8,7 +8,7 @@ vi.mock('../server/db/index.js', async () => {
 });
 import { generateSpecificationImage } from '../server/services/specificationAdapters';
 const target = { channel: { type: 'openai', name: 'Pidoi 图片渠道', baseUrl: 'https://provider.invalid', apiKey: 'fixture', timeout: 900000 },
-  route: { executionModel: 'gpt-image-2', upstreamModel: 'gpt-image-2' } } as any;
+  route: { id: 'fixture-image-route', executionModel: 'gpt-image-2', upstreamModel: 'gpt-image-2' } } as any;
 const request = (edit: boolean) => ({ prompt: 'demo', input: { ratio: '16:9', resolution: '4K', quality: 'high' },
   images: edit ? ['data:image/png;base64,aA=='] : [], body: {}, publicBaseUrl: 'https://app.invalid' } as any);
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });

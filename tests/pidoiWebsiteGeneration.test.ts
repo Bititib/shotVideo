@@ -155,7 +155,7 @@ describe('Pidoi 网页提交到保存和结算', () => {
       .mockResolvedValueOnce(Response.json({ code: 'success', data: { task_id: 'task_spec_backup', status: 'SUCCESS', result_url: 'https://storage.test/cat.png' } }));
     vi.stubGlobal('fetch', f); const fallback = vi.fn();
     const result = await generateSpecificationImage({ channel: { id: 6, baseUrl: 'https://pidoi.com', apiKey: 'test-key' },
-      route: { executionModel: 'gpt-image-2', upstreamModel: 'gpt-image-2' } } as any,
+      route: { id: 'pidoi-fixture', executionModel: 'gpt-image-2', upstreamModel: 'gpt-image-2' } } as any,
       { prompt: 'cat', input: { ratio: '1:1', resolution: '4K' }, images: [], videos: [], audios: [], firstFrame: '', lastFrame: '', body: {}, publicBaseUrl: 'https://local.test' } as any,
       vi.fn(), vi.fn(), undefined, undefined, undefined, fallback);
     expect(result.imageUrl).toBe('https://storage.test/cat.png');
@@ -686,7 +686,7 @@ describe('Pidoi 网页提交到保存和结算', () => {
     vi.stubGlobal('fetch', fetchMock);
     const evidence = vi.fn(), submitted = vi.fn();
     const result = await generateSpecificationImage({ channel: { id: 6, baseUrl: 'https://pidoi.com', apiKey: 'test-key' },
-      route: { executionModel: 'gpt-image-2', upstreamModel: 'gpt-image-2' } } as any,
+      route: { id: 'pidoi-fixture', executionModel: 'gpt-image-2', upstreamModel: 'gpt-image-2' } } as any,
     { prompt: 'cat', input: { ratio: '1:1', resolution: '4K' }, images: [], videos: [], audios: [], firstFrame: '', lastFrame: '', body: {}, publicBaseUrl: 'https://local.test' } as any,
     vi.fn(), submitted, evidence);
     expect(result.imageUrl).toBe('https://storage.test/cat.png');

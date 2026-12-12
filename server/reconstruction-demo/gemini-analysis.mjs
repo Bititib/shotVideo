@@ -1,9 +1,10 @@
+import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { probe } from './media.mjs';
 
 export const DEFAULT_INLINE_LIMIT_BYTES = 18 * 1024 * 1024;
-export const DEFAULT_MAX_FILE_BYTES = Number.POSITIVE_INFINITY;
+export const DEFAULT_MAX_FILE_BYTES = 5 * 1024 ** 3;
 export const CHARACTER_KINDS = ['person', 'product'];
 export const CAMERA_MOVEMENTS = [
   'auto', 'static', 'push_in', 'pull_out', 'pan_left', 'pan_right',
@@ -163,7 +164,7 @@ async function deleteRemoteFile(baseUrl, fileName, apiKey, transport) {
   }
 }
 
-async function uploadVideoViaFilesApi({ baseUrl, apiKey, source, mimeType, video, transport, maxUploadWaitMs = 120_000, uploadPollMs = 1500 }) {
+async function uploadVideoViaFilesApi({ baseUrl, apiKey, source, mimeType, size, transport, maxUploadWaitMs = 120_000, uploadPollMs = 1500 }) {
   let startRes;
   try {
     startRes = await transport(`${baseUrl}/upload/v1beta/files`, {
@@ -174,7 +175,7 @@ async function uploadVideoViaFilesApi({ baseUrl, apiKey, source, mimeType, video
         'x-goog-api-key': apiKey,
         'X-Goog-Upload-Protocol': 'resumable',
         'X-Goog-Upload-Command': 'start',
-        'X-Goog-Upload-Header-Content-Length': String(video.length),
+        'X-Goog-Upload-Header-Content-Length': String(size),
         'X-Goog-Upload-Header-Content-Type': mimeType,
       },
       body: JSON.stringify({ file: { display_name: path.basename(source).slice(0, 120) } }),
@@ -189,22 +190,24 @@ async function uploadVideoViaFilesApi({ baseUrl, apiKey, source, mimeType, video
   const uploadUrl = validateUploadUrl(startRes.headers.get('x-goog-upload-url'), baseUrl, apiKey);
 
   let uploadRes;
+  const stream = createReadStream(source);
   try {
     uploadRes = await transport(uploadUrl, {
       method: 'POST',
       redirect: 'error',
       headers: {
-        'Content-Length': String(video.length),
+        'Content-Length': String(size),
         'X-Goog-Upload-Offset': '0',
         'X-Goog-Upload-Command': 'upload, finalize',
         'Content-Type': mimeType,
       },
-      body: video,
-      signal: AbortSignal.timeout(180_000),
+      body: stream,
+      duplex: 'half',
+      signal: AbortSignal.timeout(2 * 60 * 60_000),
     });
   } catch (error) {
     throw new AnalysisError('Gemini 文件上传传输异常：' + redact(error.message, apiKey));
-  }
+  } finally { stream.destroy(); }
   const uploadRaw = await uploadRes.text();
   if (!uploadRes.ok) throwUploadError('Gemini 文件上传', uploadRes.status, uploadRaw, apiKey);
   const uploadJson = parseJsonSafe(uploadRaw);
@@ -272,10 +275,10 @@ export async function analyzeGemini({
   let saved;
   try { saved = JSON.parse(await fs.readFile(receipt, 'utf8')); } catch (error) { if (error.code !== 'ENOENT') throw new AnalysisError('已保存回执无法读取，禁止重新发送', 'needs_review'); }
   if (!saved) {
-    const video = await fs.readFile(source);
     let mediaPart;
     let uploadedFileName = null;
-    if (video.length <= inlineLimitBytes) {
+    if (stat.size <= inlineLimitBytes) {
+      const video = await fs.readFile(source);
       mediaPart = { inlineData: { mimeType, data: video.toString('base64') } };
     } else {
       const uploaded = await uploadVideoViaFilesApi({
@@ -283,7 +286,7 @@ export async function analyzeGemini({
         apiKey,
         source,
         mimeType,
-        video,
+        size: stat.size,
         transport,
         maxUploadWaitMs,
         uploadPollMs,
@@ -319,7 +322,7 @@ export async function analyzeGemini({
   try { result = JSON.parse(saved.body); } catch { throw new AnalysisError(`响应解析：HTTP ${saved.status} 返回非 JSON；已保存回执，不会重发`, 'needs_review'); }
   const context = `HTTP ${saved.status}${saved.requestId ? '，请求 ' + redact(saved.requestId, apiKey) : ''}`;
   // Gemini native error envelope only; do not infer business status from other providers.
-  if (result.error && typeof result.error.message === 'string') throw new AnalysisError(`Gemini 提交：${context}，${result.error.status || result.error.code || '无错误码'}，${redact(result.error.message, apiKey)}`);
+  if (result.error && typeof result.error.message === 'string') throw Object.assign(new AnalysisError(`Gemini 提交：${context}，${result.error.status || result.error.code || '无错误码'}，${redact(result.error.message, apiKey)}`), { confirmedRejection: [400, 401, 403, 413, 429].includes(saved.status) && !result.candidates });
   if (saved.status < 200 || saved.status >= 300) throw new AnalysisError(`Gemini 回执：${context}，未返回 Gemini 错误结构；需核对`, 'needs_review');
   const blocked = result.promptFeedback?.blockReason;
   if (blocked) throw new AnalysisError('Gemini 内容拦截：' + redact(blocked, apiKey));

@@ -1,3 +1,5 @@
+import { videoBody } from './videoUpload';
+import { VIDEO_TRANSFER_TIMEOUT_MS } from '../../../shared/videoUpload';
 import type { TtsVoice } from '../../../shared/tts';
 import { api } from './client';
 import { requestModelList } from './modelListRequest';
@@ -123,12 +125,12 @@ export const analysisApi = {
     return promise;
   },
 
-  analyzeGeneral(file: File, videoTitle?: string, modelId?: string) {
+  async analyzeGeneral(file: File, videoTitle?: string, modelId?: string, progress?: (n: number) => void) {
     const formData = new FormData();
     formData.append('file', file);
     if (videoTitle) formData.append('videoTitle', videoTitle);
     if (modelId) formData.append('modelId', modelId);
-    return api.post<any>('/analysis/general', formData);
+    return api.post<any>('/analysis/general', await videoBody(formData, progress), { timeoutMs: VIDEO_TRANSFER_TIMEOUT_MS });
   },
 
   analyzeComicDramaScript(script: string, modelId?: string) {
@@ -209,12 +211,12 @@ export const analysisApi = {
     return api.post<{ url: string }>('/analysis/comic-drama-assets/upload', formData);
   },
 
-  analyzeEcommerce(file: File, videoTitle?: string, modelId?: string) {
+  async analyzeEcommerce(file: File, videoTitle?: string, modelId?: string, progress?: (n: number) => void) {
     const formData = new FormData();
     formData.append('file', file);
     if (videoTitle) formData.append('videoTitle', videoTitle);
     if (modelId) formData.append('modelId', modelId);
-    return api.post<any>('/analysis/ecommerce', formData);
+    return api.post<any>('/analysis/ecommerce', await videoBody(formData, progress), { timeoutMs: VIDEO_TRANSFER_TIMEOUT_MS });
   },
 
   analyzeImage(file: File, requiresText: boolean, modelId?: string) {

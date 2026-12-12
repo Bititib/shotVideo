@@ -1,3 +1,4 @@
+import { videoBody } from '../api/videoUpload';
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Link, useMatch, useNavigate } from 'react-router-dom';
@@ -772,7 +773,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
     });
   }
 
-  function buildFullScriptExportText(curPlan: Plan, markdown: boolean): string {
+  function buildFullScriptExportText(curPlan: NonNullable<Project['plan']>, markdown: boolean): string {
     const lines: string[] = [];
     if (markdown) {
       lines.push(`# ${curPlan.title}`);
@@ -1300,7 +1301,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
             <fieldset disabled={Boolean(busy) || Boolean(autoStage)} className="import-single-card">
               <div className="bento-head">
                 <strong>导入参考原片</strong>
-                <span>支持 MP4 / MOV / WebM，建议 15–30 秒短视频</span>
+                <span>支持 MP4 / MOV / WebM，最大 5 GB，建议 15–30 秒短视频</span>
               </div>
 
               <div className="import-mode-tabs" role="tablist" aria-label="导入方式">
@@ -1455,13 +1456,13 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                         if (f) void run('正在导入视频', async () => {
                           const form = new FormData();
                           form.append('file', f);
-                          openImported(await api<Project>('/projects/upload', form));
+                          openImported(await api<Project>('/projects/upload', await videoBody(form, n => setBusy('正在上传原片 ' + n + '%'))));
                         });
                       }}
                     >
                       <div className="dropzone-icon"><UploadCloud size={24} /></div>
                       <h3>拖拽参考视频到这里，或点击上传</h3>
-                      <p>支持 MP4 / MOV / WebM，不限大小与时长</p>
+                      <p>支持 MP4 / MOV / WebM，最大 5 GB</p>
                       <div className="dropzone-btns">
                         <button type="button" className="btn-secondary" onClick={() => fileInput.current?.click()}>
                           选择本地视频
@@ -1513,7 +1514,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                       if (f) void run('正在导入视频', async () => {
                         const form = new FormData();
                         form.append('file', f);
-                        openImported(await api<Project>('/projects/upload', form));
+                        openImported(await api<Project>('/projects/upload', await videoBody(form, n => setBusy('正在上传原片 ' + n + '%'))));
                       });
                       e.target.value = '';
                     }}
@@ -2938,7 +2939,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                                         type="button"
                                         className={`sb-role-tag ${present ? 'is-active' : 'is-inactive'}`}
                                         disabled={Boolean(autoStage) || frameBusy}
-                                        onClick={() => void toggleShotCharacter(shot.id, r.id)}
+                                        onClick={() => void handleToggleShotCharacter(shot, r.id)}
                                       >
                                         {present && <Check size={10} />}
                                         {r.name}
