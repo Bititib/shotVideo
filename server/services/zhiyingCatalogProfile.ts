@@ -1,3 +1,4 @@
+import { zhiyingTransport } from './zhiyingTransport.js';
 import type { ZhiyingModelProfile } from '../../shared/zhiyingModelConfiguration.js';
 import { validateLimits } from './modelRoutingService.js';
 
@@ -6,7 +7,7 @@ const officialModels = ['seedance-2.0-official', 'seedance-2.0-fast-official', '
 // omit create_endpoint; an explicit conflicting endpoint must still be rejected.
 const discountModels = ['seedance-2.0-mini-discount', 'seedance-2.0-fast-discount', 'seedance-2.0-discount',
   'seedance-2.5-discount2', 'seedance-2.5-discount'];
-/** Only the ordinary file-reference video protocol is configurable here. */
+/** Only file-reference video models using the unified or matching dedicated task protocol. */
 export function zhiyingCatalogProfile(row: any): ZhiyingModelProfile {
   const fail = (reason: string): never => { throw new Error(reason); };
   if (row.media_type !== 'video' || row.available === false || row.status !== undefined && row.status !== 'available')
@@ -17,11 +18,20 @@ export function zhiyingCatalogProfile(row: any): ZhiyingModelProfile {
   const minimax = row.id === 'minimax-h3-line1';
   const fastVideo = ['fast-video-seedance25', 'fast-video-magi2'].includes(row.id);
   const documented = official || line3 || discount || row.id === 'seedance-2.5-dedicated-line1';
-  if (row.create_endpoint !== '/v1/generations' && !(row.create_endpoint === undefined && documented))
-    fail('目录未确认支持 /v1/generations 视频协议');
-  if (!Number.isSafeInteger(row.prompt_max) || row.prompt_max < 1 || row.prompt_max > 1000000) fail('目录缺少有效提示词上限');
+  if (row.create_endpoint === undefined && !documented) fail('目录未确认支持 /v1/generations 视频协议');
+  const interval = row.recommended_status_poll_interval_seconds?.minimum ?? 8;
+  if (!Number.isFinite(interval) || interval <= 0) fail('目录查询间隔无效');
+  const transport = zhiyingTransport(row.create_endpoint, row.status_endpoint, row.content_endpoint, Math.max(8, interval) * 1000);
+  const dedicated = transport.createPath !== '/v1/generations';
+  if (dedicated && (documented || fastVideo || minimax)) fail('目录接口与已核对的型号协议冲突');
+  // A missing limit (e.g. Muse) is distinct from an invalid declared limit.
+  const localPromptLimit = row.prompt_max == null;
+  const promptMin = row.prompt_min ?? 1;
+  const promptMax = row.prompt_max ?? (discount ? 10000 : Math.max(20000, promptMin));
+  if (!Number.isSafeInteger(promptMin) || promptMin < 1 || !Number.isSafeInteger(promptMax)
+    || promptMax < promptMin || promptMax > 1000000) fail('目录提示词长度范围无效');
   const resolutions = Object.keys(row.resolutions || {});
-  if (!resolutions.length || resolutions.some(r => !/^\d{3,4}p$/.test(r) && !(minimax && r === '2k'))) fail('目录清晰度缺失或包含尚未适配的格式');
+  if (!resolutions.length || resolutions.some(r => !/^\d{3,4}p$/.test(r) && !(minimax && r === '2k') && r !== '4k')) fail('目录清晰度缺失或包含尚未适配的格式');
   const durations = resolutions.map(r => row.resolutions[r]?.durations);
   if (durations.some(values => !Array.isArray(values) || !values.length || values.some((n: any) => !Number.isSafeInteger(n) || n <= 0 || n > 3600)))
     fail('目录缺少有效时长');
@@ -31,24 +41,31 @@ export function zhiyingCatalogProfile(row: any): ZhiyingModelProfile {
     fail('各清晰度时长不同，需分别适配规格后开放');
   const refs = row.reference_limits;
   if (!refs || !['images', 'videos', 'audios'].every(k => Number.isSafeInteger(refs[k]) && refs[k] >= 0)) fail('目录缺少素材数量限制');
-  if (discount && (refs.images > 9 || refs.videos !== 0 || refs.audios !== 0 || row.prompt_max > 10000
+  if (discount && (refs.images > 9 || refs.videos !== 0 || refs.audios !== 0 || promptMax > 10000
     || resolutions.some(r => r !== '720p') || values.some(n => n < 4 || n > (row.id.startsWith('seedance-2.5-') ? 30 : 15))))
     fail('目录参数超出已核对的特价型号协议，请重新确认上游规格');
-  if (!Array.isArray(row.aspect_ratios) || !row.aspect_ratios.length || row.aspect_ratios.some((r: any) => typeof r !== 'string' || !/^\d{1,4}:\d{1,4}$/.test(r) && !(fastVideo && r === 'adaptive')))
+  if (!Array.isArray(row.aspect_ratios) || !row.aspect_ratios.length || row.aspect_ratios.some((r: any) => typeof r !== 'string' || !/^\d{1,4}:\d{1,4}$/.test(r) && r !== 'auto' && !(fastVideo && r === 'adaptive')))
     fail('目录宽高比缺失或包含尚未适配的格式');
-  if (!values.includes(row.default_duration) || !resolutions.includes(row.default_resolution)) fail('目录默认时长或清晰度无效');
-  resolutions.sort((a, b) => Number(b === row.default_resolution) - Number(a === row.default_resolution));
+  // Only fill optional defaults from advertised choices. Never invent ranges or authorization.
+  const defaultDuration = row.default_duration ?? values[0];
+  const defaultResolution = row.default_resolution ?? resolutions[0];
+  const localDefaults: string[] = [];
+  if (row.default_duration == null) localDefaults.push('默认时长');
+  if (row.default_resolution == null) localDefaults.push('默认清晰度');
+  if (!values.includes(defaultDuration) || !resolutions.includes(defaultResolution)) fail('目录默认时长或清晰度无效');
+  resolutions.sort((a, b) => Number(b === defaultResolution) - Number(a === defaultResolution));
   const ratios: string[] = [...row.aspect_ratios];
   if (row.default_aspect_ratio && !ratios.includes(row.default_aspect_ratio)) fail('目录默认比例无效');
   ratios.sort((a, b) => Number(b === (row.default_aspect_ratio || '16:9')) - Number(a === (row.default_aspect_ratio || '16:9')));
   const profile: ZhiyingModelProfile = {
     limits: { minImages: 0, maxImages: refs.images, maxVideos: refs.videos, maxAudios: refs.audios,
       maxReferences: refs.total ?? refs.images + refs.videos + refs.audios, maxOutputs: 1,
-      resolutions, ratios, defaultSeconds: row.default_duration,
+      resolutions, ratios, defaultSeconds: defaultDuration,
       duration: { mode: 'options', min: values[0], max: values[values.length - 1], step: 1, values },
       firstFrame: false, lastFrame: false, qualities: [] },
-    promptMax: row.prompt_max,
-    videoDurationTotal: !official && !line3 && !discount && !minimax && !fastVideo && row.id !== 'sd-2.5-fullblood-line2',
+    promptMax, promptMin, localPromptLimit, localDefaults, transport,
+    supportsAudioSwitch: row.generate_audio_supported === true,
+    videoDurationTotal: !dedicated && !row.reference_video_duration_total_max && refs.videos > 0 && !official && !line3 && !discount && !minimax && !fastVideo && row.id !== 'sd-2.5-fullblood-line2',
     fileMaxBytes: { image: 20 * 1024 ** 2, video: 100 * 1024 ** 2, audio: 100 * 1024 ** 2 },
     referenceMode: !discount && Array.isArray(row.reference_modes) && row.reference_modes.includes('multi_reference'),
     directProcessing: !discount && Array.isArray(row.reference_image_processing) && row.reference_image_processing.includes('direct'),
@@ -74,6 +91,34 @@ export function zhiyingCatalogProfile(row: any): ZhiyingModelProfile {
   if (row.reference_av_duration_total_max !== undefined) {
     if (!Number.isFinite(row.reference_av_duration_total_max) || row.reference_av_duration_total_max <= 0) fail('目录音视频合计时长限制无效');
     profile.avDurationMax = row.reference_av_duration_total_max;
+  }
+  const positive = (value: unknown, field: string) => {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) throw new Error('目录' + field + '无效');
+    return value;
+  };
+  if (row.reference_total_max_bytes != null) profile.totalBytes = positive(row.reference_total_max_bytes, '素材总大小');
+  if (row.reference_video_duration_total_max != null) profile.videoDurationTotalMax = positive(row.reference_video_duration_total_max, '参考视频总时长');
+  if (row.reference_audio_duration_total_max != null) profile.audioDurationTotalMax = positive(row.reference_audio_duration_total_max, '参考音频总时长');
+  if (row.reference_audio_duration_min != null) profile.audioDurationMin = positive(row.reference_audio_duration_min, '参考音频最短时长');
+  if (row.reference_audio_duration_max != null) profile.audioDurationMax = positive(row.reference_audio_duration_max, '参考音频最长时长');
+  if (profile.audioDurationMin && profile.audioDurationMax && profile.audioDurationMin > profile.audioDurationMax) fail('目录音频时长范围无效');
+  for (const kind of ['image','video','audio'] as const) {
+    const formats = row['reference_' + kind + '_formats'];
+    if (formats == null) continue;
+    if (!Array.isArray(formats) || !formats.length || formats.some(f => typeof f !== 'string' || !/^[a-z0-9]{2,8}$/i.test(f)))
+      fail('目录素材格式无效');
+    profile[(kind + 'Formats') as 'imageFormats' | 'audioFormats' | 'videoFormats'] = formats.map(f => f.toLowerCase());
+  }
+  // These contracts further constrain the generic per-file limit in their media notes.
+  if (['/v1/sd25-line1/generations','/v1/happywan-special/generations','/v1/happywan-line1/generations'].includes(transport.createPath)) {
+    profile.videoFormats ??= ['mp4'];
+    profile.audioFormats ??= ['mp3','wav'];
+  }
+  if (row.id === 'happywan-rush') {
+    profile.fileMaxBytes.image = Math.min(profile.fileMaxBytes.image, 30000000 - 1);
+    profile.fileMaxBytes.audio = Math.min(profile.fileMaxBytes.audio, 15000000);
+    profile.imageFormats = ['jpg','png','webp','gif'];
+    profile.distinctReferences = true;
   }
   validateLimits(profile.limits);
   return profile;

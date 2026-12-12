@@ -1,3 +1,4 @@
+import { decemberRows } from './helpers/zhiyingDecemberModels.js';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -293,4 +294,57 @@ it('reads a signed local upload without publishing it or treating another host a
     oldCwd.mockRestore(); vi.unstubAllEnvs();
     await fs.rm(work,{recursive:true,force:true});
   }
+});
+
+it.each(decemberRows)('queries the saved $id path and refreshes signed URLs on that path only', async row=>{
+  const {transport} = zhiyingCatalogProfile(row);
+  const task = {id,object:'video',model:row.id,status:'succeeded',result_url:cdn};
+  request.mockResolvedValueOnce(json(task)).mockResolvedValueOnce(json({...task,result_url:cdn+'&renewed=1'}));
+  expect((await pollZhiyingVideo(channel,id,row.id,transport)).resultUrl).toBe(cdn);
+  vi.mocked(downloadPublicMedia).mockRejectedValueOnce(Object.assign(new Error('expired'),{httpStatus:403})).mockResolvedValueOnce(video);
+  expect(await fetchZhiyingVideoContent(channel,id,cdn,row.id,transport)).toEqual(video);
+  const path='https://zhiyingai.xyz'+row.status_endpoint.replace('{task_id}',id);
+  expect(request.mock.calls.map(([url])=>url)).toEqual([path,path]);
+});
+it('waits for delayed delivery then downloads via the exact authenticated 307 endpoint without sending the key to the CDN',async()=>{
+  const row=decemberRows.find(r=>r.id==='happywan-special')!;
+  const {transport}=zhiyingCatalogProfile(row);
+  const task={id,model:row.id,object:'video',status:'succeeded'};
+  request.mockResolvedValueOnce(json({...task,delivery_status:'delayed'})).mockResolvedValueOnce(json(task))
+    .mockResolvedValueOnce(new Response(null,{status:307,headers:{location:cdn}}));
+  expect((await pollZhiyingVideo(channel,id,row.id,transport)).resultUrl).toBeUndefined();
+  const done=await pollZhiyingVideo(channel,id,row.id,transport);
+  vi.mocked(downloadPublicMedia).mockResolvedValueOnce(video);
+  expect(await fetchZhiyingVideoContent(channel,id,done.resultUrl,row.id,transport)).toEqual(video);
+  expect(request.mock.calls[2][0]).toBe('https://zhiyingai.xyz/v1/happywan-special/generations/'+id+'/content');
+  expect(request.mock.calls[2][1]).toMatchObject({redirect:'manual',headers:{Authorization:'Bearer '+channel.apiKey}});
+  expect(JSON.stringify(vi.mocked(downloadPublicMedia).mock.calls)).not.toContain(channel.apiKey);
+});
+it('checks prompt minimum, uniqueness, aggregate bytes and video duration without adding unsupported fields', async()=>{
+  const prepare = (model:string,input:any,prompt='A calm ocean at sunrise.',overrides={})=>prepareZhiyingVideo(channel,{model,prompt,input},
+    {profile:{...zhiyingCatalogProfile(decemberRows.find(r=>r.id===model)),...overrides}});
+  const file=inline('image/png',img);
+  await expect(prepare('happywan-rush',{},'short')).rejects.toThrow(/至少 10/);
+  await expect(prepare('happywan-rush',{images:[file,file]})).rejects.toThrow(/不能重复/);
+  await expect(prepare('muse',{images:[file]},undefined,{totalBytes:5})).rejects.toThrow(/合计大小/);
+  const clips={videos:[inline('video/mp4',video)]};
+  vi.mocked(probeVideoBufferDuration).mockResolvedValueOnce(31).mockResolvedValueOnce(30);
+  await expect(prepare('sd-2.5-fullblood-line1',clips)).rejects.toThrow(/30 秒/);
+  expect(request).not.toHaveBeenCalled();
+  request.mockResolvedValueOnce(json({id:'file_valid_abcdefghijklmnop'},201));
+  const payload=await prepare('sd-2.5-fullblood-line1',clips);
+  expect(payload.reference_videos).toHaveLength(1);
+  expect(payload).not.toHaveProperty('reference_video_duration_total');
+});
+
+it('requires dedicated refusal evidence and never releases a conflicting, possibly accepted task',async()=>{
+  const row=decemberRows[0];
+  const snapshot=zhiyingCatalogProfile(row).transport;
+  const send=()=>createZhiyingVideo(channel,{...createData,model:row.id},key,row.id,snapshot);
+  const denied={error:{code:'fixture_unavailable',message:'通道暂不可用'}};
+  request.mockResolvedValueOnce(json(denied,503)).mockResolvedValueOnce(json({...denied,task_id:id},503))
+    .mockResolvedValueOnce(json({error:{code:'gateway',message:'busy'}},503));
+  await expect(send()).rejects.toMatchObject({confirmedFailure:true});
+  await expect(send()).rejects.toMatchObject({confirmedFailure:false});
+  await expect(send()).rejects.toMatchObject({confirmedFailure:false});
 });

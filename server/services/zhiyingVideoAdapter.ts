@@ -1,3 +1,5 @@
+import { originalZhiyingTransport } from './zhiyingTransport.js';
+import type { ZhiyingTransport } from '../../shared/zhiyingModelConfiguration.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { sanitizedGenerationReason } from '../../shared/generationErrorPrivacy.js';
@@ -23,6 +25,7 @@ type Payload = {
   model: string; prompt: string; duration: number; resolution: string; aspect_ratio: string;
   reference_images?: string[]; reference_videos?: string[]; reference_audios?: string[];
   reference_video_duration_total?: number;
+  generate_audio?: boolean;
   reference_mode?: 'multi_reference'; reference_image_processing?: 'direct';
 };
 export type ZhiyingVideoTask = {
@@ -175,7 +178,9 @@ export async function prepareZhiyingVideo(channel: Channel, request: Request, op
     firstFrame: input.firstFrame ?? false, lastFrame: input.lastFrame ?? false, images: images.length, videos: videos.length, audios: audios.length }, profile);
   if (invalid.length) throw new Error(invalid.join('；'));
   const payload: Payload = { model, prompt: normalizeZhiyingReferencePrompt(prompt), resolution, duration, aspect_ratio: ratio };
-  let videoSeconds = 0, avSeconds = 0;
+  let videoSeconds = 0, audioSeconds = 0, avSeconds = 0, totalBytes = 0;
+  if (profile?.distinctReferences && [images, videos, audios].some(values => new Set(values).size !== values.length))
+    throw new Error('同类参考素材不能重复');
   for (const [kind, values, field] of [
     ['image', images, 'reference_images'], ['video', videos, 'reference_videos'], ['audio', audios, 'reference_audios'],
   ] as const) {
@@ -185,7 +190,12 @@ export async function prepareZhiyingVideo(channel: Channel, request: Request, op
     for (const [index, source] of values.entries()) {
       try {
         const { bytes, mime } = await readReference(source, kind, maxBytes, request.publicBaseUrl, options.userId);
-        if (kind === 'video' && ((profile?.videoDurationTotal ?? model === 'sd-2.5-fullblood') || profile?.videoDurationMin !== undefined || profile?.videoDurationMax !== undefined || profile?.videoDurationTotalMax !== undefined) || kind !== 'image' && profile?.avDurationMax) {
+        totalBytes += bytes.length;
+        if (profile?.totalBytes && totalBytes > profile.totalBytes) throw new Error('参考素材合计大小超过该型号上限');
+        const formats = kind === 'audio' ? profile?.audioFormats : kind === 'video' ? profile?.videoFormats : profile?.imageFormats;
+        if (formats && !formats.includes(extensions[mime])) throw new Error('此型号要求参考素材格式为 ' + formats.join(' / '));
+        if (kind === 'audio' && (profile?.audioDurationMin || profile?.audioDurationMax || profile?.audioDurationTotalMax)
+          || kind === 'video' && ((profile?.videoDurationTotal ?? model === 'sd-2.5-fullblood') || profile?.videoDurationMin !== undefined || profile?.videoDurationMax !== undefined || profile?.videoDurationTotalMax !== undefined) || kind !== 'image' && profile?.avDurationMax) {
           // Probe the bytes being uploaded, never a second fetch of a possibly changed URL.
           const seconds = await (kind === 'audio' ? probeAudioBufferDuration(bytes) : probeVideoBufferDuration(bytes));
           if (!Number.isFinite(seconds) || seconds <= 0) throw new Error('无法确认参考素材时长');
@@ -193,6 +203,12 @@ export async function prepareZhiyingVideo(channel: Channel, request: Request, op
             throw new Error('每段参考视频不能少于 ' + profile.videoDurationMin + ' 秒');
           if (kind === 'video' && profile?.videoDurationMax !== undefined && seconds > profile.videoDurationMax)
             throw new Error('每段参考视频不能超过 ' + profile.videoDurationMax + ' 秒');
+          if (kind === 'audio') {
+            audioSeconds += seconds;
+            if (profile?.audioDurationMin && seconds < profile.audioDurationMin) throw new Error('每段参考音频不能少于 ' + profile.audioDurationMin + ' 秒');
+            if (profile?.audioDurationMax && seconds > profile.audioDurationMax) throw new Error('每段参考音频不能超过 ' + profile.audioDurationMax + ' 秒');
+            if (profile?.audioDurationTotalMax && audioSeconds > profile.audioDurationTotalMax) throw new Error('参考音频总时长不能超过 ' + profile.audioDurationTotalMax + ' 秒');
+          }
           if (kind === 'video') videoSeconds += seconds;
           if (profile?.videoDurationTotalMax !== undefined && videoSeconds > profile.videoDurationTotalMax)
             throw new Error('参考视频总时长不能超过 ' + profile.videoDurationTotalMax + ' 秒');
@@ -208,6 +224,7 @@ export async function prepareZhiyingVideo(channel: Channel, request: Request, op
           typeof id !== 'string' || id !== ids[0] || !/^file_[A-Za-z0-9_-]{1,250}$/.test(id))) {
           throw failure(channel, '上传素材', response, raw, '上传未取得已验收文件 ID', true);
         }
+        if (profile?.distinctReferences && fileIds.includes(ids[0])) throw new Error('同类参考文件编号重复');
         fileIds.push(ids[0]);
       } catch (error: any) {
         throw new ZhiyingApiError(field + '[' + (index + 1) + '] ' + sanitizedGenerationReason(error.message, [channel.apiKey]),
@@ -223,15 +240,18 @@ export async function prepareZhiyingVideo(channel: Channel, request: Request, op
 function validTaskId(id: unknown): id is string {
   return typeof id === 'string' && /^[A-Za-z0-9_-]{1,255}$/.test(id) && !/^(image|file)_/.test(id);
 }
-function signedResult(raw: unknown, base: string): string | undefined {
-  if (typeof raw !== 'string' || !raw || (!/^https?:\/\//i.test(raw) && !/^\/v1\/generations\/[\w-]+\/content(?:\?|$)/.test(raw))) return;
+function signedResult(raw: unknown, base: string, taskId: string, transport: ZhiyingTransport): string | undefined {
+  if (typeof raw !== 'string' || !raw) return;
   try {
     const url = new URL(raw, base);
     if (url.protocol !== 'https:' || url.username || url.password) return;
+    const expected = transport.queryPath.replace('{task_id}', taskId) + '/content';
+    if (!/^https:\/\//i.test(raw) && (raw.split('?')[0] !== expected || url.origin !== new URL(base).origin)) return;
+    if (url.origin === new URL(base).origin && url.pathname.endsWith('/content') && url.pathname !== expected) return;
     return url.href;
   } catch { return; }
 }
-function parseTask(channel: Channel, stage: Stage, response: Response, raw: any, expectedId?: string, model?: string): ZhiyingVideoTask {
+function parseTask(channel: Channel, stage: Stage, response: Response, raw: any, expectedId?: string, model?: string, transport = originalZhiyingTransport()): ZhiyingVideoTask {
   const id = raw?.id;
   const identified = validTaskId(id) && (!expectedId || id === expectedId) && (!raw.object || raw.object === 'video') &&
     (!raw.model || (model ? raw.model === model : isZhiyingVideoModel(raw.model)));
@@ -244,8 +264,12 @@ function parseTask(channel: Channel, stage: Stage, response: Response, raw: any,
   if (!identified || !response.ok) {
     // A structured rejection and no competing task evidence. Conflict can refer to a prior accepted task.
     const documentedRejection = [400, 402].includes(response.status)
-      || (response.status === 401 && raw?.error?.code === 'invalid_api_key');
-    const rejection = stage === '创建任务' && documentedRejection && !id &&
+      || (response.status === 401 && raw?.error?.code === 'invalid_api_key')
+      || (response.status === 503 && ['/v1/sd25-line1/generations', '/v1/happywan-special/generations',
+        '/v1/happywan-line1/generations'].includes(transport.createPath) && raw?.error?.message === '通道暂不可用')
+      || (response.status === 503 && transport.createPath === '/v1/seedance-2.0-special-98/generations'
+        && raw?.error?.message === '暂不可用');
+    const rejection = stage === '创建任务' && documentedRejection && !id && !raw?.task_id && !raw?.data?.id && !raw?.data?.task_id && !raw?.submission_id && !raw?.data?.status && !raw?.submission_uncertain &&
       !raw?.status && !!raw?.error && typeof raw.error.code === 'string' && typeof raw.error.message === 'string';
     throw failure(channel, stage, response, raw, expectedId ? '查询回执缺少或不匹配原视频任务标识' : '创建回执缺少可确认的视频任务标识', rejection);
   }
@@ -259,7 +283,10 @@ function parseTask(channel: Channel, stage: Stage, response: Response, raw: any,
   } else if (state === 'succeeded') {
     task.status = 'completed';
     task.progress = 100;
-    task.resultUrl = signedResult(raw.result_url, zhiyingApiBase(channel.baseUrl));
+    if (!['retrieving','delayed'].includes(raw.delivery_status)) {
+      const link = raw.result_url || transport.contentPath?.replace('{task_id}', id);
+      task.resultUrl = signedResult(link, zhiyingApiBase(channel.baseUrl), id, transport);
+    }
   } else if (state === 'processing' || state === 'review') {
     task.status = 'processing';
   } else if (state !== 'queued' && state !== 'created') {
@@ -272,29 +299,47 @@ function parseTask(channel: Channel, stage: Stage, response: Response, raw: any,
   return task;
 }
 
-export async function createZhiyingVideo(channel: Channel, payload: Payload, key: string, approvedModel?: string) {
+export async function createZhiyingVideo(channel: Channel, payload: Payload, key: string, approvedModel?: string, snapshot?: ZhiyingTransport) {
   if ((!isZhiyingVideoModel(payload?.model) && (!approvedModel || payload?.model !== approvedModel)) || typeof payload?.model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._/-]{0,239}$/.test(payload.model) || typeof key !== 'string' || !/^[\x21-\x7e]{8,200}$/.test(key)) throw new ZhiyingApiError('智赢提交型号或幂等键无效', 0, true);
-  const { response, raw } = await api(channel, '创建任务', '/v1/generations', {
+  const transport = originalZhiyingTransport(snapshot);
+  const { response, raw } = await api(channel, '创建任务', transport.createPath, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key }, body: JSON.stringify(payload),
   });
-  return parseTask(channel, '创建任务', response, raw, undefined, payload.model);
+  return parseTask(channel, '创建任务', response, raw, undefined, payload.model, transport);
 }
-export async function pollZhiyingVideo(channel: Channel, taskId: string, expectedModel?: string) {
+export async function pollZhiyingVideo(channel: Channel, taskId: string, expectedModel?: string, snapshot?: ZhiyingTransport) {
   if (!validTaskId(taskId)) throw new ZhiyingApiError('智赢原任务编号无效');
-  const { response, raw } = await api(channel, '查询原任务', '/v1/generations/' + encodeURIComponent(taskId));
-  return parseTask(channel, '查询原任务', response, raw, taskId, expectedModel);
+  const transport = originalZhiyingTransport(snapshot);
+  const { response, raw } = await api(channel, '查询原任务', transport.queryPath.replace('{task_id}', taskId));
+  return parseTask(channel, '查询原任务', response, raw, taskId, expectedModel, transport);
 }
 
-export async function fetchZhiyingVideoContent(channel: Channel, taskId: string, resultUrl?: string, model?: string): Promise<Buffer> {
+export async function fetchZhiyingVideoContent(channel: Channel, taskId: string, resultUrl?: string, model?: string, snapshot?: ZhiyingTransport): Promise<Buffer> {
   if (!validTaskId(taskId)) throw new ZhiyingApiError('智赢原任务编号无效');
+  const transport = originalZhiyingTransport(snapshot);
+  const base = zhiyingApiBase(channel.baseUrl);
   const refresh = async () => {
-    const task = await pollZhiyingVideo(channel, taskId, model);
+    const task = await pollZhiyingVideo(channel, taskId, model, transport);
     if (task.status !== 'completed' || !task.resultUrl) throw new ZhiyingApiError('原视频尚未返回可保存的签名链接');
     return task.resultUrl;
   };
-  const source = resultUrl ? signedResult(resultUrl, zhiyingApiBase(channel.baseUrl)) : await refresh();
+  const source = resultUrl ? signedResult(resultUrl, base, taskId, transport) : await refresh();
   if (!source) throw new ZhiyingApiError('原视频结果链接格式无效');
-  const download = (url: string) => downloadPublicMedia(url, AbortSignal.timeout(300_000), maxResultBytes, 'video', true);
+  const download = async (url: string) => {
+    // Only the exact provider content endpoint can receive the channel key.
+    // Never forward it to a CDN or an arbitrary result URL.
+    if (transport.contentPath && url === base + transport.contentPath.replace('{task_id}', taskId)) {
+      const res = await fetch(url, { headers: { Authorization: 'Bearer ' + channel.apiKey },
+        redirect: 'manual', signal: AbortSignal.timeout(60_000) });
+      const location = res.headers.get('location');
+      await res.body?.cancel();
+      if (res.status !== 307 || !location) throw new ZhiyingApiError('智赢成片下载未返回有效跳转，HTTP ' + res.status, res.status);
+      const target = new URL(location, url);
+      if (target.protocol !== 'https:' || target.username || target.password) throw new ZhiyingApiError('智赢成片跳转地址无效');
+      url = target.href;
+    }
+    return downloadPublicMedia(url, AbortSignal.timeout(300_000), maxResultBytes, 'video', true);
+  };
   try {
     return await download(source);
   } catch (error: any) {

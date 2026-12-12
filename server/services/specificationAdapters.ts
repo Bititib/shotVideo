@@ -1,3 +1,5 @@
+import { originalZhiyingTransport } from './zhiyingTransport.js';
+import type { ZhiyingTransport } from '../../shared/zhiyingModelConfiguration.js';
 import { validateConfiguredSnumomRequest } from './snumomConfiguredExecution.js';
 import { buildImage2proVideoPayload, buildImage2proImagePayload } from './image2proPayload.js';
 import { image2proCredential, isImage2proChannel, submitImage2pro, pollImage2pro, normalizeImage2pro, image2proModels, Image2proError } from './image2proAdapter.js';
@@ -466,18 +468,21 @@ export async function submitSpecificationVideo(target: RouteCandidate, request: 
     }
   }
   if (c.type === 'zhiying') {
-    if (exec !== request.body.model || !configuredZhiyingProfile(exec, c.id, model)) throw new SpecificationUpstreamError('智赢视频型号映射不一致', false, false, false, 0, true);
+    const profile = configuredZhiyingProfile(exec, c.id, model);
+    if (exec !== request.body.model || !profile) throw new SpecificationUpstreamError('智赢视频型号映射不一致', false, false, false, 0, true);
+    const transport = originalZhiyingTransport(profile.transport);
     let payload: Awaited<ReturnType<typeof prepareZhiyingVideo>>;
     try {
       payload = await prepareZhiyingVideo(c, { model, prompt: request.prompt, input: { ...i, images: request.images, videos: request.videos, audios: request.audios },
-        publicBaseUrl: request.publicBaseUrl }, { userId: request.ownerId, profile: configuredZhiyingProfile(exec, c.id, model) });
+        publicBaseUrl: request.publicBaseUrl }, { userId: request.ownerId, profile });
+      if (profile.supportsAudioSwitch && typeof request.body.generate_audio === 'boolean') payload.generate_audio = request.body.generate_audio;
       if (request.body.reference_mode === 'multi_reference') payload.reference_mode = 'multi_reference';
       if (request.body.reference_image_processing === 'direct') payload.reference_image_processing = 'direct';
     } catch (error: any) { throw new SpecificationUpstreamError(error.message, false, false, false, error.status || 0, true); }
     const key = randomUUID();
-    onStarting({ zhiyingKey: key, zhiyingPayload: payload, zhiyingPayloadHash: zhiyingPayloadHash(key, payload), zhiyingCredential: zhiyingCredentialFingerprint(c) });
+    onStarting({ zhiyingKey: key, zhiyingPayload: payload, zhiyingTransport: transport, zhiyingPayloadHash: zhiyingPayloadHash(key, payload, transport), zhiyingCredential: zhiyingCredentialFingerprint(c) });
     let task;
-    try { task = await createZhiyingVideo(c, payload, key, model); }
+    try { task = await createZhiyingVideo(c, payload, key, model, transport); }
     catch (error) {
       if (error instanceof ZhiyingApiError) throw new SpecificationUpstreamError(error.message, false, !error.confirmedFailure, false, error.status, error.confirmedFailure);
       throw error;
@@ -730,12 +735,12 @@ export async function submitSpecificationVideo(target: RouteCandidate, request: 
   if ((target.route.snumom || isSnumomWanVideoModel(exec) || exec === SNUMOM_MUSE_MODEL) && isSnumomWanChannel(c) && ['completed','failed'].includes(String(job.status).toLowerCase())) onStarting({videoId:String(id),upstreamTaskId:String(id),snumomInitialTask:job});
   return String(id);
 }
-export async function pollSpecificationVideo(channel: any, taskId: string, executionModel?: string, referenceVideoSeconds = 0) {
+export async function pollSpecificationVideo(channel: any, taskId: string, executionModel?: string, referenceVideoSeconds = 0, transport?: ZhiyingTransport) {
   if (isApipathChannel(channel)) return pollApipathVideo(channel, taskId);
   if (channel.type === 'wanfeng') return pollWanfengVideo(channel, taskId);
   if(isImage2proChannel(channel))return pollImage2pro(channel,'video',taskId);
   if (isMinikeyChannel(channel)) return pollMinikey(channel, 'videos', taskId);
-  if (channel.type === 'zhiying') return pollZhiyingVideo(channel, taskId, executionModel);
+  if (channel.type === 'zhiying') return pollZhiyingVideo(channel, taskId, executionModel, transport);
   if (isSiYueTianManagedVideoModel(executionModel)) return pollSiYueTianMinimax(channel, taskId);
   if (isZonghengChannel(channel)) {
     const response = await fetchVideoTaskResponse(zonghengTaskUrl(channel.baseUrl, taskId), { headers: { Authorization: 'Bearer ' + channel.apiKey, 'Cache-Control': 'no-cache, no-store' }, cache: 'no-store', redirect: 'error' });

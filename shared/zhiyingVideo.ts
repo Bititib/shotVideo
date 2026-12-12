@@ -48,10 +48,11 @@ export function zhiyingVideoSpec(id: ZhiyingVideoModel) {
   return { ...products[id], defaultDuration, limits };
 }
 
-export function validateZhiyingVideoInput(model: string, prompt: string, input: RoutingInput, profile?: { limits: ModelInputLimits; promptMax: number }): string[] {
+export function validateZhiyingVideoInput(model: string, prompt: string, input: RoutingInput, profile?: { limits: ModelInputLimits; promptMax: number; promptMin?: number }): string[] {
   const { limits, promptMax } = profile ?? zhiyingVideoSpec(model as ZhiyingVideoModel);
   const reasons = routingMismatches(limits, input, 'video');
   if (!prompt.trim()) reasons.push('请输入视频描述');
+  if (profile?.promptMin && Array.from(prompt.trim()).length < profile.promptMin) reasons.push('提示词至少 ' + profile.promptMin + ' 个字符');
   if (Array.from(prompt).length > promptMax) reasons.push(`${model} 提示词最多 ${promptMax} 个字符`);
   // Canvas emits these one-based labels after resolving stable node bindings.
   // Copied prompts can retain a label after its media was removed; never submit

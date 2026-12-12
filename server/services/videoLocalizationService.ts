@@ -1,3 +1,4 @@
+import type { ZhiyingTransport } from '../../shared/zhiyingModelConfiguration.js';
 import { isMinikeyChannel, fetchMinikeyFile, minikeyCredential } from './minikeyAdapter.js';
 import { isHussChannel } from './hussVideoAdapter.js';
 import { downloadYinhe, matchesYinheCredential } from './yinheVideoAdapter.js';
@@ -67,6 +68,7 @@ export async function downloadAndLocalizeVideo(
   originalSiYueTianCredential?: string,
   originalWanfengCredential?: string,
   originalYinheCredential?: string,
+  zhiyingTransport?: ZhiyingTransport,
 ): Promise<string> {
   const originalZhiying = Boolean(originalCredential) || isZhiyingVideoModel(model);
   if (!url && !originalZhiying) throw new Error('Upstream completed without a video URL');
@@ -110,7 +112,7 @@ export async function downloadAndLocalizeVideo(
     : channel?.type === 'wanfeng'
     ? 'wanfeng_' + channel.id + '_' + crypto.createHash('sha256').update(JSON.stringify([originalWanfengCredential, videoId])).digest('hex')
     : channel?.type === 'zhiying'
-    ? 'zhiying_' + channel.id + '_' + crypto.createHash('sha256').update(JSON.stringify([originalCredential, videoId])).digest('hex')
+    ? 'zhiying_' + channel.id + '_' + crypto.createHash('sha256').update(JSON.stringify(zhiyingTransport && zhiyingTransport.createPath !== '/v1/generations' ? [originalCredential, zhiyingTransport.createPath, videoId] : [originalCredential, videoId])).digest('hex')
     : `${model}_${videoId}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 160);
   for (const extension of ['mp4', 'webm']) {
     const existingName = `video_${safeId}.${extension}`;
@@ -127,7 +129,7 @@ export async function downloadAndLocalizeVideo(
   let buffer: Buffer;
   let contentType = '';
   if (channel?.type === 'zhiying') {
-    buffer = await fetchZhiyingVideoContent(channel, videoId, url, model);
+    buffer = await fetchZhiyingVideoContent(channel, videoId, url, model, zhiyingTransport);
   } else {
     let response = channel?.type === 'yinhe' ? await downloadYinhe(channel, videoId) : isXdealChannel(channel) ? await fetchXdealContent(channel!, videoId, url) : isMaxforaiChannel(channel) ? await fetchMaxforaiVideoContent(channel!, videoId, url) : isPokooChannel(channel) ? await fetchPokooVideoContent(channel!, videoId, url) : isApipathChannel(channel) ? await fetchApipathVideoContent(channel!,videoId,url) : channel?.type === 'wanfeng' ? await fetchWanfengVideoContent(channel, videoId, url) : isMinikeyChannel(channel) ? await fetchMinikeyFile(channel, 'videos', videoId) : authenticatedV6kContent ? await fetchV6kVideoContent(channel, videoId) : isMegabyChannel(channel) ? await fetchMegabyVideoContent(channel, url, videoId) : await fetch(url, { headers, signal: AbortSignal.timeout(300_000),
       ...(originalSiYueTianCredential && headers.Authorization ? { redirect: 'error' } : {}) });

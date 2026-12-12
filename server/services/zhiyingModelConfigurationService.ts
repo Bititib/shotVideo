@@ -31,6 +31,7 @@ export function listZhiyingModelConfigurations(channelId: number): ZhiyingModelC
   return getModelSpecifications().filter(spec => spec.routes.some(r => r.channelId === channelId)).map(spec => {
     const current = configuration(channel, spec.modelId), route = current.route!;
     return { modelId: spec.modelId, upstreamModel: route.upstreamModel, limits: spec.limits,
+      promptMax: current.binding?.profile.promptMax, expectedPath: current.binding?.profile.transport?.createPath ?? '/v1/generations',
       enabled: spec.enabled, routeEnabled: route.enabled, version: current.version, editable: !current.reason, reason: current.reason };
   });
 }
@@ -72,11 +73,18 @@ async function checkedProfile(channelId: number, draft: ZhiyingModelDraft) {
   const option = options.find(row => row.id === draft.upstreamModel);
   if (!option?.profile) throw fail(option?.reason || '当前 Key 可用目录未返回该上游模型', 409);
   checkSubset(draft.limits, option.profile.limits);
-  return { ...option.profile, limits: draft.limits };
+  const upstream = option.profile;
+  if (draft.expectedPath !== undefined && draft.expectedPath !== upstream.transport?.createPath)
+    throw fail('上游接口已变更，请重新读取目录并选择型号', 409);
+  const max = draft.promptMax === undefined ? upstream.promptMax : draft.promptMax;
+  if (!Number.isSafeInteger(max) || max < (upstream.promptMin ?? 1) || max > (upstream.localPromptLimit ? 1000000 : upstream.promptMax))
+    throw fail('本站提示词上限必须为正整数，且不超过上游声明的范围');
+  return { ...upstream, promptMax: max, limits: draft.limits };
 }
 export async function previewZhiyingModelRequest(channelId: number, draft: ZhiyingModelDraft) {
   const profile = await checkedProfile(channelId, draft);
-  return { method: 'POST', path: '/v1/generations', body: { model: draft.upstreamModel, prompt: 'A calm ocean at sunrise.',
+  return { method: 'POST', path: profile.transport!.createPath, queryPath: profile.transport!.queryPath,
+    contentPath: profile.transport!.contentPath, promptMax: profile.promptMax, body: { model: draft.upstreamModel, prompt: 'A calm ocean at sunrise.',
     resolution: profile.limits.resolutions[0], duration: profile.limits.defaultSeconds, aspect_ratio: profile.limits.ratios[0] } };
 }
 export async function saveZhiyingModelConfiguration(channelId: number, value: ZhiyingModelDraft, version: string | null) {

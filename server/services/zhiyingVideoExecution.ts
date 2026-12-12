@@ -20,6 +20,11 @@ export function normalizeZhiyingRequest(body: Record<string, any>, defaultSecond
   if (body.resolution === undefined && body.output_resolution === undefined) body.resolution = profile?.limits.resolutions[0];
   if (body.ratio === undefined && body.aspect_ratio === undefined) body.aspect_ratio = profile?.limits.ratios[0];
   for (const field of Object.keys(body)) {
+    if (field === 'generate_audio' && profile?.supportsAudioSwitch) {
+      if (body[field] === 'true' || body[field] === 'false') body[field] = body[field] === 'true';
+      if (typeof body[field] !== 'boolean') throw new Error('generate_audio 必须为布尔值');
+      continue;
+    }
     if (field === 'reference_mode' && body[field] === 'multi_reference'
       || field === 'reference_image_processing' && body[field] === 'direct') continue;
     if (body[field] !== undefined && !permittedFields.has(field)) throw new Error('该视频型号不支持参数：' + field);
@@ -50,8 +55,8 @@ export function zhiyingCredentialFingerprint(channel: { baseUrl: string; apiKey:
 }
 
 /** Include the key as well as the exact uploaded file list and its order. */
-export function zhiyingPayloadHash(key: string, payload: unknown): string {
-  return createHash('sha256').update(JSON.stringify([key, payload])).digest('hex');
+export function zhiyingPayloadHash(key: string, payload: unknown, transport?: unknown): string {
+  return createHash('sha256').update(JSON.stringify(transport === undefined ? [key, payload] : [key, payload, transport])).digest('hex');
 }
 
 export function assertZhiyingOriginalChannel(channel: any, metadata: Record<string, any>): void {

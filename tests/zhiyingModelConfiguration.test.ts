@@ -1,3 +1,5 @@
+import { zhiyingCatalogProfile } from '../server/services/zhiyingCatalogProfile.js';
+import { decemberRows } from './helpers/zhiyingDecemberModels.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sqlite } from '../server/db/index.js';
 import { ChannelService } from '../server/services/channelService.js';
@@ -206,4 +208,52 @@ it('preserves a manual draft validation failure without creating a model or over
   expect(listZhiyingModelConfigurations(channelId)).toEqual([original]);
   expect(ChannelService.getChannelRaw(channelId)!.modelMapping).toBe(before.modelMapping);
   expect(sqlite.prepare('SELECT model_id FROM models WHERE model_id=?').get('Lx-Manual')).toBeUndefined();
+});
+
+it.each(decemberRows)('previews and revalidates $id against the actual catalog without a paid request', async row => {
+  catalog = {data:[row]};
+  const profile = (await listZhiyingCatalogOptions(channelId)).options[0].profile!;
+  const draft = {...manualDraft(), upstreamModel:row.id, limits:profile.limits};
+  expect(await previewZhiyingModelRequest(channelId,draft)).toMatchObject({path:row.create_endpoint,queryPath:row.status_endpoint});
+  const saved = await saveZhiyingModelConfiguration(channelId,draft,null);
+  expect(saved.expectedPath).toBe(row.create_endpoint);
+  expect((await ChannelService.syncModels(channelId)).models).toContain(draft.modelId);
+  expect(wire.mock.calls.every(([url])=>url.endsWith('/v1/models'))).toBe(true);
+});
+
+it('allows a local prompt cap only within a fresh authorized protocol and pauses a changed route',async()=>{
+  const row = decemberRows.find(r=>r.id==='muse')!;
+  catalog={data:[row]};
+  const profile=zhiyingCatalogProfile(row);
+  expect(profile.localPromptLimit).toBe(true);
+  const draft={...manualDraft(),upstreamModel:row.id,limits:profile.limits,promptMax:35000,expectedPath:'/v1/generations'};
+  const saved=await saveZhiyingModelConfiguration(channelId,draft,null);
+  expect(saved.promptMax).toBe(35000);
+  expect((await ChannelService.syncModels(channelId)).models).toContain(draft.modelId);
+  catalog={data:[{...row,prompt_max:100}]};
+  await expect(previewZhiyingModelRequest(channelId,draft)).rejects.toThrow(/上游/);
+  catalog={data:[{...row,create_endpoint:'/v1/new-line/generations',status_endpoint:'/v1/new-line/generations/{task_id}'}]};
+  await expect(previewZhiyingModelRequest(channelId,draft)).rejects.toThrow(/接口已变更/);
+  expect((await ChannelService.syncModels(channelId)).models).not.toContain(draft.modelId);
+  expect(zhiyingBindings(sqlite)[0].profile.transport?.createPath).toBe('/v1/generations');
+});
+
+it('supports compatible future paths while rejecting mixed, absolute and incomplete endpoints',async()=>{
+  const row={...decemberRows[0],id:'future',create_endpoint:'/v1/future/generations',status_endpoint:'/v1/future/generations/{task_id}',content_endpoint:undefined};
+  catalog={data:[row]};
+  expect((await listZhiyingCatalogOptions(channelId)).options[0].profile?.transport?.createPath).toBe(row.create_endpoint);
+  for(const change of [{create_endpoint:'https://example.invalid/generations'},{status_endpoint:undefined},{content_endpoint:'/v1/other/generations/{task_id}/content'},{create_endpoint:'/v1/../generations'},{prompt_max:0}]) {
+    catalog={data:[{...row,...change}]};
+    expect((await listZhiyingCatalogOptions(channelId)).options[0].profile).toBeUndefined();
+  }
+});
+
+it('can supply missing optional defaults from provider choices but cannot expand the permitted values',async()=>{
+  const row={...decemberRows[0],default_duration:undefined,default_resolution:undefined};
+  catalog={data:[row]};
+  const profile=zhiyingCatalogProfile(row);
+  expect(profile.localDefaults).toEqual(['默认时长','默认清晰度']);
+  const draft={...manualDraft(),upstreamModel:row.id,limits:{...profile.limits,defaultSeconds:15,resolutions:['4k','720p']}};
+  expect((await previewZhiyingModelRequest(channelId,draft)).body).toMatchObject({duration:15,resolution:'4k'});
+  await expect(previewZhiyingModelRequest(channelId,{...draft,limits:{...draft.limits,defaultSeconds:999}})).rejects.toThrow(/默认时长/);
 });

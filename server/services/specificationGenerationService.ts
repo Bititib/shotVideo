@@ -1,3 +1,4 @@
+import { originalZhiyingTransport } from './zhiyingTransport.js';
 import { normalizeConfiguredSnumomBody, prepareConfiguredSnumomBilling } from './snumomConfiguredExecution.js';
 import { normalizeImage2proInput } from './image2proInput.js';
 import { image2proCredential, Image2proError } from './image2proAdapter.js';
@@ -291,6 +292,8 @@ function failContent(id: number, message: string) {
 }
 async function pollVideo(id: number, channel: any, taskId: string, onEvent: (data: any) => void) {
   const zhiying = channel.type === 'zhiying';
+  const transport = zhiying ? originalZhiyingTransport(metadata(id).zhiyingTransport) : undefined;
+  const zhiyingInterval = transport?.pollMs ?? 8_000;
   const wanfeng = channel.type === 'wanfeng';
   if (zhiying || metadata(id).zhiyingOrder) assertZhiyingOriginalChannel(channel, metadata(id));
   if (isZonghengChannel(channel) && isRetiredZonghengTask(metadata(id))) { holdForReview(id, RETIRED_ZONGHENG_MESSAGE, 'query'); return; }
@@ -392,7 +395,7 @@ async function pollVideo(id: number, channel: any, taskId: string, onEvent: (dat
               else task = await pollSpecificationVideo(channel,taskId,meta.actualModel,meta.referenceVideoSeconds || 0);
             }
             else task = zhiying || isSiYueTianManagedVideoModel(meta.actualModel)
-              ? await pollSpecificationVideo(channel, taskId, zhiying ? meta.upstreamModel : meta.actualModel) : await pollSpecificationVideo(channel, taskId);
+              ? await pollSpecificationVideo(channel, taskId, zhiying ? meta.upstreamModel : meta.actualModel, 0, transport) : await pollSpecificationVideo(channel, taskId);
           }
         }
       }
@@ -402,7 +405,7 @@ async function pollVideo(id: number, channel: any, taskId: string, onEvent: (dat
       const message = transportDiagnostic(channel.type || 'OpenAI-compatible', '任务查询 task_id=' + taskId + '；正在重试，请勿重复提交', error, channel.apiKey);
       patch(id, { progressText: message, upstreamQueryError: message, lastQueryAt: new Date().toISOString(), lastQueryStatus: status, queryFailures: ++queryFailures });
       onEvent({ type: 'status', message, contentId: id });
-      await wait(channel.type==='image2pro' ? Math.max(10000,error?.retryAfterMs||0) : zhiying ? Math.max(8_000, Number(error?.retryAfterMs) || 0) : isZonghengChannel(channel) ? v6kQueryRetryDelay(queryFailures, error?.retryAfter) : isHussChannel(channel) ? Math.max(12_000, Number(error?.retryAfterMs) || 0) : 12_000); continue;
+      await wait(channel.type==='image2pro' ? Math.max(10000,error?.retryAfterMs||0) : zhiying ? Math.max(zhiyingInterval, Number(error?.retryAfterMs) || 0) : isZonghengChannel(channel) ? v6kQueryRetryDelay(queryFailures, error?.retryAfter) : isHussChannel(channel) ? Math.max(12_000, Number(error?.retryAfterMs) || 0) : 12_000); continue;
     }
     queryFailures = 0;
     if (channel.type === 'yinhe' && task.status === 'needs_review') {
@@ -419,7 +422,7 @@ async function pollVideo(id: number, channel: any, taskId: string, onEvent: (dat
     if (zhiying && metadata(id).upstreamGenerated && task.status !== 'completed') {
       patch(id, { upstreamQueryError: '智赢已确认生成，后续查询状态为 ' + task.upstreamStatus + '；继续核对原任务交付',
         progressText: '原视频已生成，正在核对成品地址' });
-      await wait(8_000); continue;
+      await wait(zhiyingInterval); continue;
     }
     patch(id, { upstreamQueryError: null });
     const progressKnown = task.progressKnown ?? (typeof task.progress === 'number' && Number.isFinite(task.progress));
@@ -458,7 +461,9 @@ async function pollVideo(id: number, channel: any, taskId: string, onEvent: (dat
             : progress.phase === 'retrying' ? `下载中断，已保留 ${mb(progress.bytes)} MB；等待恢复原任务`
             : `视频下载中：${mb(progress.bytes)}${progress.total ? ' / ' + mb(progress.total) : ''} MB${progress.resumable ? '（支持安全续传）' : ''}`;
           patch(id, { downloadProgress: { ...progress, updatedAt: new Date().toISOString() }, progressText: message });
-        }, ...(channel.type === 'yinhe' ? [undefined,undefined,undefined,undefined,originalYinhe] : zhiying ? [metadata(id).zhiyingCredential] : isMinikeyChannel(channel) ? [undefined,metadata(id).minikeyCredential]
+        }, ...(channel.type === 'yinhe' ? [undefined,undefined,undefined,undefined,originalYinhe] : zhiying
+          ? (transport?.contentPath || transport?.createPath !== '/v1/generations'
+            ? [metadata(id).zhiyingCredential, undefined, undefined, undefined, undefined, transport] : [metadata(id).zhiyingCredential]) : isMinikeyChannel(channel) ? [undefined,metadata(id).minikeyCredential]
           : metadata(id).siYueTianVideoCredential ? [undefined, undefined, metadata(id).siYueTianVideoCredential]
             : wanfeng ? [undefined, undefined, undefined, metadata(id).wanfengCredential] : []));
       } catch (error: any) {
@@ -490,7 +495,7 @@ async function pollVideo(id: number, channel: any, taskId: string, onEvent: (dat
         onEvent({ type: 'complete', videoUrl: localized, contentId: id }); return;
       }
     }
-    await wait(saveRetryMs || (isApipathChannel(channel) ? 5_000 : channel.type==='image2pro' ? Math.max(10000,task.pollAfterMs||0,metadata(id).image2proPollInterval||0) : isZonghengChannel(channel) ? 20_000 : isFunAiChannel(channel) ? 5_000 : isHussChannel(channel) ? 15_000 : 8_000));
+    await wait(saveRetryMs || (zhiying ? zhiyingInterval : isApipathChannel(channel) ? 5_000 : channel.type==='image2pro' ? Math.max(10000,task.pollAfterMs||0,metadata(id).image2proPollInterval||0) : isZonghengChannel(channel) ? 20_000 : isFunAiChannel(channel) ? 5_000 : isHussChannel(channel) ? 15_000 : 8_000));
   }
   if (isApipathChannel(channel) && (metadata(id).apipathCompletedReceipt || Date.now()-Number(metadata(id).apipathWaitStartedAt)<12*60*60_000)) {
     patch(id,{apipathResumeAt:Date.now()+5_000});return;
@@ -645,7 +650,8 @@ async function runVideo(id: number, candidates: RouteCandidate[], request: Speci
         if (uncertain) {
           if (target.channel.type === 'zhiying' && !taskId) {
             patch(id, { zhiyingResumeAt: Date.now() + 8_000,
-              ...(e instanceof SpecificationUpstreamError && e.upstreamStatus === 409 ? { zhiyingReplayStopped: true } : {}) });
+              ...(metadata(id).zhiyingTransport?.createPath !== '/v1/generations' ||
+                e instanceof SpecificationUpstreamError && e.upstreamStatus === 409 ? { zhiyingReplayStopped: true } : {}) });
           }
           const message = e.message + '；' + (taskId ? '原任务处理异常，请勿重复提交' : '提交结果待核实，请勿重复提交');
           noteRouteResult(target.healthKey, false, e.message); holdForReview(id, message, taskId ? pollingStarted ? 'query' : 'local' : 'submission'); onEvent({ type: 'status', message }); return;
@@ -1342,8 +1348,13 @@ async function resumeZhiyingOrder(id: number) {
     await pollVideo(id, channel, taskId, () => {}); return;
   }
   if (!meta.zhiyingKey || !meta.zhiyingPayload || meta.zhiyingPayload.model !== meta.upstreamModel
-    || zhiyingPayloadHash(meta.zhiyingKey, meta.zhiyingPayload) !== meta.zhiyingPayloadHash)
+    || zhiyingPayloadHash(meta.zhiyingKey, meta.zhiyingPayload, meta.zhiyingTransport) !== meta.zhiyingPayloadHash)
     throw new Error('智赢原请求快照或幂等键缺失或不一致，无法安全恢复原提交');
+  // The dedicated APIs document a mandatory key, but no safe replay contract.
+  if (originalZhiyingTransport(meta.zhiyingTransport).createPath !== '/v1/generations') {
+    patch(id, { zhiyingReplayStopped: true });
+    throw new Error('智赢独立接口未确认受理，请核对原回执，禁止自动重发');
+  }
   if (meta.zhiyingReplayStopped) throw new Error(meta.error || '智赢原提交需要核对，已停止自动重放');
   // The upstream documents same-key retries but gives no retention period.
   // Only recent lost acknowledgements get automatic replay; known IDs are GET-only at any age.
@@ -1364,7 +1375,7 @@ async function resumeZhiyingOrder(id: number) {
   if (!replayClaim) return;
   if (replayClaim === 'stopped') throw new Error('智赢原提交仍无任务编号，已达到本站自动核对范围（首次发送后10分钟内、最多3次同键恢复）；保留预扣，请核实原单');
   let original;
-  try { original = await createZhiyingVideo(channel!, meta.zhiyingPayload, meta.zhiyingKey, meta.upstreamModel); }
+  try { original = await createZhiyingVideo(channel!, meta.zhiyingPayload, meta.zhiyingKey, meta.upstreamModel, meta.zhiyingTransport); }
   finally { patch(id, { zhiyingReplayLeaseUntil: null }); }
   sqlite.transaction(() => {
     assertOriginalVideoReservation(id, metadata(id));

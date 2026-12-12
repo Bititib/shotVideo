@@ -143,3 +143,25 @@ it('distinguishes a local configuration read failure from an empty model list an
   await screen.findByText('0 个');
   expect(screen.getByLabelText('本站名称 / API 模型 ID')).toHaveValue('Lx-Retry');
 });
+
+it('shows dedicated paths and supports local prompt limits without retaining them on a model change',async()=>{
+  const transport={createPath:'/v1/sample/generations',queryPath:'/v1/sample/generations/{task_id}',pollMs:8000};
+  api.catalog.mockResolvedValue({options:[
+    {id:'muse',profile:{limits,promptMax:20000,localPromptLimit:true}},
+    {id:'sample',profile:{limits,promptMax:4000,transport}}
+  ],warnings:[]});
+  render(<ZhiyingModelConfigurationPanel channelId={4} onClose={vi.fn()} onSaved={vi.fn()} />);
+  await screen.findByRole('option',{name:'muse'});
+  fireEvent.change(screen.getByLabelText('本站名称 / API 模型 ID'),{target:{value:'Lx-Sample'}});
+  const select=screen.getByLabelText('智赢上游型号');
+  fireEvent.change(select,{target:{value:'muse'}});
+  expect(screen.getByText(/上游未声明提示词上限/)).toBeVisible();
+  fireEvent.change(screen.getByLabelText(/本站提示词上限/),{target:{value:'25000'}});
+  fireEvent.click(screen.getByText('预览上游请求'));
+  await waitFor(()=>expect(api.preview).toHaveBeenCalledWith(4,expect.objectContaining({promptMax:25000})));
+  fireEvent.change(select,{target:{value:'sample'}});
+  expect(screen.getByText('GET '+transport.queryPath)).toBeVisible();
+  expect(screen.getByLabelText(/本站提示词上限/)).toHaveValue(4000);
+  fireEvent.click(screen.getByText('校验并保存'));
+  await waitFor(()=>expect(api.save).toHaveBeenCalledWith(4,expect.objectContaining({expectedPath:transport.createPath,promptMax:4000}),null));
+});

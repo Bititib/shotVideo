@@ -1,3 +1,4 @@
+import { decemberRows } from './helpers/zhiyingDecemberModels.js';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import express from 'express';
 import jwt from 'jsonwebtoken';
@@ -89,14 +90,16 @@ beforeEach(async () => {
     const target = new URL(url);
     if (target.origin === origin) return localFetch(url, init);
     if (target.origin !== ZHIYING_BASE_URL) throw new Error('Unexpected test destination: ' + target.origin);
-    if (target.pathname === '/v1/models') return Response.json({ data: [...ZHIYING_VIDEO_MODELS.map(id => ({id, media_type:'video', status:'available'})), manualCatalogRow, ...documentedZhiyingRows, ...novemberZhiyingRows] });
+    if (target.pathname === '/v1/models') return Response.json({ data: [...ZHIYING_VIDEO_MODELS.map(id => ({id, media_type:'video', status:'available'})), manualCatalogRow, ...documentedZhiyingRows, ...novemberZhiyingRows, ...decemberRows] });
     if (target.pathname === '/v1/files' && init?.method === 'POST') {
       const file = (init.body as FormData).get('file') as Blob;
       uploaded.push(Buffer.from(await file.arrayBuffer()));
       return Response.json({id:'file_' + uploaded.length}, {status:201});
     }
-    if (target.pathname === '/v1/generations' && init?.method === 'POST') {
+    if (target.pathname.endsWith('/generations') && init?.method === 'POST') {
       const payload = JSON.parse(String(init.body));
+      const path = decemberRows.find(row => row.id === payload.model)?.create_endpoint || '/v1/generations';
+      if (target.pathname !== path) throw new Error('Incorrect model path: ' + target.pathname);
       created.push({payload, key: new Headers(init.headers).get('Idempotency-Key')});
       if (reject) return Response.json({ error: { code: 'insufficient_points', message: '测试渠道积分不足', request_id: 'req_balance' } }, {status:402});
       return Response.json({id:'video_task_abcdefghijklmn', object:'video', model:payload.model, status:'succeeded', cost_points:498,
@@ -299,7 +302,7 @@ it('uses the upstream receipt and original credential to recover a missing API d
   expect(tokenBalance()).toBe(98);
 });
 
-it.each([manualCatalogRow, ...documentedZhiyingRows, ...novemberZhiyingRows].flatMap(row => ['/api/video/generate', '/v1/videos'].map(endpoint => ({ row, endpoint }))))
+it.each([manualCatalogRow, ...documentedZhiyingRows, ...novemberZhiyingRows, ...decemberRows].flatMap(row => ['/api/video/generate', '/v1/videos'].map(endpoint => ({ row, endpoint }))))
 ('dispatches $row.id through $endpoint with matching public names and the mapped upstream', async ({ row, endpoint }) => {
   const manualUpstream = row.id;
   await enableManual(row);
@@ -311,26 +314,31 @@ it.each([manualCatalogRow, ...documentedZhiyingRows, ...novemberZhiyingRows].fla
   const pricing = await (await call('/v1/pricing')).json() as any;
   expect(pricing.data).toContainEqual(expect.objectContaining({ model: manualId }));
   db.update(apiTokens).set({ allowedModels: JSON.stringify([manualId]) }).run();
-  const response = await call(endpoint, { model: manualId, prompt: 'sea' }, 'manual-idem-1');
+  const input = { model: manualId, prompt: 'A calm ocean at sunrise.',
+    ...(row.id === 'happywan-rush' ? { aspect_ratio:'auto',generate_audio:false } : {}),
+    ...(row.id === 'sd-2.5-fullblood-line1' ? { resolution:'4k' } : {}) };
+  const response = await call(endpoint, input, 'manual-idem-1');
   expect(response.ok).toBe(true);
   const responseBody = endpoint.startsWith('/v1') ? await response.json() as any : await response.text();
   await vi.waitFor(() => expect(db.select().from(contents).get()?.status).toBe('completed'));
   expect(created[0].payload).toMatchObject({ model: manualUpstream, duration: row.default_duration });
+  if (row.id === 'happywan-rush') expect(created[0].payload).toMatchObject({ aspect_ratio:'auto',generate_audio:false });
+  if (row.id === 'sd-2.5-fullblood-line1') expect(created[0].payload.resolution).toBe('4k');
   const meta = JSON.parse(db.select().from(contents).get()!.metadata);
   expect(meta).toMatchObject({ zhiyingOrder: true, upstreamModel: manualUpstream, actualModel: manualId });
   if (endpoint.startsWith('/v1')) {
     expect(responseBody.model).toBe(manualId);
     expect(await (await call('/v1/videos/' + responseBody.id)).json()).toMatchObject({ model: manualId, status: 'completed' });
-    const repeated = await call(endpoint, { model: manualId, prompt: 'sea' }, 'manual-idem-1');
+    const repeated = await call(endpoint, input, 'manual-idem-1');
     expect(repeated.headers.get('X-Idempotency-Replayed')).toBe('true');
     expect(created).toHaveLength(1); expect(tokenBalance()).toBe(98);
   } else expect(accountBalance()).toBe(98);
 });
 
-it.each([manualCatalogRow, ...documentedZhiyingRows, ...novemberZhiyingRows])('refunds a backend-added $id batch rejection once and preserves the specific reason', async row => {
+it.each([manualCatalogRow, ...documentedZhiyingRows, ...novemberZhiyingRows, ...decemberRows])('refunds a backend-added $id batch rejection once and preserves the specific reason', async row => {
   await enableManual(row); reject = true;
   const batch = { name: 'manual', model: manualId, resolution: row.default_resolution, aspect_ratio: '16:9', video_length: 5,
-    autoRetry: false, maxRetries: 0, creatives: [{ prompt: 'sea', count: 1 }], requestKey: 'manual-batch-001', expectedUnitCost: 2 };
+    autoRetry: false, maxRetries: 0, creatives: [{ prompt: 'A calm ocean at sunrise.', count: 1 }], requestKey: 'manual-batch-001', expectedUnitCost: 2 };
   const result = await (await call('/api/video-batches', batch)).json() as any;
   expect(result.items).toHaveLength(1);
   await vi.waitFor(() => { tickVideoBatches(); expect(batchStore.item(result.items[0].id)).toMatchObject({ status: 'failed', billing_state: 'refunded', attempts: 1 }); });

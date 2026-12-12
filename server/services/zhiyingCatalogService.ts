@@ -1,3 +1,4 @@
+import { originalZhiyingTransport } from './zhiyingTransport.js';
 import { eq } from 'drizzle-orm';
 import {
   isZhiyingVideoModel, ZHIYING_CHANNEL_TYPE, ZHIYING_VIDEO_MODELS, zhiyingApiBase, zhiyingVideoSpec,
@@ -114,14 +115,19 @@ export async function syncZhiyingModels(channel: Channel) {
         const d = saved.limits.duration;
         const seconds = d.mode === 'options' ? d.values : d.mode === 'fixed' ? [d.min]
           : Array.from({ length: Math.floor((d.max - d.min) / d.step) + 1 }, (_, i) => d.min + i * d.step);
-        if (seconds.some(n => !allowsDuration(live.limits.duration, n)) || saved.promptMax > live.promptMax
+        if (seconds.some(n => !allowsDuration(live.limits.duration, n)) || !live.localPromptLimit && saved.promptMax > live.promptMax
+          || (saved.promptMin ?? 1) < (live.promptMin ?? 1)
+          || JSON.stringify(originalZhiyingTransport(saved.transport)) !== JSON.stringify(live.transport)
+          || saved.supportsAudioSwitch && !live.supportsAudioSwitch || live.distinctReferences && !saved.distinctReferences
+          || (['videoFormats','audioFormats','imageFormats'] as const).some(k => live[k] && (!saved[k] || saved[k]!.some(f => !live[k]!.includes(f))))
+          || (live.audioDurationMin ?? 0) > (saved.audioDurationMin ?? 0)
           || !saved.limits.resolutions.every(r => live.limits.resolutions.includes(r)) || !saved.limits.ratios.every(r => live.limits.ratios.includes(r))
           || (['maxImages', 'maxVideos', 'maxAudios', 'maxReferences'] as const).some(k => saved.limits[k]! > live.limits[k]!)
           || (['image', 'video', 'audio'] as const).some(k => saved.fileMaxBytes[k] > live.fileMaxBytes[k])
           || live.avDurationMax !== undefined && (saved.avDurationMax === undefined || saved.avDurationMax > live.avDurationMax)
           || live.videoDurationMin !== undefined && (saved.videoDurationMin === undefined || saved.videoDurationMin < live.videoDurationMin)
-          || (['videoDurationMax', 'videoDurationTotalMax'] as const).some(k => live[k] !== undefined && (saved[k] === undefined || saved[k]! > live[k]!))
-          || saved.videoDurationTotal !== live.videoDurationTotal || saved.referenceMode && !live.referenceMode || saved.directProcessing && !live.directProcessing)
+          || (['videoDurationMax', 'videoDurationTotalMax', 'audioDurationMax', 'audioDurationTotalMax', 'totalBytes'] as const).some(k => live[k] !== undefined && (saved[k] === undefined || saved[k]! > live[k]!))
+          || saved.limits.maxVideos > 0 && saved.videoDurationTotal !== live.videoDurationTotal || saved.referenceMode && !live.referenceMode || saved.directProcessing && !live.directProcessing)
           throw new Error('上游参数已变化，请重新核对并保存模型配置');
         return true;
       } catch (error) {

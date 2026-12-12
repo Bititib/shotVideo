@@ -1,3 +1,4 @@
+import { decemberRows } from './helpers/zhiyingDecemberModels.js';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 
@@ -151,6 +152,37 @@ function storeAcceptedOriginal(extra: Record<string, unknown> = {}) {
   acceptVideoSubmission(order().id, taskId, {provider:'zhiying',channelId});
   db.update(contents).set({metadata:JSON.stringify({...meta(),submissionStartedAt:'2000-01-01T00:00:00Z',
     zhiyingReplayStopped:true, zhiyingResumeAt:0, ...extra})}).where(eq(contents.id,order().id)).run();
+}
+
+if (mode === 'manual') {
+  for (const accepted of [true,false]) it('recovers a dedicated route without replay, original ID known=' + accepted, async()=>{
+    const {listZhiyingModelConfigurations}=await import('../server/services/zhiyingModelConfigurationService.js');
+    const row=decemberRows.find(r=>r.id==='sd-2.5-fullblood-line1')!;
+    const setRoute=async (catalog:any)=>{
+      vi.stubGlobal('fetch',vi.fn(async()=>Response.json({data:[catalog]})));
+      const config=listZhiyingModelConfigurations(channelId)[0];
+      await saveZhiyingModelConfiguration(channelId,{...config,upstreamModel:catalog.id,
+        promptMax:undefined,expectedPath:catalog.create_endpoint,limits:zhiyingCatalogProfile(catalog).limits},config.version);
+    };
+    await setRoute(row);
+    await loseFirstReceipt();
+    expect(meta()).toMatchObject({zhiyingTransport:{createPath:row.create_endpoint},zhiyingReplayStopped:true});
+    if (accepted) storeAcceptedOriginal();
+    await setRoute(manualCatalogRow);
+    const wire=vi.fn(async()=>Response.json({id:taskId,model:row.id,object:'video',status:'failed',error:{code:'invalid_input',message:'素材无效'}}));
+    vi.stubGlobal('fetch',wire);
+    resumeSpecificationTasks(); resumeSpecificationTasks();
+    if (accepted) {
+      await vi.waitFor(()=>expect(order().status).toBe('failed'));
+      expect(wire).toHaveBeenCalledOnce();
+      expect(wire.mock.calls[0][0]).toBe(ZHIYING_BASE_URL+row.create_endpoint+'/'+taskId);
+      expect(balance()).toBe(100);
+    } else {
+      await new Promise(resolve=>setTimeout(resolve,30));
+      expect(wire).not.toHaveBeenCalled();
+      expect(balance()).toBe(98);
+    }
+  });
 }
 
 it('queries the saved upstream identity after the administrator changes the mapping', async () => {
