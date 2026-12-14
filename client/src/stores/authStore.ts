@@ -1,3 +1,4 @@
+import { clearPhoneDrafts } from '../hooks/usePhoneDraft';
 import { create } from 'zustand';
 import { authApi, UserProfile } from '../api/auth';
 import { getAuthSession, isCurrentAuthSession, saveAuthToken, invalidateAuthSession, onAuthSessionInvalidated } from '../api/authSession';
@@ -101,4 +102,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 onAuthSessionInvalidated(() => {
   authCheckRequest = null;
   useAuthStore.setState({ user: null, isAuthenticated: false, isLoading: false });
+});
+
+useAuthStore.subscribe((state, previous) => {
+  if (state.user?.id !== previous.user?.id) clearPhoneDrafts();
 });

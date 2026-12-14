@@ -3,7 +3,8 @@ import { zhiyingVideoDisplayName } from '../../../../shared/zhiyingVideo';
 import { useAdminFilters } from '../../hooks/useAdminView';
 import { formatProductDetail, isProductDetailCopy } from '../../../../shared/copywriting';
 import { startPolling } from '../../utils/polling';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { usePhoneLayout } from '../../hooks/usePhoneLayout';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
@@ -116,6 +117,8 @@ function getVideoPlayUrl(url: string) {
 }
 
 export default function HistoryPage({works=false}:{works?:boolean} = {}) {
+  const phone = usePhoneLayout();
+  const Column = phone && works ? 'div' : Fragment;
   const canViewApi = useAuthStore(s=>s.user?.hasActiveApiKey);
   const [params,setParams] = useSearchParams();
   const [filtersOpen,setFiltersOpen] = useState(false);
@@ -343,14 +346,16 @@ export default function HistoryPage({works=false}:{works?:boolean} = {}) {
               ? <button onClick={resetFilters}>清除筛选</button>
               : <button onClick={() => navigate('/app/image-gen')}>开始生成图片</button>}
           </div>
-        ) : items.map(item => {
+        ) : (phone && works && items.length > 1 ? [0,1] : [0]).map(column => (
+          <Column key={column}>
+          {items.filter((_,index)=>!phone || !works || index%2===column).map(item => {
           const config = getTypeConfig(item.type);
           const TypeIcon = config.icon;
           const mediaUrls = getMediaUrls(item);
           const firstUrl = mediaUrls[0];
           const isCompleted = normalizeStatus(item.status) === 'completed';
           return (
-            <article key={item.id} className="history-item">
+            <article key={item.id} data-media={works && firstUrl && isCompleted ? item.type : undefined} className="history-item">
               <button className={`history-thumbnail ${config.tone}`} onClick={() => openDetail(item)} aria-label={`查看${item.title || `记录 ${item.id}`}详情`}>
                 {item.type === 'image' && firstUrl ? <img src={firstUrl} alt={item.title || '生成图片'} loading="lazy" decoding="async" /> : works && item.type==='video' && firstUrl && isCompleted ? <><video muted playsInline preload="metadata" src={getVideoPlayUrl(firstUrl)} /><Film /></> : <TypeIcon />}
                 {mediaUrls.length > 1 && <span>+{mediaUrls.length - 1}</span>}
@@ -378,7 +383,9 @@ export default function HistoryPage({works=false}:{works?:boolean} = {}) {
               </div>
             </article>
           );
-        })}
+          })}
+          </Column>
+        ))}
       </section>
 
       {!loading && totalPages > 1 && (
@@ -454,7 +461,7 @@ export default function HistoryPage({works=false}:{works?:boolean} = {}) {
               </div>
               <footer>
                 {selected.type === 'copywriting' && <button className="history-secondary-action" onClick={() => navigate(`/app/copywriting?contentId=${selected.id}`)}><Copy />查看 / 编辑文案</button>}
-                {selected.type === 'video' && <button className="history-secondary-action" onClick={() => { sessionStorage.setItem('replicate_content', JSON.stringify(selected)); navigate(`/app/video?replicate=${selected.id}`); }}><Copy />再次创作</button>}
+                {selected.type === 'video' && <button className="history-secondary-action" onClick={() => navigate(`/app/video?replicate=${selected.id}&from=${works?'works':'api-history'}`)}><Copy />再次创作</button>}
                 {works && selected.type==='image' && selected.inputText && <button className="history-secondary-action" onClick={()=>navigate('/app/image-gen',{state:{workPrompt:selected.inputText}})}><Copy />使用此提示词</button>}
                 <button className="history-delete-action" disabled={deletingId === selected.id} onClick={() => handleDelete(selected)}><Trash2 />删除记录</button>
               </footer>

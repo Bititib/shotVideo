@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import '@testing-library/jest-dom/vitest';
 import { MemoryRouter } from 'react-router-dom';
 
-const mocks = vi.hoisted(() => ({ detail: vi.fn(), generate: vi.fn() }));
+const mocks = vi.hoisted(() => ({ personal:vi.fn(), apiHistory:vi.fn(), detail: vi.fn(), generate: vi.fn() }));
 vi.mock('../client/src/api/admin', () => ({ adminApi: { getContent: mocks.detail } }));
 vi.mock('../client/src/api/video', () => ({
   getCachedVideoModels: () => [{ id: 'seedance_v2.5', name: '默认模型', available: true }],
@@ -13,7 +13,7 @@ vi.mock('../client/src/api/video', () => ({
   generateVideo: mocks.generate,
   fetchVideoQuote: vi.fn(async (model: string, resolution: string, seconds: number) => ({ model, resolution, seconds, cost: 1, billingType: 'per_call' })),
 }));
-vi.mock('../client/src/api/content', () => ({ contentApi: { getMyContents: async () => ({items:[],total:0}) } }));
+vi.mock('../client/src/api/content', () => ({ contentApi: { getById:mocks.personal, getMyApiHistoryById:mocks.apiHistory, getMyContents: async () => ({items:[],total:0}) } }));
 vi.mock('../client/src/hooks/useAuthGuard', () => ({ useAuthGuard: () => () => true }));
 vi.mock('../client/src/components/FaceProcessingModal', () => ({default:()=>null}));
 vi.mock('../client/src/components/ImageSlicerModal', () => ({default:()=>null}));
@@ -59,4 +59,14 @@ describe('complete admin video replication',()=>{
     expect(screen.getByRole('button',{name:'开始生成视频'})).toBeDisabled();
     expect(mocks.generate).not.toHaveBeenCalled();
   });
+});
+
+it.each(['works','api-history'])('restores %s using the original account scope without submitting',async from=>{
+  const detail=from==='works'?mocks.personal:mocks.apiHistory;
+  detail.mockResolvedValue({id:11983,type:'video',metadata:JSON.stringify(metadata)});
+  render(<MemoryRouter initialEntries={['/app/video?replicate=11983&from='+from]}><VideoPage/></MemoryRouter>);
+  await waitFor(()=>expect(screen.getByRole('button',{name:'开始生成视频'})).toBeEnabled());
+  expect(detail).toHaveBeenCalledWith(11983);
+  expect(mocks.detail).not.toHaveBeenCalled();
+  expect(mocks.generate).not.toHaveBeenCalled();
 });

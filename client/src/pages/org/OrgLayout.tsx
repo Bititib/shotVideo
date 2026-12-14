@@ -1,3 +1,4 @@
+import { usePhoneLayout } from '../../hooks/usePhoneLayout';
 import React, { useEffect, useState, useCallback } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../../stores/authStore';
@@ -12,9 +13,10 @@ const orgNavItems = [
 export default function OrgLayout() {
   const { user, logout } = useAuthStore();
   const navigate = useNavigate();
+  const phone = usePhoneLayout();
 
   return (
-    <div className="min-h-screen bg-[#0a0a0a] text-white flex">
+    <div className="ph-org min-h-screen bg-[#0a0a0a] text-white flex">
       {/* Sidebar */}
       <div className="w-60 shrink-0 bg-black border-r border-white/5 flex flex-col h-screen sticky top-0">
         <div className="p-5">
@@ -38,6 +40,7 @@ export default function OrgLayout() {
             </div>
           )}
 
+          {phone && <button className="ph-return" onClick={()=>navigate('/')}><ArrowLeft size={16}/>返回首页</button>}
           <nav className="space-y-1">
             {orgNavItems.map(item => (
               <NavLink key={item.to} to={item.to} end={item.end}

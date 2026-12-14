@@ -1,3 +1,4 @@
+import { usePhoneLayout } from '../../hooks/usePhoneLayout';
 import BrandMark from '../../components/BrandMark';
 import React, { Suspense } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
@@ -41,6 +42,7 @@ const adminPagePreloads: Record<string, () => Promise<unknown>> = {
 export default function AdminLayout() {
   const { user, logout } = useAuthStore();
   const navigate = useNavigate();
+  const phone = usePhoneLayout();
 
   return (
     <div className="admin-shell min-h-screen flex flex-col md:flex-row">
@@ -57,6 +59,7 @@ export default function AdminLayout() {
             </div>
           </div>
 
+          {phone && <button className="ph-return" onClick={()=>navigate('/')}><ArrowLeft size={16}/>返回首页</button>}
           <nav className="admin-nav flex md:block gap-1.5 md:space-y-1 overflow-x-auto md:overflow-y-auto pb-1 md:pb-0" aria-label="管理员导航">
             {adminNavItems.map(item => (
               <NavLink key={item.to} to={item.to} end={item.end}

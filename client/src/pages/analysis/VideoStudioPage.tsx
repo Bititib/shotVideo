@@ -1,3 +1,4 @@
+import { usePhoneLayout } from '../../hooks/usePhoneLayout';
 import { getHmStudioAdditionalVideoModel, HM_STUDIO_ADDITIONAL_VIDEO_MODEL_IDS } from '../../../../shared/hmStudioVideo';
 import { generationProblemSummary } from '../../../../shared/generationMessages';
 import { isZhiyingVideoModel, validateZhiyingVideoInput, zhiyingVideoDisplayName } from '../../../../shared/zhiyingVideo';
@@ -110,6 +111,7 @@ const getMaxReferenceImages = (modelId: string, models: VideoModel[]) => {
 
 export default function VideoStudioPage() {
   const navigate = useNavigate();
+  const phone = usePhoneLayout();
   const guard = useAuthGuard();
   const [models, setModels] = useState<VideoModel[]>(getCachedVideoModels);
   const [selectedModel, setSelectedModel] = useState(() => models[0]?.id || '');
@@ -373,10 +375,10 @@ export default function VideoStudioPage() {
   // ═══ 项目列表视图 ═══
   if (!activeProjectId) {
     return (
-      <div className="h-screen flex flex-col bg-black">
+      <div className="ph-studio h-screen flex flex-col bg-black">
         <div className="border-b border-white/5 px-6 py-4 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <button onClick={() => navigate('/app/video')} className="text-zinc-500 hover:text-white transition-colors"><ArrowLeft className="w-5 h-5" /></button>
+            <button onClick={() => navigate(phone ? '/' : '/app/video')} className="text-zinc-500 hover:text-white transition-colors"><ArrowLeft className="w-5 h-5" /></button>
             <h1 className="text-lg font-semibold text-white flex items-center gap-2"><Film className="w-5 h-5 text-indigo-400" /> 分镜工作室</h1>
           </div>
           <button onClick={createProject} className="flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-500 rounded-xl text-sm text-white transition-colors"><Plus className="w-4 h-4" /> 新建项目</button>
@@ -416,7 +418,7 @@ export default function VideoStudioPage() {
 
   // ═══ 工作室视图 ═══
   return (
-    <div className="h-screen flex flex-col bg-black">
+    <div className="ph-studio h-screen flex flex-col bg-black">
       {/* 顶栏 */}
       <div className="border-b border-white/5 px-4 py-3 flex items-center justify-between shrink-0">
         <div className="flex items-center gap-3">

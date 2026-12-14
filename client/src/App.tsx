@@ -59,16 +59,17 @@ function PageLoading() {
 
 /** /login 路由 → 已登录跳工作台，未登录弹登录框 */
 function LoginRedirect() {
+  const phone = usePhoneLayout();
   const navigate = useNavigate();
   const { isAuthenticated, isLoading, openLoginModal } = useAuthStore();
 
   useEffect(() => {
     if (isLoading) return; // 等 checkAuth 完成
     if (isAuthenticated) {
-      navigate('/app', { replace: true });
+      navigate(phone ? '/' : '/app', { replace: true });
     } else {
       openLoginModal();
-      navigate('/app', { replace: true });
+      navigate(phone ? '/' : '/app', { replace: true });
     }
   }, [isLoading, isAuthenticated]);
 
@@ -76,7 +77,13 @@ function LoginRedirect() {
 }
 
 function ImageWorkspace() {
-  const {state}=useLocation();
+  const {state,pathname,search}=useLocation();
+  const navigate = useNavigate();
+  const phone = usePhoneLayout();
+  useEffect(() => {
+    // Consume an explicit re-use once. A subsequent Back should open the edited draft.
+    if (phone && state?.workPrompt) navigate(pathname + search, {replace:true, state:null});
+  }, [phone,state,pathname,search,navigate]);
   return <ImageGenPage initialPrompt={typeof state?.workPrompt==='string' ? state.workPrompt : ''}/>;
 }
 

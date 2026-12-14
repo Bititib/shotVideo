@@ -4,12 +4,14 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import HistoryPage from '../client/src/pages/analysis/HistoryPage';
+import { usePhoneDraft, clearPhoneDrafts } from '../client/src/hooks/usePhoneDraft';
+import { PhoneNav } from '../client/src/components/PhoneWorkspace';
 import { usePhoneLayout } from '../client/src/hooks/usePhoneLayout';
 import { act } from '@testing-library/react';
 
 const content = vi.hoisted(()=>({getMyContents:vi.fn(),getById:vi.fn(),delete:vi.fn(),getMyApiHistory:vi.fn()}));
 vi.mock('../client/src/api/content',()=>({contentApi:content}));
-vi.mock('../client/src/stores/authStore',()=>({useAuthStore:(select:any)=>select({user:{id:1}})}));
+vi.mock('../client/src/stores/authStore',()=>({useAuthStore:(select?:any)=>select ? select({user:{id:1}}) : {user:{id:1},isAuthenticated:true}}));
 afterEach(()=>{cleanup();vi.unstubAllGlobals();sessionStorage.clear()});
 
 it('opens recent website work from home, applies type filters and never submits or deletes a task',async()=>{
@@ -36,4 +38,32 @@ it('switches phone layout off when the viewport reaches desktop width',()=>{
   screen.getByText('手机');
   act(()=>{media.matches=false;media.dispatchEvent(new Event('change'))});
   screen.getByText('电脑');
+});
+
+it('opens all works from the dock even after a filtered video history visit', async()=>{
+  sessionStorage.setItem('admin-view:1:/app/works','type=video&page=2');
+  render(<MemoryRouter initialEntries={['/app']}><PhoneNav/></MemoryRouter>);
+  expect(screen.getByRole('link',{name:'作品'}).getAttribute('href')).toBe('/app/works?page=1');
+});
+
+it('restores unsent phone drafts only for the same editor and user, then forgets them on logout',()=>{
+  function Editor({id, fresh=false}:{id:string|null;fresh?:boolean}) {
+    const [value,setValue] = usePhoneDraft(id,'',fresh);
+    return <textarea aria-label="草稿" value={value} onChange={e=>setValue(e.target.value)}/>;
+  }
+  const text='风景'.repeat(5000);
+  const open=(id:string|null,fresh=false)=>{
+    cleanup();
+    render(<Editor id={id} fresh={fresh}/>);
+    return screen.getByLabelText('草稿') as HTMLTextAreaElement;
+  };
+  fireEvent.change(open('video:1:prompt'),{target:{value:text}});
+  expect(open('image:1:prompt').value).toBe('');
+  expect(open('video:2:prompt').value).toBe('');
+  expect(open(null).value).toBe('');
+  expect(open('video:1:prompt').value).toBe(text);
+  expect(open('video:1:prompt',true).value).toBe('');
+  fireEvent.change(open('image:1:prompt'),{target:{value:text}});
+  clearPhoneDrafts();
+  expect(open('image:1:prompt').value).toBe('');
 });

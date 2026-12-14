@@ -24,18 +24,20 @@ vi.mock('../client/src/utils/imageNormalization', async importOriginal => ({
 import VideoPage from '../client/src/pages/analysis/VideoPage';
 import { useAuthStore } from '../client/src/stores/authStore';
 
+// Keep historical review fixtures below, but use the supported V6K catalogue
+// for selectable models. Retired IDs must not regain upload capabilities.
 const entries = [
-  { id:'ZH-QQsedanco2.5/720', group:'Seedance 系列', resolution:'720p' },
-  { id:'ZH-Cseadanco2.5K', group:'Seedance 系列', resolution:'720p' },
-  { id:'ZH-sedanco2.0-300秒必出', group:'Seedance 系列', resolution:'720p' },
-  { id:'ZH-A-SD2.0', group:'Seedance 系列', resolution:'720p' },
-  { id:'ZH-kksedanco2.5', group:'Seedance 系列', resolution:'720p' },
-  { id:'ZH-LLseadanco2.51', group:'Seedance 系列', resolution:'720p' },
-  { id:'ZH-TTsedanco2.5-480', group:'Seedance 系列', resolution:'480p' },
+  { id:'TTTseadanco2.5/720', group:'Seedance 系列', resolution:'720p' },
+  { id:'ZH-JJsedanco2.54', group:'Seedance 系列', resolution:'720p' },
+  { id:'ZH-XXsedanco2.0', group:'Seedance 系列', resolution:'720p' },
+  { id:'ZH-Asedanco2.0', group:'Seedance 系列', resolution:'720p' },
+  { id:'kkseadanco2.5', group:'Seedance 系列', resolution:'720p' },
+  { id:'ZH-TTseadanco2.5AT', group:'Seedance 系列', resolution:'720p' },
+  { id:'ZH-TTseadanco2.5-480YT', group:'Seedance 系列', resolution:'480p' },
   { id:'ZH-TTseadanco2.5-720', group:'Seedance 系列', resolution:'720p' },
-  { id:'ZH-KKseadanco2.5X', group:'Seedance 系列', resolution:'720p' },
-  { id:'ZH-MMseadanco2.5-PRO', group:'Seedance 系列', resolution:'720p' },
-  { id:'ZH-Xminimex-h3', group:'MiniMax 系列', resolution:'2k' },
+  { id:'ZH-TTseadanco2.5-720YT', group:'Seedance 系列', resolution:'720p' },
+  { id:'ZH-JJseadanco2.52', group:'Seedance 系列', resolution:'720p' },
+  { id:'minimax-h3', group:'MiniMax 系列', resolution:'2k' },
   { id:'ZH-wan-1080', group:'Wan 系列', resolution:'1080p' },
   { id:'seedance_v2.5', group:'HM 系列', resolution:'720p' },
   { id:'seedance-2.5-pro', group:'Seedance 系列', resolution:'720p' },
@@ -48,7 +50,7 @@ beforeEach(() => {
   mocks.generate.mockReturnValue(new AbortController());
   vi.stubGlobal('ResizeObserver',class {observe(){} disconnect(){} unobserve(){}});
   mocks.list.mockResolvedValue(entries.map(({id,resolution})=>({
-    id,name:id,description:'测试模型',available:true,allowedSeconds:id==='ZH-QQsedanco2.5/720'?[30]:id==='ZH-sedanco2.0-300秒必出'?[15]:[10],rates:{[resolution]:1},
+    id,name:id,description:'测试模型',available:true,allowedSeconds:id==='TTTseadanco2.5/720'?[30]:id==='ZH-XXsedanco2.0'?[15]:[10],rates:{[resolution]:1},
   })));
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); useAuthStore.setState({user:null,isAuthenticated:false}); });
@@ -73,12 +75,24 @@ describe('legacy video sidebar family grouping', () => {
     expect(document.querySelector('.animate-spin')).toBeNull();
   });
 
+  it('opens a retired model record without adding it to the active model picker',async()=>{
+    const item={id:13000,status:'review',modelId:'ZH-TTsedanco2.5-480',metadata:{requiresReview:true,reviewKind:'query',prompt:'历史素材任务'}};
+    mocks.history.mockResolvedValue({items:[item],total:1});
+    mocks.content.mockResolvedValue(item);
+    useAuthStore.setState({user:{id:1} as any,isAuthenticated:true});
+    render(<MemoryRouter><VideoPage/></MemoryRouter>);
+    expect(await screen.findByText('查询异常')).toBeInTheDocument();
+    const toggle=await screen.findByRole('button',{name:/Seedance 系列/});
+    if(toggle.getAttribute('aria-expanded')!=='true')fireEvent.click(toggle);
+    expect(within(document.getElementById(toggle.getAttribute('aria-controls')!)!).queryByText(item.modelId)).toBeNull();
+    expect(mocks.generate).not.toHaveBeenCalled();
+  });
   it('shows fixed 15 seconds, 9 image slots and 3 audio slots for the new Seedance 2.0 model',async()=>{
     render(<MemoryRouter><VideoPage/></MemoryRouter>);
     const toggle=await screen.findByRole('button',{name:/Seedance 系列/});
     if(toggle.getAttribute('aria-expanded')!=='true')fireEvent.click(toggle);
     const panel=document.getElementById(toggle.getAttribute('aria-controls')!)!;
-    fireEvent.click(within(panel).getByText('ZH-sedanco2.0-300秒必出'));
+    fireEvent.click(within(panel).getByText('ZH-XXsedanco2.0'));
     expect(screen.getByRole('button',{name:'上传参考图片，最多 9 张'})).toBeInTheDocument();
     expect(screen.getByRole('button',{name:'上传参考音频，最多 3 段'})).toBeInTheDocument();
     expect(screen.queryByRole('button',{name:/上传参考视频/})).not.toBeInTheDocument();
@@ -91,7 +105,7 @@ describe('legacy video sidebar family grouping', () => {
     const toggle=await screen.findByRole('button',{name:/Seedance 系列/});
     if(toggle.getAttribute('aria-expanded')!=='true') fireEvent.click(toggle);
     const panel=document.getElementById(toggle.getAttribute('aria-controls')!)!;
-    for(const id of ["ZH-Cseadanco2.5K","ZH-kksedanco2.5","ZH-LLseadanco2.51","ZH-TTsedanco2.5-480","ZH-TTseadanco2.5-720","ZH-MMseadanco2.5-PRO","ZH-KKseadanco2.5X"]){
+    for(const id of ["ZH-JJsedanco2.54","kkseadanco2.5","ZH-TTseadanco2.5AT","ZH-TTseadanco2.5-480YT","ZH-TTseadanco2.5-720","ZH-JJseadanco2.52","ZH-TTseadanco2.5-720YT"]){
       fireEvent.click(within(panel).getByText(id));
       expect(screen.getByRole('button',{name:'上传参考图片，最多 30 张'})).toBeInTheDocument();
       expect(screen.getByRole('button',{name:'上传参考视频，最多 10 个'})).toBeInTheDocument();
@@ -102,19 +116,19 @@ describe('legacy video sidebar family grouping', () => {
     const images=Array.from({length:imageCount},(_,i)=>'https://media.invalid/i-'+i+'.jpg');
     const videos=Array.from({length:10},(_,i)=>'https://media.invalid/v-'+i+'.mp4');
     const audios=Array.from({length:10},(_,i)=>'https://media.invalid/a-'+i+'.mp3');
-    mocks.detail.mockResolvedValue({id:42,metadata:{model:'ZH-MMseadanco2.5-PRO',prompt:'多素材视频测试',seconds:10,resolution:'720p',aspect_ratio:'16:9',reference_images:images,reference_videos:videos,audio_urls:audios}});
+    mocks.detail.mockResolvedValue({id:42,metadata:{model:'ZH-JJseadanco2.52',prompt:'多素材视频测试',seconds:10,resolution:'720p',aspect_ratio:'16:9',reference_images:images,reference_videos:videos,audio_urls:audios}});
     render(<MemoryRouter initialEntries={['/app/video?replicate=42']}><VideoPage/></MemoryRouter>);
     const submit=screen.getByRole('button',{name:'开始生成视频'});
     await waitFor(()=>expect(submit).toBeEnabled());
     const toggle=screen.getByRole('button',{name:/Seedance 系列/});
     if(toggle.getAttribute('aria-expanded')!=='true') fireEvent.click(toggle);
     const panel=document.getElementById(toggle.getAttribute('aria-controls')!)!;
-    fireEvent.click(within(panel).getByText('ZH-TTsedanco2.5-480'));
+    fireEvent.click(within(panel).getByText('ZH-TTseadanco2.5-480YT'));
     expect(screen.getByRole('button',{name:'上传参考视频，最多 10 个'})).toHaveTextContent('10/10');
     expect(screen.getByRole('button',{name:'上传参考音频，最多 10 段'})).toHaveTextContent('10/10');
     fireEvent.click(submit);
     await waitFor(()=>expect(mocks.generate).toHaveBeenCalledOnce());
-    expect(mocks.generate.mock.calls[0][0]).toMatchObject({model:'ZH-TTsedanco2.5-480',reference_images:imageCount ? images : undefined,reference_videos:videos,audio_urls:audios});
+    expect(mocks.generate.mock.calls[0][0]).toMatchObject({model:'ZH-TTseadanco2.5-480YT',reference_images:imageCount ? images : undefined,reference_videos:videos,audio_urls:audios});
   });
 
   it('places every confirmed ZH model in its family while retaining models from other channels', async () => {

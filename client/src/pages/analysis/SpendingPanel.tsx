@@ -287,7 +287,7 @@ export default function SpendingPanel() {
               <div className="spending-loading"><RefreshCw className="w-4 h-4 animate-spin" /><span>加载流水中…</span></div>
             ) : balanceHistory.length > 0 ? (
               <>
-                <div className="spending-table-wrap">
+                <div className="spending-table-wrap ph-ledger">
                   <table className="spending-table">
                     <thead>
                       <tr>

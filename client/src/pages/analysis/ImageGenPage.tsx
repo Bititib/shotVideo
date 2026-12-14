@@ -1,3 +1,4 @@
+import { usePhoneDraft } from '../../hooks/usePhoneDraft';
 import { usePhoneLayout } from '../../hooks/usePhoneLayout';
 import { HussMidjourneySettings } from '../../components/HussMidjourneySettings';
 import { HUSS_MJ_MODEL, HUSS_MJ_DEFAULT_QUALITY, hussMjOptions, type HussMjOptions } from '../../../../shared/hussMidjourney';
@@ -257,11 +258,15 @@ function Lightbox({ url, onClose, onEdit, editing }: { url: string; onClose: () 
 
 export default function ImageGenPage({initialPrompt=''}:{initialPrompt?:string} = {}) {
   const phone=usePhoneLayout();
+  const styles = ['自然','胶片','插画','水彩'];
+  const styleTag = /【风格：(自然|胶片|插画|水彩)】/;
   const [expanded,setExpanded]=useState(false);
   const guard = useAuthGuard();
   const pricingUserId = useAuthStore(state => state.user?.id);
   const [models, setModels] = useState<ImageModel[]>(getCachedImageModels);
-  const [selectedModel, setSelectedModel] = useState(() => models[0]?.id || '');
+  const draftKey = (field: string) => phone ? 'image:' + (pricingUserId ?? 'guest') + ':' + field : null;
+  const freshDraft = Boolean(initialPrompt);
+  const [selectedModel, setSelectedModel] = usePhoneDraft<string>(draftKey('selectedModel'), () => models[0]?.id || '', freshDraft);
   const selectedImageModel = models.find(m => m.id === selectedModel);
   // Refresh availability only; never submit or replay a generation automatically.
   useEffect(() => {
@@ -275,19 +280,19 @@ export default function ImageGenPage({initialPrompt=''}:{initialPrompt?:string} 
   }, [selectedImageModel?.retryAt]);
   const managedLimits = selectedImageModel?.routingLimits;
   const maxReferenceImages = imageReferenceLimit(selectedImageModel);
-  const [generationMode, setGenerationMode] = useState<'text' | 'image'>('text');
+  const [generationMode, setGenerationMode] = usePhoneDraft<'text' | 'image'>(draftKey('generationMode'), 'text', freshDraft);
   const [referenceImporting, setReferenceImporting] = useState(false);
   const referenceImportingRef = useRef(false);
   const [referenceNotice, setReferenceNotice] = useState('');
   const [editFocusRequest, setEditFocusRequest] = useState(0);
-  const [prompt, setPrompt] = useState(initialPrompt);
-  const [mjOptions, setMjOptions] = useState<HussMjOptions>({});
-  const [aspectRatio, setAspectRatio] = useState('1:1');
-  const [managedQuality, setManagedQuality] = useState('');
-  const [pidoiQuality, setPidoiQuality] = useState<'low' | 'high'>('high');
-  const [mingFeiQuality, setMingFeiQuality] = useState<'low' | 'medium' | 'high'>('medium');
-  const [mingFeiResolution, setMingFeiResolution] = useState<'1K' | '2K' | '4K'>('2K');
-  const [imageCount, setImageCount] = useState(1);
+  const [prompt, setPrompt] = usePhoneDraft<string>(draftKey('prompt'), initialPrompt, freshDraft);
+  const [mjOptions, setMjOptions] = usePhoneDraft<HussMjOptions>(draftKey('mjOptions'), {}, freshDraft);
+  const [aspectRatio, setAspectRatio] = usePhoneDraft<string>(draftKey('aspectRatio'), '1:1', freshDraft);
+  const [managedQuality, setManagedQuality] = usePhoneDraft<string>(draftKey('managedQuality'), '', freshDraft);
+  const [pidoiQuality, setPidoiQuality] = usePhoneDraft<'low' | 'high'>(draftKey('pidoiQuality'), 'high', freshDraft);
+  const [mingFeiQuality, setMingFeiQuality] = usePhoneDraft<'low' | 'medium' | 'high'>(draftKey('mingFeiQuality'), 'medium', freshDraft);
+  const [mingFeiResolution, setMingFeiResolution] = usePhoneDraft<'1K' | '2K' | '4K'>(draftKey('mingFeiResolution'), '2K', freshDraft);
+  const [imageCount, setImageCount] = usePhoneDraft<number>(draftKey('imageCount'), 1, freshDraft);
   const [activeBatches, setActiveBatches] = useState<ActiveImageBatch[]>([]);
   const activeBatchesRef = useRef(activeBatches);
   activeBatchesRef.current = activeBatches;
@@ -302,7 +307,7 @@ export default function ImageGenPage({initialPrompt=''}:{initialPrompt?:string} 
   const [historyPage, setHistoryPage] = useState(1);
   const [historyTotal, setHistoryTotal] = useState(0);
   const [historyLoading, setHistoryLoading] = useState(false);
-  const [referenceImages, setReferenceImages] = useState<string[]>([]);
+  const [referenceImages, setReferenceImages] = usePhoneDraft<string[]>(draftKey('referenceImages'), [], freshDraft);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const batchControllersRef = useRef<Map<string, AbortController>>(new Map());
   const recoveringHistoryIdsRef = useRef<Set<number>>(new Set());
@@ -831,7 +836,9 @@ export default function ImageGenPage({initialPrompt=''}:{initialPrompt?:string} 
             {maxReferenceImages === 0 && <p className="ig-warning" role="status">当前模型仅支持文生图{phone && models.some(m=>m.available && imageReferenceLimit(m)>0) && <button type="button" className="underline ml-2" onClick={()=>setSelectedModel(models.find(m=>m.available && imageReferenceLimit(m)>0)!.id)}>切换至可改图模型</button>}</p>}
             {referenceImages.length > maxReferenceImages && <p className="ig-warning" role="status">当前模型最多支持 {maxReferenceImages} 张参考图，请移除多余图片。</p>}
           </section>}
-          {phone && <div className="ph-prompt-label"><strong>{generationMode==='image'?'修改要求':'画面描述'}</strong>
+          {phone && <div className="ph-prompt-label">{generationMode==='text'
+            ? <button type="button" className="ph-add" onClick={()=>{ setGenerationMode('image'); setError(null); setReferenceNotice(''); }}>＋ 添加参考</button>
+            : <span>修改要求</span>}
             <button type="button" aria-label={expanded?'收起输入框':'展开输入框'} aria-expanded={expanded} onClick={()=>setExpanded(v=>!v)}><Maximize2 size={16}/></button></div>}
           <textarea data-expanded={phone && expanded || undefined} id="ig-prompt" ref={textareaRef} value={prompt} onChange={event => setPrompt(event.target.value)} onKeyDown={handleKeyDown}
             aria-label={generationMode === 'image' ? '修改要求' : '图片描述'} rows={2} placeholder={generationMode === 'image' ? '想修改哪里？' : '描述你想要的画面…'} />
@@ -839,6 +846,16 @@ export default function ImageGenPage({initialPrompt=''}:{initialPrompt?:string} 
           {error && <div role="alert" className="ig-error"><AlertCircle size={16} /><span>{generationProblemSummary(error)}</span><button type="button" aria-label="关闭错误提示" onClick={() => setError(null)}><X size={14} /></button></div>}
           {actionNotice && <p className="ig-action-notice" role="status">{actionNotice}</p>}
           {selectedModel === HUSS_MJ_MODEL && <HussMidjourneySettings mjOptions={mjOptions} setMjOptions={setMjOptions} />}
+          {phone && <div className="ph-style">
+            <strong>风格</strong>
+            <div>{styles.map(style=>{
+              const active = prompt.match(styleTag)?.[1]===style;
+              return <button key={style} type="button" aria-pressed={active} onClick={()=>{
+                setPrompt(current=>current.replace(styleTag,'')+(active?'':'【风格：'+style+'】'));
+                textareaRef.current?.focus({preventScroll:true});
+              }}><i/>{style}</button>
+            })}</div>
+          </div>}
           <div className="ig-toolbar">
             <SettingSelect label="生成模型" value={selectedModel} onChange={setSelectedModel} options={models.map(model => ({ value: model.id, label: model.name + (!model.available ? ' · 暂不可用' : imageReferenceLimit(model) === 0 ? ' · 仅文生图' : '') }))} />
             <SettingSelect label="画面比例" value={aspectRatio} onChange={setAspectRatio} options={managedLimits ? managedLimits.ratios.map(ratio => ({ value: ratio, label: ratio })) : ASPECT_RATIOS} />

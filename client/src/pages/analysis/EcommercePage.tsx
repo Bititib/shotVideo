@@ -130,7 +130,7 @@ export default function EcommercePage() {
           <div className="mb-4">
             <label className="block text-xs font-semibold text-zinc-400 mb-2 uppercase tracking-wider">视频链接导入</label>
             <div className="flex gap-2">
-              <input type="text" value={urlInput} onChange={e => setUrlInput(e.target.value)} placeholder="粘贴 TikTok/YouTube/直链" className="flex-1 bg-white/[0.03] border-none rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:ring-1 focus:ring-white/20 placeholder:text-zinc-600" />
+              <input type="text" value={urlInput} onChange={e => setUrlInput(e.target.value)} placeholder="粘贴 TikTok/YouTube/直链" className="ph-import-link flex-1 bg-white/[0.03] border-none rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:ring-1 focus:ring-white/20 placeholder:text-zinc-600" />
               <button onClick={handleUrlImport} disabled={isFetchingUrl || !urlInput.trim()} className="px-4 py-2 bg-white/5 hover:bg-white/10 rounded-xl text-xs font-medium transition-colors disabled:opacity-50">
                 {isFetchingUrl ? <RefreshCw className="w-4 h-4 animate-spin" /> : '导入'}
               </button>

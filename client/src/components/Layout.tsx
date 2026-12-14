@@ -40,8 +40,7 @@ export default function Layout({ children }: { children?: React.ReactNode }) {
   const navigate = useNavigate();
   const location = useLocation();
   const phone = usePhoneLayout();
-  const mobileWorkspace = phone && ['/', '/app/works', '/app/profile', '/app/image-gen', '/app/video'].includes(location.pathname);
-  useEffect(() => { if (mobileWorkspace) window.scrollTo(0,0); }, [mobileWorkspace,location.pathname]);
+  useEffect(() => { if (phone) window.scrollTo(0,0); }, [phone,location.pathname]);
   const [contactInfo, setContactInfo] = useState<Record<string, string>>({});
   const [showContact, setShowContact] = useState(() => localStorage.getItem('hide_contact') !== 'true');
 
@@ -101,8 +100,8 @@ export default function Layout({ children }: { children?: React.ReactNode }) {
   const canAccess = (feature: string) => allowedFeatures.includes('*') || allowedFeatures.includes(feature) || user?.role === 'admin' || user?.role === 'super_admin';
 
   return (
-    <div data-phone={mobileWorkspace || undefined} className="earth-app-shell min-h-screen bg-black text-white font-sans flex flex-col md:flex-row">
-      {mobileWorkspace ? <PhoneHeader menu={()=>setMobileNavOpen(true)} /> : (
+    <div data-phone={phone ? location.pathname : undefined} className="earth-app-shell min-h-screen bg-black text-white font-sans flex flex-col md:flex-row">
+      {phone ? <PhoneHeader section={navItems.find(item=>item.to===location.pathname)?.label} menu={()=>setMobileNavOpen(true)} /> : (
       <div
         className="md:hidden sticky top-0 z-40 flex items-center justify-between px-3.5 py-2.5 border-b"
         style={{ background: 'var(--earth-surface, #fdfcf8)', borderColor: 'var(--earth-border, rgba(31, 42, 30, 0.08))' }}
@@ -154,6 +153,7 @@ export default function Layout({ children }: { children?: React.ReactNode }) {
       >
         <div className="p-4 md:p-6 flex flex-col gap-3 md:gap-6 h-full min-h-0">
           <header className="flex-shrink-0 flex items-center justify-between">
+            {phone && <NavLink to="/" className="ph-home-link" aria-label="返回首页"><BrandMark/>首页</NavLink>}
             <div className="earth-brand flex items-center gap-3">
               <div className="earth-brand-mark w-9 h-9 rounded-xl flex items-center justify-center" aria-hidden="true">
                 <BrandMark />
@@ -281,9 +281,9 @@ export default function Layout({ children }: { children?: React.ReactNode }) {
       {/* Main Content */}
       <main className="earth-workspace flex-1 flex flex-col min-h-screen md:h-screen md:overflow-hidden bg-[#0c0c0c] relative" id="main-content">
         <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top_right,_var(--tw-gradient-stops))] from-white/[0.01] via-transparent to-transparent pointer-events-none" />
-        <div className="relative z-10 flex-1 md:overflow-y-auto">{mobileWorkspace && location.pathname==='/' ? <PhoneHome key={user?.id} menu={()=>setMobileNavOpen(true)} /> : children ?? <Outlet />}</div>
+        <div className="relative z-10 flex-1 md:overflow-y-auto">{phone && location.pathname==='/' ? <PhoneHome key={user?.id} menu={()=>setMobileNavOpen(true)} /> : children ?? <Outlet />}</div>
       </main>
-      {mobileWorkspace && !mobileNavOpen && <PhoneNav />}
+      {phone && !mobileNavOpen && <PhoneNav />}
 
       {/* 悬浮客服面板 */}
       {showContact && (contactInfo.contact_wechat || contactInfo.contact_qq) && (

@@ -1,3 +1,4 @@
+import { usePhoneDraft } from '../../hooks/usePhoneDraft';
 import { getAuthSession } from '../../api/authSession';
 import { isSiYueTianManagedVideoModel, siYueTianManagedVideoInputErrors } from '../../../../shared/siYueTianManagedVideo.js';
 import { videoTaskPhase } from '../../../../shared/videoTaskPhase';
@@ -469,16 +470,19 @@ export default function VideoPage() {
   const [replicationLoading, setReplicationLoading] = useState(Boolean(searchParams.get('replicate')));
   const replicatedModelRef = useRef('');
   const guard = useAuthGuard();
+  const phone = usePhoneLayout();
   const quoteUser = useAuthStore(state => state.user);
   const [models, setModels] = useState<VideoModel[]>(getCachedVideoModels);
 
-  const [selectedModel, setSelectedModel] = useState(() => models[0]?.id || '');
+  const draftKey = (field: string) => phone && !replicationLoading ? 'video:' + (quoteUser?.id ?? 'guest') + ':' + field : null;
+  const freshDraft = Boolean(searchParams.get('replicate'));
+  const [selectedModel, setSelectedModel] = usePhoneDraft<string>(draftKey('selectedModel'), () => models[0]?.id || '', freshDraft);
   const [expandedModelGroups, setExpandedModelGroups] = useState<Set<string>>(new Set(['Seedance 系列']));
-  const [prompt, setPrompt] = useState('');
-  const [aspectRatio, setAspectRatio] = useState('16:9');
-  const [duration, setDuration] = useState(() => models[0]?.routingLimits?.defaultSeconds ?? 6);
+  const [prompt, setPrompt] = usePhoneDraft<string>(draftKey('prompt'), '', freshDraft);
+  const [aspectRatio, setAspectRatio] = usePhoneDraft<string>(draftKey('aspectRatio'), '16:9', freshDraft);
+  const [duration, setDuration] = usePhoneDraft<number>(draftKey('duration'), () => models[0]?.routingLimits?.defaultSeconds ?? 6, freshDraft);
   const durationModel = useRef(models[0]?.id);
-  const [resolution, setResolution] = useState('720p');
+  const [resolution, setResolution] = usePhoneDraft<string>(draftKey('resolution'), '720p', freshDraft);
   const modelCards = React.useMemo(() => groupTt25ModelCards(models, selectedModel, resolution), [models, selectedModel, resolution]);
   const groupedModels = React.useMemo(() => {
     const groups: Record<string, VideoModelCard[]> = {};
@@ -486,7 +490,7 @@ export default function VideoPage() {
     return groups;
   }, [modelCards]);
   const resolutionFamily = modelCards.find(card => card.resolutionModels && Object.values<VideoModel>(card.resolutionModels).some(model => model.id === selectedModel));
-  const [referenceImages, setReferenceImages] = useState<string[]>([]);
+  const [referenceImages, setReferenceImages] = usePhoneDraft<string[]>(draftKey('referenceImages'), [], freshDraft);
   const maxRefs = getMaxReferenceImages(selectedModel, models);
 
   useEffect(() => {
@@ -516,11 +520,11 @@ export default function VideoPage() {
     }
   }, [selectedModel, maxRefs]);
 
-  const [referenceVideos, setReferenceVideos] = useState<string[]>([]);
-  const [referenceAudios, setReferenceAudios] = useState<string[]>([]);
-  const [referenceAudioNames, setReferenceAudioNames] = useState<string[]>([]);
-  const [firstFrame, setFirstFrame] = useState<string | null>(null);
-  const [lastFrame, setLastFrame] = useState<string | null>(null);
+  const [referenceVideos, setReferenceVideos] = usePhoneDraft<string[]>(draftKey('referenceVideos'), [], freshDraft);
+  const [referenceAudios, setReferenceAudios] = usePhoneDraft<string[]>(draftKey('referenceAudios'), [], freshDraft);
+  const [referenceAudioNames, setReferenceAudioNames] = usePhoneDraft<string[]>(draftKey('referenceAudioNames'), [], freshDraft);
+  const [firstFrame, setFirstFrame] = usePhoneDraft<string | null>(draftKey('firstFrame'), null, freshDraft);
+  const [lastFrame, setLastFrame] = usePhoneDraft<string | null>(draftKey('lastFrame'), null, freshDraft);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const videoFileInputRef = useRef<HTMLInputElement>(null);
   const audioFileInputRef = useRef<HTMLInputElement>(null);
@@ -617,7 +621,7 @@ export default function VideoPage() {
   const [myAssets, setMyAssets] = useState<Asset[]>([]);
   const [assetsLoaded, setAssetsLoaded] = useState(false);
   const [cursorPos, setCursorPos] = useState<number | null>(null);
-  const phone = usePhoneLayout();
+
   const [modelFilter,setModelFilter] = useState('');
   const [phoneTools,setPhoneTools] = useState(false);
   const ModelPanel = phone ? 'dialog' : 'div';
@@ -784,11 +788,11 @@ export default function VideoPage() {
   const [slicingImageIndex, setSlicingImageIndex] = useState<number | null>(null);
   const [faceProcessingImageUrl, setFaceProcessingImageUrl] = useState<string | null>(null);
   const [faceProcessingImageIndex, setFaceProcessingImageIndex] = useState<number | null>(null);
-  const [locallyProcessedImages, setLocallyProcessedImages] = useState<Set<string>>(() => new Set());
+  const [locallyProcessedImages, setLocallyProcessedImages] = usePhoneDraft<Set<string>>(draftKey('locallyProcessedImages'), () => new Set(), freshDraft);
 
   // 人脸合规参数状态 (针对四月天/Seedance系列模型)
-  const [complianceEnabled, setComplianceEnabled] = useState(false);
-  const [complianceMode, setComplianceMode] = useState<string>('colored-pencil');
+  const [complianceEnabled, setComplianceEnabled] = usePhoneDraft<boolean>(draftKey('complianceEnabled'), false, freshDraft);
+  const [complianceMode, setComplianceMode] = usePhoneDraft<string>(draftKey('complianceMode'), 'colored-pencil', freshDraft);
 
   const handleConfirmSlice = (sliced: string[]) => {
     if (slicingImageIndex !== null) {
@@ -989,9 +993,13 @@ export default function VideoPage() {
     setReplicationLoading(true);
     const restore = async () => {
     try {
-      const item = await adminApi.getContent(Number(replicateId));
+      const source = searchParams.get('from');
+      const id = Number(replicateId);
+      const item = source === 'works' ? await contentApi.getById(id)
+        : source === 'api-history' ? await contentApi.getMyApiHistoryById(id)
+        : await adminApi.getContent(id);
       if (cancelled) return;
-      if (String(item.id) !== replicateId) throw new Error('复刻数据与所选任务不一致，请返回后台重新复刻');
+      if (String(item.id) !== replicateId) throw new Error('复刻数据与所选任务不一致，请返回原记录重新复刻');
       const meta = typeof item.metadata === 'string' ? JSON.parse(item.metadata || '{}') : (item.metadata || {});
       const restoredAssets = getVideoReferenceAssets(meta);
       const expected = getVideoReferenceCounts(meta);
@@ -1051,7 +1059,7 @@ export default function VideoPage() {
     } catch (e) {
       if (cancelled) return;
       console.error('[replicate] 解析复刻数据失败:', e);
-      setError(e instanceof Error ? e.message : '复刻素材恢复失败，请返回后台重试');
+      setError(e instanceof Error ? e.message : '复刻素材恢复失败，请返回原记录重试');
     }
     };
     void restore();
@@ -1169,6 +1177,11 @@ export default function VideoPage() {
 
   // 当选中模型变化时，动态调整可选时长与分辨率
   const currentModel = models.find(m => m.id === selectedModel);
+  const hasFrameInputs = currentModel?.routingLimits ? currentModel.routingLimits.firstFrame || currentModel.routingLimits.lastFrame : isSoraV4Model(selectedModel) || selectedModel === 'veo-3-1' || supportsHmDedicatedFrames(selectedModel) || selectedModel === 'wan3.0-video-nsfw';
+  const [refTab,setRefTab] = useState('all');
+  const mobileTab = (refTab==='frames' && !hasFrameInputs) || (refTab==='image' && !maxRefs)
+    || (refTab==='text' && (referenceImages.length || referenceVideos.length || referenceAudios.length || firstFrame || lastFrame)) ? 'all' : refTab;
+
   const videoQuote = useVideoQuote(selectedModel, resolution, duration, Boolean(quoteUser && currentModel), referenceVideos);
   const sdMiniRequiredSeconds = snumomSdMiniSecondsForResolution(resolution);
   const DURATIONS = currentModel?.routingLimits ? (currentModel.allowedSeconds || []).map(value => ({ value, label: value + ' 秒' })) : selectedModel === SNUMOM_SD_MINI_MODEL
@@ -1728,10 +1741,6 @@ export default function VideoPage() {
 
   return (
     <div className="ph-video flex flex-col lg:flex-row min-h-full lg:h-full">
-      {phone && <button className="ph-model" type="button" aria-haspopup="dialog" onClick={()=>{
-        setModelFilter('');
-        (document.getElementById('phone-video-models') as HTMLDialogElement)?.showModal();
-      }}><Video size={19}/><span>{currentModel?.name || '选择生成模型'}</span><ChevronDown size={18}/></button>}
       {/* 左栏 */}
       <ModelPanel id={phone?'phone-video-models':undefined} aria-label={phone?'选择视频模型':undefined} className="w-full lg:w-[320px] shrink-0 h-fit lg:h-full lg:overflow-y-auto border-r border-white/5 bg-black [&::-webkit-scrollbar]:hidden" style={{ scrollbarWidth: 'none' }}>
         <div className="p-6 flex flex-col min-h-full">
@@ -2111,8 +2120,19 @@ export default function VideoPage() {
               <div ref={composerRef} className={`ph-video-card relative bg-[#0c0c0c] border rounded-2xl transition-all motion-reduce:transition-none shadow-2xl shadow-black/30 flex flex-col ${applyFeedback ? 'border-emerald-400/60 ring-2 ring-emerald-400/20' : 'border-white/[0.08] focus-within:border-indigo-500/30'}`}>
 
                 {/* 参数工具栏 — 卡片顶部 */}
-                <div className="ph-video-controls flex items-center gap-2 px-4 py-2 border-b border-white/[0.04] flex-wrap rounded-t-2xl">
-                  {phone && <><strong className="ph-ref-label">参考素材</strong><strong className="ph-param-label">生成参数</strong></>}
+                {phone && <button className="ph-model" type="button" aria-haspopup="dialog" onClick={()=>{
+                  setModelFilter('');
+                  (document.getElementById('phone-video-models') as HTMLDialogElement)?.showModal();
+                }}><Video size={18}/>模型<span>{currentModel?.name || '选择生成模型'}</span><ChevronDown size={18}/></button>}
+                {phone && <div className="ph-tabs" aria-label="参考素材选择">
+                  <button type="button" aria-pressed={mobileTab==='all'} onClick={()=>setRefTab('all')}>全部参考</button>
+                  {maxRefs>0 && <button type="button" aria-pressed={mobileTab==='image'} onClick={()=>setRefTab('image')}>图片参考</button>}
+                  {hasFrameInputs && <button type="button" aria-pressed={mobileTab==='frames'} onClick={()=>setRefTab('frames')}>首尾帧</button>}
+                  {!referenceImages.length && !referenceVideos.length && !referenceAudios.length && !firstFrame && !lastFrame &&
+                    <button type="button" aria-pressed={mobileTab==='text'} onClick={()=>setRefTab('text')}>文生视频</button>}
+                </div>}
+                <div data-ref-tab={phone ? mobileTab : undefined} className="ph-video-controls flex items-center gap-2 px-4 py-2 border-b border-white/[0.04] flex-wrap rounded-t-2xl">
+                  {phone && <strong className="ph-param-label">生成参数</strong>}
                   <CustomSelect value={aspectRatio} onChange={setAspectRatio} options={ASPECT_RATIOS} />
                   <CustomSelect value={duration} onChange={(v: number) => setDuration(v)} options={DURATIONS} />
                   <CustomSelect value={resolution} onChange={(value: string) => {
@@ -2156,13 +2176,13 @@ export default function VideoPage() {
                         : 'snumom WAN3.0 支持 10 图 · 5 视频 · 5 段 MP3/WAV 音频，支持首帧与首尾帧模式'}
                     </span>
                   )}
-                  {(currentModel?.routingLimits ? currentModel.routingLimits.firstFrame || currentModel.routingLimits.lastFrame : isSoraV4Model(selectedModel) || selectedModel === 'veo-3-1' || supportsHmDedicatedFrames(selectedModel) || selectedModel === 'wan3.0-video-nsfw') && (
+                  {hasFrameInputs && (
                     <>
-                      <button onClick={() => firstFrameInputRef.current?.click()} className="flex items-center gap-1.5 bg-white/[0.04] hover:bg-white/[0.08] rounded-lg px-2.5 py-1.5 text-[11px] text-zinc-300 transition-colors border border-white/5 hover:border-white/10">
+                      <button data-frame onClick={() => firstFrameInputRef.current?.click()} className="flex items-center gap-1.5 bg-white/[0.04] hover:bg-white/[0.08] rounded-lg px-2.5 py-1.5 text-[11px] text-zinc-300 transition-colors border border-white/5 hover:border-white/10">
                         <Upload className="w-3 h-3 text-emerald-400" /> 首帧 {firstFrame ? '(已上传)' : ''}
                       </button>
                       <input ref={firstFrameInputRef} type="file" accept={MOBILE_IMAGE_ACCEPT} className="hidden" onChange={async (e) => { try { if (e.target.files?.[0]) { const url = await compressImage(e.target.files[0]); setFirstFrame(url); } } catch (error: any) { setError(error?.message || '首帧图片读取失败'); } e.target.value = ''; }} />
-                      <button onClick={() => lastFrameInputRef.current?.click()} className="flex items-center gap-1.5 bg-white/[0.04] hover:bg-white/[0.08] rounded-lg px-2.5 py-1.5 text-[11px] text-zinc-300 transition-colors border border-white/5 hover:border-white/10">
+                      <button data-frame onClick={() => lastFrameInputRef.current?.click()} className="flex items-center gap-1.5 bg-white/[0.04] hover:bg-white/[0.08] rounded-lg px-2.5 py-1.5 text-[11px] text-zinc-300 transition-colors border border-white/5 hover:border-white/10">
                         <Upload className="w-3 h-3 text-amber-400" /> 尾帧 {lastFrame ? '(已上传)' : ''}
                       </button>
                       <input ref={lastFrameInputRef} type="file" accept={MOBILE_IMAGE_ACCEPT} className="hidden" onChange={async (e) => { try { if (e.target.files?.[0]) { const url = await compressImage(e.target.files[0]); setLastFrame(url); } } catch (error: any) { setError(error?.message || '尾帧图片读取失败'); } e.target.value = ''; }} />

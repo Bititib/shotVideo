@@ -1,3 +1,4 @@
+import { usePhoneLayout } from '../hooks/usePhoneLayout';
 import { videoBody } from '../api/videoUpload';
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -169,6 +170,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
       ? rawStep
       : 'script';
 
+  const phone = usePhoneLayout();
   const [analysisConfig, setAnalysisConfig] = useState<AnalysisConfiguration | null>(null);
   const realAnalysis = analysisConfig?.selected.mode === 'real';
   const [project, setProject] = useState<Project | null>(null);
@@ -1175,7 +1177,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
       {/* Minimal Modern Top Navigation */}
       <header className="studio-topbar">
         <div className="topbar-left">
-          <Link to={embedded ? '/app' : root} className="brand-link">
+          <Link to={embedded ? (phone ? '/' : '/app') : root} className="brand-link">
             <img src="/brand/lingxu-mascot.png" alt="" />
             <strong>灵序 AI</strong>
           </Link>
@@ -1185,8 +1187,8 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
 
         <div className="topbar-right">
           {embedded && (
-            <Link to="/app" className="ghost-btn">
-              返回工作台
+            <Link to={phone?'/':'/app'} className="ghost-btn">
+              {phone?'返回首页':'返回工作台'}
             </Link>
           )}
           {id && plan && !filmReady && (
