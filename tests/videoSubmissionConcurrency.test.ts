@@ -530,6 +530,20 @@ for(const spec of [false,true])for(const endpoint of ['/api/video/generate','/v1
   });
 }
 
+it.each(['/api/video/generate','/v1/videos'])('Muse %s rejects mismatched saved upstream IDs before submission or debit',async endpoint=>{
+  const input=setupMuse(false);
+  db.update(channels).set({modelMapping:JSON.stringify({[input.model]:'operator-mapped-id'})}).run();
+  const upstream=vi.fn();
+  vi.stubGlobal('fetch',upstream);
+  const response=await post(endpoint,input);
+  expect(response.status).toBe(400);
+  expect(await response.text()).toContain('Muse Video');
+  expect(upstream).not.toHaveBeenCalled();
+  expect(wallet()).toBe(100);
+  expect(tokenWallet()).toBe(100);
+  expect(row()).toBeFalsy();
+});
+
 it.each(['/v1/videos','/v1/videos/generations','/v1/video/generations','/api/video/generate'])('Muse %s: display-name aliases and omitted defaults preserve all images',async endpoint=>{
   setupMuse(false);let payload:any;
   vi.stubGlobal('fetch',vi.fn(async(_url:any,o:any)=>{if(o?.method==='POST'){payload=JSON.parse(o.body);return Response.json({id:'task_muse_alias'});}return Response.json({id:'task_muse_alias',status:'completed',url:'https://media.invalid/muse.mp4'});}));

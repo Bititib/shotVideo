@@ -1,3 +1,4 @@
+import { SNUMOM_MUSE_MODEL } from '../../shared/snumomMuse.js';
 import { snumomImageLimits } from '../../shared/snumomImage.js';
 import { zhiyingBindings } from './zhiyingModelBindings.js';
 import { HUSS_CONFIGURATION_PREFIX, hussConfigurationCatalog } from '../../shared/hussConfiguration.js';
@@ -238,7 +239,11 @@ export function pruneChannelCatalogBindings(sqlite: Database.Database, channel: 
         || (isFunAiChannel(channel) && approved.has(route.executionModel))));
     const approvedRouteIds = new Set(retainedRoutes.map(route => route.executionModel));
     const keepMapping = (id: string) => (!isRetiredVideoModel(id) && !isRetiredVideoModel(mapping[id]) || restored.has(id) && mapping[id] === id)
+      // Preserve the operator's Muse setting without authorizing an unverified route.
+      // Direct submissions still reject a mismatched ID before charging.
       && (approved ? supportsPair(channel, approved, id, mapping[id])
+        || (channel.type === 'snumom' && id === SNUMOM_MUSE_MODEL && approved.has(id)
+          && Boolean(mapping[id]?.trim()) && mapping[id].trim() !== '*')
         : id !== '*' && Boolean(mapping[id]?.trim() && mapping[id].trim() !== '*'));
     const keepSupported = (id: string) => (!isRetiredVideoModel(id) || restored.has(id))
       && (approvedRouteIds.has(id) || (approved
