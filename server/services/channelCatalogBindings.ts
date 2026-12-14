@@ -1,3 +1,4 @@
+import { snumomImageLimits } from '../../shared/snumomImage.js';
 import { zhiyingBindings } from './zhiyingModelBindings.js';
 import { HUSS_CONFIGURATION_PREFIX, hussConfigurationCatalog } from '../../shared/hussConfiguration.js';
 import type Database from 'better-sqlite3';
@@ -177,7 +178,7 @@ export function channelCatalogBindings(sqlite: Database.Database, channel: Chann
   if (protocol) {
     for (const spec of loadRoutes(sqlite)) {
       for (const route of spec.routes) {
-        if (spec.kind === 'video' && route.channelId === channel.id && route.id.startsWith(channelVideoProtocols[protocol].prefix)
+        if ((spec.kind === 'video' || protocol === 'snumom' && spec.kind === 'image' && snumomImageLimits(route.upstreamModel)) && route.channelId === channel.id && route.id.startsWith(channelVideoProtocols[protocol].prefix)
           && spec.modelId === route.executionModel && mapping[spec.modelId] === route.upstreamModel
           && (!isRetiredVideoModel(spec.modelId) && !isRetiredVideoModel(route.upstreamModel)
             || isSnumomReconnectChannel(channel) && spec.routes.length === 1 && !spec.aliases.length && isReconnectedSnumomRoute(spec.modelId, route))

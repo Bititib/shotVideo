@@ -1147,7 +1147,7 @@ router.get('/images/tasks/:id', (req: Request, res: Response) => {
   const match = /^task_([1-9][0-9]*)$/.exec(String(req.params.id));
   const row = match ? db.select().from(contents).where(eq(contents.id,Number(match[1]))).get() : undefined;
   const meta = row ? JSON.parse(row.metadata || '{}') : {};
-  if (!row || row.type !== 'image' || !meta.hussImage || meta.tokenId !== auth.token.id || row.userId !== (auth.token.userId || 0)) return res.status(404).json({error:'Task not found'});
+  if (!row || row.type !== 'image' || (!meta.hussImage && !meta.snumomImageRequest) || meta.tokenId !== auth.token.id || row.userId !== (auth.token.userId || 0)) return res.status(404).json({error:'Task not found'});
   return res.json({task_id:req.params.id,status:row.status,
     phase:row.status === 'completed' ? 'completed' : meta.upstreamGenerated ? 'saving' : row.status,
     poll_after_ms:5000, ...(row.status === 'completed' ? {data:(meta.imageUrls || []).map((url:string) => ({url:issueUploadUrl(url,req.protocol+'://'+req.get('host'))}))} : {}),

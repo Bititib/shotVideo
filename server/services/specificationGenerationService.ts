@@ -1,3 +1,5 @@
+import { snumomImageData, snumomImageCredential } from './snumomImageAdapter.js';
+import { snumomImagePayload } from '../../shared/snumomImage.js';
 import { originalZhiyingTransport } from './zhiyingTransport.js';
 import { normalizeConfiguredSnumomBody, prepareConfiguredSnumomBilling } from './snumomConfiguredExecution.js';
 import { normalizeImage2proInput } from './image2proInput.js';
@@ -226,7 +228,7 @@ function holdForReview(id: number, message: string, reviewKind: 'submission' | '
   const meta = metadata(id);
   if (meta.billingReservationId && reviewKind !== 'query') sqlite.prepare("UPDATE billing_reservations SET state='review' WHERE id=? AND state='reserved'").run(meta.billingReservationId);
   patch(id, { requiresReview: true, reviewKind, progressText: message, error: message,
-    ...(reviewKind !== 'query' ? { billingStatus: 'review' } : {}) }, record?.type === 'video' && reviewKind !== 'submission' ? 'review' : undefined);
+    ...(reviewKind !== 'query' ? { billingStatus: 'review' } : {}) }, (record?.type === 'video' && reviewKind !== 'submission') || (meta.snumomImageRequest && !meta.upstreamTaskId) ? 'review' : undefined);
   if (meta.batchItemId) recordBatchFailure(id, message, false);
 }
 function handleUnexpectedGenerationError(id: number, message: string) {
@@ -698,8 +700,8 @@ async function runImages(id: number, candidates: RouteCandidate[], request: Spec
         patch(id, { routingRouteId: target.route.id, routingHealthKey: target.healthKey, channelId: target.channel.id, channelApiKeyId: target.channel.apiKeyId, upstreamModel: target.route.upstreamModel, actualModel: target.route.executionModel, actualChannel: target.channel.type });
         const invoke = () => {
           if (!routeStillEnabled(metadata(id).requestedModel, target, request.input)) throw new SpecificationUpstreamError('线路已手动禁用或修改', true);
-          return generateSpecificationImage(target, request, (receipt) => patch(id, { submissionStartedAt: new Date().toISOString(), imageSubmissionIndex: index, ...(receipt ? {image2proRequests:{...(metadata(id).image2proRequests || {}),[index]:receipt.image2proRequest}} : {}) }),
-            taskId => { accepted = true; taskIds.push(taskId); jobs.push({ index, taskId, ...(isMinikeyChannel(target.channel)?{minikeyCredential:minikeyCredential(target.channel)}:{}), channelId: target.channel.id, apiKeyId: target.channel.apiKeyId, healthKey: target.healthKey, status: 'pending' }); patch(id, { upstreamTaskIds: taskIds, upstreamTaskId: taskId, imageJobs: jobs, ...(target.channel.type === 'image2pro' ? { serverTracksImage: true } : {}) }, target.channel.type === 'image2pro' ? 'processing' : undefined); },
+          return generateSpecificationImage(target, request, (receipt) => patch(id, { submissionStartedAt: new Date().toISOString(), imageSubmissionIndex: index, ...(receipt?.snumomImageRequest ? receipt : receipt ? {image2proRequests:{...(metadata(id).image2proRequests || {}),[index]:receipt.image2proRequest}} : {}) }),
+            taskId => { accepted = true; taskIds.push(taskId); jobs.push({ index, taskId, ...(target.channel.type==='snumom'?{snumomCredential:snumomImageCredential(target.channel)}:{}), ...(isMinikeyChannel(target.channel)?{minikeyCredential:minikeyCredential(target.channel)}:{}), channelId: target.channel.id, apiKeyId: target.channel.apiKeyId, healthKey: target.healthKey, status: 'pending' }); patch(id, { upstreamTaskIds: taskIds, upstreamTaskId: taskId, imageJobs: jobs, ...(['image2pro','snumom'].includes(target.channel.type) ? { serverTracksImage: true } : {}) }, ['image2pro','snumom'].includes(target.channel.type) ? 'processing' : undefined); },
             evidence => {
               const meta = metadata(id), responses = [...(meta.upstreamResponses || [])];
               responses[index] = evidence;
@@ -720,12 +722,19 @@ async function runImages(id: number, candidates: RouteCandidate[], request: Spec
         if (!jobs.includes(job)) jobs.push(job); job.sourceUrl = result.imageUrl;
         patch(id, { imageJobs: jobs, upstreamImageUrls: [...(metadata(id).upstreamImageUrls || []), result.reportedImageUrl] });
         const { localizeGeneratedImage } = await import('../routes/imageGen.js');
-        const url = await localizeGeneratedImage(result.imageUrl, 'spec_image_' + id + '_' + index, req, target.channel, { relative: true });
+        const source = target.channel.type==='snumom' ? await snumomImageData(target.channel,job.taskId,result.imageUrl) : result.imageUrl;
+        const url = await localizeGeneratedImage(source, 'spec_image_' + id + '_' + index, req, target.channel, { relative: true });
         urls.push(url); job.status = 'completed'; job.localUrl = url; patch(id, { imageJobs: jobs, imageUrls: urls, upstreamTaskIds: taskIds, submissionStartedAt: null });
         noteRouteResult(target.healthKey, true);
         onEvent({ type: 'image_ready', imageUrl: url, index, total: request.input.outputs, contentId: id }); done = true; break;
       } catch (e: any) {
         if (e instanceof HmStudioQueueFullError) e = new SpecificationUpstreamError(e.message, true);
+        if (target.channel.type==='snumom' && accepted && !(e instanceof SpecificationUpstreamError && e.confirmedFailure)) {
+          const detail = transportDiagnostic('snumom','图片已受理，继续查询或保存原任务',e,target.channel.apiKey);
+          patch(id,{upstreamQueryError:detail,progressText:detail,serverTracksImage:true},'processing');
+          onEvent({type:'status',message:detail,contentId:id});
+          return;
+        }
         if ((accepted && !(e instanceof SpecificationUpstreamError && e.confirmedFailure)) || e instanceof SpecificationUpstreamError && e.uncertain) { noteRouteResult(target.healthKey, false, e.message); holdForReview(id, '图片提交或结果待核实，请勿重复提交：' + e.message); uncertain = true; break; }
         if (e instanceof SpecificationUpstreamError) noteRouteResult(target.healthKey, false, e.message, e.blocked);
         const job = jobs.find(j => j.index === index); if (job) job.status = 'failed'; patch(id, { imageJobs: jobs, submissionStartedAt: null, failureReason: e.message || '图片生成失败' });
@@ -740,7 +749,7 @@ async function runImages(id: number, candidates: RouteCandidate[], request: Spec
   if (urls.length) { complete(id, urls); onEvent({ type: 'complete', imageUrls: urls, contentId: id }); }
   else { const reason = metadata(id).failureReason || '图片生成失败'; failTask(id, reason); onEvent({ type: 'error', message: reason }); }
 }
-function assertMjReservation(id: number) {
+function assertImageReservation(id: number) {
   const record = db.select().from(contents).where(eq(contents.id, id)).get();
   const meta = metadata(id);
   const reservation = sqlite.prepare('SELECT * FROM billing_reservations WHERE id=?').get(meta.billingReservationId) as any;
@@ -753,7 +762,7 @@ function assertMjReservation(id: number) {
 }
 
 async function saveMjResults(id: number, channel: any, req: Request, onEvent: (data: any) => void) {
-  assertMjReservation(id);
+  assertImageReservation(id);
   const batch = metadata(id).nativeImageBatch as MjImageBatch;
   const persist = () => patch(id, { nativeImageBatch: batch, imageJobs: batch.jobs,
     imageUrls: batch.jobs.map(job => job.localUrl).filter(Boolean) });
@@ -762,7 +771,7 @@ async function saveMjResults(id: number, channel: any, req: Request, onEvent: (d
   if (urls.length !== batch.sourceUrls.length) throw new Error('MJ 原图片尚未完整保存，需要核实原任务');
   sqlite.transaction(() => {
     // An administrator may resolve the held funds while a download is running.
-    assertMjReservation(id);
+    assertImageReservation(id);
     patch(id, { submissionStartedAt: null, error: null, failureReason: null });
     complete(id, urls);
   })();
@@ -791,7 +800,7 @@ export async function recoverMjSpecificationImages(id: number, resultUrls: unkno
     return url.href;
   });
   if (new Set(sources).size !== sources.length) throw fail('图片下载地址不能重复');
-  const checkReservation = () => assertMjReservation(id);
+  const checkReservation = () => assertImageReservation(id);
   checkReservation();
   const batch = meta.nativeImageBatch as MjImageBatch | undefined;
   if (batch && JSON.stringify(batch.sourceUrls) !== JSON.stringify(sources)) throw fail('已记录原结果地址，请使用相同地址继续恢复', 409);
@@ -842,7 +851,7 @@ async function runMjImages(id: number, candidates: RouteCandidate[], request: Sp
         upstreamTaskId => { accepted = true; patch(id, { upstreamTaskId }); },
         evidence => recordMjReceipt(id, evidence),
         state => { accepted = true; recordMjAsyncState(id, state, onEvent); },
-        () => { assertMjReservation(id); });
+        () => { assertImageReservation(id); });
       accepted = true;
       const sourceUrls = 'imageUrls' in result && Array.isArray(result.imageUrls) ? result.imageUrls : [result.imageUrl];
       patch(id, { nativeImageBatch: { sourceUrls, jobs: [] }, upstreamImageUrls: sourceUrls });
@@ -851,7 +860,7 @@ async function runMjImages(id: number, candidates: RouteCandidate[], request: Sp
       noteRouteResult(target.healthKey, true); return;
     } catch (error: any) {
       // Never undo an administrator's reconciliation during a long-running query/save.
-      try { assertMjReservation(id); } catch { return; }
+      try { assertImageReservation(id); } catch { return; }
       const httpStatus = error instanceof SpecificationUpstreamError ? error.upstreamStatus : 0;
       const diagnosticPhase = phase === 'submit' && metadata(id).mjAsyncImage ? 'poll' : phase;
       patch(id, { mjSubmissionDiagnostics: { phase: diagnosticPhase, elapsedMs: Math.max(0, Date.now() - startedAt), finishedAt: new Date().toISOString(),
@@ -900,7 +909,7 @@ async function runHussImages(id: number, candidates: RouteCandidate[], request: 
   if (db.select().from(contents).where(eq(contents.id,id)).get()?.status === 'processing') emit({type:'status',status:metadata(id).upstreamGenerated ? 'saving' : 'processing',background:true,contentId:id,message:metadata(id).progressText || '图片正在后台处理'});
 }
 async function continueHussImages(id: number, req: Request, emit: (data: any) => void) {
-  const record = assertMjReservation(id);
+  const record = assertImageReservation(id);
   const m = metadata(id), channel = ChannelService.getChannelRaw(m.channelId, m.channelApiKeyId || null);
   if (!channel || !isHussChannel(channel)) { holdForReview(id, '原 HUSS 图片渠道不存在', 'query'); return; }
   let phase = 'query';
@@ -958,7 +967,7 @@ async function continueHussImages(id: number, req: Request, emit: (data: any) =>
     await mediaOwnerContext.run(record.userId, () => saveMjResults(id, channel, req, emit));
     patch(id, { resultSaveError:null, upstreamQueryError:null, hussImageResumeAt:null });
   } catch (error: any) {
-    try { assertMjReservation(id); } catch { return; }
+    try { assertImageReservation(id); } catch { return; }
     const reason = transportDiagnostic('HUSS Midjourney', phase === 'save' ? '原图片保存' : '原图片查询', error, channel.apiKey);
     patch(id, { [phase === 'save' ? 'resultSaveError' : 'upstreamQueryError']:reason,
       progressText:metadata(id).upstreamGenerated ? '图片已生成，保存暂时失败，正在重试' : '查询暂时失败，正在重试原任务',
@@ -1096,6 +1105,14 @@ export async function handleSpecificationGeneration(req: Request, res: Response,
     const quote = batch?.pricingSnapshot ? { ...PricingService.quoteSnapshot(batch.pricingSnapshot, usage), pricingSnapshot: batch.pricingSnapshot }
       : PricingService.quote(modelId, usage, false, userId || null);
     if (!quote.billingType) throw fail('该规格尚未配置用户售价');
+    if (kind==='image' && candidates.some(t=>t.channel.type==='snumom')) {
+      if (quote.billingType!=='per_call' || request.input.outputs!==1) throw fail('snumom 图片按次计费，每次仅生成一张');
+      if (['quality','background','mask','output_format','output_compression','video','audio','videos','reference_audio'].some(k=>body[k]!=null)) throw fail('snumom 图片仅接受提示词、画幅、分辨率和参考图片');
+      for (const t of candidates.filter(t=>t.channel.type==='snumom')) {
+        try { snumomImagePayload(t.route.upstreamModel,request.prompt,request.input.ratio,request.input.resolution,request.images); }
+        catch(e:any) { throw fail(e.message); }
+      }
+    }
     if(configuredSnumomBilling && quote.billingType!==configuredSnumomBilling.snumomConfiguredBilling.billingType)throw fail('售价计费方式与 snumom 参数配置不一致，未扣费');
     if(configuredSnumomBilling && batch && Math.abs(quote.cost-batch.item.unit_cost)>0.000001)throw fail('参考素材或价格已变化，请重新预估批次，未提交');
     if ((modelId === SNUMOM_MUSE_MODEL || candidates.some(t=>t.route.upstreamModel===SNUMOM_MUSE_MODEL)) && quote.billingType !== 'per_call') throw fail('Muse Video 需配置按次售价，本次未扣费');
@@ -1165,7 +1182,7 @@ export async function handleSpecificationGeneration(req: Request, res: Response,
       await run();
       if (apiContext) {
         const row = db.select().from(contents).where(eq(contents.id, id!)).get()!, meta = JSON.parse(row.metadata);
-        if (meta.hussImage && row.status === 'processing' && meta.upstreamTaskId) res.status(202).json({id:'task_'+id, task_id:'task_'+id, status:'processing', status_url:request.publicBaseUrl+'/v1/images/tasks/task_'+id});
+        if ((meta.hussImage || meta.snumomImageRequest) && row.status === 'processing' && meta.upstreamTaskId) res.status(202).json({id:'task_'+id, task_id:'task_'+id, status:'processing', status_url:request.publicBaseUrl+'/v1/images/tasks/task_'+id});
         else if (row.status !== 'completed') res.status(meta.requiresReview ? 202 : 502).json({ id: 'task_' + id, status: row.status, requires_review: Boolean(meta.requiresReview), error: publicGenerationError((meta.error || meta.upstreamQueryError || '生成失败') + (meta.requiresReview ? '；提交结果待核实，请勿重复提交' : '')) });
         else res.json({ created: Math.floor(Date.now() / 1000), data: meta.imageUrls.map((url: string) => (request.body.response_format === 'b64_json' ? { b64_json: fs.readFileSync(path.join('data/uploads', path.basename(url))).toString('base64') } : { url: issueUploadUrl(url, request.publicBaseUrl) })) });
       } else if (!res.writableEnded && !res.destroyed) res.end('data: [DONE]\n\n');
@@ -1185,26 +1202,26 @@ async function recoverImages(id: number) {
   const initial = metadata(id), jobs = initial.imageJobs as any[];
   const req = { protocol: new URL(initial.publicBaseUrl).protocol.slice(0,-1), get: () => new URL(initial.publicBaseUrl).host } as unknown as Request;
   if (initial.nativeImageBatch) {
-    const record = assertMjReservation(id);
+    const record = assertImageReservation(id);
     const channel = ChannelService.getChannelRaw(initial.channelId, initial.channelApiKeyId || null);
     if (!channel) { holdForReview(id, 'MJ 原渠道已删除，请管理员核实'); return; }
     await mediaOwnerContext.run(record.userId, () => saveMjResults(id, channel, req, () => {})); return;
   }
 
   if (initial.nativeImageOutputs === 4 && initial.mjAsyncImage) {
-    const record = assertMjReservation(id);
+    const record = assertImageReservation(id);
     const channel = ChannelService.getChannelRaw(initial.channelId, initial.channelApiKeyId || null);
     if (!channel || !isMjChannel(channel)) { holdForReview(id, 'MJ 原渠道已删除，请管理员核实'); return; }
     try {
       const result = await pollMjSpecificationImage(channel, initial.mjAsyncImage,
         upstreamTaskId => patch(id, { upstreamTaskId, upstreamTaskIds: [upstreamTaskId] }),
         evidence => recordMjReceipt(id, evidence), state => recordMjAsyncState(id, state, () => {}),
-        () => { assertMjReservation(id); });
+        () => { assertImageReservation(id); });
       patch(id, { nativeImageBatch: { sourceUrls: result.imageUrls, jobs: [] }, upstreamImageUrls: result.imageUrls });
       await mediaOwnerContext.run(record.userId, () => saveMjResults(id, channel, req, () => {}));
       noteRouteResult(initial.routingHealthKey, true);
     } catch (error: any) {
-      try { assertMjReservation(id); } catch { return; }
+      try { assertImageReservation(id); } catch { return; }
       if (error instanceof SpecificationUpstreamError && error.confirmedFailure) {
         patch(id, { requiresReview: false, submissionStartedAt: null }); failTask(id, error.message);
       } else holdForReview(id, error.message || 'MJ 原任务结果待核实');
@@ -1215,10 +1232,13 @@ async function recoverImages(id: number) {
   let deadline = Date.now() + 20 * 60_000;
   while (Date.now() < deadline) {
     let pending = false;
-    let pollDelay = initial.image2proRequests ? 10000 : 8000;
+    let pollDelay = initial.image2proRequests || initial.snumomImageRequest ? 10000 : 8000;
     for (const job of jobs) {
       if (['completed','failed'].includes(job.status)) continue;
       const channel = ChannelService.getChannelRaw(job.channelId, job.apiKeyId || null);
+      if ((job.snumomCredential || channel?.type==='snumom') && (!channel || channel.type!=='snumom' || job.snumomCredential!==snumomImageCredential(channel))) {
+        holdForReview(id,'snumom 原图片渠道或凭据已变化，请恢复原配置','query');return;
+      }
       if(channel?.type==='image2pro' && initial.image2proRequests?.[job.index]?.credential!==image2proCredential(channel)){holdForReview(id,'Image2Pro 原图片凭据已变化，请恢复原凭据后查原任务','query');return;}
       if(job.minikeyCredential && (!isMinikeyChannel(channel) || !channel || job.minikeyCredential!==minikeyCredential(channel))) {holdForReview(id,'miniKey 原图片渠道凭据已变化，恢复原凭据后继续查原任务','query');return;}
       if (!channel) { holdForReview(id, '图片原渠道已删除，请管理员核实'); return; }
@@ -1237,10 +1257,12 @@ async function recoverImages(id: number) {
           job.sourceUrl = result.imageUrl; patch(id, { imageJobs: jobs });
         }
         const { localizeGeneratedImage } = await import('../routes/imageGen.js');
-        job.localUrl = await localizeGeneratedImage(job.sourceUrl, 'spec_image_' + id + '_' + job.index, req, channel, { relative: true });
+        const source = channel.type==='snumom' ? await snumomImageData(channel,job.taskId,job.sourceUrl) : job.sourceUrl;
+        job.localUrl = await localizeGeneratedImage(source, 'spec_image_' + id + '_' + job.index, req, channel, { relative: true });
         job.status = 'completed'; noteRouteResult(job.healthKey, true);
       } catch (error: any) {
         pending = true;
+        if (job.snumomCredential && job.sourceUrl) delete job.sourceUrl;
         if (error instanceof Image2proError) pollDelay = Math.max(pollDelay, error.retryAfterMs);
         const message = transportDiagnostic(channel.type || 'OpenAI-compatible', '图片恢复查询或保存 task_id=' + job.taskId + '；请勿重复提交', error, channel.apiKey);
         job.queryError = message; patch(id, { upstreamQueryError: message, progressText: message });
@@ -1424,7 +1446,7 @@ export function resumeSpecificationTasks() {
       if (meta.hussImageStopped && !meta.nativeImageBatch?.sourceUrls?.length) continue;
       if (meta.hussImageStopped) patch(row.id,{hussImageStopped:false});
       if (Number(meta.hussImageResumeAt || 0) > Date.now()) continue;
-      try { assertMjReservation(row.id); } catch { continue; }
+      try { assertImageReservation(row.id); } catch { continue; }
       const req = { protocol:new URL(meta.publicBaseUrl).protocol.slice(0,-1), get:() => new URL(meta.publicBaseUrl).host } as unknown as Request;
       active.add(row.id);
       void continueHussImages(row.id, req, () => {}).catch((e: any) => holdForReview(row.id,e.message,'local')).finally(() => active.delete(row.id));
@@ -1490,11 +1512,11 @@ export function resumeSpecificationTasks() {
       meta.videoId = meta.videoId || meta.upstreamTaskId;
       patch(row.id, { videoId: meta.videoId, requiresReview: false, reviewKind: null, error: null }, 'processing');
     }
-    if (knownMjResult || resumableMj) { try { assertMjReservation(row.id); } catch { continue; } }
+    if (knownMjResult || resumableMj || (meta.snumomImageRequest && meta.imageJobs?.length)) { try { assertImageReservation(row.id); } catch { continue; } }
     if (row.type === 'image' && (meta.nativeImageBatch || meta.imageJobs?.length || resumableMj)) {
       active.add(row.id);
       void recoverImages(row.id).catch((error: any) => {
-        if (knownMjResult || resumableMj) { try { assertMjReservation(row.id); } catch { return; } }
+        if (knownMjResult || resumableMj) { try { assertImageReservation(row.id); } catch { return; } }
         holdForReview(row.id, transportDiagnostic('图片原渠道', '图片结果待核实，请勿重复提交', error));
       }).finally(() => active.delete(row.id));
       continue;

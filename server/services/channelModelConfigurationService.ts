@@ -1,3 +1,4 @@
+import { snumomImageLimits, validateSnumomImage, snumomImagePayload } from '../../shared/snumomImage.js';
 import { migrateImage2proIdentity } from './image2proModelIdentity.js';
 import { image2proUpstreamPricing } from './image2proUpstreamPricing.js';
 import { HUSS_CONFIGURATION_PREFIX, validateHussConfiguration } from '../../shared/hussConfiguration.js';
@@ -203,6 +204,18 @@ async function fetchCatalog(channel: Channel): Promise<ChannelModelCatalogEntry[
   if (payload?.error) throw fail(upstreamDiagnostic(channel.type, '读取模型授权目录', payload, channel.apiKey, response.status), 502);
   const entries = Array.isArray(payload) ? payload : payload?.data ?? payload?.models;
   if (!Array.isArray(entries)) throw fail('上游未返回可识别的授权模型目录', 502);
+  if (protocol === 'snumom') {
+    const items = new Map<string,ChannelModelCatalogEntry>();
+    for (const row of entries) {
+      const id = typeof row === 'string' ? row : row?.id ?? row?.model ?? row?.model_id;
+      if (typeof id !== 'string' || !id.trim()) continue;
+      const limits = snumomImageLimits(id);
+      if (limits) items.set(id,{id,kind:'image',limits});
+      else if (!['chat','text','image','embedding','tts','audio','speech'].includes(String(row?.type || row?.category || '').toLowerCase()))
+        items.set(id,{id});
+    }
+    return [...items.values()].sort((a,b)=>a.id.localeCompare(b.id));
+  }
   const compatible = protocol ? entries.filter((row: any) => !['chat', 'text', 'image', 'embedding', 'tts', 'audio', 'speech'].includes(
     String(row?.type || row?.category || '').toLowerCase())) : entries;
   return [...new Set<string>(compatible.map((row: any) => typeof row === 'string' ? row : row?.id ?? row?.model ?? row?.model_id)
@@ -220,7 +233,7 @@ export async function listAuthorizedChannelModels(channelId: number) {
 
 function validateDraft(draft: ChannelModelDraft, protocol?: ChannelVideoProtocol, image2pro = false, reconnect = false, apipath = false, huss = false, pokoo = false, maxforai = false, xdeal = false, hmstudio = false) {
   const allowText = image2pro || maxforai || (!protocol && !apipath && !huss && !pokoo && !xdeal && !hmstudio);
-  if (!draft || typeof draft.modelId !== 'string' || (!image2pro && !apipath && !huss && !pokoo && !maxforai && !xdeal && !hmstudio && !modelIdPattern.test(draft.modelId))
+  if (!draft || typeof draft.modelId !== 'string' || (!image2pro && !apipath && !huss && !pokoo && !maxforai && !xdeal && !hmstudio && !(protocol==='snumom' && snumomImageLimits(draft.modelId)) && !modelIdPattern.test(draft.modelId))
     || typeof draft.displayName !== 'string' || !draft.displayName.trim() || draft.displayName.length > 120
     || typeof draft.upstreamModel !== 'string' || !draft.upstreamModel.trim()
     || draft.upstreamModel !== draft.upstreamModel.trim() || draft.upstreamModel.length > 160 || draft.upstreamModel === '*'
@@ -259,6 +272,12 @@ function validateDraft(draft: ChannelModelDraft, protocol?: ChannelVideoProtocol
   }
   const limits = draft.limits;
   if (protocol === 'snumom') {
+    if (draft.kind === 'image') {
+      if (draft.modelId !== draft.upstreamModel || draft.snumom) throw fail('图片请使用上游原始 ID，移除视频计费参数');
+      try { validateSnumomImage(draft.upstreamModel,limits); } catch(error:any) { throw fail(error.message); }
+      return;
+    }
+    if (snumomImageLimits(draft.upstreamModel)) throw fail('图片型号不能配置为视频');
     if (draft.kind !== 'video' || draft.modelId !== draft.upstreamModel) throw fail('snumom 视频型号请使用上游原始 ID，不添加渠道前缀');
     try { validateSnumomConfiguration(limits, draft.snumom); } catch(error:any) { throw fail(error.message); }
     if (isRetiredVideoModel(draft.modelId) && (limits.duration.min < 2 || limits.duration.max > 30
@@ -345,6 +364,7 @@ export function previewChannelModelRequest(channelId: number, draft: ChannelMode
   const model = draft.upstreamModel, prompt = '请求体预览示例';
   const media = { images: urls(images, 'jpg'), videos: urls(videos, 'mp4'), audios: urls(audios, 'wav') };
   const preview = (path: string, body: Record<string, unknown>) => ({ method: 'POST', path, body });
+  if (protocol === 'snumom' && draft.kind === 'image') return preview('/v1/images', snumomImagePayload(model,prompt,ratio,resolution,media.images));
   if (protocol === 'snumom') return preview('/v1/videos', buildSnumomWanPayload({ model, configured:true, prompt, seconds, resolution, aspectRatio: ratio,
     images: [...media.images.map(url => ({url, role:'reference_image' as const})),...(firstFrame?[{url:'https://example.invalid/first.jpg',role:'first_frame' as const}]:[]),...(lastFrame?[{url:'https://example.invalid/last.jpg',role:'last_frame' as const}]:[])], videos:media.videos.map(url=>({url})), audios:media.audios.map(url=>({url})) }));
   if (protocol === 'async-video') return preview('/v1/videos/generations', buildAsyncVideoPayload({ model, prompt, seconds, ratio, ...media, firstFrame: '', lastFrame: '' }));
@@ -458,7 +478,7 @@ export async function saveChannelModelConfiguration(channelId: number, draft: Ch
     const route: ModelRoute = {
       ...(live.type==='huss'&&draft.kind==='video'?{huss:{protocol:'unified-v1' as const}}:{}),
       ...(channel.type === 'apipath' && (catalogEntry as ApipathCatalogEntry).apipath ? { apipath: (catalogEntry as ApipathCatalogEntry).apipath } : {}),
-      ...(protocol === 'snumom' ? { snumom: structuredClone(draft.snumom!) } : {}),
+      ...(protocol === 'snumom' && draft.kind === 'video' ? { snumom: structuredClone(draft.snumom!) } : {}),
       id: originalRoute?.id ?? (live.type === 'huss' ? HUSS_CONFIGURATION_PREFIX : manual ? APIPATH_MANUAL_ROUTE_PREFIX : live.type === 'apipath' ? 'admin-channel-model-apipath-' : live.type === 'image2pro' ? 'admin-channel-model-image2pro-' : live.type === 'pokoo' ? POKOO_MODEL_ROUTE_PREFIX : live.type === 'maxforai' ? MAXFORAI_MODEL_ROUTE_PREFIX : live.type === 'xdeal' ? XDEAL_MODEL_ROUTE_PREFIX : live.type === 'hmstudio' ? HM_STUDIO_MODEL_ROUTE_PREFIX : protocol ? channelVideoProtocols[protocol].prefix : CHANNEL_MODEL_ROUTE_PREFIX) + randomUUID(), channelId, executionModel: draft.modelId,
       upstreamModel: draft.upstreamModel, enabled: draft.routeEnabled ?? originalRoute?.enabled ?? true, limits,
       cost: cost?.cost ?? null, costUnit: cost?.costUnit ?? 'unknown',

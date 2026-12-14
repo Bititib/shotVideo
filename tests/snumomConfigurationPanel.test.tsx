@@ -33,3 +33,20 @@ it.each(['snumom',undefined])('snumom panel preserves material and frame setting
  expect(api.save.mock.calls[0][1]).toMatchObject({snumom:{billingType:'per_second',referenceVideoBilling:true},limits:{maxVideos:2,maxAudios:3,firstFrame:true,lastFrame:true,resolutions:['720p','1080p']}});
  expect(api.save.mock.calls[0][1]).not.toHaveProperty('inputPrice');
 });
+it('switches from video to Midjourney image limits and clears video billing',async()=>{
+ const config={models:[],canAdd:true,canSync:true,protocol:'snumom',version:'v1'};
+ const id='midjourney-mj-v8.2';
+ const {snumomImageLimits}=await import('../shared/snumomImage');
+ api.list.mockResolvedValue(config);api.catalog.mockResolvedValue([{id,kind:'image',limits:snumomImageLimits(id)}]);api.save.mockResolvedValue(config);
+ render(<Panel channelId={14} channelName="snumom" channelType="snumom" onClose={vi.fn()} onSaved={vi.fn()} onManage={vi.fn()}/>);
+ fireEvent.click(await screen.findByText('添加新模型'));fireEvent.click(screen.getByText('读取已授权的上游型号'));
+ await screen.findByRole('option',{name:id});
+ fireEvent.change(screen.getByLabelText('上游模型 ID'),{target:{value:id}});
+ expect(screen.getByLabelText('接入协议')).toHaveValue('snumom 图片 JSON · 按次');
+ expect(screen.queryByLabelText('计费方式')).toBeNull();
+ expect(screen.queryByLabelText('独立首帧')).toBeNull();
+ expect(screen.getByLabelText('最多参考图')).toHaveValue(5);
+ fireEvent.click(screen.getByText('校验授权并添加模型'));
+ await waitFor(()=>expect(api.save).toHaveBeenCalled());
+ expect(api.save.mock.calls[0][1]).toMatchObject({kind:'image',modelId:id,limits:{maxOutputs:1,resolutions:['1080p']}});
+});

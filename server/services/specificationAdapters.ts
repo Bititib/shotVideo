@@ -1,3 +1,5 @@
+import { snumomImagePayload } from '../../shared/snumomImage.js';
+import { pollSnumomImage, submitSnumomImage, SnumomImageError, snumomImageCredential } from './snumomImageAdapter.js';
 import { originalZhiyingTransport } from './zhiyingTransport.js';
 import type { ZhiyingTransport } from '../../shared/zhiyingModelConfiguration.js';
 import { validateConfiguredSnumomRequest } from './snumomConfiguredExecution.js';
@@ -872,6 +874,30 @@ export async function generateSpecificationImage(target: RouteCandidate, request
   onPidoiFallback?: (state: import('./pidoiImageAdapter.js').PidoiFallbackState) => void,
   onImageQuery?: (error: string | null) => void) {
   const c = { ...target.channel, timeout: imageGenerationTimeout(target.channel) }, model = target.route.upstreamModel, i = request.input;
+  if (c.type === 'snumom') {
+    const payload = snumomImagePayload(model,request.prompt,i.ratio,i.resolution,request.images.map(src=>publishSpecificationAsset(src,request.publicBaseUrl)));
+    onStarting({snumomImageRequest:{requestId:randomUUID(),credential:snumomImageCredential(c),model}});
+    try {
+      let task = await submitSnumomImage(c,payload,onSubmitted);
+      const deadline = Date.now()+20*60_000;
+      while (task.status==='processing') {
+        await new Promise(resolve=>setTimeout(resolve,10000));
+        try {
+          task = await pollSnumomImage(c,task.taskId);
+          onImageQuery?.(null);
+        } catch(e:any) {
+          onImageQuery?.(e.message);
+          if(Date.now()>=deadline) throw e;
+        }
+        if (task.status==='processing' && Date.now()>=deadline) throw new Error('snumom 原图片仍在处理，保留原任务编号继续查询');
+      }
+      if(task.status==='failed') throw new SnumomImageError(task.error,true);
+      return {taskId:task.taskId,imageUrl:task.imageUrl,reportedImageUrl:task.imageUrl,raw:{}};
+    } catch(e:any) {
+      const rejected = e instanceof SnumomImageError && e.rejected;
+      throw new SpecificationUpstreamError(e.message,false,!rejected,false,e.status || 0,rejected);
+    }
+  }
   if (isXdealChannel(c)) {
     if (request.videos.length || request.audios.length || request.firstFrame || request.lastFrame) {
       throw new SpecificationUpstreamError('Xdeal 图片不接受视频音频或独立首尾帧', true);
@@ -1179,6 +1205,7 @@ export function imageSize(ratio: string) {
 
 /** Resume a previously accepted image job; this function never submits a POST. */
 export async function pollSpecificationImage(channel: any, taskId: string) {
+  if(channel.type==='snumom') return pollSnumomImage(channel,taskId);
   if(isImage2proChannel(channel))return pollImage2pro(channel,'image',taskId);
   if (isMinikeyChannel(channel)) return pollMinikey(channel, 'images', taskId);
   if (isPidoiImageChannel(channel)) return pollPidoiImage(channel, taskId);

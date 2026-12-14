@@ -1,3 +1,4 @@
+import { snumomImageLimits } from '../../shared/snumomImage.js';
 import { SUNO_CHANNEL_TYPE } from '../../shared/sunoMusic.js';
 import { normalizeGeminiBaseUrl } from './geminiEndpoint.js';
 import { getRotatableGeminiKeysForChannel } from './geminiKeyPool.js';
@@ -927,7 +928,7 @@ export class ChannelService {
       const explicitType = String(typeof item === 'object' ? item.type || item.category || '' : '').toLowerCase();
       const knownVideo = isHayaChannel(channel) || isLongxiaChannel(channel) || isMiaowuChannel(channel)
         || channel.type === 'snumom' && (SNUMOM_VIDEO_MODELS as readonly string[]).includes(modelId);
-      const capability = knownVideo ? 'video' : explicitType.includes('tts') || /tts|speech/i.test(modelId)
+      const capability = channel.type === 'snumom' && snumomImageLimits(rawModelId) ? 'image' : knownVideo ? 'video' : explicitType.includes('tts') || /tts|speech/i.test(modelId)
         ? 'tts'
         : explicitType.includes('lip') || /lip-sync/i.test(modelId)
         ? 'lip_sync'
