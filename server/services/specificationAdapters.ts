@@ -778,7 +778,7 @@ export async function pollSpecificationVideo(channel: any, taskId: string, execu
   if (isLongxiaChannel(channel)) return normalizeLongxiaVideoTask(raw);
   if (isMiaowuChannel(channel)) return normalizeMiaowuVideoTask(raw, channel.baseUrl, taskId);
   if (isSnumomWanChannel(channel)) {
-    const task = normalizeSnumomWanTask(raw, referenceVideoSeconds, executionModel);
+    const task = normalizeSnumomWanTask(raw, referenceVideoSeconds, executionModel, taskId);
     if ((task.status === 'completed' || task.status === 'success') && !task.resultUrl) {
       return { ...task, resultUrl: snumomContentUrl(base, taskId) };
     }

@@ -268,14 +268,41 @@ export function extractSnumomWanBillingUsage(payload: any, fallbackReferenceSeco
   return null;
 }
 
-export function normalizeSnumomWanTask(payload: any, referenceVideoSeconds = 0, model = '') {
+// snumom's gateway row and provider object have their own IDs. Only the
+// public task handle identifies the original request at /v1/videos/{id}.
+export function normalizeSnumomWanTask(payload: any, referenceVideoSeconds = 0, model = '', expectedId = '') {
+  const wrapped = payload?.code === 'success' && Boolean(snumomTaskId(payload?.data?.task_id));
+  const task = wrapped ? payload.data : payload;
+  const native = wrapped ? task.data : task;
+  const id = wrapped ? task.task_id : extractSnumomTaskId(payload);
+  const returnedId = wrapped ? id : payload?.task_id || payload?.id || id;
+  if ((expectedId && returnedId && String(returnedId) !== expectedId)
+    || (expectedId && id && id !== expectedId) || (wrapped && payload.task_id && payload.task_id !== id)
+    || (wrapped && snumomTaskId(payload.id) && payload.id !== id)) {
+    throw new Error('snumom 视频查询任务编号不一致，继续核实原任务');
+  }
+  const state = String(task?.status || '').trim().toLowerCase();
+  const inner = wrapped ? String(native?.status || '').trim().toLowerCase() : '';
+  const completed = state === 'success' || state === 'completed';
+  if (wrapped && inner && ((completed && !['completed','success'].includes(inner)) ||
+      (state === 'failed' && inner !== 'failed'))) {
+    throw new Error('snumom 视频内外层任务状态不一致，继续核实原任务');
+  }
+  const progress = Number(String(task?.progress ?? native?.progress ?? 0).replace(/%$/, ''));
+  const error = native?.error || task?.error;
+  const message = task?.fail_reason || native?.fail_reason || native?.message || task?.message;
+  const url = [native?.metadata?.url, native?.video_url, native?.result_url, native?.url,
+    task?.result_url, task?.metadata?.url, task?.video_url, task?.url]
+    .find(value => typeof value === 'string' && /^https?:\/\//i.test(value));
   return {
-    id: extractSnumomTaskId(payload),
-    status: String(payload?.status || '').toLowerCase(),
-    progress: Number(payload?.progress || 0),
-    resultUrl: String(payload?.metadata?.url || payload?.video_url || payload?.result_url || payload?.url || ''),
-  error: payload?.error || payload?.message ? upstreamDiagnostic('snumom', '任务失败', { error: payload.error, message: payload.message, error_code: payload.error_code }) : '',
-    billingUsage: extractSnumomWanBillingUsage(payload, referenceVideoSeconds, model),
+    id,
+    status: wrapped && completed ? 'completed' : state,
+    progress: Number.isFinite(progress) ? progress : 0,
+    resultUrl: url || '',
+    error: !completed && (error || message) ? upstreamDiagnostic('snumom', '任务失败',
+      { error, message, error_code: native?.error_code || task?.error_code }) : '',
+    billingUsage: extractSnumomWanBillingUsage(native, referenceVideoSeconds, model)
+      ?? (wrapped ? extractSnumomWanBillingUsage(task, referenceVideoSeconds, model) : null),
   };
 }
 
@@ -312,6 +339,20 @@ export function extractSnumomTaskId(
   const locationValue = Array.isArray(location) ? location[0] : location;
   const match = String(locationValue || '').match(/\/v1\/videos\/(task_[A-Za-z0-9_-]+)(?:[/?#]|$)/i);
   return match ? match[1] : '';
+}
+
+export async function fetchSnumomVideoContent(channel: {baseUrl:string; apiKey:string}, taskId:string) {
+  const url = snumomContentUrl(channel.baseUrl, taskId);
+  const signal = AbortSignal.timeout(300_000);
+  const response = await fetch(url, {headers:{Authorization:'Bearer '+channel.apiKey}, redirect:'manual', signal});
+  if (![301,302,303,307,308].includes(response.status)) return response;
+  const location = response.headers.get('location');
+  await response.body?.cancel();
+  if (!location) throw new Error('snumom 视频成品重定向缺少下载地址');
+  const target = new URL(location,url);
+  if (target.protocol !== 'https:' || target.username || target.password) throw new Error('snumom 视频成品重定向地址无效');
+  // Even a same-origin signed object must not inherit the channel's Authorization.
+  return fetch(target.href,{signal});
 }
 
 export function snumomContentUrl(baseUrl: string, taskId: string): string {

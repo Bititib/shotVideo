@@ -190,3 +190,20 @@ describe('snumom Wan 3.0 adapter', () => {
     expect(roundUpVideoDurationTenths(5.19)).toBe(5.2);
   });
 });
+
+describe('snumom video gateway receipts',()=>{
+  const wrapped=(data:object)=>({code:'success',message:'success',data:{id:1234,task_id:'task_original',...data}});
+  it.each([...SNUMOM_VIDEO_MODELS,'wan3.0-video','wan3.0-video-prime','custom-video'])('keeps the original task handle and URL for %s',model=>{
+    const result=normalizeSnumomWanTask(wrapped({status:'SUCCESS',progress:'100%',fail_reason:'https://cdn.example/ignored',
+      result_url:'https://cdn.example/fallback.mp4',data:{id:'provider-id',status:'completed',metadata:{url:'https://cdn.example/video.mp4'},usage:{output_seconds:8}}}),0,model);
+    expect(result).toMatchObject({id:'task_original',status:'completed',progress:100,resultUrl:'https://cdn.example/video.mp4',error:'',billingUsage:{outputSeconds:8}});
+  });
+  it('does not turn a successful lookup into a completed task or treat a progress value as usage',()=>{
+    expect(normalizeSnumomWanTask(wrapped({status:'IN_PROGRESS',progress:'63%',quota:500}))).toMatchObject({
+      status:'in_progress',progress:63,resultUrl:'',billingUsage:null});
+    expect(normalizeSnumomWanTask(wrapped({status:'SUCCESS',result_url:'https://cdn.example/task.mp4'})).resultUrl).toBe('https://cdn.example/task.mp4');
+    expect(normalizeSnumomWanTask(wrapped({status:'FAILED',fail_reason:'bad reference'})).error).toContain('bad reference');
+    expect(()=>normalizeSnumomWanTask(wrapped({status:'SUCCESS',data:{status:'failed'}}))).toThrow();
+    expect(()=>normalizeSnumomWanTask(wrapped({status:'SUCCESS'}),0,'','task_wrong')).toThrow();
+  });
+});

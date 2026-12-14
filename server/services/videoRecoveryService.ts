@@ -402,7 +402,7 @@ export class VideoRecoveryService {
 
     const payload = isMegabyChannel(channel) ? await readMegabyJson(channel, response, 'query') : await response.json() as any;
     if (isVideoQueryErrorPayload(payload)) throw { status: 502, message: '上游查询异常，未确认任务状态，未恢复或补扣' };
-    const returnedId = payload?.task_id || payload?.id || payload?.data?.task_id || payload?.data?.id;
+    const returnedId = isSnumom ? undefined : payload?.task_id || payload?.id || payload?.data?.task_id || payload?.data?.id;
     if (returnedId && String(returnedId) !== videoId) throw { status: 502, message: '上游返回任务 ID 不一致，未恢复或补扣' };
     let normalizedStatus = '';
     let progress = 0;
@@ -450,7 +450,7 @@ export class VideoRecoveryService {
       resultUrl = task.resultUrl;
       error = task.error;
     } else if (isSnumom) {
-      const task = normalizeSnumomWanTask(payload);
+      const task = normalizeSnumomWanTask(payload, 0, '', videoId);
       normalizedStatus = task.status;
       progress = task.progress;
       resultUrl = task.resultUrl;

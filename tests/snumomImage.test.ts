@@ -125,7 +125,13 @@ it.each([
   ['seedream_5.5',9,'1080p,2K',6],['seedream-5-0-pro',5,'1080p',6],
   ['GPT Image 2.6 Sunburst',10,'2K',6],['gpt-image-2.5-flare',5,'2K',5],
   ['gpt-image-2.5-sunburst',5,'2K',4],['gpt-image-2.6-flare-xhigh',15,'2K',6],
-] as const)('previews %s and blocks out-of-contract media', (id,max,resolutions,ratios)=>{
+] as const)('previews %s, validates media and reads the original gateway image', async (id,max,resolutions,ratios)=>{
+  const original=wrappedImage('task_image');
+  vi.stubGlobal('fetch',vi.fn(async()=>Response.json(original)));
+  const result=await pollSnumomImage(channel,'task_image');
+  expect(result).toMatchObject({status:'completed',imageUrl:'https://cdn.example.test/original.png'});
+  vi.mocked(downloadPublicMedia).mockResolvedValue(png);
+  expect(await snumomImageData(channel,result.taskId,result.imageUrl)).toMatch(/^data:image\/png/);
   const channelId=db.select().from(channels).get()?.id ?? Number(db.insert(channels).values({...channel,name:'preview',status:1}).run().lastInsertRowid);
   const limits=snumomImageLimits(id)!;
   const draft={kind:'image' as const,modelId:id,displayName:id,upstreamModel:id,limits};
@@ -153,4 +159,13 @@ it('recognizes the #18736 gateway envelope without trusting the gateway code or 
   await expect(poll(receipt({}))).rejects.toThrow();
   await expect(poll({code:'error',data:wrappedImage('task_a').data})).rejects.toThrow();
   await expect(poll({id:'task_a',status:'completed',metadata:{url:'https://cdn.example.test/native.png'}})).resolves.toMatchObject({imageUrl:'https://cdn.example.test/native.png'});
+});
+
+it('falls back to the authenticated original image content endpoint on expired signatures',async()=>{
+  const get=vi.fn().mockResolvedValueOnce(new Response(png));
+  vi.stubGlobal('fetch',get);
+  vi.mocked(downloadPublicMedia).mockRejectedValueOnce(Object.assign(new Error('expired'),{httpStatus:403}));
+  expect(await snumomImageData(channel,'task_old','https://cdn.example/old')).toMatch(/^data:image\/png/);
+  expect(get).toHaveBeenCalledExactlyOnceWith('https://snumom.com/v1/images/task_old/content',
+    expect.objectContaining({headers:{Authorization:'Bearer test-only'},redirect:'manual'}));
 });

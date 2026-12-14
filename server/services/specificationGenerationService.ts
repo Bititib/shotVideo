@@ -78,7 +78,7 @@ import { resolvePublicModelId } from './publicModelNameService.js';
 import { batchContextForRequest, batchStore, markBatchSubmitting, recordBatchFailure } from './videoBatchService.js';
 import { claimVideoSubmission, acceptVideoSubmission, endVideoSubmission, releaseVideoSubmission, videoSubmissionPending, videoSubmissionPreparation } from './videoSubmissionGuard.js';
 import { v6kManualBinding } from './v6kApprovedBindings.js';
-import { isSnumomWanChannel, normalizeSnumomWanTask } from './snumomWanAdapter.js';
+import { isSnumomWanChannel, normalizeSnumomWanTask, snumomContentUrl } from './snumomWanAdapter.js';
 import { canCancelVideoContent } from './videoCancellationEligibility.js';
 
 const active = activeSpecificationTasks;
@@ -395,7 +395,11 @@ async function pollVideo(id: number, channel: any, taskId: string, onEvent: (dat
             } else if (configuredSiYueTian) {
               task = await pollSiYueTianMinimax(channel, taskId);
             } else if ((meta.snumomConfiguredBilling || meta.snumomReferenceBilling || meta.actualModel === SNUMOM_MUSE_MODEL) && isSnumomWanChannel(channel)) {
-              if (meta.snumomInitialTask) { task=normalizeSnumomWanTask(meta.snumomInitialTask,meta.referenceVideoSeconds || 0,meta.actualModel);patch(id,{snumomInitialTask:null}); }
+              if (meta.snumomInitialTask) {
+                patch(id,{snumomInitialTask:null});
+                task=normalizeSnumomWanTask(meta.snumomInitialTask,meta.referenceVideoSeconds || 0,meta.actualModel,taskId);
+                if (['completed','success'].includes(task.status) && !task.resultUrl) task.resultUrl=snumomContentUrl(channel.baseUrl,taskId);
+              }
               else task = await pollSpecificationVideo(channel,taskId,meta.actualModel,meta.referenceVideoSeconds || 0);
             }
             else task = zhiying || isSiYueTianManagedVideoModel(meta.actualModel)

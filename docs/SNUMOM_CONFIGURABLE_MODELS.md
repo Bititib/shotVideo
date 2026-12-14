@@ -77,3 +77,11 @@ Image2Pro、MaxForAI、Pokoo、Xdeal、银河和通联同步前过滤已删除�
 上游原生格式见 https://snumom.com/docs/wan-3.0.html 。2026-12-14 生产只读查询另观察到网关包装格式。外层 code=success 仅表示接口调用成功，data.task_id 对应原查询编号，data.id 是数字，data.data.id 是另一层编号。实单 data.status=SUCCESS、data.data.status=completed，图片位于 data.data.url、metadata.url、urls 或 result_url。成功时 fail_reason 也可能是链接，不能据此退款或把它用作下载地址。
 
 保留原生响应解析，包装回执校验任务编号及终态一致性。已受理任务恢复只执行原编号查询和成品下载，不重放生成请求。恢复保存时登记原用户文件权限，成功后清除查询错误。测试使用脱敏结构和模拟下载，线上图片能否取回还取决于原凭据、预扣状态与上游成品是否仍有效。
+
+### 图片、视频结果跨型号排查（2026-12-14）
+
+用户提供的三笔只读视频查询 #18062 happywan-1、#18031 wan3.0-video、#17335 muse-video 均返回 HTTP 200，顶层 completed，本站也已完成。没有线上视频样本证实使用 #18736 的图片包装格式。对该结构的模拟回归发现旧视频解析器取不到嵌套结果。
+
+保留原生视频回执，补充 code=success、data.task_id、data.status、data.data 原生成品结构兼容。原任务编号校验覆盖网站轮询、API 任务恢复、规格线路与后台核查。接口成功本身不作为生成成功。计费仅读明确的 usage 或 billing 字段。参考 https://snumom.com/docs/wan-3.0.html ，签名直链无需鉴权。直链返回 400、401、403、404 或 410 时尝试原任务 content 接口，跳转后不携带渠道密钥。不会因此发起新生成。
+
+测试覆盖 10 个图片型号的请求校验和共用取图流程，内置视频、重新接入的 WAN、手动配置模型的模拟包装回执，网站/API 直连及规格线路、后台查询、签名过期、视频跳转和任务编号不一致。未进行真实付费调用。

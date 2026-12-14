@@ -74,7 +74,15 @@ export async function snumomImageData(c:Channel,id:string,source:string) {
   if(!validId(id)) throw new Error('snumom 图片任务编号无效');
   const signal=AbortSignal.timeout(90000), max=32*1024*1024;
   let bytes:Buffer|undefined;
-  if(source===endpoint(c)+'/'+id+'/content') {
+  const content = endpoint(c)+'/'+id+'/content';
+  if (source !== content) {
+    try { bytes = await downloadPublicMedia(source,signal,max,'image',true); }
+    catch (error:any) {
+      if (![400,401,403,404,410].includes(error?.httpStatus)) throw error;
+      source = content;
+    }
+  }
+  if(source===content) {
     const res=await fetch(source,{headers:{Authorization:'Bearer '+c.apiKey},redirect:'manual',signal});
     const location=res.headers.get('location');
     if(res.status===200 && res.body) {
@@ -87,7 +95,7 @@ export async function snumomImageData(c:Channel,id:string,source:string) {
       bytes=Buffer.concat(chunks);
     } else {
       await res.body?.cancel();
-      if(res.status!==302 || !location) throw new Error('snumom 图片下载 HTTP '+res.status+'，未取得成品');
+      if(![301,302,303,307,308].includes(res.status) || !location) throw new Error('snumom 图片下载 HTTP '+res.status+'，未取得成品');
       source=new URL(location,source).href;
     }
   }

@@ -178,3 +178,21 @@ describe('recovery reads durable IDs without falsely failing or refunding', () =
     expect(balance()).toBe(10);
   });
 });
+
+it.each(['happywan-1','wan3.0-video','muse-video','wrapped','no-url'])('admin inspects original snumom %s without charging or submitting',async model=>{
+  const {VideoRecoveryService}=await import('../server/services/videoRecoveryService.js');
+  const id=seed({videoId:'task_original'});
+  sqlite.prepare('UPDATE contents SET model_id=? WHERE id=?').run(model,id);
+  const url='https://cdn.example/result.mp4';
+  const flat={id:'task_original',task_id:'task_original',status:'completed',progress:100};
+  const payload=model==='wrapped'?{code:'success',data:{id:99,task_id:flat.id,status:'SUCCESS',data:{status:'completed',video_url:url}}}
+    :model==='no-url'?flat:model==='muse-video'?{...flat,url}:{...flat,url,result_url:url,video_url:url,metadata:{url}};
+  const query=vi.fn().mockResolvedValueOnce(Response.json(payload))
+    .mockResolvedValueOnce(Response.json({code:'success',data:{task_id:'task_other',status:'SUCCESS',result_url:url}}));
+  vi.stubGlobal('fetch',query);
+  await expect(VideoRecoveryService.inspect(id)).resolves.toMatchObject({videoId:flat.id,status:'completed',
+    upstreamResultUrl:model==='no-url'?'https://upstream.invalid/v1/videos/task_original/content':url});
+  await expect(VideoRecoveryService.inspect(id)).rejects.toThrow('编号不一致');
+  expect(query.mock.calls.every(([target,options])=>target.endsWith('/v1/videos/task_original') && (options.method||'GET')==='GET')).toBe(true);
+  expect(balance()).toBe(10);
+});

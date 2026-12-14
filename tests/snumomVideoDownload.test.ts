@@ -55,6 +55,21 @@ describe('snumom video download localization', () => {
     }
   });
 
+  it('sends a key only to the original content endpoint, even with a same-origin redirect', async()=>{
+    const taskId='task_redirect_'+Date.now();
+    const base='https://snumom.example.com';
+    const calls=vi.fn().mockResolvedValueOnce(new Response(null,{status:410}))
+      .mockResolvedValueOnce(new Response(null,{status:302,headers:{location:base+'/signed.mp4'}}))
+      .mockResolvedValueOnce(new Response(FAKE_MP4,{headers:{'content-type':'video/mp4'}}));
+    globalThis.fetch=calls;
+    const local=await downloadAndLocalizeVideo(base+'/expired.mp4',taskId,'happywan-1',14);
+    createdFiles.push(path.resolve('data',local.replace(/^\/+/,'')));
+    expect(calls.mock.calls.map(([url,opts])=>[url,new Headers(opts.headers).has('Authorization')])).toEqual([
+      [base+'/expired.mp4',false],[base+'/v1/videos/'+taskId+'/content',true],[base+'/signed.mp4',false],
+    ]);
+    expect(calls.mock.calls[1][1].redirect).toBe('manual');
+  });
+
   it('does NOT send Authorization header when downloading external signed OSS/CDN URL for snumom', async () => {
     const seenHeaders: Array<Record<string, string>> = [];
     globalThis.fetch = vi.fn(async (_url: any, init?: any) => {

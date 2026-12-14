@@ -142,7 +142,7 @@ for(const endpoint of ['/v1/videos','/api/video/generate']) {
     expect(endpoint==='/v1/videos'?tokenWallet():wallet()).toBe(state==='failed'?100:99);
     expect(upstream).toHaveBeenCalledOnce();
   });
-  it.each(['completed','failed','rejected','timeout','malformed','missing'])(`configured snumom ${endpoint} %s: one submission and idempotent balance`,async state=>{
+  it.each(['completed','wrapped','failed','rejected','timeout','malformed','missing'])(`configured snumom ${endpoint} %s: one submission and idempotent balance`,async state=>{
     const request=await configuredSnumom();
     const upstream=vi.fn(async(_url:any,options:any)=>{
       if(options?.method==='POST') {
@@ -152,6 +152,7 @@ for(const endpoint of ['/v1/videos','/api/video/generate']) {
         if(state==='rejected')return Response.json({error:{message:'No available channel for model admin-test-snumom under group default (distributor)'}},{status:503});
         return Response.json({id:'task_custom'});
       }
+      if(state==='wrapped')return Response.json({code:'success',data:{id:999,task_id:'task_custom',status:'SUCCESS',progress:'100%',data:{status:'completed',url:'https://media.invalid/result.mp4'}}});
       return Response.json({id:'task_custom',status:state,metadata:state==='completed'?{url:'https://media.invalid/result.mp4'}:undefined,error:state==='failed'?{message:'DataInspectionFailed'}:undefined});
     });vi.stubGlobal('fetch',upstream);
     await(await post(endpoint,request)).text();
@@ -424,7 +425,7 @@ function setupMuse(spec:boolean) {
   return {model:id,prompt:'Muse test',seconds:10,video_length:10,resolution:'720p',aspect_ratio:'16:9',reference_images:Array.from({length:8},(_,i)=>`https://assets.invalid/${i}.jpg`)};
 }
 for(const endpoint of ['/api/video/generate','/v1/videos'])for(const spec of [false,true]) {
-  it.each(['completed','failed','rejected','timeout','malformed','missing-id','immediate-completed','immediate-failed'])(`Muse ${endpoint} managed=${spec} %s uses one submission and original per-call settlement`,async state=>{
+  it.each(['completed','wrapped','failed','rejected','timeout','malformed','missing-id','immediate-completed','immediate-failed'])(`Muse ${endpoint} managed=${spec} %s uses one submission and original per-call settlement`,async state=>{
     const input=setupMuse(spec);const payloads:any[]=[];
     vi.stubGlobal('fetch',vi.fn(async(_url:any,o:any)=>{
       if(o?.method==='POST'){
@@ -436,6 +437,7 @@ for(const endpoint of ['/api/video/generate','/v1/videos'])for(const spec of [fa
         return Response.json({id:'task_muse_test',status:state==='immediate-completed'?'completed':state==='immediate-failed'?'failed':'queued',...(state==='immediate-completed'?{url:'https://media.invalid/muse.mp4'}:state==='immediate-failed'?{error:{code:'DataInspectionFailed',message:'image rejected'}}:{})});
       }
       if(state.startsWith('immediate-'))throw new Error('must consume saved initial terminal state');
+      if(state==='wrapped')return Response.json({code:'success',data:{id:88,task_id:'task_muse_test',status:'SUCCESS',result_url:'https://media.invalid/muse.mp4'}});
       return Response.json({id:'task_muse_test',status:state,error:state==='failed'?{code:'DataInspectionFailed',message:'image rejected'}:undefined,url:state==='completed'?'https://media.invalid/muse.mp4':undefined});
     }));
     await(await post(endpoint,input)).text();

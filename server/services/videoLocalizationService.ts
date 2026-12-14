@@ -31,7 +31,7 @@ import { isLongxiaChannel } from './longxiaVideoAdapter.js';
 import { isMiaowuChannel, shouldSendMiaowuAuthorization } from './miaowuVideoAdapter.js';
 import { isWxHaidiYueChannel, shouldSendWxHaidiYueAuthorization } from './wxHaidiYueAdapter.js';
 import { siYueTianVideoCredential, siYueTianVideoOrigin } from './siYueTianMinimaxAdapter.js';
-import { isSnumomWanChannel, snumomContentUrl } from './snumomWanAdapter.js';
+import { fetchSnumomVideoContent, isSnumomWanChannel, snumomContentUrl } from './snumomWanAdapter.js';
 
 function isSameOriginAsChannel(url: string, baseUrl: string): boolean {
   try {
@@ -89,6 +89,7 @@ export async function downloadAndLocalizeVideo(
   if (originalZhiying && exactChannel?.type !== 'zhiying') throw new Error('智赢原任务渠道不可用，停止下载原结果');
   const channel = exactChannel || ChannelService.findChannelForModel(model);
   if (channel?.type === 'zhiying') assertZhiyingOriginalChannel(channel, { channelId, zhiyingCredential:originalCredential });
+  const snumomContent = channel && isSnumomWanChannel(channel) && url === snumomContentUrl(channel.baseUrl,videoId);
   const authenticatedV6kContent = channel && isZonghengChannel(channel) && url === zonghengTaskUrl(channel.baseUrl, videoId) + '/content';
   const headers: Record<string, string> = {};
   const maySendAuthorization = channel?.type === 'yinhe' || isPokooChannel(channel) || isMaxforaiChannel(channel) || isXdealChannel(channel) ? false : originalSiYueTianCredential
@@ -98,7 +99,7 @@ export async function downloadAndLocalizeVideo(
     : isWxHaidiYueChannel(channel)
       ? shouldSendWxHaidiYueAuthorization(url, channel.baseUrl)
       : isSnumomWanChannel(channel)
-        ? isSameOriginAsChannel(url, channel.baseUrl)
+        ? false
         : (isMiaowuChannel(channel) || isLongxiaChannel(channel))
           ? shouldSendMiaowuAuthorization(url, channel.baseUrl)
           : isSameOriginAsChannel(url, channel?.baseUrl || '');
@@ -131,7 +132,8 @@ export async function downloadAndLocalizeVideo(
   if (channel?.type === 'zhiying') {
     buffer = await fetchZhiyingVideoContent(channel, videoId, url, model, zhiyingTransport);
   } else {
-    let response = channel?.type === 'yinhe' ? await downloadYinhe(channel, videoId) : isXdealChannel(channel) ? await fetchXdealContent(channel!, videoId, url) : isMaxforaiChannel(channel) ? await fetchMaxforaiVideoContent(channel!, videoId, url) : isPokooChannel(channel) ? await fetchPokooVideoContent(channel!, videoId, url) : isApipathChannel(channel) ? await fetchApipathVideoContent(channel!,videoId,url) : channel?.type === 'wanfeng' ? await fetchWanfengVideoContent(channel, videoId, url) : isMinikeyChannel(channel) ? await fetchMinikeyFile(channel, 'videos', videoId) : authenticatedV6kContent ? await fetchV6kVideoContent(channel, videoId) : isMegabyChannel(channel) ? await fetchMegabyVideoContent(channel, url, videoId) : await fetch(url, { headers, signal: AbortSignal.timeout(300_000),
+    let response = snumomContent ? await fetchSnumomVideoContent(channel!, videoId)
+      : channel?.type === 'yinhe' ? await downloadYinhe(channel, videoId) : isXdealChannel(channel) ? await fetchXdealContent(channel!, videoId, url) : isMaxforaiChannel(channel) ? await fetchMaxforaiVideoContent(channel!, videoId, url) : isPokooChannel(channel) ? await fetchPokooVideoContent(channel!, videoId, url) : isApipathChannel(channel) ? await fetchApipathVideoContent(channel!,videoId,url) : channel?.type === 'wanfeng' ? await fetchWanfengVideoContent(channel, videoId, url) : isMinikeyChannel(channel) ? await fetchMinikeyFile(channel, 'videos', videoId) : authenticatedV6kContent ? await fetchV6kVideoContent(channel, videoId) : isMegabyChannel(channel) ? await fetchMegabyVideoContent(channel, url, videoId) : await fetch(url, { headers, signal: AbortSignal.timeout(300_000),
       ...(originalSiYueTianCredential && headers.Authorization ? { redirect: 'error' } : {}) });
     if (isMegabyChannel(channel) && [401, 403, 404].includes(response.status) && url !== megabyContentUrl(channel.baseUrl, videoId)) response = await fetchMegabyVideoContent(channel, megabyContentUrl(channel.baseUrl, videoId), videoId);
     if (!response.ok && isMegabyChannel(channel)) await readMegabyJson(channel, response, 'query');
@@ -151,12 +153,10 @@ export async function downloadAndLocalizeVideo(
       });
     }
     let primaryFailure = '';
-    if (isSnumomWanChannel(channel) && [400, 401, 403, 404].includes(response.status) && url !== snumomContentUrl(channel.baseUrl, videoId)) {
+    if (isSnumomWanChannel(channel) && [400, 401, 403, 404, 410].includes(response.status) && !snumomContent) {
       const snippet = (await response.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 160);
       primaryFailure = `primary ${response.status} ${response.statusText}${snippet ? ` (${snippet})` : ''}`;
-      response = await fetch(snumomContentUrl(channel.baseUrl, videoId), {
-        headers: { Authorization: 'Bearer ' + channel.apiKey }, signal: AbortSignal.timeout(300_000),
-      });
+      response = await fetchSnumomVideoContent(channel!, videoId);
     }
     if (!response.ok && isApipathChannel(channel)) throw new Error(await responseDiagnostic('通联', '成品下载', response, channel.apiKey));
     if (!response.ok) {

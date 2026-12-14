@@ -2816,7 +2816,7 @@ sendEvent({ type: 'status', message: 'Haya 提交结果待核实，费用保留�
           return;
         }
         if (protectedPolling && (isVideoQueryErrorPayload(status)
-          || ((status.task_id || status.id) && String(status.task_id || status.id) !== videoId))) {
+          || (!isSnumomWan && (status.task_id || status.id) && String(status.task_id || status.id) !== videoId))) {
           if (contentId !== null) noteVideoQueryProblem(contentId, '查询响应异常或任务 ID 不一致');
           continue;
         }
@@ -2861,7 +2861,7 @@ sendEvent({ type: 'status', message: 'Haya 提交结果待核实，费用保留�
           resultUrl = normalized.resultUrl;
           errMsg = normalized.error || '喵呜 API 视频生成失败';
         } else if (isSnumomWan) {
-          const normalized = normalizeSnumomWanTask(status, referenceVideoSeconds, model);
+          const normalized = normalizeSnumomWanTask(status, referenceVideoSeconds, model, videoId);
           taskStatus = normalized.status;
           progress = normalized.progress;
           resultUrl = normalized.resultUrl;
@@ -3861,7 +3861,7 @@ export function resumePollForTask(contentId: number, record: any): Promise<void>
         if(snumomInitialTask){snumomInitialTask=undefined;const saved=db.select().from(contents).where(eq(contents.id,contentId)).get();db.update(contents).set({metadata:JSON.stringify({...JSON.parse(saved?.metadata||'{}'),snumomInitialTask:null})}).where(eq(contents.id,contentId)).run();}
         if (db.select().from(contents).where(eq(contents.id, contentId)).get()?.status !== 'processing') break;
         if (protectedPolling && (isVideoQueryErrorPayload(statusData)
-          || ((statusData.task_id || statusData.id) && String(statusData.task_id || statusData.id) !== videoId))) {
+          || (!isSnumomWan && (statusData.task_id || statusData.id) && String(statusData.task_id || statusData.id) !== videoId))) {
           noteVideoQueryProblem(contentId, '查询响应异常或任务 ID 不一致');
           continue;
         }
@@ -3906,7 +3906,7 @@ export function resumePollForTask(contentId: number, record: any): Promise<void>
           resultUrl = normalized.resultUrl;
           errMsg = normalized.error || '喵呜 API 视频生成失败';
         } else if (isSnumomWan) {
-          const normalized = normalizeSnumomWanTask(statusData, Number(metadata.referenceVideoSeconds) || 0, model);
+          const normalized = normalizeSnumomWanTask(statusData, Number(metadata.referenceVideoSeconds) || 0, model, videoId);
           taskStatus = normalized.status;
           progress = normalized.progress;
           resultUrl = normalized.resultUrl;
