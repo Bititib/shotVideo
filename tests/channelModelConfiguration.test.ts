@@ -12,7 +12,7 @@ import apiRoutes from '../server/routes/v1.js';
 import videoRoutes from '../server/routes/video.js';
 import { ChannelService } from '../server/services/channelService.js';
 import { TokenService } from '../server/services/tokenService.js';
-import { listChannelModelConfigurations, previewChannelModelRequest, saveChannelModelConfiguration } from '../server/services/channelModelConfigurationService.js';
+import { removeChannelModelConfiguration, listChannelModelConfigurations, previewChannelModelRequest, saveChannelModelConfiguration } from '../server/services/channelModelConfigurationService.js';
 import { pruneChannelCatalogBindings } from '../server/services/channelCatalogBindings.js';
 import { getModelSpecification, routeUnavailableReason, selectModelRoutes } from '../server/services/modelRoutingService.js';
 import { generateSpecificationImage, submitSpecificationVideo } from '../server/services/specificationAdapters.js';
@@ -306,6 +306,15 @@ it('saves a disabled model through the admin route and describes its configured 
 
     db.update(models).set({ description: '管理员填写的模型说明' }).where(eq(models.modelId, draft.modelId)).run();
     expect((await listedModel())?.description).toBe('管理员填写的模型说明');
+    const remove = (Authorization:string, version:string) => localFetch(url + '/remove', {
+      method:'POST', headers:{Authorization,'Content-Type':'application/json'},
+      body:JSON.stringify({action:'delete',modelId:draft.modelId,version}),
+    });
+    const latest = listChannelModelConfigurations(channelId);
+    expect((await remove(member, latest.version)).status).toBe(403);
+    expect((await remove(admin, configuration.version)).status).toBe(409);
+    expect((await remove(admin, latest.version)).status).toBe(200);
+    expect(await listedModel()).toBeUndefined();
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
@@ -341,4 +350,81 @@ it('supports adding, previewing, and editing a text model on a standard OpenAI-c
     }),
   ]);
   expect(getModelSpecification('gemini-auto')).toBeUndefined();
+});
+
+it('detaches only the selected channel, blocks active tasks, deletes globally and allows manual reuse',async()=>{
+  const a=addChannel('detach-first'), b=addChannel('detach-second');
+  const draft=makeDraft('manual-lifecycle');
+  const id=draft.modelId;
+  const config=()=>listChannelModelConfigurations(a);
+  const remove=(action:'detach'|'delete')=>removeChannelModelConfiguration(a,id,action,config().version);
+  vi.stubGlobal('fetch',vi.fn(async()=>Response.json({data:[{id:draft.upstreamModel}]})));
+  await saveChannelModelConfiguration(a,draft,config().version);
+  const get=()=>db.select().from(models).where(eq(models.modelId,id)).get();
+  const oldId=get()!.id;
+  db.update(models).set({isActive:1}).where(eq(models.id,oldId)).run();
+  db.insert(modelPricing).values({modelPattern:id,billingType:'per_call',inputPrice:5}).run();
+  const price=()=>db.select().from(modelPricing).where(eq(modelPricing.modelPattern,id)).get();
+  const task=Number(db.insert(contents).values({userId:1,type:'video',status:'queued',modelId:id,cost:5}).run().lastInsertRowid);
+  for(const status of ['queued','processing','saving']){
+    db.update(contents).set({status}).where(eq(contents.id,task)).run();
+    for(const action of ['detach','delete'] as const) expect(()=>remove(action)).toThrow('进行中');
+  }
+  db.update(contents).set({status:'failed',metadata:JSON.stringify({requiresReview:true,actualModel:id}),modelId:'another-public-name'}).where(eq(contents.id,task)).run();
+  expect(()=>remove('delete')).toThrow('待核实');
+  db.update(contents).set({status:'completed',metadata:'{}',modelId:id}).where(eq(contents.id,task)).run();
+  expect(remove('detach').models).toHaveLength(0);
+  expect(get()?.isActive).toBe(0);
+  expect(price()?.inputPrice).toBe(5);
+  expect(getModelSpecification(id)?.routes).toHaveLength(0);
+  await saveChannelModelConfiguration(a,draft,config().version);
+  db.update(models).set({isActive:1}).where(eq(models.id,oldId)).run();
+  const stale=config().version;
+  db.update(channels).set({supportedModels:JSON.stringify([id,'other-id']),modelMapping:JSON.stringify({[id]:draft.upstreamModel,'other-id':draft.upstreamModel})}).where(eq(channels.id,b)).run();
+  expect(()=>removeChannelModelConfiguration(a,id,'delete',stale)).toThrow('配置已变化');
+  const spec=getModelSpecification(id)!;
+  const {saveModelSpecification}=await import('../server/services/modelRoutingService.js');
+  saveModelSpecification({...spec,routes:[...spec.routes,{...spec.routes[0],channelId:b,id:'manual-second'}]});
+  expect(config().models[0].linkedChannelCount).toBe(2);
+  remove('detach');
+  expect(get()?.isActive).toBe(1);
+  expect(getModelSpecification(id)?.routes.map(r=>r.channelId)).toEqual([b]);
+  expect(price()?.inputPrice).toBe(5);
+  expect(()=>removeChannelModelConfiguration(b,'other-id','delete',listChannelModelConfigurations(b).version)).toThrow('自定义模型');
+  const result=removeChannelModelConfiguration(b,id,'delete',listChannelModelConfigurations(b).version);
+  expect(result.models.map(m=>m.modelId)).toEqual(['other-id']);
+  expect(get()).toBeUndefined();
+  expect(price()).toBeUndefined();
+  expect(getModelSpecification(id)).toBeUndefined();
+  expect(db.select().from(contents).where(eq(contents.id,task)).get()).toMatchObject({cost:5,status:'completed',modelId:id});
+  await saveChannelModelConfiguration(a,draft,config().version);
+  expect(getModelSpecification(id)?.routes[0].id).not.toBe(spec.routes[0].id);
+  expect(config().models[0]).toMatchObject({modelId:id,custom:true,enabled:false});
+  expect(get()!.isActive).toBe(0);
+  expect(price()).toBeUndefined();
+});
+
+it('snumom custom images survive rollback, stay removed on sync, and can be added again by the administrator',async()=>{
+  const {snumomImageLimits}=await import('../shared/snumomImage.js');
+  const id=addChannel('snumom removal','https://snumom.com','snumom');
+  const modelId='midjourney-mj-v8.2';
+  const draft={modelId,displayName:modelId,upstreamModel:modelId,kind:'image' as const,limits:snumomImageLimits(modelId)!};
+  const config=()=>listChannelModelConfigurations(id);
+  vi.stubGlobal('fetch',vi.fn(async()=>Response.json({data:[{id:modelId,type:'image'}]})));
+  await saveChannelModelConfiguration(id,draft,config().version);
+  // Simulate a route created before explicit provenance was recorded.
+  sqlite.prepare("DELETE FROM settings WHERE key='internal_channel_model_ownership_v1'").run();
+  const before=config();
+  expect(before.models[0].custom).toBe(true);
+  sqlite.exec("CREATE TRIGGER stop_delete BEFORE DELETE ON models BEGIN SELECT RAISE(ABORT,'rollback-test'); END");
+  try {
+    expect(()=>removeChannelModelConfiguration(id,modelId,'delete',before.version)).toThrow('rollback-test');
+    expect(config()).toEqual(before);
+  } finally { sqlite.exec('DROP TRIGGER stop_delete'); }
+  expect(removeChannelModelConfiguration(id,modelId,'delete',before.version).models).toEqual([]);
+  await ChannelService.syncModels(id);
+  expect(config().models).toEqual([]);
+  const recreated=await saveChannelModelConfiguration(id,draft,config().version);
+  expect(recreated.models[0]).toMatchObject({modelId,enabled:false,custom:true});
+  expect(JSON.parse((sqlite.prepare("SELECT value FROM settings WHERE key='deleted_model_ids'").get() as any).value)).not.toContain(modelId);
 });

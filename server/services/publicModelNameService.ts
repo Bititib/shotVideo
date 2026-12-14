@@ -24,6 +24,13 @@ function aliases(database = db): Record<string, number> {
   return Object.assign(Object.create(null), value);
 }
 
+export function forgetPublicModelNames(id: number) {
+  const saved = aliases();
+  if (!Object.values(saved).includes(id)) return;
+  const value = JSON.stringify(Object.fromEntries(Object.entries(saved).filter(([, owner]) => owner !== id)));
+  db.update(settings).set({value}).where(eq(settings.key, ALIAS_KEY)).run();
+}
+
 export class PublicModelNameError extends Error {
   status = 409;
 }

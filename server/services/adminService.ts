@@ -1,8 +1,10 @@
 import { archivedApipathModelIds } from './apipathModelArchive.js';
 import { deleteModelSpecification, getModelSpecifications } from './modelRoutingService.js';
 import { recordPublicModelReview } from './publicModelMetadataService.js';
-import { validatePublicModelName, rememberPublicModelNames } from './publicModelNameService.js';
-import { db } from '../db/index.js';
+import { validatePublicModelName, rememberPublicModelNames, forgetPublicModelNames } from './publicModelNameService.js';
+import { db, sqlite } from '../db/index.js';
+import { checkModelIdle, customModelIds, manualModels, markManualModel, removeBindings } from './channelModelLifecycle.js';
+
 import { users, tiers, models, tierModelAccess, usageLogs, settings, contents, apiLogs, modelPricing, channels, channelApiKeys } from '../db/schema.js';
 import { eq, like, or, and, gte, inArray, lt, sql, desc, count } from 'drizzle-orm';
 import bcrypt from 'bcryptjs';
@@ -528,11 +530,11 @@ export class AdminService {
       isActive: data.isActive === 0 ? 0 : 1,
     }).returning().get();
     recordPublicModelReview(createdModel.id, createdModel.isActive === 1);
+    markManualModel(modelId, createdModel.id);
 
     if (provider === 'hmstudio') linkHmStudioModel(modelId, apiKey);
 
-    const deletedIds = getDeletedModelIds();
-    if (deletedIds.delete(modelId)) saveDeletedModelIds(deletedIds);
+    this.restoreModelId(modelId);
   }
 
   static updateModel(modelId: number, data: any) {
@@ -598,7 +600,17 @@ export class AdminService {
     }
   }
 
+  static restoreModelId(modelId: string) {
+    const ids = getDeletedModelIds();
+    if (ids.delete(modelId)) saveDeletedModelIds(ids);
+  }
+
   static deleteModel(modelId: number) {
+    sqlite.transaction(() => this.deleteModelRecord(modelId)).immediate();
+    this.invalidateModelStatistics();
+  }
+
+  private static deleteModelRecord(modelId: number) {
     const model = db.select().from(models).where(eq(models.id, modelId)).get();
     if (!model) throw { status: 404, message: '模型不存在' };
 
@@ -615,7 +627,18 @@ export class AdminService {
       };
     }
 
-    if (specs.some(s => s.modelId === model.modelId)) {
+    const spec = specs.find(s => s.modelId === model.modelId);
+    checkModelIdle(model.modelId, spec?.aliases ?? []);
+    if (manualModels().get(model.modelId) === model.id || customModelIds(specs).has(model.modelId)) {
+      if (specs.some(s => s.modelId !== model.modelId && !s.enabled &&
+        (s.aliases.includes(model.modelId) || s.routes.some(r => r.executionModel === model.modelId)))) {
+        throw {status:409, message:'其他已停用的规格仍引用此模型，请先解除引用再删除'};
+      }
+      markManualModel(model.modelId, null);
+    }
+    removeBindings(model.modelId);
+    forgetPublicModelNames(model.id);
+    if (spec) {
       deleteModelSpecification(model.modelId);
     }
 
@@ -641,6 +664,7 @@ export class AdminService {
 
   static updateSettings(items: { key: string; value: string }[]) {
     for (const item of items) {
+      if (item.key.startsWith('internal_channel_model_')) throw {status:400, message:'渠道模型来源由系统维护'};
       if (item.key.startsWith('model_specification_')) throw { status: 400, message: '模型规格及线路健康状态请在「模型规格与线路」中管理' };
       if (item.key.includes('_rate') || item.key === 'image_rate' || item.key === DELETED_MODELS_SETTING) {
         throw { status: 400, message: '模型价格请在「计费设置」中修改' };

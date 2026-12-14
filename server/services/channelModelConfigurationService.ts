@@ -49,7 +49,9 @@ import { buildMiaowuVideoPayload } from './miaowuVideoAdapter.js';
 import { buildSudaShuiVideoPayload } from './sudaShuiAdapter.js';
 import { buildJulunMinimaxH3Payload } from './julunMinimaxAdapter.js';
 import { imageSize, standardVideoFormFields } from './specificationAdapters.js';
-import { getModelSpecifications, saveModelSpecification, validateLimits } from './modelRoutingService.js';
+import { AdminService } from './adminService.js';
+import { checkModelIdle, customModelIds, manualModels, markManualModel, removeBindings } from './channelModelLifecycle.js';
+import { detachModelRoutes, getModelSpecifications, saveModelSpecification, validateLimits } from './modelRoutingService.js';
 import { existingModelLimits } from './modelInputPresets.js';
 import { rememberPublicModelNames, resolvePublicModelId, validatePublicModelName } from './publicModelNameService.js';
 import { diagnosticJson, responseDiagnostic, transportDiagnostic, upstreamDiagnostic } from './upstreamDiagnostic.js';
@@ -74,6 +76,18 @@ function readConfiguration(channel: Channel) {
   const protocol = getChannelVideoProtocol(channel);
   const canAdd = Boolean(channel.type === 'huss' || channel.type === 'apipath' || channel.type === 'image2pro' || channel.type === 'pokoo' || channel.type === 'maxforai' || channel.type === 'xdeal' || channel.type === 'hmstudio' || protocol || allowsStandardChannelModelConfiguration(sqlite, channel));
   const restored = isSnumomReconnectChannel(channel) ? reconnectedSnumomModels(sqlite) : new Set<string>();
+  const manual = manualModels();
+  const custom = customModelIds(specs);
+  const links = new Map<string, Set<number>>();
+  function link(id: string, channelId: number) {
+    if (!ids.has(id)) return;
+    if (!links.has(id)) links.set(id, new Set());
+    links.get(id)!.add(channelId);
+  }
+  for (const spec of specs) for (const route of spec.routes) link(spec.modelId, route.channelId);
+  for (const other of db.select({id:channels.id, supported:channels.supportedModels, mapping:channels.modelMapping}).from(channels).all()) {
+    for (const id of [...JSON.parse(other.supported || '[]'), ...Object.keys(JSON.parse(other.mapping || '{}'))]) link(id, other.id);
+  }
   const rows = [...ids].filter(id => id !== '*' && (!isRetiredVideoModel(id) || restored.has(id))).map(modelId => {
     const model = savedModels.get(modelId);
     const spec = linkedSpecs.find(row => row.modelId === modelId);
@@ -84,6 +98,8 @@ function readConfiguration(channel: Channel) {
       && routes[0].executionModel === modelId && allowsChannelModelConfigurationRoute(sqlite, channel, routes[0].id));
     return {
       modelId, displayName: model?.displayName || modelId,
+      ...(model && (manual.get(modelId) === model.id || custom.has(modelId))
+        ? {custom:true, linkedChannelCount:links.get(modelId)?.size} : {}),
       upstreamModel: [...new Set(routes.map(route => route.upstreamModel))].join('、')
         || (Object.hasOwn(mapping, modelId) ? mapping[modelId] : modelId),
       capabilities, enabled: model?.isActive === 1 && spec?.enabled !== false && (!routes.length || routes.some(route => route.enabled)),
@@ -95,6 +111,7 @@ function readConfiguration(channel: Channel) {
   });
   const version = createHash('sha256').update(JSON.stringify([
     channel.id, channel.updatedAt, channel.baseUrl, channel.type, supported, mapping, rows, linkedSpecs,
+    rows.map(row => [savedModels.get(row.modelId)?.id, [...(links.get(row.modelId) ?? [])]]),
     ...(channel.type === 'apipath' ? [apipathKeys(channel.id).map(k=>[k.id,k.status,k.supportedModels])] : []),
   ])).digest('hex');
   const canSync = isSupportedChannelType(channel.type);
@@ -111,6 +128,33 @@ function readConfiguration(channel: Channel) {
     ? '此渠道尚未开放后台新增型号。可同步和查看已接入的型号。'
     : '当前版本未接入此渠道类型的生成协议。可以查看已有配置。';
   return { result, specs, savedModels, supported, mapping };
+}
+
+export function removeChannelModelConfiguration(channelId: number, modelId: string, action: 'detach' | 'delete', version: string) {
+  if (!modelId || typeof modelId !== 'string' || !['detach','delete'].includes(action)) throw fail('请选择模型和操作');
+  return sqlite.transaction(() => {
+    const current = readConfiguration(getChannel(channelId));
+    if (current.result.version !== version) throw fail('模型配置已变化，请重新打开后操作', 409);
+    const model = current.savedModels.get(modelId);
+    if (!model || !current.result.models.some(row => row.modelId === modelId && row.custom)) {
+      throw fail('仅支持操作本渠道关联的自定义模型', 409);
+    }
+    if (action === 'delete') {
+      AdminService.deleteModel(model.id);
+    } else {
+      const spec = current.specs.find(s => s.modelId === modelId);
+      checkModelIdle(modelId, spec?.aliases ?? []);
+      if (current.specs.some(s => s.modelId !== modelId && s.routes.some(r =>
+        r.channelId === channelId && r.executionModel === modelId))) {
+        throw fail('当前渠道仍有其他规格使用此模型，请先解除对应引用', 409);
+      }
+      const linked = removeBindings(modelId, channelId);
+      const routed = detachModelRoutes(modelId, channelId);
+      if (!linked && !routed) db.update(models).set({isActive:0}).where(eq(models.id, model.id)).run();
+      markManualModel(modelId, model.id);
+    }
+    return readConfiguration(getChannel(channelId)).result;
+  }).immediate();
 }
 
 export function listChannelModelConfigurations(channelId: number) {
@@ -406,7 +450,7 @@ export async function saveChannelModelConfiguration(channelId: number, draft: Ch
     if (!current.result.canAdd) throw fail(current.result.addUnavailableReason!, 409);
     if (channel.type === 'huss') {
       const deleted = sqlite.prepare('SELECT value FROM settings WHERE key=?').get('deleted_model_ids') as {value:string}|undefined;
-      if (deleted && JSON.parse(deleted.value).includes(draft.modelId)) throw fail('此本站模型已删除，请使用新的本站模型 ID；同步不会恢复已删除模型',409);
+      if (deleted && JSON.parse(deleted.value).includes(draft.modelId) && manualModels().get(draft.modelId) !== null) throw fail('此本站模型已删除，请使用新的本站模型 ID；同步不会恢复已删除模型',409);
     }
     if (current.result.version !== version) throw fail('渠道模型配置已变化，请重新打开后保存', 409);
     const existing = current.result.models.find(row => row.modelId === originalId);
@@ -423,9 +467,13 @@ export async function saveChannelModelConfiguration(channelId: number, draft: Ch
       }
     }
     const occupied = current.savedModels.get(originalId);
-    const reusable = reconnect && occupied?.provider === 'snumom' && occupied.isActive === 0
+    const detached = occupied && !existing && manualModels().get(draft.modelId) === occupied.id
+      && occupied.provider === channel.type && occupied.isActive === 0
+      && JSON.parse(occupied.capabilities).includes(draft.kind)
+      && !current.specs.some(s => s.modelId === draft.modelId && (s.routes.length || s.kind !== draft.kind));
+    const reusable = detached || reconnect && occupied?.provider === 'snumom' && occupied.isActive === 0
       && JSON.parse(occupied.capabilities || '[]').includes('video');
-    if (!existing && (occupied && !reusable || current.specs.some(spec => spec.modelId === draft.modelId && !(reconnect && spec.kind === 'video' && !spec.routes.length && !spec.aliases.length)
+    if (!existing && (occupied && !reusable || current.specs.some(spec => spec.modelId === draft.modelId && !detached && !(reconnect && spec.kind === 'video' && !spec.routes.length && !spec.aliases.length)
       || spec.aliases.includes(draft.modelId) || spec.routes.some(route => route.executionModel === draft.modelId))
       || resolvePublicModelId(draft.modelId) !== draft.modelId
       || db.select().from(channels).all().some(other => other.id !== channelId
@@ -469,6 +517,11 @@ export async function saveChannelModelConfiguration(channelId: number, draft: Ch
     else if (model.displayName !== draft.displayName.trim()) {
       rememberPublicModelNames(model);
       db.update(models).set({ displayName: draft.displayName.trim() }).where(eq(models.id, model.id)).run();
+    }
+    if (!model) {
+      const created = db.select().from(models).where(eq(models.modelId,draft.modelId)).get()!;
+      markManualModel(draft.modelId, created.id);
+      AdminService.restoreModelId(draft.modelId);
     }
     if (draft.kind !== 'text') {
     const spec = current.specs.find(row => row.modelId === draft.modelId);

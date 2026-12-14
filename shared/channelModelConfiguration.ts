@@ -58,6 +58,8 @@ export type ChannelModelConfiguration = {
   limits: ModelInputLimits | null;
   enabled: boolean;
   editable: boolean;
+  custom?: boolean;
+  linkedChannelCount?: number;
   specificationEnabled?: boolean;
   routeEnabled?: boolean;
 };

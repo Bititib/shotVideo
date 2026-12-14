@@ -100,6 +100,9 @@ export const adminApi = {
   previewChannelModelRequest(id: number, draft: ChannelModelDraft, sample: V6kRequestSample) {
     return api.post<ChannelModelRequestPreview>(`/admin/channels/${id}/model-configurations/preview`, { draft, sample });
   },
+  removeChannelModelConfiguration(id: number, modelId: string, action: 'detach' | 'delete', version: string) {
+    return api.post<ChannelModelConfigurations>(`/admin/channels/${id}/model-configurations/remove`, { modelId, action, version });
+  },
   saveChannelModelConfiguration(id: number, draft: ChannelModelDraft, version: string) {
     return api.put<ChannelModelConfigurations>(`/admin/channels/${id}/model-configurations`, { draft, version });
   },

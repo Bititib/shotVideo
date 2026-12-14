@@ -143,6 +143,28 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
     finally { setBusy(false); }
   }
 
+  async function removeModel(action: 'detach' | 'delete') {
+    if (!selected?.custom || busy || dirty || !data) return;
+    const name = `「${selected.displayName}」（${selected.modelId}）`;
+    const message = action === 'delete'
+      ? `确定全局删除自定义模型${name}？\n将移除全部 ${selected.linkedChannelCount ?? 1} 个渠道的关联、规格、价格和访问权限。历史任务和消费流水保留。重新添加后需重新定价和启用。`
+      : `确定从「${channelName}」解除${name}的关联？\n仅移除当前渠道的映射和线路，保留模型、价格及其他渠道。解除最后一个关联后模型将停用。`;
+    if (!window.confirm(message)) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const result = await adminApi.removeChannelModelConfiguration(channelId, selected.modelId, action, data.version);
+      setData(result);
+      setSearch('');
+      setCatalog(null);
+      select(result.models[0] ?? null);
+      setNotice(action === 'delete' ? `已删除${name}，可重新添加相同 ID。` : `已解除${name}与当前渠道的关联。`);
+      onSaved();
+    } catch (err) { setError((err as Error).message); }
+    finally { setBusy(false); }
+  }
+
   async function save(event: FormEvent) {
     event.preventDefault();
     if (!currentValues || !data || busy) return;
@@ -417,7 +439,11 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
           {draft && tab === '线路配置 JSON' && <div className="v6k-code-panel"><pre>{JSON.stringify({ ...currentValues, channelId,
             specificationEnabled: draft.specificationEnabled ?? true, routeEnabled: draft.routeEnabled ?? true }, null, 2)}</pre></div>}
         </div>
-        {data && <footer className="v6k-model-footer">
+        {data && <footer className="v6k-model-footer" style={{ flexWrap:'wrap', gap:8 }}>
+          {selected?.custom && <div className="flex flex-wrap gap-2">
+            <button type="button" className={button} disabled={busy || Boolean(dirty)} onClick={() => void removeModel('detach')}>解除关联</button>
+            <button type="button" className={button} style={{color:'var(--v6k-danger, #c24135)'}} disabled={busy || Boolean(dirty)} onClick={() => void removeModel('delete')}>删除自定义模型</button>
+          </div>}
           {draft && !selected && <p>{asyncVideo ? '新模型默认停用，添加后可设置售价并启用。' : '新模型默认停用。请按上游协议填写规格。'}</p>}
           {(!draft || selected) && <>
             <button type="button" className={button} disabled={busy || Boolean(dirty)} onClick={onManage}>关联模型与价格</button>

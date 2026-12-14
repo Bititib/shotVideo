@@ -122,6 +122,14 @@ export function saveModelSpecification(value: ModelSpecification): ModelSpecific
   const result: ModelSpecification = { ...(previous?.kkRouting ? { kkRouting: previous.kkRouting } : {}), ...(value.imageFamily ? { imageFamily: value.imageFamily.trim() } : {}), modelId: value.modelId, kind: value.kind, enabled: value.enabled, limits: value.limits, aliases: [...new Set(value.aliases)].filter(id => id !== value.modelId), routes };
   sqlite.transaction(() => write(CONFIG_KEY, [...other, result]))(); return result;
 }
+export function detachModelRoutes(modelId: string, channelId: number) {
+  const specs = getModelSpecifications();
+  const spec = specs.find(s => s.modelId === modelId);
+  if (!spec) return false;
+  spec.routes = spec.routes.filter(route => route.channelId !== channelId);
+  write(CONFIG_KEY, specs);
+  return spec.routes.length > 0;
+}
 export function deleteModelSpecification(modelId: string) { write(CONFIG_KEY, getModelSpecifications().filter(s => s.modelId !== modelId)); }
 export function getRouteHealth() {
   const health = read<Record<string, RouteHealth>>(HEALTH_KEY, {});

@@ -23,6 +23,7 @@ import { defaultRoutingLimits } from '../shared/modelRouting.js';
 
 function setupTables() {
   testDb.exec(`
+    CREATE TABLE IF NOT EXISTS contents (id INTEGER PRIMARY KEY, model_id TEXT, status TEXT, metadata TEXT);
     DROP TABLE IF EXISTS tier_model_access;
     DROP TABLE IF EXISTS model_pricing;
     DROP TABLE IF EXISTS models;
