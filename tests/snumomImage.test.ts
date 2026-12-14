@@ -10,6 +10,7 @@ import { channels,users,models,modelPricing,contents } from '../server/db/schema
 import { listAuthorizedChannelModels,listChannelModelConfigurations,saveChannelModelConfiguration,previewChannelModelRequest } from '../server/services/channelModelConfigurationService.js';
 import { handleSpecificationGeneration,resumeSpecificationTasks } from '../server/services/specificationGenerationService.js';
 import { snumomImageLimits } from '../shared/snumomImage.js';
+import { configureUploadAccess } from '../server/services/uploadAccess.js';
 import { downloadPublicMedia } from '../server/services/publicImageDownload.js';
 import { snumomImageData,pollSnumomImage } from '../server/services/snumomImageAdapter.js';
 vi.mock('../server/db/index.js',async()=> (await import('./helpers/memoryDatabase.js')).createMemoryDatabase());
@@ -19,6 +20,13 @@ afterEach(()=>{vi.unstubAllGlobals();vi.clearAllMocks()});
 afterAll(()=>sqlite.close());
 const model='midjourney-mj-v8.2', channel={type:'snumom',baseUrl:'https://snumom.com',apiKey:'test-only'};
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jM6sAAAAASUVORK5CYII=','base64');
+// #18736: the gateway row ID and the provider image ID are not the task handle.
+const wrappedImage = (id:string) => ({code:'success',message:'success',data:{
+  id:18736,task_id:id,status:'SUCCESS',progress:'100%',fail_reason:'https://cdn.example.test/not-an-error',
+  result_url:'https://cdn.example.test/gateway.png',
+  data:{id:'provider-id',status:'completed',url:'https://cdn.example.test/original.png',
+    urls:['https://cdn.example.test/original.png'],metadata:{url:'https://cdn.example.test/original.png'}}
+}});
 const balance=()=>db.select().from(users).get()!.balance;
 const orders=()=>db.select().from(contents).all();
 async function send(extra:Record<string,unknown>={}) {
@@ -63,11 +71,22 @@ it('configures the native image channel, settles once, rejects invalid inputs be
   request.mockResolvedValueOnce(Response.json({id:'task_resume',status:'processing'},{status:503}));
   await send();
   expect(JSON.parse(orders()[3].metadata).upstreamTaskId).toBe('task_resume');
-  request.mockResolvedValueOnce(Response.json({id:'task_resume',status:'completed',url:'https://cdn.example.test/original.png'}));
+  configureUploadAccess(sqlite);
+  const prior = JSON.parse(orders()[3].metadata);
+  prior.imageJobs[0].queryError = prior.upstreamQueryError = '未识别的查询状态';
+  db.update(contents).set({metadata:JSON.stringify(prior)}).where(eq(contents.id,orders()[3].id)).run();
+  request.mockResolvedValueOnce(Response.json(wrappedImage('task_resume')));
   resumeSpecificationTasks();resumeSpecificationTasks();
   await vi.waitFor(()=>expect(orders()[3].status).toBe('completed'));
   expect(request.mock.calls[4][0]).toBe('https://snumom.com/v1/images/task_resume');
   expect(request.mock.calls[4][1].method).toBe('GET');
+  expect(JSON.parse(orders()[3].metadata)).toMatchObject({billingStatus:'settled',upstreamTaskId:'task_resume',requiresReview:false,upstreamQueryError:null});
+  expect(JSON.parse(orders()[3].metadata).imageJobs[0].queryError).toBeUndefined();
+  expect(sqlite.prepare('SELECT user_id FROM upload_owners WHERE path=?').get(orders()[3].resultUrl!.slice(4))).toEqual({user_id:1});
+  expect(orders()[3].resultUrl).toMatch(/^\/api\/uploads\//);
+  expect(vi.mocked(downloadPublicMedia).mock.calls.at(-1)?.[0]).toBe('https://cdn.example.test/original.png');
+  resumeSpecificationTasks();
+  expect(request).toHaveBeenCalledTimes(5);
   expect(balance()).toBe(96);
   request.mockRejectedValueOnce(new Error('lost response'));
   await send();resumeSpecificationTasks();resumeSpecificationTasks();
@@ -118,4 +137,20 @@ it.each([
   expect(preview.body.image_urls).toHaveLength(max);
   expect(()=>previewChannelModelRequest(channelId,draft,{images:max+1})).toThrow();
   expect(()=>previewChannelModelRequest(channelId,draft,{videos:1})).toThrow();
+});
+
+it('recognizes the #18736 gateway envelope without trusting the gateway code or fail_reason as a result', async()=>{
+  const query=vi.fn();vi.stubGlobal('fetch',query);
+  const poll=(body:unknown)=>{query.mockResolvedValueOnce(Response.json(body));return pollSnumomImage(channel,'task_a');};
+  await expect(poll(wrappedImage('task_a'))).resolves.toMatchObject({taskId:'task_a',status:'completed',imageUrl:'https://cdn.example.test/original.png'});
+  await expect(poll(wrappedImage('task_b'))).rejects.toThrow('任务编号不一致');
+  const receipt=(data:object)=>({code:'success',data:{task_id:'task_a',...data}});
+  await expect(poll(receipt({status:'RUNNING'}))).resolves.toMatchObject({status:'processing'});
+  await expect(poll(receipt({status:'SUCCESS',result_url:'https://cdn.example.test/result.png'}))).resolves.toMatchObject({imageUrl:'https://cdn.example.test/result.png'});
+  await expect(poll(receipt({status:'SUCCESS',data:{status:'completed',metadata:{urls:['https://cdn.example.test/metadata.png']}}}))).resolves.toMatchObject({imageUrl:'https://cdn.example.test/metadata.png'});
+  await expect(poll(receipt({status:'SUCCESS',data:{status:'failed'}}))).rejects.toThrow();
+  await expect(poll(receipt({status:'FAILED',fail_reason:'invalid image'}))).resolves.toMatchObject({status:'failed',error:expect.stringContaining('invalid image')});
+  await expect(poll(receipt({}))).rejects.toThrow();
+  await expect(poll({code:'error',data:wrappedImage('task_a').data})).rejects.toThrow();
+  await expect(poll({id:'task_a',status:'completed',metadata:{url:'https://cdn.example.test/native.png'}})).resolves.toMatchObject({imageUrl:'https://cdn.example.test/native.png'});
 });

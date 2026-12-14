@@ -262,6 +262,7 @@ function completeContent(id: number, urls: string[]) {
   patch(id, { imageUrls: record.type === 'image' ? urls : undefined, ...(meta.nativeImageOutputs ? { count: urls.length } : {}), progress: 100, progresses: urls.map(() => 100),
     completedAt: new Date().toISOString(), billingStatus: 'settled', requiresReview: false, reviewKind: null, upstreamQueryError: null,
     resultSaveError: null, upstreamDeliveryPending: false,
+    ...(meta.snumomImageRequest ? {error:null, submissionStartedAt:null} : {}),
     ...(meta.videoDeliveryUnavailable ? { videoDeliveryUnavailable: false, v6kDeliveryDiagnostics: undefined } : {}), progressText: '生成完成' }, 'completed');
   db.update(contents).set({ resultUrl: urls[0], cost: actual }).where(eq(contents.id, id)).run();
   if (record.userId) { try { logUsage(record.userId, record.type === 'video' ? 'video' : 'generate_image', undefined, Date.now() - meta.startedAt); } catch (error: any) { console.warn('[specification] usage log failed', id, error.message); } }
@@ -1259,6 +1260,7 @@ async function recoverImages(id: number) {
         const { localizeGeneratedImage } = await import('../routes/imageGen.js');
         const source = channel.type==='snumom' ? await snumomImageData(channel,job.taskId,job.sourceUrl) : job.sourceUrl;
         job.localUrl = await localizeGeneratedImage(source, 'spec_image_' + id + '_' + job.index, req, channel, { relative: true });
+        if (job.snumomCredential) delete job.queryError;
         job.status = 'completed'; noteRouteResult(job.healthKey, true);
       } catch (error: any) {
         pending = true;
@@ -1515,7 +1517,10 @@ export function resumeSpecificationTasks() {
     if (knownMjResult || resumableMj || (meta.snumomImageRequest && meta.imageJobs?.length)) { try { assertImageReservation(row.id); } catch { continue; } }
     if (row.type === 'image' && (meta.nativeImageBatch || meta.imageJobs?.length || resumableMj)) {
       active.add(row.id);
-      void recoverImages(row.id).catch((error: any) => {
+      const recovery = meta.snumomImageRequest
+        ? mediaOwnerContext.run(row.userId, () => recoverImages(row.id))
+        : recoverImages(row.id);
+      void recovery.catch((error: any) => {
         if (knownMjResult || resumableMj) { try { assertImageReservation(row.id); } catch { return; } }
         holdForReview(row.id, transportDiagnostic('图片原渠道', '图片结果待核实，请勿重复提交', error));
       }).finally(() => active.delete(row.id));

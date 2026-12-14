@@ -21,9 +21,14 @@ async function exchange(c:Channel, id?:string, payload?:object, accept?:(id:stri
     });
   } catch(e) { throw new SnumomImageError(transportDiagnostic('snumom',stage,e,c.apiKey)); }
   const raw=await diagnosticJson('snumom',stage,res,c.apiKey);
-  const taskId=raw?.id || raw?.task_id;
+  // The gateway wraps the provider's native image result. Its numeric row id
+  // and data.data.id are not the public task handle used for polling.
+  const wrapped = raw?.code === 'success' && validId(raw?.data?.task_id);
+  const task = wrapped ? raw.data : raw;
+  const taskId = wrapped ? task.task_id : raw?.id || raw?.task_id;
   const error=(reason:string)=>upstreamDiagnostic('snumom',stage+' · '+reason,raw?.fail_reason ? {message:raw.fail_reason,code:raw.code}:raw,c.apiKey,res.status,res.headers.get('x-request-id')||undefined);
-  if ((raw?.id && raw?.task_id && raw.id!==raw.task_id) || (id && taskId && id!==taskId))
+  if ((!wrapped && raw?.id && raw?.task_id && raw.id!==raw.task_id)
+    || (wrapped && raw.task_id && raw.task_id !== taskId) || (id && taskId && id!==taskId))
     throw new SnumomImageError(error('任务编号不一致'));
   if(!id && validId(taskId)) accept!(taskId);
   if(!res.ok || (!id && !validId(taskId))) {
@@ -35,13 +40,30 @@ async function exchange(c:Channel, id?:string, payload?:object, accept?:(id:stri
   }
   const original=id || taskId;
   if (!raw || typeof raw!=='object' || Array.isArray(raw)) throw new SnumomImageError(error('查询回执格式无效'));
-  if(raw?.status==='failed') return {taskId:original,status:'failed',error:error('任务失败'),imageUrl:''};
-  if(raw?.status==='completed') {
-    const url=raw.url || raw.metadata?.url;
-    if(url && (typeof url!=='string' || !/^https:\/\//i.test(url))) throw new SnumomImageError(error('成品链接无效'));
+  const status = typeof task.status === 'string' ? task.status.trim().toLowerCase() : '';
+  const image = wrapped ? task.data : task;
+  const inner = wrapped && typeof image?.status === 'string' ? image.status.trim().toLowerCase() : '';
+  const done = status === 'completed' || (wrapped && status === 'success');
+  if (wrapped && inner && ((done && inner !== 'completed') || (status === 'failed' && inner !== 'failed'))) {
+    throw new SnumomImageError(error('内外层任务状态不一致'));
+  }
+  if (status === 'failed') {
+    const detail = wrapped ? upstreamDiagnostic('snumom',stage+' · 任务失败',{
+      message:task.fail_reason || image?.fail_reason || task.message, error:image?.error || task.error,
+      code:task.error_code || image?.error_code,
+    },c.apiKey,res.status,res.headers.get('x-request-id') || undefined) : error('任务失败');
+    return {taskId:original,status:'failed',error:detail,imageUrl:''};
+  }
+  if (done) {
+    // A successful gateway row can also contain a URL in fail_reason. Never use it.
+    const links = [image?.url, image?.metadata?.url, image?.result_url,
+      Array.isArray(image?.urls) && image.urls[0], Array.isArray(image?.metadata?.urls) && image.metadata.urls[0],
+      task.result_url];
+    const url = links.find(link => typeof link === 'string' && /^https:\/\//i.test(link));
+    if (!url && links.some(Boolean)) throw new SnumomImageError(error('成品链接无效'));
     return {taskId:original,status:'completed',imageUrl:url || endpoint(c)+'/'+original+'/content',error:''};
   }
-  if(id && !['queued','pending','processing','in_progress','submitted','running'].includes(raw?.status))
+  if(id && !['queued','pending','processing','in_progress','submitted','running'].includes(status))
     throw new SnumomImageError(error('未识别的查询状态'));
   return {taskId:original,status:'processing',imageUrl:'',error:''};
 }
