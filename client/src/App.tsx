@@ -1,7 +1,8 @@
 import { lazy, Suspense, useEffect } from 'react';
-import { Routes, Route, Navigate, useNavigate } from 'react-router-dom';
+import { Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { ProtectedRoute, ApiKeyRoute, AdminRoute, OrgAdminRoute } from './components/ProtectedRoute';
 import { useAuthStore } from './stores/authStore';
+import { usePhoneLayout } from './hooks/usePhoneLayout';
 import Layout from './components/Layout';
 import LoginModal from './components/LoginModal';
 
@@ -74,7 +75,13 @@ function LoginRedirect() {
   return null;
 }
 
+function ImageWorkspace() {
+  const {state}=useLocation();
+  return <ImageGenPage initialPrompt={typeof state?.workPrompt==='string' ? state.workPrompt : ''}/>;
+}
+
 export default function App() {
+  const phone = usePhoneLayout();
   const { checkAuth } = useAuthStore();
 
   useEffect(() => { checkAuth(); }, []);
@@ -87,7 +94,7 @@ export default function App() {
       <Suspense fallback={<PageLoading />}>
       <Routes>
         {/* Public */}
-        <Route path="/" element={<LandingPage />} />
+        <Route path="/" element={phone ? <Layout /> : <LandingPage />} />
         <Route path="/login" element={<LoginRedirect />} />
         <Route path="/models" element={<Navigate to="/app/models" replace />} />
 
@@ -102,9 +109,10 @@ export default function App() {
           <Route path="video" element={<VideoPage />} />
           <Route path="video-batch" element={<VideoBatchPage />} />
           <Route path="comic-drama" element={<ComicDramaPage />} />
-          <Route path="image-gen" element={<ImageGenPage />} />
+          <Route path="image-gen" element={<ImageWorkspace />} />
           <Route path="music" element={<ProtectedRoute><MusicPage /></ProtectedRoute>} />
           <Route path="tts" element={<TtsPage />} />
+          <Route path="works" element={<ProtectedRoute><HistoryPage works /></ProtectedRoute>} />
           <Route path="history" element={<ApiKeyRoute><HistoryPage /></ApiKeyRoute>} />
           <Route path="docs" element={<DeveloperPage />} />
           <Route path="plugins" element={<PluginDownloadPage />} />

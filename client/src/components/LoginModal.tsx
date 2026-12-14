@@ -55,7 +55,7 @@ export default function LoginModal() {
       setEmail(''); setPassword(''); setConfirmPassword(''); setUsername(''); setIsRegister(false); setError('');
       // 如果在首页或登录页，跳转到工作台
       if (location.pathname === '/' || location.pathname === '/login') {
-        navigate('/app', { replace: true });
+        navigate(window.matchMedia?.('(max-width: 767px)').matches ? '/' : '/app', { replace: true });
       }
     } catch (err: any) {
       setError(err.message || (isRegister ? '注册失败' : '登录失败'));

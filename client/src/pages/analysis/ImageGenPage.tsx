@@ -1,3 +1,4 @@
+import { usePhoneLayout } from '../../hooks/usePhoneLayout';
 import { HussMidjourneySettings } from '../../components/HussMidjourneySettings';
 import { HUSS_MJ_MODEL, HUSS_MJ_DEFAULT_QUALITY, hussMjOptions, type HussMjOptions } from '../../../../shared/hussMidjourney';
 import { generationProblemSummary } from '../../../../shared/generationMessages';
@@ -254,7 +255,9 @@ function Lightbox({ url, onClose, onEdit, editing }: { url: string; onClose: () 
   );
 }
 
-export default function ImageGenPage() {
+export default function ImageGenPage({initialPrompt=''}:{initialPrompt?:string} = {}) {
+  const phone=usePhoneLayout();
+  const [expanded,setExpanded]=useState(false);
   const guard = useAuthGuard();
   const pricingUserId = useAuthStore(state => state.user?.id);
   const [models, setModels] = useState<ImageModel[]>(getCachedImageModels);
@@ -277,7 +280,7 @@ export default function ImageGenPage() {
   const referenceImportingRef = useRef(false);
   const [referenceNotice, setReferenceNotice] = useState('');
   const [editFocusRequest, setEditFocusRequest] = useState(0);
-  const [prompt, setPrompt] = useState('');
+  const [prompt, setPrompt] = useState(initialPrompt);
   const [mjOptions, setMjOptions] = useState<HussMjOptions>({});
   const [aspectRatio, setAspectRatio] = useState('1:1');
   const [managedQuality, setManagedQuality] = useState('');
@@ -742,7 +745,7 @@ export default function ImageGenPage() {
     batchControllersRef.current.clear();
   }, []);
 
-  const handleKeyDown = (e: React.KeyboardEvent) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleGenerate(); } };
+  const handleKeyDown = (e: React.KeyboardEvent) => { if (!phone && !e.nativeEvent.isComposing && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleGenerate(); } };
 
   const activeContentIds = new Set(activeBatches.map(batch => batch.contentId).filter(Boolean));
   const galleryCards = [
@@ -778,7 +781,7 @@ export default function ImageGenPage() {
     <div className="image-studio">
       <header className="ig-header"><h1>图片<span>{galleryCards.length}</span></h1><span className="ig-sort-hint">最新提交在前</span></header>
       <div className="ig-workspace">
-        <section className="ig-gallery" aria-label="我的作品">
+        <section className="ig-gallery" data-empty={!galleryCards.length || undefined} aria-label="我的作品">
           <div className="ig-gallery-filters" role="group" aria-label="生成记录筛选">
             {GALLERY_FILTERS.map(filter => <button key={filter.value} type="button" aria-pressed={galleryFilter === filter.value}
               onClick={() => setGalleryFilter(filter.value)}>{filter.label}<span>{filter.value === 'all' ? galleryCards.length : galleryCards.filter(card => card.status === filter.value).length}</span></button>)}
@@ -825,10 +828,12 @@ export default function ImageGenPage() {
               {referenceImages.map((image, index) => <div className="ig-reference" key={index}><img src={image} alt={'参考图 ' + (index + 1)} /><span className="ig-reference-number">{index + 1}</span><button type="button" className="ig-reference-remove" aria-label={'移除参考图 ' + (index + 1)} onClick={() => removeRefImage(index)}><X size={12} /></button></div>)}
               <button type="button" className="ig-upload" aria-label={'上传原图 (' + referenceImages.length + '/' + maxReferenceImages + ')'} title={'最多 ' + maxReferenceImages + ' 张，单张不超过 20 MB'} disabled={maxReferenceImages === 0 || referenceImporting || referenceImages.length >= maxReferenceImages} onClick={() => fileInputRef.current?.click()}><Plus size={20} /><span>{referenceImages.length ? '添加' : '原图'}</span></button>
             </div>
-            {maxReferenceImages === 0 && <p className="ig-warning" role="status">当前模型仅支持文生图</p>}
+            {maxReferenceImages === 0 && <p className="ig-warning" role="status">当前模型仅支持文生图{phone && models.some(m=>m.available && imageReferenceLimit(m)>0) && <button type="button" className="underline ml-2" onClick={()=>setSelectedModel(models.find(m=>m.available && imageReferenceLimit(m)>0)!.id)}>切换至可改图模型</button>}</p>}
             {referenceImages.length > maxReferenceImages && <p className="ig-warning" role="status">当前模型最多支持 {maxReferenceImages} 张参考图，请移除多余图片。</p>}
           </section>}
-          <textarea id="ig-prompt" ref={textareaRef} value={prompt} onChange={event => setPrompt(event.target.value)} onKeyDown={handleKeyDown}
+          {phone && <div className="ph-prompt-label"><strong>{generationMode==='image'?'修改要求':'画面描述'}</strong>
+            <button type="button" aria-label={expanded?'收起输入框':'展开输入框'} aria-expanded={expanded} onClick={()=>setExpanded(v=>!v)}><Maximize2 size={16}/></button></div>}
+          <textarea data-expanded={phone && expanded || undefined} id="ig-prompt" ref={textareaRef} value={prompt} onChange={event => setPrompt(event.target.value)} onKeyDown={handleKeyDown}
             aria-label={generationMode === 'image' ? '修改要求' : '图片描述'} rows={2} placeholder={generationMode === 'image' ? '想修改哪里？' : '描述你想要的画面…'} />
           {!selectedImageModel?.available && selectedImageModel && <p role="status" className="ig-error">{modelAvailabilityMessage(selectedImageModel)}</p>}
           {error && <div role="alert" className="ig-error"><AlertCircle size={16} /><span>{generationProblemSummary(error)}</span><button type="button" aria-label="关闭错误提示" onClick={() => setError(null)}><X size={14} /></button></div>}
@@ -838,7 +843,7 @@ export default function ImageGenPage() {
             <SettingSelect label="生成模型" value={selectedModel} onChange={setSelectedModel} options={models.map(model => ({ value: model.id, label: model.name + (!model.available ? ' · 暂不可用' : imageReferenceLimit(model) === 0 ? ' · 仅文生图' : '') }))} />
             <SettingSelect label="画面比例" value={aspectRatio} onChange={setAspectRatio} options={managedLimits ? managedLimits.ratios.map(ratio => ({ value: ratio, label: ratio })) : ASPECT_RATIOS} />
             {(managedLimits?.outputsPerTask || selectedModel === HUSS_MJ_MODEL) ? <div className="ig-fixed-setting"><span>每次出图</span><strong>{selectedModel === HUSS_MJ_MODEL ? '4 张候选图 · 按次计费' : '按实际结果 · 按次计费'}</strong></div> : <SettingSelect label="生成数量" value={imageCount} onChange={setImageCount} options={managedLimits ? COUNT_OPTIONS.filter(option => option.value <= managedLimits.maxOutputs) : COUNT_OPTIONS} />}
-            <details className="ig-advanced"><summary aria-label="画质设置" title="画质设置"><SlidersHorizontal size={17} /></summary><div className="ig-settings">
+            <details className="ig-advanced"><summary aria-label="画质设置" title="画质设置"><SlidersHorizontal size={17} />{phone && (managedLimits || selectedModel==='gpt-image-2-mingfei' ? managedLimits?.resolutions.length===1 ? managedLimits.resolutions[0] : mingFeiResolution : '画质')}</summary><div className="ig-settings">
             {selectedModel === 'gpt-image-2' && !managedLimits && <SettingSelect label="输出画质" value={pidoiQuality} onChange={setPidoiQuality} options={PIDOI_QUALITY_OPTIONS} />}
             {Boolean(managedLimits?.qualities.length) && <SettingSelect label="生成质量" value={managedQuality} onChange={setManagedQuality} options={managedLimits!.qualities.map(quality => ({ value: quality, label: quality }))} />}
             {managedLimits?.resolutions.length === 1 && <div className="ig-fixed-setting"><span>输出分辨率</span><strong>{managedLimits.resolutions[0]}</strong></div>}
@@ -846,8 +851,8 @@ export default function ImageGenPage() {
             {selectedModel === 'gpt-image-2-mingfei' && !managedLimits && <><SettingSelect label="生成质量" value={mingFeiQuality} onChange={setMingFeiQuality} options={MINGFEI_QUALITY_OPTIONS} /><SettingSelect label="输出分辨率" value={mingFeiResolution} onChange={setMingFeiResolution} options={MINGFEI_RESOLUTION_OPTIONS} /></>}
               {!managedLimits && !['gpt-image-2','gpt-image-2-mingfei'].includes(selectedModel) && <span className="ig-default-quality">默认画质</span>}
             </div></details>
-            <div className="ig-submit-section">{displayRate !== undefined && <span className="ig-estimate" title="预计费用">¥{(Number(displayRate) * (selectedModel === HUSS_MJ_MODEL || managedLimits?.outputsPerTask ? 1 : imageCount)).toFixed(2)}</span>}
-              <button type="submit" className="ig-submit" disabled={!canGenerate} aria-label={activeBatchCount >= MAX_CONCURRENT_BATCHES ? '已达到并发批次上限' : generationMode === 'image' ? '开始改图' : '开始生成图片'} title="Enter 生成"><ArrowUpRight size={20} /><span>生成</span></button>
+            <div className="ig-submit-section">{!phone && displayRate !== undefined && <span className="ig-estimate" title="预计费用">¥{(Number(displayRate) * (selectedModel === HUSS_MJ_MODEL || managedLimits?.outputsPerTask ? 1 : imageCount)).toFixed(2)}</span>}
+              <button type="submit" className="ig-submit" disabled={!canGenerate} aria-label={activeBatchCount >= MAX_CONCURRENT_BATCHES ? '已达到并发批次上限' : generationMode === 'image' ? '开始改图' : '开始生成图片'} title="Enter 生成"><ArrowUpRight size={20} /><span>{phone ? (generationMode==='image'?'开始改图':'生成图片') : '生成'}{phone && displayRate!==undefined && Number.isFinite(Number(displayRate)) && ' · ¥'+(Number(displayRate)*(selectedModel===HUSS_MJ_MODEL || managedLimits?.outputsPerTask ? 1 : imageCount)).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:6})}</span></button>
             </div>
           </div>
           <span className="ig-sr-only" role="status">{referenceImporting ? '正在读取参考图' : referenceNotice}</span>

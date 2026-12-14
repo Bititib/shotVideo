@@ -36,6 +36,7 @@ router.get('/', (req: AuthRequest, res: Response) => {
   try {
     const { page = '1', pageSize = '20', type, status, search, dateFrom, dateTo } = req.query;
     const result = ContentService.getMyContents(req.userId!, {
+      ...(req.query.source === 'web' ? {source:'web' as const} : {}),
       page: parseInt(page as string),
       pageSize: parseInt(pageSize as string),
       type: type as string,

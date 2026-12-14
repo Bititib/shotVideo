@@ -27,6 +27,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { useAuthStore } from '../../stores/authStore';
 import { contentApi } from '../../api/content';
 import { api } from '../../api/client';
 import { historyMusicFile } from '../../components/HistoryMusicAudio';
@@ -97,6 +98,8 @@ function StatusBadge({ status }: { status: string }) {
   if (normalized === 'completed') return <span className="history-status is-completed"><CheckCircle2 />已完成</span>;
   if (normalized === 'processing') return <span className="history-status is-processing"><Loader2 className="animate-spin" />生成中</span>;
   if (normalized === 'failed') return <span className="history-status is-failed"><AlertCircle />失败</span>;
+  if (normalized === 'review') return <span className="history-status"><AlertCircle />待核实</span>;
+  if (normalized === 'cancelled' || normalized === 'canceled') return <span className="history-status">已取消</span>;
   return <span className="history-status">{status}</span>;
 }
 
@@ -112,7 +115,10 @@ function getVideoPlayUrl(url: string) {
   return `/api/video/play?url=${encodeURIComponent(url)}`;
 }
 
-export default function HistoryPage() {
+export default function HistoryPage({works=false}:{works?:boolean} = {}) {
+  const canViewApi = useAuthStore(s=>s.user?.hasActiveApiKey);
+  const [params,setParams] = useSearchParams();
+  const [filtersOpen,setFiltersOpen] = useState(false);
   const navigate = useNavigate();
   const { values, setFilters, reset } = useAdminFilters({ type: '', status: '', search: '', dateFrom: '', dateTo: '', page: '1' });
   const { type, status, search, dateFrom, dateTo } = values;
@@ -148,7 +154,8 @@ export default function HistoryPage() {
     if (!quiet) setLoading(true);
     setError('');
     try {
-      const data = await contentApi.getMyApiHistory({
+      const data = await (works ? contentApi.getMyContents : contentApi.getMyApiHistory)({
+        ...(works ? {source:'web' as const} : {}),
         page,
         pageSize,
         type: type || undefined,
@@ -167,7 +174,7 @@ export default function HistoryPage() {
     } finally {
       if (!signal?.aborted && version === requestVersion.current) setLoading(false);
     }
-  }, [page, pageSize, type, status, debouncedSearch, dateFrom, dateTo]);
+  }, [works, page, pageSize, type, status, debouncedSearch, dateFrom, dateTo]);
 
   useEffect(() => { const controller = new AbortController(); void loadContents(false, controller.signal); return () => { controller.abort(); requestVersion.current++; }; }, [loadContents]);
 
@@ -192,8 +199,8 @@ export default function HistoryPage() {
     setCopied(false);
     setDetailLoading(true);
     try {
-      const detail = await contentApi.getMyApiHistoryById(item.id);
-      setSelected(detail);
+      const detail = await (works ? contentApi.getById : contentApi.getMyApiHistoryById)(item.id);
+      setSelected(current=>current?.id===item.id?detail:current);
       if (normalizeStatus(detail.status) !== normalizeStatus(item.status)) loadContents(true).catch(() => {});
     } catch {
       // The list snapshot is still useful if refreshing the detail fails.
@@ -202,11 +209,28 @@ export default function HistoryPage() {
     }
   };
 
+  useEffect(() => {
+    if (!works || !params.has('open') || loading) return;
+    const target = items.find(item=>item.id===Number(params.get('open')));
+    if (target) void openDetail(target);
+    const next = new URLSearchParams(params);
+    next.delete('open');
+    setParams(next,{replace:true});
+  },[works,loading,items,params]);
+  useEffect(()=>{
+    if (!works) return;
+    setSelected(current=>{
+      if (!current || normalizeStatus(current.status)!=='processing') return current;
+      const updated=items.find(item=>item.id===current.id);
+      return updated && updated.status!==current.status ? {...current,...updated} : current;
+    });
+  },[works,items]);
+
   const handleDelete = async (item: ContentItem) => {
     if (!window.confirm(`确定删除“${item.title || `记录 #${item.id}`}”吗？删除后无法恢复。`)) return;
     setDeletingId(item.id);
     try {
-      await contentApi.deleteMyApiHistory(item.id);
+      await (works ? contentApi.delete : contentApi.deleteMyApiHistory)(item.id);
       if (selected?.id === item.id) setSelected(null);
       if (items.length === 1 && page > 1) setPage(current => current - 1);
       else await loadContents(true).catch(() => {});
@@ -254,8 +278,13 @@ export default function HistoryPage() {
   };
 
   return (
-    <div className="history-page">
-      <header className="history-header">
+    <div className={works?'history-page ph-works':'history-page'}>
+      {works ? <header className="ph-work-tools">
+        <strong>共 {total} 件</strong>
+        {canViewApi && <button onClick={()=>navigate('/app/history')}>API 记录</button>}
+        <button onClick={()=>setFiltersOpen(!filtersOpen)} aria-expanded={filtersOpen}><Search size={15}/>筛选{(status||search||dateFrom||dateTo)?' •':''}</button>
+        <button onClick={()=>loadContents()} disabled={loading} aria-label="刷新作品"><RefreshCw size={16} className={loading?'animate-spin':''}/></button>
+      </header> : <header className="history-header">
         <div>
           <div className="history-eyebrow"><History /> CREATION ARCHIVE</div>
           <h1>生成记录</h1>
@@ -268,9 +297,9 @@ export default function HistoryPage() {
             <RefreshCw className={loading ? 'animate-spin' : ''} />刷新
           </button>
         </div>
-      </header>
+      </header>}
 
-      <section className="history-filter-panel" aria-label="筛选生成记录">
+      {(!works || filtersOpen) && <section className="history-filter-panel" aria-label="筛选生成记录">
         <div className="history-search">
           <label htmlFor="history-search">搜索记录</label>
           <div><Search /><input id="history-search" value={search} onChange={event => setSearch(event.target.value)} placeholder="搜索标题、提示词或模型" /></div>
@@ -278,7 +307,7 @@ export default function HistoryPage() {
         <div className="history-filter-field">
           <label htmlFor="history-status">状态</label>
           <select id="history-status" value={status} onChange={event => { setStatus(event.target.value); }}>
-            {statusOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+            {(works ? [...statusOptions,{value:'review',label:'待核实'}] : statusOptions).map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
           </select>
         </div>
         <div className="history-filter-field history-date-field">
@@ -289,7 +318,8 @@ export default function HistoryPage() {
           <label htmlFor="history-to">结束日期</label>
           <input id="history-to" type="date" value={dateTo} min={dateFrom || undefined} onChange={event => { setDateTo(event.target.value); }} />
         </div>
-      </section>
+        {works && <button className="ph-clear" onClick={reset}>清除筛选</button>}
+      </section>}
 
       <div className="history-type-tabs" role="tablist" aria-label="记录类型">
         {typeOptions.map(option => (
@@ -322,13 +352,13 @@ export default function HistoryPage() {
           return (
             <article key={item.id} className="history-item">
               <button className={`history-thumbnail ${config.tone}`} onClick={() => openDetail(item)} aria-label={`查看${item.title || `记录 ${item.id}`}详情`}>
-                {item.type === 'image' && firstUrl ? <img src={firstUrl} alt={item.title || '生成图片'} loading="lazy" decoding="async" /> : <TypeIcon />}
+                {item.type === 'image' && firstUrl ? <img src={firstUrl} alt={item.title || '生成图片'} loading="lazy" decoding="async" /> : works && item.type==='video' && firstUrl && isCompleted ? <><video muted playsInline preload="metadata" src={getVideoPlayUrl(firstUrl)} /><Film /></> : <TypeIcon />}
                 {mediaUrls.length > 1 && <span>+{mediaUrls.length - 1}</span>}
               </button>
               <button className="history-item-main" onClick={() => openDetail(item)}>
                 <span className="history-item-heading">
                   <strong>{item.title || item.inputText || `未命名记录 #${item.id}`}</strong>
-                  <StatusBadge status={item.status} />
+                  <StatusBadge status={works && parseMetadata(item.metadata).requiresReview ? 'review' : item.status} />
                 </span>
                 <span className="history-item-meta">
                   <em className={config.tone}><TypeIcon />{config.label}</em>
@@ -342,9 +372,9 @@ export default function HistoryPage() {
               <div className="history-actions">
                 {isCompleted && firstUrl && <button disabled={downloadingId===item.id} onClick={() => handleDownload(item, firstUrl)}><Download />{downloadingId===item.id?'下载中…':'下载'}</button>}
                 <button onClick={() => openDetail(item)}><ExternalLink />详情</button>
-                <button className="is-danger" disabled={deletingId === item.id} onClick={() => handleDelete(item)}>
+                {!works && <button className="is-danger" disabled={deletingId === item.id} onClick={() => handleDelete(item)}>
                   {deletingId === item.id ? <Loader2 className="animate-spin" /> : <Trash2 />}删除
-                </button>
+                </button>}
               </div>
             </article>
           );
@@ -375,7 +405,7 @@ export default function HistoryPage() {
               </header>
               {detailLoading && <div className="history-detail-loading"><Loader2 className="animate-spin" />正在刷新任务状态</div>}
               <div className="history-drawer-body">
-                <div className="history-detail-status"><StatusBadge status={selected.status} /><span><CalendarDays />{formatDate(selected.createdAt)}</span></div>
+                <div className="history-detail-status"><StatusBadge status={works && metadata.requiresReview?'review':selected.status} /><span><CalendarDays />{formatDate(selected.createdAt)}</span></div>
 
                 {selected.type==='music' ? <MusicContentResults contentId={selected.id}/> : mediaUrls.length > 0 && (
                   <section className="history-detail-media">
@@ -425,6 +455,7 @@ export default function HistoryPage() {
               <footer>
                 {selected.type === 'copywriting' && <button className="history-secondary-action" onClick={() => navigate(`/app/copywriting?contentId=${selected.id}`)}><Copy />查看 / 编辑文案</button>}
                 {selected.type === 'video' && <button className="history-secondary-action" onClick={() => { sessionStorage.setItem('replicate_content', JSON.stringify(selected)); navigate(`/app/video?replicate=${selected.id}`); }}><Copy />再次创作</button>}
+                {works && selected.type==='image' && selected.inputText && <button className="history-secondary-action" onClick={()=>navigate('/app/image-gen',{state:{workPrompt:selected.inputText}})}><Copy />使用此提示词</button>}
                 <button className="history-delete-action" disabled={deletingId === selected.id} onClick={() => handleDelete(selected)}><Trash2 />删除记录</button>
               </footer>
             </aside>

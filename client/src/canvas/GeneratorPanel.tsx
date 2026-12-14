@@ -51,7 +51,8 @@ export default function GeneratorPanel({ onPreviewReference, document: canvasDoc
       const above = rect.top - 20, below = window.innerHeight - rect.bottom - 20;
       const up = above >= Math.min(320, below);
       setPopupStyle({position:'fixed', width, left:Math.max(12,Math.min(rect.left,window.innerWidth-width-12)),
-        top:up ? 'auto' : Math.max(12,rect.bottom+8), bottom:up ? Math.max(12,window.innerHeight-rect.top+8) : 'auto',
+        top:up ? 'auto' : Math.max(12,rect.bottom+8), // The parameter popover has a CSS bottom offset. Clear it when opening downwards.
+        bottom:up ? Math.max(12,window.innerHeight-rect.top+8) : menu === 'params' ? 'auto' : undefined,
         maxHeight:Math.max(80,Math.min(360,up ? above : below))});
     };
     // ResizeObserver does not observe translations from panning or node movement.

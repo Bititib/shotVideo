@@ -47,7 +47,7 @@ interface GetContentsOptions {
   search?: string;
   dateFrom?: string;
   dateTo?: string;
-  source?: 'api';
+  source?: 'api' | 'web';
 }
 
 const INTERNAL_VIDEO_ROUTING_FIELDS = [
@@ -486,12 +486,18 @@ export class ContentService {
     const offset = (page - 1) * pageSize;
 
     const conditions: any[] = [eq(contents.userId, userId)];
+    if (source === 'web') conditions.push(sql`CASE WHEN json_valid(${contents.metadata}) THEN
+      coalesce(json_extract(${contents.metadata}, '$.source'), '') <> 'api'
+      AND json_extract(${contents.metadata}, '$.tokenId') IS NULL ELSE 1 END`);
     if (source === 'api') conditions.push(or(
       sql`json_extract(${contents.metadata}, '$.source') = 'api'`,
       sql`json_extract(${contents.metadata}, '$.tokenId') IS NOT NULL`,
     )!);
-    if (type) conditions.push(eq(contents.type, type));
-    if (status === 'completed') conditions.push(or(eq(contents.status, 'completed'), eq(contents.status, 'success'))!);
+    if (source === 'web' && type === 'audio') conditions.push(or(eq(contents.type,'audio'),eq(contents.type,'tts'))!);
+    else if (type) conditions.push(eq(contents.type, type));
+    if (source==='web' && status==='review') conditions.push(or(eq(contents.status,'review'),
+      sql`CASE WHEN json_valid(${contents.metadata}) THEN json_extract(${contents.metadata}, '$.requiresReview') = 1 ELSE 0 END`)!);
+    else if (status === 'completed') conditions.push(or(eq(contents.status, 'completed'), eq(contents.status, 'success'))!);
     else if (status === 'processing') conditions.push(or(eq(contents.status, 'processing'), eq(contents.status, 'queued'))!);
     else if (status === 'failed') conditions.push(or(eq(contents.status, 'failed'), eq(contents.status, 'error'))!);
     else if (status) conditions.push(eq(contents.status, status));

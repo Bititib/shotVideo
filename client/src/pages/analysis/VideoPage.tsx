@@ -16,6 +16,7 @@ import { isZhiyingVideoModel, zhiyingVideoDisplayName } from '../../../../shared
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate, useSearchParams } from 'react-router-dom';
+import { usePhoneLayout } from '../../hooks/usePhoneLayout';
 import { Video, Play, Square, Download, Loader2, Check, AlertCircle, Sparkles, Monitor, Smartphone, RectangleHorizontal, Upload, X, Film, RotateCcw, Maximize2, Minimize2, Scissors, ScanFace, HelpCircle, Trash2, MessageSquareWarning, Send, ChevronDown, Music2, ImageIcon } from 'lucide-react';
 import { fetchVideoModels, generateVideo, getCachedVideoModels, type VideoModel, type VideoSSEEvent } from '../../api/video';
 import ImageSlicerModal from '../../components/ImageSlicerModal';
@@ -616,6 +617,10 @@ export default function VideoPage() {
   const [myAssets, setMyAssets] = useState<Asset[]>([]);
   const [assetsLoaded, setAssetsLoaded] = useState(false);
   const [cursorPos, setCursorPos] = useState<number | null>(null);
+  const phone = usePhoneLayout();
+  const [modelFilter,setModelFilter] = useState('');
+  const [phoneTools,setPhoneTools] = useState(false);
+  const ModelPanel = phone ? 'dialog' : 'div';
   const [isMaximized, setIsMaximized] = useState(false);
   const [promptOptimizeMode, setPromptOptimizeMode] = useState<VideoPromptOptimizeMode>('seedance25');
   const [optimizingPrompt, setOptimizingPrompt] = useState(false);
@@ -1722,10 +1727,16 @@ export default function VideoPage() {
   };
 
   return (
-    <div className="flex flex-col lg:flex-row min-h-full lg:h-full">
+    <div className="ph-video flex flex-col lg:flex-row min-h-full lg:h-full">
+      {phone && <button className="ph-model" type="button" aria-haspopup="dialog" onClick={()=>{
+        setModelFilter('');
+        (document.getElementById('phone-video-models') as HTMLDialogElement)?.showModal();
+      }}><Video size={19}/><span>{currentModel?.name || '选择生成模型'}</span><ChevronDown size={18}/></button>}
       {/* 左栏 */}
-      <div className="w-full lg:w-[320px] shrink-0 h-fit lg:h-full lg:overflow-y-auto border-r border-white/5 bg-black [&::-webkit-scrollbar]:hidden" style={{ scrollbarWidth: 'none' }}>
+      <ModelPanel id={phone?'phone-video-models':undefined} aria-label={phone?'选择视频模型':undefined} className="w-full lg:w-[320px] shrink-0 h-fit lg:h-full lg:overflow-y-auto border-r border-white/5 bg-black [&::-webkit-scrollbar]:hidden" style={{ scrollbarWidth: 'none' }}>
         <div className="p-6 flex flex-col min-h-full">
+          {phone && <div className="ph-model-search"><input type="search" aria-label="搜索视频模型" placeholder="搜索模型名称或 ID" value={modelFilter} onChange={e=>setModelFilter(e.target.value)} />
+            <button onClick={e=>e.currentTarget.closest('dialog')?.close()} aria-label="关闭模型选择"><X size={20}/></button></div>}
           <h2 className="text-xl font-semibold text-white mb-6 flex items-center gap-3">
             <Video className="w-6 h-6 text-indigo-400" /> 视频生成
           </h2>
@@ -1740,9 +1751,10 @@ export default function VideoPage() {
                 </div>
               )}
               {GROUP_ORDER.map(groupName => {
-                const groupModels = groupedModels[groupName];
+                const groupModels = phone && modelFilter.trim() ? groupedModels[groupName]?.filter(m=>
+                  [m.name,m.id,groupName].some(value=>value.toLowerCase().includes(modelFilter.trim().toLowerCase()))) : groupedModels[groupName];
                 if (!groupModels || groupModels.length === 0) return null;
-                const isExpanded = expandedModelGroups.has(groupName);
+                const isExpanded = (phone && Boolean(modelFilter.trim())) || expandedModelGroups.has(groupName);
                 const panelId = `video-model-series-${GROUP_ORDER.indexOf(groupName)}`;
                 const selectedInGroup = groupModels.find(model => model.id === selectedModel || Object.values<VideoModel>(model.resolutionModels || {}).some(variant => variant.id === selectedModel));
                 return (
@@ -1790,6 +1802,7 @@ export default function VideoPage() {
                               }
                             }
                             setSelectedModel(next.id);
+                            if(phone) (document.getElementById('phone-video-models') as HTMLDialogElement)?.close();
                             if (variant) setResolution(tt25Resolution(variant.id)!);
                           }}
                             className={`earth-model-card w-full text-left px-4 py-3 rounded-xl border transition-all relative overflow-hidden ${isSelected
@@ -1836,7 +1849,8 @@ export default function VideoPage() {
                   </div>
                 );
               })}
-              {models.length > 0 && (
+              {phone && modelFilter.trim() && !models.some(m=>[m.name,m.id,getModelGroup(m.id)].some(v=>v.toLowerCase().includes(modelFilter.trim().toLowerCase()))) && <p>没有匹配的模型</p>}
+              {!phone && models.length > 0 && (
                 <div className="p-4 rounded-xl border border-dashed border-white/5 opacity-40 mt-4">
                   <p className="text-sm text-zinc-600 mb-1">更多模型</p><p className="text-xs text-zinc-700">即将支持...</p>
                 </div>
@@ -1849,14 +1863,14 @@ export default function VideoPage() {
             <Film className="w-4 h-4" /> 分镜工作室
           </button>
         </div>
-      </div>
+      </ModelPanel>
 
       {/* 右栏 */}
-      <div className="flex-1 flex flex-col min-w-0 relative h-full">
-        <div className="flex-1 overflow-y-auto p-6 [&::-webkit-scrollbar]:hidden"
+      <div className="ph-video-body flex-1 flex flex-col min-w-0 relative h-full">
+        <div className="ph-video-results flex-1 overflow-y-auto p-6 [&::-webkit-scrollbar]:hidden"
           style={{ scrollbarWidth: 'none', paddingBottom: `${Math.max(256, composerHeight + 24)}px` }}>
           {tasks.length === 0 && history.length === 0 && historyTotal === 0 ? (
-            <div className="h-full flex items-center justify-center">
+            <div className="ph-video-empty h-full flex items-center justify-center">
               <div className="text-center">
                 <div className="w-20 h-20 mx-auto mb-4 rounded-2xl bg-gradient-to-br from-indigo-500/10 to-purple-500/10 border border-white/5 flex items-center justify-center">
                   <Sparkles className="w-8 h-8 text-indigo-400/60" />
@@ -2073,7 +2087,7 @@ export default function VideoPage() {
         )}
 
         {/* 输入区（悬浮于底部，背景透明，支持穿透点击） */}
-        <div className="absolute bottom-0 left-0 right-0 z-10 bg-transparent pointer-events-none">
+        <div className="ph-video-input absolute bottom-0 left-0 right-0 z-10 bg-transparent pointer-events-none">
           {(applyFeedback || error) && (
             <div className="absolute bottom-full left-6 right-6 mb-3 z-20 space-y-2 pointer-events-none">
               {applyFeedback && (
@@ -2094,10 +2108,11 @@ export default function VideoPage() {
 
           <div ref={composerShellRef} className="px-6 py-4 pointer-events-auto">
             <div className="max-w-3xl mx-auto">
-              <div ref={composerRef} className={`relative bg-[#0c0c0c] border rounded-2xl transition-all motion-reduce:transition-none shadow-2xl shadow-black/30 flex flex-col ${applyFeedback ? 'border-emerald-400/60 ring-2 ring-emerald-400/20' : 'border-white/[0.08] focus-within:border-indigo-500/30'}`}>
+              <div ref={composerRef} className={`ph-video-card relative bg-[#0c0c0c] border rounded-2xl transition-all motion-reduce:transition-none shadow-2xl shadow-black/30 flex flex-col ${applyFeedback ? 'border-emerald-400/60 ring-2 ring-emerald-400/20' : 'border-white/[0.08] focus-within:border-indigo-500/30'}`}>
 
                 {/* 参数工具栏 — 卡片顶部 */}
-                <div className="flex items-center gap-2 px-4 py-2 border-b border-white/[0.04] flex-wrap rounded-t-2xl">
+                <div className="ph-video-controls flex items-center gap-2 px-4 py-2 border-b border-white/[0.04] flex-wrap rounded-t-2xl">
+                  {phone && <><strong className="ph-ref-label">参考素材</strong><strong className="ph-param-label">生成参数</strong></>}
                   <CustomSelect value={aspectRatio} onChange={setAspectRatio} options={ASPECT_RATIOS} />
                   <CustomSelect value={duration} onChange={(v: number) => setDuration(v)} options={DURATIONS} />
                   <CustomSelect value={resolution} onChange={(value: string) => {
@@ -2195,8 +2210,9 @@ export default function VideoPage() {
                   )}
                 </div>
 
+                {phone && <button className="ph-more" aria-expanded={phoneTools} onClick={()=>setPhoneTools(v=>!v)}><Sparkles size={16}/>更多设置 · AI 导演优化<ChevronDown size={16}/></button>}
                 {/* 标题栏 */}
-                <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-white/[0.04] text-[11px] text-zinc-500 bg-white/[0.01]">
+                <div data-collapsed={phone && !phoneTools || undefined} className="ph-video-tools flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-white/[0.04] text-[11px] text-zinc-500 bg-white/[0.01]">
                   <span className="flex items-center gap-1.5 font-medium">
                     <Sparkles className="w-3 h-3 text-indigo-400" />
                     提示词脚本编辑器
@@ -2380,7 +2396,7 @@ export default function VideoPage() {
                 )}
 
                 {(referenceImages.length > 0 || referenceVideos.length > 0 || referenceAudios.length > 0) && (
-                  <div className="flex items-center gap-2.5 px-4 pt-3 pb-2 flex-wrap">
+                  <div className="ph-video-assets flex items-center gap-2.5 px-4 pt-3 pb-2 flex-wrap">
                     {referenceVideos.map((v, idx) => (
                       <div key={`pv_${idx}`} className="relative w-14 h-14 rounded-xl overflow-hidden border border-[#d1b796] bg-[#eadbc9] group shrink-0 shadow-sm hover:border-[#b77b58] transition-colors">
                         <video src={v} className="w-full h-full object-cover" />
@@ -2450,7 +2466,8 @@ export default function VideoPage() {
                   </div>
                 )}
 
-                <div className="relative flex-1 flex min-h-[80px]">
+                <div className="ph-video-prompt relative flex-1 flex min-h-[80px]" data-expanded={phone && isMaximized || undefined}>
+                  {phone && <button className="ph-expand" aria-label={isMaximized?'收起输入框':'展开输入框'} onClick={()=>setIsMaximized(v=>!v)}>{isMaximized?<Minimize2 size={17}/>:<Maximize2 size={17}/>}</button>}
                   {/* 背景高亮层 */}
                   <div
                     ref={backdropRef}
@@ -2494,18 +2511,21 @@ export default function VideoPage() {
                         backdropRef.current.scrollTop = e.currentTarget.scrollTop;
                       }
                     }}
-                    onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleGenerate(); } }}
+                    onKeyDown={(e) => { if (!phone && !e.nativeEvent.isComposing && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleGenerate(); } }}
                     placeholder="描述你想生成的视频内容... (输入 @ 可直接上传参考图)"
                     className={`prompt-highlight-textarea w-full bg-transparent px-4 py-3 pr-16 text-sm text-transparent focus:outline-none [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:bg-[#c9aa8d] [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-track]:bg-transparent font-sans leading-relaxed overflow-y-auto whitespace-pre-wrap break-words selection:text-transparent selection:bg-[#c77a50]/25 ${isMaximized ? 'resize-y' : 'resize-none'}`}
                   />
 
                   {/* 圆形发送按钮 */}
-                  <button onClick={handleGenerate} disabled={replicationLoading || !prompt.trim() || Boolean(quoteUser && (!videoQuote.quote || videoQuote.loading))}
+                  {!phone && <button onClick={handleGenerate} disabled={replicationLoading || !prompt.trim() || Boolean(quoteUser && (!videoQuote.quote || videoQuote.loading))}
                     className="absolute right-3 bottom-3 w-11 h-11 rounded-full flex items-center justify-center transition-all bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white shadow-lg shadow-indigo-500/20 disabled:opacity-30 disabled:cursor-not-allowed z-10" aria-label="开始生成视频">
                     <Play className="w-4 h-4 ml-0.5" />
-                  </button>
+                  </button>}
                 </div>
-                <div aria-live="polite" className="flex flex-wrap items-center justify-between gap-2 px-2 pt-2 text-xs text-[#765b47]">
+                {phone && <button className="ph-generate" type="button" aria-label="开始生成视频" disabled={replicationLoading || !prompt.trim() || Boolean(quoteUser && (!videoQuote.quote || videoQuote.loading))} onClick={handleGenerate}>
+                  <Sparkles size={19}/>生成视频{quoteUser && videoQuote.quote && !videoQuote.loading && ' · ¥'+videoQuote.quote.cost.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:6})}
+                </button>}
+                <div aria-live="polite" className="ph-video-quote flex flex-wrap items-center justify-between gap-2 px-2 pt-2 text-xs text-[#765b47]">
                   <span>{!quoteUser ? '登录后可查看本次费用' : videoQuote.loading ? '正在预估费用…' : videoQuote.quote ? <>本次预计消费 <strong>¥{videoQuote.quote.cost.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 6 })}</strong> · {videoQuote.quote.billingType === 'per_second' ? '¥' + videoQuote.quote.rate.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 6 }) + '/秒 × ' + videoQuote.quote.seconds + ' 秒' : '按条计费，1 条视频'}</> : videoQuote.error || '请选择模型与参数'}</span>
                   {videoQuote.error && <button type="button" className="min-h-11 underline" onClick={videoQuote.refresh}>重新预估</button>}
                 </div>

@@ -2,8 +2,9 @@ import { api } from './client';
 
 export const contentApi = {
   /** 获取我的生成内容 */
-  getMyContents(params: { page?: number; pageSize?: number; type?: string; status?: string; search?: string; dateFrom?: string; dateTo?: string } = {}, signal?: AbortSignal) {
+  getMyContents(params: { source?: 'web'; page?: number; pageSize?: number; type?: string; status?: string; search?: string; dateFrom?: string; dateTo?: string } = {}, signal?: AbortSignal) {
     const qs = new URLSearchParams();
+    if (params.source) qs.set('source',params.source);
     if (params.page) qs.set('page', String(params.page));
     if (params.pageSize) qs.set('pageSize', String(params.pageSize));
     if (params.type) qs.set('type', params.type);

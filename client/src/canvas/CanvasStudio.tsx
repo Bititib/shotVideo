@@ -10,7 +10,8 @@ import { connectionError } from './videoInputs';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowLeft, ArrowUpRight, Check, ChevronDown, Copy, Download, FolderOpen, Frame, Hand, HelpCircle, Image as ImageIcon, LayoutGrid, Link2, Maximize, Minus, MousePointer2, PanelRightClose, Plus, Redo2, Search, Sparkles, Trash2, Type, Undo2, Upload, Video, X, Layers3, Loader2, CheckCircle2, Music2, Eye, EyeOff, Sun, Moon } from 'lucide-react';
+import { usePhoneLayout } from '../hooks/usePhoneLayout';
+import { Ellipsis, ArrowLeft, ArrowUpRight, Check, ChevronDown, Copy, Download, FolderOpen, Frame, Hand, HelpCircle, Image as ImageIcon, LayoutGrid, Link2, Maximize, Minus, MousePointer2, PanelRightClose, Plus, Redo2, Search, Sparkles, Trash2, Type, Undo2, Upload, Video, X, Layers3, Loader2, CheckCircle2, Music2, Eye, EyeOff, Sun, Moon } from 'lucide-react';
 import { useAuthGuard } from '../hooks/useAuthGuard';
 import { contentApi } from '../api/content';
 import { api } from '../api/client';
@@ -52,6 +53,9 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
   const [space, setSpace] = useState(false);
   const [alt, setAlt] = useState(false);
   const [panel, setPanel] = useState(false);
+  const phone = usePhoneLayout();
+  const [phoneMore,setPhoneMore] = useState(false);
+  useEffect(()=>{if(panel || !phone) setPhoneMore(false);},[panel,phone]);
   const composerElement = useRef<HTMLDivElement>(null);
   const [composerHeight, setComposerHeight] = useState(300);
   useEffect(() => {
@@ -1175,7 +1179,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
   const historyNode = doc.nodes.find(n => n.id === nodeHistory);
   const twoSelectedImages = selection.filter(n => n.kind === 'image' && n.src);
 
-  return <main data-theme={dark ? 'dark' : 'mood'} className={`studio-shell studio-node-first ${dark ? 'studio-dark' : ''}`}>
+  return <main data-tools={phone && phoneMore || undefined} data-editing={phone && panel || undefined} data-theme={dark ? 'dark' : 'mood'} className={`studio-shell studio-node-first ${dark ? 'studio-dark' : ''}`}>
     <header className="studio-header">
       <div className="studio-brand-bar" data-canvas-ui>
         <Link to="/" className="studio-logo" aria-label="返回首页"><BrandMark /></Link>
@@ -1185,7 +1189,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
         <button className={`studio-save ${status.includes('失败') ? 'is-error' : ''}`} onClick={onSync} title={status + ' · 点击重试同步'}><span />{status}</button>
       </div>
       <div className="studio-header-actions" data-canvas-ui>
-        <div className="studio-header-tools">
+        <div className="studio-header-tools" onClick={()=>setPhoneMore(false)}>
           <button onClick={() => setBatch(true)}>批量节点</button>
           <button onClick={() => {setAssetIntent(null);setAssetBrowser(true);}}>生成资产</button>
           <button aria-pressed={snap} onClick={() => setSnap(v => !v)}>自动吸附 {snap ? '开' : '关'}</button>
@@ -1196,7 +1200,13 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
       </div>
     </header>
     <div className="studio-body">
-      <nav className="studio-rail" aria-label="画布工具">
+      {phone && !panel && <nav className="studio-phone-dock" data-canvas-ui aria-label="手机画布操作">
+        <button onClick={()=>{setPhoneMore(false);fileInput.current?.click()}} disabled={importing}><Upload size={19}/>添加素材</button>
+        <button onClick={()=>{setPhoneMore(false);add('text')}}><Type size={19}/>文字</button>
+        <button className="studio-phone-create" onClick={()=>setPanel(true)}><Sparkles size={18}/>创作</button>
+        <button aria-expanded={phoneMore} onClick={()=>setPhoneMore(!phoneMore)}>{phoneMore?<X size={19}/>:<Ellipsis size={19}/>}{phoneMore?'收起':'更多'}</button>
+      </nav>}
+      <nav className="studio-rail" aria-label="画布工具" onClick={()=>setPhoneMore(false)}>
         <button onClick={() => add('text')} aria-label="添加文字" title="文字 T"><Type size={19} /></button>
         <button onClick={() => add('image')} aria-label="添加图像节点" title="图像创作"><ImageIcon size={19} /></button>
         <button onClick={() => add('video')} aria-label="添加视频节点" title="视频创作"><Video size={19} /></button>
@@ -1209,7 +1219,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
       <div className="studio-stage-wrap">
         <div ref={surface} className={`studio-stage ${space || mode === 'hand' ? 'is-hand' : ''} ${mode === 'box' ? 'is-box-mode' : ''} ${mode === 'section' ? 'is-section-mode' : ''} ${alt ? 'is-alt' : ''} ${activeGesture === 'pan' ? 'is-panning' : ''} ${activeGesture === 'move' || activeGesture === 'section-move' ? 'is-moving-node' : ''} ${connecting ? 'is-connecting' : ''}`} aria-label="无限画布编辑区"
           style={{ backgroundSize: `${gridScreen}px ${gridScreen}px`, backgroundPosition: `${gridOffsetX}px ${gridOffsetY}px` }}
-          onPointerDown={event => begin(event)} onPointerMove={move} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end}
+          onPointerDown={event => { if(phoneMore) setPhoneMore(false); begin(event); }} onPointerMove={move} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end}
           onContextMenu={event => {
             if (suppressContextMenu.current || activeGesture === 'pan') { event.preventDefault(); suppressContextMenu.current = false; return; }
             if (isEditing(event.target)) return;
@@ -1263,7 +1273,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
               incomingReady={Boolean(connecting || linkPreview)} outgoingReady={connecting === node.id || Boolean(linkPreview)}
               linkState={linkPreview?.target === node.id ? linkPreview.valid ? 'valid' : 'invalid' : ''} actions={nodeActions} />)}
           </div>
-          {!doc.nodes.length && !sections.length && <div className="studio-welcome" data-canvas-ui onPointerDown={e => e.stopPropagation()}><span className="studio-welcome-mark"><BrandMark size={56} /></span><p className="studio-eyebrow">A LITTLE SPACE. ENDLESS POSSIBILITIES.</p><h1>给灵感，一点自由。</h1><p>想法、参考图和新的作品，在这里自然连接。</p><div className="studio-start-actions"><button onClick={() => fileInput.current?.click()}><Plus size={17} /> 导入第一份素材</button><button onClick={() => add('text')}><Type size={16} /> 记下一个想法</button></div><div className="studio-start-label"><span /> 或者，从一个创作起点开始 <span /></div><div className="studio-template-grid"><button onClick={() => useTemplate('story')}><span className="template-symbol story">01 / 02 / 03</span><strong>短片分镜</strong><small>从故事到镜头，让叙事连贯</small><ArrowUpRight size={15} /></button><button onClick={() => useTemplate('product')}><span className="template-symbol product"><Frame size={27} /><Sparkles size={15} /></span><strong>产品视觉</strong><small>整理卖点，找到品牌的表达</small><ArrowUpRight size={15} /></button><button onClick={() => useTemplate('mood')}><span className="template-symbol mood"><i /><i /><i /></span><strong>灵感情绪板</strong><small>收集色彩、质感与视觉参考</small><ArrowUpRight size={15} /></button></div><p className="studio-welcome-tip">拖入文件或直接粘贴 · 点击左侧「划定分区」组织画布</p></div>}
+          {!doc.nodes.length && !sections.length && <div className="studio-welcome" data-canvas-ui onPointerDown={e => e.stopPropagation()}><span className="studio-welcome-mark"><BrandMark size={56} /></span><p className="studio-eyebrow">A LITTLE SPACE. ENDLESS POSSIBILITIES.</p><h1>给灵感，一点自由。</h1><p>想法、参考图和新的作品，在这里自然连接。</p><div className="studio-start-actions"><button onClick={() => fileInput.current?.click()}><Plus size={17} /> 导入第一份素材</button><button onClick={() => add('text')}><Type size={16} /> 记下一个想法</button></div><div className="studio-start-label"><span /> 或者，从一个创作起点开始 <span /></div><div className="studio-template-grid"><button onClick={() => useTemplate('story')}><span className="template-symbol story">01 / 02 / 03</span><strong>短片分镜</strong><small>从故事到镜头，让叙事连贯</small><ArrowUpRight size={15} /></button><button onClick={() => useTemplate('product')}><span className="template-symbol product"><Frame size={27} /><Sparkles size={15} /></span><strong>产品视觉</strong><small>整理卖点，找到品牌的表达</small><ArrowUpRight size={15} /></button><button onClick={() => useTemplate('mood')}><span className="template-symbol mood"><i /><i /><i /></span><strong>灵感情绪板</strong><small>收集色彩、质感与视觉参考</small><ArrowUpRight size={15} /></button></div><p className="studio-welcome-tip">{phone?'单指拖动画布 · 双指缩放':'拖入文件或直接粘贴 · 点击左侧「划定分区」组织画布'}</p></div>}
           {mode === 'section' && !sectionDraft && <div className="studio-mode-banner" data-canvas-ui>在画布上按住左键拖拽划定区域（单击创建标准大小）· 按 <kbd>Esc</kbd> 退出</div>}
           {marquee && <div className="studio-marquee" style={{ left: Math.min(marquee.a.x, marquee.b.x), top: Math.min(marquee.a.y, marquee.b.y), width: Math.abs(marquee.a.x - marquee.b.x), height: Math.abs(marquee.a.y - marquee.b.y) }} />}
         </div>
