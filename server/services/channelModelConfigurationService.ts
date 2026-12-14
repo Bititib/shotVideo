@@ -50,7 +50,7 @@ import { buildSudaShuiVideoPayload } from './sudaShuiAdapter.js';
 import { buildJulunMinimaxH3Payload } from './julunMinimaxAdapter.js';
 import { imageSize, standardVideoFormFields } from './specificationAdapters.js';
 import { AdminService } from './adminService.js';
-import { checkModelIdle, customModelIds, manualModels, markManualModel, removeBindings } from './channelModelLifecycle.js';
+import { restoreExplicitAddition, panelOwnership, checkModelIdle, customModelIds, manualModels, markManualModel, removeBindings } from './channelModelLifecycle.js';
 import { detachModelRoutes, getModelSpecifications, saveModelSpecification, validateLimits } from './modelRoutingService.js';
 import { existingModelLimits } from './modelInputPresets.js';
 import { rememberPublicModelNames, resolvePublicModelId, validatePublicModelName } from './publicModelNameService.js';
@@ -76,6 +76,7 @@ function readConfiguration(channel: Channel) {
   const protocol = getChannelVideoProtocol(channel);
   const canAdd = Boolean(channel.type === 'huss' || channel.type === 'apipath' || channel.type === 'image2pro' || channel.type === 'pokoo' || channel.type === 'maxforai' || channel.type === 'xdeal' || channel.type === 'hmstudio' || protocol || allowsStandardChannelModelConfiguration(sqlite, channel));
   const restored = isSnumomReconnectChannel(channel) ? reconnectedSnumomModels(sqlite) : new Set<string>();
+  const panel = panelOwnership(channel,specs);
   const manual = manualModels();
   const custom = customModelIds(specs);
   const links = new Map<string, Set<number>>();
@@ -98,7 +99,7 @@ function readConfiguration(channel: Channel) {
       && routes[0].executionModel === modelId && allowsChannelModelConfigurationRoute(sqlite, channel, routes[0].id));
     return {
       modelId, displayName: model?.displayName || modelId,
-      ...(model && (manual.get(modelId) === model.id || custom.has(modelId))
+      ...(model && (panel ? panel.provider === model.provider && panel.ids.has(modelId) : manual.get(modelId) === model.id || custom.has(modelId))
         ? {custom:true, linkedChannelCount:links.get(modelId)?.size} : {}),
       upstreamModel: [...new Set(routes.map(route => route.upstreamModel))].join('、')
         || (Object.hasOwn(mapping, modelId) ? mapping[modelId] : modelId),
@@ -128,6 +129,14 @@ function readConfiguration(channel: Channel) {
     ? '此渠道尚未开放后台新增型号。可同步和查看已接入的型号。'
     : '当前版本未接入此渠道类型的生成协议。可以查看已有配置。';
   return { result, specs, savedModels, supported, mapping };
+}
+
+export function withPanelActions<T extends {modelId:string}>(channelId:number, value:T | T[]) {
+  const {models:rows,version} = listChannelModelConfigurations(channelId);
+  const eligible = new Map(rows.filter(r=>r.custom).map(r=>[r.modelId,r.linkedChannelCount]));
+  const decorate = (row:T) => eligible.has(row.modelId)
+    ? {...row, removal:{version, count:eligible.get(row.modelId)}} : row;
+  return Array.isArray(value) ? value.map(decorate) : decorate(value);
 }
 
 export function removeChannelModelConfiguration(channelId: number, modelId: string, action: 'detach' | 'delete', version: string) {
@@ -521,7 +530,7 @@ export async function saveChannelModelConfiguration(channelId: number, draft: Ch
     if (!model) {
       const created = db.select().from(models).where(eq(models.modelId,draft.modelId)).get()!;
       markManualModel(draft.modelId, created.id);
-      AdminService.restoreModelId(draft.modelId);
+      restoreExplicitAddition(draft.modelId);
     }
     if (draft.kind !== 'text') {
     const spec = current.specs.find(row => row.modelId === draft.modelId);

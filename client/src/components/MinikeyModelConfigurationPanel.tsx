@@ -1,3 +1,4 @@
+import PanelModelActions from './PanelModelActions';
 import { useEffect, useState } from 'react';
 import { blankMinikeyModel, type MinikeyModelDraft, type MinikeyModelConfiguration, type MinikeyCatalogOption } from '../../../shared/minikeyModelConfiguration';
 import { adminApi } from '../api/admin';
@@ -12,8 +13,15 @@ export default function MinikeyModelConfigurationPanel({channelId,onClose,onSave
   const [pending,setPending]=useState<{close?:boolean;row?:MinikeyModelConfiguration}|null>(null),[reload,setReload]=useState(0);
   useEffect(()=>{
     let active=true; setBusy(true);setError('');setLoaded(false);
-    Promise.all([adminApi.getMinikeyModelConfigurations(channelId),adminApi.getMinikeyModelCatalog(channelId)])
-      .then(([saved,catalog])=>{if(active){setRows(saved);setOptions(catalog);setLoaded(true);}})
+    Promise.allSettled([adminApi.getMinikeyModelConfigurations(channelId),adminApi.getMinikeyModelCatalog(channelId)])
+      .then(([saved,catalog])=>{
+        if (!active) return;
+        if (saved.status==='rejected') throw saved.reason;
+        setRows(saved.value);
+        setOptions(catalog.status==='fulfilled' ? catalog.value : []);
+        if (catalog.status==='rejected') setError('上游目录加载失败，仍可管理已有模型。'+catalog.reason.message);
+        setLoaded(true);
+      })
       .catch(e=>{if(active)setError(e.message);}).finally(()=>{if(active)setBusy(false);});
     return ()=>{active=false;};
   },[channelId,reload]);
@@ -36,6 +44,7 @@ export default function MinikeyModelConfigurationPanel({channelId,onClose,onSave
       if(save) {
         const row=await adminApi.saveMinikeyModel(channelId,draft,selected?.version ?? null);
         setRows(old=>[...old.filter(r=>r.modelId!==row.modelId),row]);choose(row);onSaved();
+        try { setRows(await adminApi.getMinikeyModelConfigurations(channelId)); } catch { /* keep the saved row */ }
         setNotice(selected?'配置已保存，原有售价与启用状态已保留。':'模型已添加，默认停用。请在渠道详情的关联模型中设置售价并启用。');
       } else setPreview(await adminApi.previewMinikeyModel(channelId,draft));
     } catch(e){setError((e as Error).message);}finally{setBusy(false);}
@@ -59,6 +68,13 @@ export default function MinikeyModelConfigurationPanel({channelId,onClose,onSave
         {pending && <div role="alertdialog" aria-label="未保存的修改"><p>当前修改尚未保存，是否放弃？</p>
           <button className="v6k-button" onClick={()=>setPending(null)}>继续编辑</button>
           <button className="v6k-button" onClick={()=>pending.close?onClose():choose(pending.row || null)}>放弃修改</button></div>}
+        <PanelModelActions channelId={channelId} selected={selected} disabled={busy || !loaded || JSON.stringify(draft) !== baseline}
+          setBusy={setBusy} setError={setError} setNotice={setNotice} onRemoved={async () => {
+            choose(null);
+            setRows(rows => rows.filter(row => row.modelId !== selected?.modelId));
+            onSaved();
+            setRows(await adminApi.getMinikeyModelConfigurations(channelId));
+          }} />
         {selected?.reason && <p>{selected.reason}</p>}
         <fieldset disabled={busy || !loaded || selected?.editable===false} className="space-y-5">
           <div className="grid gap-4 sm:grid-cols-2">

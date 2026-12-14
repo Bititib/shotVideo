@@ -225,3 +225,9 @@ it('renames through the administrator API using the original version and ID', as
     expect(db.select().from(models).all()).toHaveLength(1);
   } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
 });
+
+it('detaches, rebinds and explicitly recreates a custom SiYueTian model',async()=>{
+  const {checkPanelRemoval}=await import('./helpers/checkPanelRemoval.js');
+  const add=()=>saveSiYueTianModelConfiguration(channelId,draft,null);
+  await checkPanelRemoval(channelId,oldId,()=>listSiYueTianModelConfigurations(channelId),add);
+});

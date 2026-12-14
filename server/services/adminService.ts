@@ -3,7 +3,7 @@ import { deleteModelSpecification, getModelSpecifications } from './modelRouting
 import { recordPublicModelReview } from './publicModelMetadataService.js';
 import { validatePublicModelName, rememberPublicModelNames, forgetPublicModelNames } from './publicModelNameService.js';
 import { db, sqlite } from '../db/index.js';
-import { checkModelIdle, customModelIds, manualModels, markManualModel, removeBindings } from './channelModelLifecycle.js';
+import { restoreExplicitAddition, checkModelIdle, customModelIds, manualModels, markManualModel, removeBindings } from './channelModelLifecycle.js';
 
 import { users, tiers, models, tierModelAccess, usageLogs, settings, contents, apiLogs, modelPricing, channels, channelApiKeys } from '../db/schema.js';
 import { eq, like, or, and, gte, inArray, lt, sql, desc, count } from 'drizzle-orm';
@@ -534,7 +534,7 @@ export class AdminService {
 
     if (provider === 'hmstudio') linkHmStudioModel(modelId, apiKey);
 
-    this.restoreModelId(modelId);
+    restoreExplicitAddition(modelId);
   }
 
   static updateModel(modelId: number, data: any) {
@@ -598,11 +598,6 @@ export class AdminService {
     if (nextProvider === 'hmstudio') {
       linkHmStudioModel(nextModelId, data.apiKey !== undefined ? data.apiKey : model.apiKey);
     }
-  }
-
-  static restoreModelId(modelId: string) {
-    const ids = getDeletedModelIds();
-    if (ids.delete(modelId)) saveDeletedModelIds(ids);
   }
 
   static deleteModel(modelId: number) {

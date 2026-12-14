@@ -257,3 +257,10 @@ it('can supply missing optional defaults from provider choices but cannot expand
   expect((await previewZhiyingModelRequest(channelId,draft)).body).toMatchObject({duration:15,resolution:'4k'});
   await expect(previewZhiyingModelRequest(channelId,{...draft,limits:{...draft.limits,defaultSeconds:999}})).rejects.toThrow(/默认时长/);
 });
+
+it('detaches, rebinds and explicitly recreates a custom Zhiying model',async()=>{
+  const {checkPanelRemoval}=await import('./helpers/checkPanelRemoval.js');
+  const add=()=>installManualZhiying(channelId);
+  await add();
+  await checkPanelRemoval(channelId,manualId,()=>listZhiyingModelConfigurations(channelId),add);
+});

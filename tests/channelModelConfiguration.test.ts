@@ -428,3 +428,14 @@ it('snumom custom images survive rollback, stay removed on sync, and can be adde
   expect(recreated.models[0]).toMatchObject({modelId,enabled:false,custom:true});
   expect(JSON.parse((sqlite.prepare("SELECT value FROM settings WHERE key='deleted_model_ids'").get() as any).value)).not.toContain(modelId);
 });
+
+it('V6K detaches, rebinds and explicitly recreates a manual binding', async()=>{
+  const {checkPanelRemoval}=await import('./helpers/checkPanelRemoval.js');
+  const {listV6kModelConfigurations,saveV6kModelConfiguration}=await import('../server/services/v6kModelConfigurationService.js');
+  const id=addChannel('V6K removal','https://www.v6k.top','zongheng-v6k');
+  const draft={...makeDraft('my-v6k-video'),enabled:true,routeEnabled:true};
+  vi.stubGlobal('fetch',vi.fn(async()=>Response.json({data:[{id:draft.upstreamModel}]})));
+  const add=()=>saveV6kModelConfiguration(id,draft,null);
+  await add();
+  await checkPanelRemoval(id,draft.modelId,()=>listV6kModelConfigurations(id),add);
+});

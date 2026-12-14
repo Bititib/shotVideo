@@ -1,3 +1,4 @@
+import { detachedPanelModel, restoreExplicitAddition } from './channelModelLifecycle.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { db, sqlite } from '../db/index.js';
@@ -30,6 +31,7 @@ function readConfiguration(channel: ReturnType<typeof getChannel>, modelId: stri
   const otherChannel = db.select({ id: channels.id, supported: channels.supportedModels }).from(channels).all()
     .some(row => row.id !== channel.id && (JSON.parse(row.supported || '[]') as string[]).includes(modelId));
   const upstreamModel = route?.upstreamModel ?? (Object.hasOwn(mapping, modelId) ? mapping[modelId] : modelId);
+  const detached = detachedPanelModel(model, V6K_CHANNEL_TYPE, spec);
   let reason: string | undefined;
   if (spec?.kkRouting || isBbHssKkEntry(modelId)) reason = '此入口由专用分流或来源设置管理';
   else if (otherChannel || spec && (spec.kind !== 'video' || spec.routes.length > 1 || spec.routes.length === 1 && !route))
@@ -37,7 +39,7 @@ function readConfiguration(channel: ReturnType<typeof getChannel>, modelId: stri
   else if (model && (model.provider !== V6K_CHANNEL_TYPE || !JSON.parse(model.capabilities).includes('video')))
     reason = '该模型 ID 已被其他产品使用';
   else if (specs.some(item => item.aliases.includes(modelId))) reason = '此 ID 是其他入口的兼容别名';
-  else if (model && !route && !supported.includes(modelId)) reason = '该模型尚未关联此渠道';
+  else if (model && !detached && !route && !supported.includes(modelId)) reason = '该模型尚未关联此渠道';
   const version = createHash('sha256').update(JSON.stringify([
     model?.displayName, model?.isActive, model?.id, model?.provider, model?.capabilities, spec,
     channel.updatedAt, supported.includes(modelId), upstreamModel,
@@ -48,7 +50,7 @@ function readConfiguration(channel: ReturnType<typeof getChannel>, modelId: stri
     limits: spec?.limits ?? existingModelLimits(modelId, 'video') ?? defaultRoutingLimits(),
     editable: !reason, reason, version,
   };
-  return { model, spec, supported, mapping, route, configuration };
+  return { model, detached, spec, supported, mapping, route, configuration };
 }
 
 export function listV6kModelConfigurations(channelId: number) {
@@ -114,7 +116,7 @@ export async function saveV6kModelConfiguration(channelId: number, value: V6kMod
   const draft = checkedDraft(value), channel = getChannel(channelId);
   const original = readConfiguration(channel, draft.modelId);
   if (!original.configuration.editable) throw fail(original.configuration.reason!, 409);
-  if (original.model ? original.configuration.version !== version : version !== null)
+  if (original.model && !original.detached ? original.configuration.version !== version : version !== null)
     throw fail('模型配置已变化，请重新打开后再保存', 409);
   if (!original.model && (!/^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,119}$/.test(draft.modelId)
     || publicApiModelId(draft.modelId) !== draft.modelId || /^(zh-|zongheng-)/i.test(draft.modelId)))
@@ -172,6 +174,7 @@ export async function saveV6kModelConfiguration(channelId: number, value: V6kMod
         resolutionCosts: current.route?.upstreamModel === draft.upstreamModel ? current.route.resolutionCosts : {},
         priority: current.route?.priority ?? 0,
       }] });
+    if (!current.model) restoreExplicitAddition(draft.modelId);
     saveV6kManualBinding(sqlite, { channelId, modelId: draft.modelId, upstreamModel: draft.upstreamModel });
     db.update(channels).set({
       supportedModels: JSON.stringify([...new Set([...current.supported, draft.modelId])]),

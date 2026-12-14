@@ -3,7 +3,7 @@ import { isV6kSyncModel } from '../../shared/v6kSyncModels.js';
 import type { ModelSpecification } from '../../shared/modelRouting.js';
 
 const CONFIG = 'model_specification_routes_v1';
-const MANUAL_KEY = 'v6k_manual_model_bindings_v1';
+export const MANUAL_KEY = 'v6k_manual_model_bindings_v1';
 const inferredUpstream = (id: string) => id.replace(/^(?:ZH-|zongheng-)/, '');
 
 type ManualBinding = { channelId: number; modelId: string; upstreamModel: string };

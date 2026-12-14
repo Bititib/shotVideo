@@ -10,6 +10,7 @@ export type V6kModelDraft = {
 };
 
 export type V6kModelConfiguration = V6kModelDraft & {
+  removal?: {version:string; count:number};
   version: string;
   editable: boolean;
   reason?: string;

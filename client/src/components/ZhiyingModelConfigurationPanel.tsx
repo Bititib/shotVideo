@@ -1,3 +1,4 @@
+import PanelModelActions from './PanelModelActions';
 import { useEffect, useState } from 'react';
 import { defaultRoutingLimits } from '../../../shared/modelRouting';
 import { zhiyingVideoDisplayName } from '../../../shared/zhiyingVideo';
@@ -113,6 +114,13 @@ export default function ZhiyingModelConfigurationPanel({ channelId, onClose, onS
           <p>当前修改尚未保存，是否放弃？</p><button className="v6k-button" onClick={() => setPending(null)}>继续编辑</button>
           <button className="v6k-button" onClick={() => pending.close ? onClose() : choose(pending.row ?? null)}>放弃修改</button>
         </div>}
+        <PanelModelActions channelId={channelId} selected={selected} disabled={busy || !loaded || JSON.stringify(draft) !== baseline}
+          setBusy={setBusy} setError={setError} setNotice={setNotice} onRemoved={async () => {
+            choose(null);
+            setRows(rows => rows.filter(row => row.modelId !== selected?.modelId));
+            onSaved();
+            setRows(await adminApi.getZhiyingModelConfigurations(channelId));
+          }} />
         {selected?.reason && <p>{selected.reason}</p>}
         <fieldset disabled={disabled} className="space-y-5">
           <label className="block">本站名称 / API 模型 ID<input className="v6k-field mt-2 w-full" value={zhiyingVideoDisplayName(draft.modelId) || draft.modelId}

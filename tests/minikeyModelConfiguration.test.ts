@@ -74,3 +74,10 @@ it('uses the selected image parameter format for newly configured model names',a
   const post=vi.mocked(fetch).mock.calls.find(([,i])=>i?.method==='POST')!;
   expect(JSON.parse(post[1]!.body as string)).toMatchObject({model:'banana-new',params:{aspectRatio:'1:1',imageSize:'2K',n:1}});
 });
+
+it('detaches, rebinds and explicitly recreates a custom Minikey model',async()=>{
+  const {checkPanelRemoval}=await import('./helpers/checkPanelRemoval.js');
+  const add=()=>saveMinikeyModelConfiguration(channelId,draft(),null);
+  await add();
+  await checkPanelRemoval(channelId,draft().modelId,()=>listMinikeyModelConfigurations(channelId),add);
+});

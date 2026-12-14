@@ -1,3 +1,4 @@
+import PanelModelActions from './PanelModelActions';
 import { useEffect, useRef, useState } from 'react';
 import { defaultRoutingLimits, type DurationRule } from '../../../shared/modelRouting';
 import type { V6kModelConfiguration, V6kModelDraft, V6kRequestSample } from '../../../shared/v6kModelConfiguration';
@@ -191,7 +192,14 @@ export default function V6kModelConfigurationPanel({ channelId, onClose, onSaved
               <button type="button" className={button} onClick={() => applyNavigation(pending)}>
                 {pending.kind === 'close' ? '放弃修改并关闭' : '放弃修改并切换'}</button></div>
           </div>}
-          {selected?.reason && <p className="v6k-message" role="status">{selected.reason}</p>}
+          <PanelModelActions channelId={channelId} selected={selected} disabled={busy || !loaded || dirty}
+          setBusy={setBusy} setError={setError} setNotice={setNotice} onRemoved={async () => {
+            choose(null);
+            setModels(rows => rows.filter(row => row.modelId !== selected?.modelId));
+            onSaved();
+            setModels(await list(channelId));
+          }} />
+        {selected?.reason && <p className="v6k-message" role="status">{selected.reason}</p>}
           {error && <p className="v6k-message is-error" role="alert">{error}</p>}
           {notice && <p className="v6k-message is-success" role="status">{notice}</p>}
           {tab === '参数与媒体' && <fieldset disabled={disabled} className="v6k-model-form">

@@ -1,3 +1,4 @@
+import { detachedPanelModel, restoreExplicitAddition } from './channelModelLifecycle.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { db, sqlite } from '../db/index.js';
@@ -21,10 +22,11 @@ function configuration(channel: ReturnType<typeof getChannel>, modelId: string) 
   const model = db.select().from(models).where(eq(models.modelId, modelId)).get();
   const spec = getModelSpecification(modelId), route = spec?.routes.find(r => r.channelId === channel.id);
   const binding = zhiyingBindings(sqlite).find(row => row.channelId === channel.id && row.modelId === modelId);
+  const detached = detachedPanelModel(model,'zhiying',spec);
   const reason = isZhiyingVideoModel(modelId) ? '原有两条专线由同步管理，请在关联模型中配置售价和开关'
-    : model && (model.provider !== 'zhiying' || !binding || !route || spec?.routes.length !== 1) ? '此模型包含其他关联，请保留原配置' : undefined;
+    : model && !detached && (model.provider !== 'zhiying' || !binding || !route || spec?.routes.length !== 1) ? '此模型包含其他关联，请保留原配置' : undefined;
   const version = createHash('sha256').update(JSON.stringify([channel.updatedAt, channel.supportedModels, channel.modelMapping, model, spec, binding])).digest('hex');
-  return { model, spec, route, binding, version, reason };
+  return { detached, model, spec, route, binding, version, reason };
 }
 export function listZhiyingModelConfigurations(channelId: number): ZhiyingModelConfiguration[] {
   const channel = getChannel(channelId);
@@ -91,7 +93,7 @@ export async function saveZhiyingModelConfiguration(channelId: number, value: Zh
   // Freeze administrator input before any network wait.
   const draft = checkDraft(structuredClone(value)), channel = getChannel(channelId), original = configuration(channel, draft.modelId);
   if (original.reason) throw fail(original.reason, 409);
-  if (original.model ? version !== original.version : version !== null) throw fail('配置已变化，请重新打开后保存', 409);
+  if (original.model && !original.detached ? version !== original.version : version !== null) throw fail('配置已变化，请重新打开后保存', 409);
   const profile = await checkedProfile(channelId, draft);
   return sqlite.transaction(() => {
     const live = getChannel(channelId), current = configuration(live, draft.modelId);
@@ -108,6 +110,7 @@ export async function saveZhiyingModelConfiguration(channelId: number, value: Zh
       routes: [{ id: current.route?.id ?? randomUUID(), channelId, executionModel: draft.modelId, upstreamModel: draft.upstreamModel,
         enabled: draft.routeEnabled, limits: draft.limits, cost: same ? current.route!.cost : null,
         costUnit: same ? current.route!.costUnit : 'unknown', resolutionCosts: same ? current.route!.resolutionCosts : {}, priority: current.route?.priority ?? 0 }] });
+    if (!current.model) restoreExplicitAddition(draft.modelId);
     saveZhiyingBinding(sqlite, { channelId, modelId: draft.modelId, upstreamModel: draft.upstreamModel, profile });
     db.update(channels).set({ supportedModels: JSON.stringify([...new Set([...JSON.parse(live.supportedModels || '[]'), draft.modelId])]),
       modelMapping: JSON.stringify({ ...JSON.parse(live.modelMapping || '{}'), [draft.modelId]: draft.upstreamModel }), updatedAt: new Date().toISOString() })

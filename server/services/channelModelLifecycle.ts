@@ -1,10 +1,73 @@
 import { eq } from 'drizzle-orm';
 import { CHANNEL_MODEL_ROUTE_PREFIX } from '../../shared/channelModelConfiguration.js';
 import { db, sqlite } from '../db/index.js';
-import { channels, settings, apipathChannelKeys } from '../db/schema.js';
+import { channels, settings, models, apipathChannelKeys } from '../db/schema.js';
 import { getModelSpecifications } from './modelRoutingService.js';
 
+import { MANUAL_KEY as v6kKey } from './v6kApprovedBindings.js';
+import { KEY as zhiyingKey } from './zhiyingModelBindings.js';
+import { isZhiyingVideoModel } from '../../shared/zhiyingVideo.js';
+import { isSiYueTianManagedVideoModel } from '../../shared/siYueTianManagedVideo.js';
+import { isSiYueTianVideoHost } from '../../shared/siYueTianMinimax.js';
+import { V6K_SYNC_UPSTREAM_MODELS } from '../../shared/v6kSyncModels.js';
+import { zonghengPublicModelId } from '../../shared/zonghengVideo.js';
+
 const key = 'internal_channel_model_ownership_v1';
+export const miniKeyPrefix = 'minikey_model_configurations_';
+const builtInV6k = new Set(V6K_SYNC_UPSTREAM_MODELS.map(id => zonghengPublicModelId(id)));
+
+type Binding = { modelId:string; channelId?:number; kind?:string };
+function bindingRows(name:string): Binding[] {
+  const row = db.select().from(settings).where(eq(settings.key,name)).get();
+  return JSON.parse(row?.value || '[]');
+}
+
+// A manual edit to a built-in does not turn it into a removable model.
+export function panelOwnership(c:typeof channels.$inferSelect, specs = getModelSpecifications()) {
+  const ids = new Set<string>();
+  if (c.type === 'openai' && isSiYueTianVideoHost(c.baseUrl)) {
+    for (const s of specs) if (!isSiYueTianManagedVideoModel(s.modelId) &&
+      s.routes.some(r => r.channelId === c.id && r.siYueTianVideo && r.executionModel === s.modelId)) ids.add(s.modelId);
+    return {provider:'siyuetian', ids};
+  }
+  const name = c.type === 'minikey' ? miniKeyPrefix+c.id : c.type === 'zhiying' ? zhiyingKey
+    : c.type === 'zongheng-v6k' ? v6kKey : undefined;
+  if (!name) return;
+  for (const row of bindingRows(name)) {
+    if (c.type === 'minikey' ? row.kind !== 'video' && row.kind !== 'image' : row.channelId !== c.id) continue;
+    if (c.type === 'zhiying' && isZhiyingVideoModel(row.modelId)) continue;
+    if (c.type === 'zongheng-v6k' && builtInV6k.has(row.modelId)) continue;
+    ids.add(row.modelId);
+  }
+  return {provider:c.type, ids};
+}
+
+function clearPanelBindings(id:string, onlyChannel?:number) {
+  const names = [v6kKey,zhiyingKey];
+  if (onlyChannel !== undefined) names.push(miniKeyPrefix+onlyChannel);
+  else for (const row of sqlite.prepare('SELECT key FROM settings WHERE key GLOB ?').all(miniKeyPrefix+'*') as {key:string}[]) names.push(row.key);
+  for (const name of names) {
+    const rows = bindingRows(name);
+    const keep = rows.filter(r => r.modelId !== id || (onlyChannel !== undefined && !name.startsWith(miniKeyPrefix) && r.channelId !== onlyChannel));
+    if (rows.length !== keep.length) db.update(settings).set({value:JSON.stringify(keep)}).where(eq(settings.key,name)).run();
+  }
+}
+
+export function detachedPanelModel(model: typeof models.$inferSelect | undefined, provider:string,
+    spec: ReturnType<typeof getModelSpecifications>[number] | undefined) {
+  return Boolean(model && model.provider === provider && !model.isActive && spec?.modelId === model.modelId
+    && !spec.routes.length && manualModels().get(model.modelId) === model.id
+    && !db.select().from(channels).all().some(c => JSON.parse(c.supportedModels).includes(model.modelId)
+      || Object.hasOwn(JSON.parse(c.modelMapping),model.modelId)));
+}
+
+export function restoreExplicitAddition(id:string) {
+  const row = db.select().from(settings).where(eq(settings.key,'deleted_model_ids')).get();
+  if (!row) return;
+  const deleted:string[] = JSON.parse(row.value);
+  if (deleted.includes(id)) db.update(settings).set({value:JSON.stringify(deleted.filter(x => x !== id))})
+    .where(eq(settings.key,row.key)).run();
+}
 
 // Numeric row IDs distinguish a manual addition from a built-in with a reused name.
 // A null entry permits explicit re-creation, never automatic catalog restoration.
@@ -42,6 +105,7 @@ export function checkModelIdle(id: string, aliases: string[]) {
 // Caller owns the transaction. Only public IDs are keys; other aliases may use
 // the same upstream value and must continue to work.
 export function removeBindings(id: string, onlyChannel?: number) {
+  clearPanelBindings(id,onlyChannel);
   let remaining = false;
   for (const c of db.select().from(channels).all()) {
     const supported: string[] = JSON.parse(c.supportedModels);

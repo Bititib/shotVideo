@@ -43,6 +43,7 @@ export type ZhiyingModelDraft = {
   routeEnabled: boolean;
 };
 export type ZhiyingModelConfiguration = ZhiyingModelDraft & {
+  removal?: {version:string; count:number};
   version: string; editable: boolean; reason?: string;
 };
 export type ZhiyingCatalogOption = {

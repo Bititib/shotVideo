@@ -1,3 +1,4 @@
+import { detachedPanelModel, restoreExplicitAddition, miniKeyPrefix } from './channelModelLifecycle.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { db, sqlite } from '../db/index.js';
@@ -9,7 +10,7 @@ import { validatePublicModelName } from './publicModelNameService.js';
 import { minikeyBase } from './minikeyAdapter.js';
 
 const fail = (message: string, status = 400) => Object.assign(new Error(message), { status });
-const key = (id: number) => 'minikey_model_configurations_' + id;
+const key = (id: number) => miniKeyPrefix + id;
 function channel(id: number) {
   const row = db.select().from(channels).where(eq(channels.id,id)).get();
   if (!row || row.type !== 'minikey') throw fail('请选择 miniKey 渠道',404);
@@ -22,9 +23,10 @@ function current(id: number, modelId: string) {
   const c = channel(id), saved = drafts(id).find(d=>d.modelId===modelId);
   const model = db.select().from(models).where(eq(models.modelId,modelId)).get();
   const spec = getModelSpecification(modelId), route = spec?.routes.find(r=>r.channelId===id);
-  const reason = model && (!saved || model.provider !== 'minikey' || (saved.kind==='music' ? Boolean(spec) : spec?.routes.length !== 1 || !route)) ? '模型已有其他关联，不能覆盖' : undefined;
+  const detached = !saved && detachedPanelModel(model,'minikey',spec);
+  const reason = model && !detached && (!saved || model.provider !== 'minikey' || (saved.kind==='music' ? Boolean(spec) : spec?.routes.length !== 1 || !route)) ? '模型已有其他关联，不能覆盖' : undefined;
   const version = createHash('sha256').update(JSON.stringify([c.updatedAt,c.baseUrl,c.apiKey,c.supportedModels,c.modelMapping,saved,model,spec])).digest('hex');
-  return { c, saved, model, spec, route, reason, version };
+  return { c, detached, saved, model, spec, route, reason, version };
 }
 export function listMinikeyModelConfigurations(id: number): MinikeyModelConfiguration[] {
   channel(id);
@@ -81,6 +83,7 @@ export async function previewMinikeyModelRequest(id:number,draft:MinikeyModelDra
 }
 export async function saveMinikeyModelConfiguration(id:number,value:MinikeyModelDraft,version:string|null) {
   const draft=structuredClone(value);
+  if (draft) delete (draft as MinikeyModelConfiguration).removal;
   if(draft?.kind==='music')throw fail('miniKey 音乐已关闭，请使用音乐渠道',409);
   if (!draft || typeof draft.modelId!=='string') throw fail('请填写模型配置');
   const original=current(id,draft.modelId);
@@ -92,7 +95,8 @@ export async function saveMinikeyModelConfiguration(id:number,value:MinikeyModel
     if (live.version!==original.version || live.reason) throw fail('校验期间配置已变化，请重新打开',409);
     if (live.saved && live.saved.kind!==draft.kind) throw fail('已有模型不能更换生成类型');
     validatePublicModelName(draft.modelId,draft.modelId,live.model?.id);
-    if (!live.saved && getModelSpecifications().some(s=>s.modelId===draft.modelId||s.aliases.includes(draft.modelId))) throw fail('模型 ID 已被其他规格占用',409);
+    if (live.detached && live.spec?.kind !== draft.kind) throw fail('已解除关联的模型不能更换生成类型');
+    if (!live.saved && !live.detached && getModelSpecifications().some(s=>s.modelId===draft.modelId||s.aliases.includes(draft.modelId))) throw fail('模型 ID 已被其他规格占用',409);
     if (drafts(id).some(d=>d.modelId!==draft.modelId && d.kind===draft.kind && d.upstreamModel===draft.upstreamModel && d.upstreamChannel===draft.upstreamChannel && d.limits.resolutions[0]===draft.limits.resolutions[0])) throw fail('此型号、线路与清晰度已添加');
     if (!live.model) db.insert(models).values({modelId:draft.modelId,displayName:draft.modelId,provider:'minikey',capabilities:JSON.stringify([draft.kind]),isActive:0}).run();
     if (draft.kind!=='music') {
@@ -103,6 +107,7 @@ export async function saveMinikeyModelConfiguration(id:number,value:MinikeyModel
     }
       db.update(channels).set({supportedModels:JSON.stringify([...new Set([...JSON.parse(live.c.supportedModels),draft.modelId])]),
         modelMapping:JSON.stringify({...JSON.parse(live.c.modelMapping),[draft.modelId]:draft.upstreamModel}),maxRetries:0,updatedAt:new Date().toISOString()}).where(eq(channels.id,id)).run();
+    if (!live.model) restoreExplicitAddition(draft.modelId);
     const rows=[...drafts(id).filter(d=>d.modelId!==draft.modelId),draft];
     db.insert(settings).values({key:key(id),value:JSON.stringify(rows),label:'miniKey 模型配置'}).onConflictDoUpdate({target:settings.key,set:{value:JSON.stringify(rows)}}).run();
     return listMinikeyModelConfigurations(id).find(d=>d.modelId===draft.modelId)!;

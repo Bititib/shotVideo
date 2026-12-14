@@ -80,6 +80,9 @@ describe('actual database startup with Siyuetian catalog conflicts', () => {
     // Exercise the real HTTP app after the same initialization failure reported
     // in production. App-owned filesystem paths are isolated from workspace data.
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'catalog-startup-http-'));
+    // The real app opens a second SQLite database. Windows locks it until close().
+    const workers = vi.spyOn(await import('../server/reconstruction-demo/worker.mjs'), 'createWorker');
+    const stores = vi.spyOn(await import('../server/reconstruction-demo/store.mjs'), 'createStore');
     const cwd = vi.spyOn(process, 'cwd').mockReturnValue(directory);
     vi.stubEnv('NODE_ENV', 'production');
     try {
@@ -105,6 +108,17 @@ describe('actual database startup with Siyuetian catalog conflicts', () => {
       }
     } finally {
       cwd.mockRestore();
+      for (const result of workers.mock.results) {
+        if (result.type === 'return') {
+          result.value.stop();
+          await result.value.idle();
+        }
+      }
+      workers.mockRestore();
+      for (const result of stores.mock.results) {
+        if (result.type === 'return' && result.value?.sql.open) result.value.sql.close();
+      }
+      stores.mockRestore();
       if (path.dirname(path.resolve(directory)) !== path.resolve(os.tmpdir()) || !path.basename(directory).startsWith('catalog-startup-http-')) {
         throw new Error('Unexpected temporary directory; refusing cleanup');
       }

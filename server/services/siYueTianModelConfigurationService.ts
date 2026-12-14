@@ -1,3 +1,4 @@
+import { detachedPanelModel, restoreExplicitAddition } from './channelModelLifecycle.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { db, sqlite } from '../db/index.js';
@@ -30,13 +31,14 @@ function readConfiguration(channel: ReturnType<typeof getChannel>, modelId: stri
   const mapping = JSON.parse(channel.modelMapping || '{}') as Record<string, string>;
   const otherBinding = db.select().from(channels).all().some(other => other.id !== channel.id
     && (JSON.parse(other.supportedModels || '[]').includes(modelId) || Object.hasOwn(JSON.parse(other.modelMapping || '{}'), modelId)));
+  const detached = detachedPanelModel(model, 'siyuetian', spec);
   let reason: string | undefined;
   if (isSiYueTianManagedVideoModel(modelId)) reason = '此型号使用已接入的专用规格，可在关联模型中设置售价与开关';
   else if (otherBinding || specs.some(item => item.modelId !== modelId &&
     (item.aliases.includes(modelId) || item.routes.some(itemRoute => itemRoute.executionModel === modelId))))
     reason = '该模型 ID 已被其他渠道或规格使用';
-  else if (spec && (spec.routes.length !== 1 || !route?.siYueTianVideo || spec.kind !== 'video')
-    || model && (model.provider !== 'siyuetian' || !route || !JSON.parse(model.capabilities).includes('video')))
+  else if (!detached && (spec && (spec.routes.length !== 1 || !route?.siYueTianVideo || spec.kind !== 'video')
+    || model && (model.provider !== 'siyuetian' || !route || !JSON.parse(model.capabilities).includes('video'))))
     reason = '此模型使用已有接入配置';
 
   const version = createHash('sha256').update(JSON.stringify([channel.updatedAt, supported, mapping, model, spec])).digest('hex');
@@ -45,7 +47,7 @@ function readConfiguration(channel: ReturnType<typeof getChannel>, modelId: stri
     enabled: spec?.enabled ?? model?.isActive === 1, routeEnabled: route?.enabled ?? true,
     limits: spec?.limits ?? existingModelLimits(modelId, 'video') ?? defaultRoutingLimits(), editable: !reason, reason, version,
   };
-  return { model, spec, route, mapping, supported, configuration };
+  return { detached, model, spec, route, mapping, supported, configuration };
 }
 
 export function listSiYueTianModelConfigurations(channelId: number) {
@@ -147,7 +149,7 @@ export async function saveSiYueTianModelConfiguration(channelId: number, value: 
   if (renaming && !original.model) throw fail('原模型不存在，请重新打开后保存', 409);
   if (renaming && isSiYueTianManagedVideoModel(draft.modelId)) throw fail('新 ID 属于内置专用型号，请使用其他 ID', 409);
   if (!original.configuration.editable) throw fail(original.configuration.reason!, 409);
-  if (version !== (original.model ? original.configuration.version : null)) throw fail('模型配置已变化，请重新打开后保存', 409);
+  if (version !== (original.model && !original.detached ? original.configuration.version : null)) throw fail('模型配置已变化，请重新打开后保存', 409);
   const catalog = await listSiYueTianVideoCatalog(channelId);
   if (!catalog.some(item => item.id === draft.upstreamModel)) throw fail('此 Key 的目录中没有支持四月天异步视频协议的该型号', 409);
 
@@ -173,6 +175,7 @@ export async function saveSiYueTianModelConfiguration(channelId: number, value: 
         cost: originalCost?.cost ?? null, costUnit: originalCost?.costUnit ?? 'unknown', resolutionCosts: originalCost?.resolutionCosts ?? {},
       }],
     });
+    if (!current.model) restoreExplicitAddition(draft.modelId);
     const savedMapping = { ...current.mapping };
     if (renaming) delete savedMapping[sourceId];
     db.update(channels).set({

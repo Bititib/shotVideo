@@ -12,7 +12,7 @@ import { VideoRoutingStatsService, type VideoRoutingStatsPeriod } from '../servi
 import { listV6kModelConfigurations, previewV6kModelRequest, saveV6kModelConfiguration } from '../services/v6kModelConfigurationService.js';
 import { listSiYueTianModelConfigurations, listSiYueTianVideoCatalog,
   previewSiYueTianModelRequest, saveSiYueTianModelConfiguration } from '../services/siYueTianModelConfigurationService.js';
-import { removeChannelModelConfiguration, listAuthorizedChannelModels, listChannelModelConfigurations, previewAuthorizedChannelModelRequest, saveChannelModelConfiguration } from '../services/channelModelConfigurationService.js';
+import { withPanelActions, removeChannelModelConfiguration, listAuthorizedChannelModels, listChannelModelConfigurations, previewAuthorizedChannelModelRequest, saveChannelModelConfiguration } from '../services/channelModelConfigurationService.js';
 
 import { listZhiyingModelConfigurations, listZhiyingCatalogOptions, previewZhiyingModelRequest, saveZhiyingModelConfiguration } from '../services/zhiyingModelConfigurationService.js';
 
@@ -20,7 +20,7 @@ const router = Router();
 router.use(authMiddleware, adminMiddleware);
 
 router.get('/:id/minikey-models', (req,res) => {
-  try { res.json(listMinikeyModelConfigurations(Number(req.params.id))); } catch (e) { channelOperationError(res,e); }
+  try { res.json(withPanelActions(Number(req.params.id), listMinikeyModelConfigurations(Number(req.params.id)))); } catch (e) { channelOperationError(res,e); }
 });
 router.get('/:id/minikey-models/catalog', async (req,res) => {
   try { res.json(await listMinikeyCatalogOptions(Number(req.params.id))); } catch (e) { channelOperationError(res,e); }
@@ -29,7 +29,7 @@ router.post('/:id/minikey-models/preview', async (req,res) => {
   try { res.json(await previewMinikeyModelRequest(Number(req.params.id),req.body?.draft)); } catch (e) { channelOperationError(res,e); }
 });
 router.put('/:id/minikey-models', async (req,res) => {
-  try { res.json(await saveMinikeyModelConfiguration(Number(req.params.id),req.body?.draft,req.body?.version)); } catch (e) { channelOperationError(res,e); }
+  try { res.json(withPanelActions(Number(req.params.id), await saveMinikeyModelConfiguration(Number(req.params.id),req.body?.draft,req.body?.version))); } catch (e) { channelOperationError(res,e); }
 });
 
 // 获取渠道列表
@@ -137,7 +137,7 @@ router.put('/:id/model-configurations', async (req, res) => {
 });
 
 router.get('/:id/siyuetian-models', (req, res) => {
-  try { res.json(listSiYueTianModelConfigurations(Number(req.params.id))); }
+  try { res.json(withPanelActions(Number(req.params.id), listSiYueTianModelConfigurations(Number(req.params.id)))); }
   catch (error) { channelOperationError(res, error); }
 });
 router.get('/:id/siyuetian-models/catalog', async (req, res) => {
@@ -149,12 +149,12 @@ router.post('/:id/siyuetian-models/preview', (req, res) => {
   catch (error) { channelOperationError(res, error); }
 });
 router.put('/:id/siyuetian-models', async (req, res) => {
-  try { res.json(await saveSiYueTianModelConfiguration(Number(req.params.id), req.body?.draft, req.body?.version, req.body?.originalModelId)); }
+  try { res.json(withPanelActions(Number(req.params.id), await saveSiYueTianModelConfiguration(Number(req.params.id), req.body?.draft, req.body?.version, req.body?.originalModelId))); }
   catch (error) { channelOperationError(res, error); }
 });
 
 router.get('/:id/v6k-models', (req, res) => {
-  try { res.json(listV6kModelConfigurations(Number(req.params.id))); }
+  try { res.json(withPanelActions(Number(req.params.id), listV6kModelConfigurations(Number(req.params.id)))); }
   catch (error) { channelOperationError(res, error); }
 });
 
@@ -164,12 +164,12 @@ router.post('/:id/v6k-models/preview', (req, res) => {
 });
 
 router.put('/:id/v6k-models', async (req, res) => {
-  try { res.json(await saveV6kModelConfiguration(Number(req.params.id), req.body?.draft, req.body?.version)); }
+  try { res.json(withPanelActions(Number(req.params.id), await saveV6kModelConfiguration(Number(req.params.id), req.body?.draft, req.body?.version))); }
   catch (error) { channelOperationError(res, error); }
 });
 
 router.get('/:id/zhiying-models', (req, res) => {
-  try { res.json(listZhiyingModelConfigurations(Number(req.params.id))); }
+  try { res.json(withPanelActions(Number(req.params.id), listZhiyingModelConfigurations(Number(req.params.id)))); }
   catch (error) { channelOperationError(res, error); }
 });
 router.get('/:id/zhiying-models/catalog', async (req, res) => {
@@ -181,7 +181,7 @@ router.post('/:id/zhiying-models/preview', async (req, res) => {
   catch (error) { channelOperationError(res, error); }
 });
 router.put('/:id/zhiying-models', async (req, res) => {
-  try { res.json(await saveZhiyingModelConfiguration(Number(req.params.id), req.body?.draft, req.body?.version)); }
+  try { res.json(withPanelActions(Number(req.params.id), await saveZhiyingModelConfiguration(Number(req.params.id), req.body?.draft, req.body?.version))); }
   catch (error) { channelOperationError(res, error); }
 });
 
