@@ -1,3 +1,4 @@
+import { excludedFromCatalog } from './channelModelLifecycle.js';
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { db, sqlite } from '../db/index.js';
@@ -17,7 +18,9 @@ export async function syncMaxforaiModels(channel: Channel) {
     const warnings: string[] = [];
     let added = 0;
 
+    const excluded = excludedFromCatalog(channel.id);
     for (const row of rows) {
+      if (excluded.has(row.id)) continue;
       const id = row.id;
       if (!id || id.length > 160 || Object.hasOwn(Object.prototype, id) || /[\x00-\x1f\x7f*]/.test(id) || isRetiredVideoModel(id)) {
         warnings.push(`${id} 型号未接入`);
@@ -78,7 +81,7 @@ export async function syncMaxforaiModels(channel: Channel) {
     }
     // Also preserve manually added text models bound to this channel
     for (const [id, upstream] of Object.entries(existingMapping)) {
-      if (Object.hasOwn(mapping, id)) continue;
+      if (excluded.has(id) || Object.hasOwn(mapping, id)) continue;
       const m = db.select().from(models).where(eq(models.modelId, id)).get();
       if (m?.provider === 'maxforai' && JSON.parse(m.capabilities || '[]').includes('text')) {
         mapping[id] = upstream;

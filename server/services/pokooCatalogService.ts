@@ -1,3 +1,4 @@
+import { excludedFromCatalog } from './channelModelLifecycle.js';
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { db, sqlite } from '../db/index.js';
@@ -17,7 +18,9 @@ export async function syncPokooModels(channel: Channel) {
     const warnings: string[] = [];
     let added = 0;
 
+    const excluded = excludedFromCatalog(channel.id);
     for (const row of rows) {
+      if (excluded.has(row.id)) continue;
       const id = row.id;
       if (!id || id.length > 160 || Object.hasOwn(Object.prototype, id) || /[\x00-\x1f\x7f*]/.test(id) || isRetiredVideoModel(id)) {
         warnings.push(`${id} 型号未接入`);

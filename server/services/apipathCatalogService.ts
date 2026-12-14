@@ -1,3 +1,4 @@
+import { excludedFromCatalog } from './channelModelLifecycle.js';
 import { APIPATH_MANUAL_ROUTE_PREFIX } from '../../shared/channelModelConfiguration.js';
 import { eq } from 'drizzle-orm';
 import { db, sqlite } from '../db/index.js';
@@ -83,7 +84,9 @@ export async function syncApipathModels(channel: ApipathChannel & { id: number; 
     let added = 0;
     const imported: string[] = [];
     const upstreamMapping: Record<string, string> = {};
+    const excluded = excludedFromCatalog(channel.id);
     for (const entry of entries) {
+      if (excluded.has(entry.id)) continue;
       const occupied = db.select().from(models).where(eq(models.modelId, entry.id)).get();
       if (occupied && occupied.provider !== 'apipath') {
         warnings.push('公开 ID 已被其他产品使用，未合并或改名：' + entry.id); continue;

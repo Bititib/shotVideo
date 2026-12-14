@@ -439,3 +439,16 @@ it('V6K detaches, rebinds and explicitly recreates a manual binding', async()=>{
   await add();
   await checkPanelRemoval(id,draft.modelId,()=>listV6kModelConfigurations(id),add);
 });
+
+it.each(['openai','custom','maxforai'])('recognizes pre-registry %s text drafts without classifying catalog rows as custom',type=>{
+  const id=addChannel(type+'-legacy','https://legacy.example.test',type);
+  const old=type+'-legacy-text', synced=type+'-imported-text';
+  db.insert(models).values([
+    {modelId:old,displayName:old,provider:type,capabilities:type==='openai'?'["text","image"]':'["text"]'},
+    {modelId:synced,displayName:synced,provider:type,capabilities:type==='maxforai'?'["text","image"]':'["text"]',description:'由 目录 同步'},
+  ]).run();
+  db.update(channels).set({supportedModels:JSON.stringify([old,synced]),modelMapping:JSON.stringify({[old]:old,[synced]:synced})}).where(eq(channels.id,id)).run();
+  const config=listChannelModelConfigurations(id);
+  expect(config.models.filter(m=>m.custom).map(m=>m.modelId)).toEqual([old]);
+  expect(removeChannelModelConfiguration(id,old,'delete',config.version).models.map(m=>m.modelId)).toEqual([synced]);
+});

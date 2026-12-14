@@ -50,7 +50,8 @@ import { buildSudaShuiVideoPayload } from './sudaShuiAdapter.js';
 import { buildJulunMinimaxH3Payload } from './julunMinimaxAdapter.js';
 import { imageSize, standardVideoFormFields } from './specificationAdapters.js';
 import { AdminService } from './adminService.js';
-import { restoreExplicitAddition, panelOwnership, checkModelIdle, customModelIds, manualModels, markManualModel, removeBindings } from './channelModelLifecycle.js';
+import { isChannelSyncDescription } from './publicModelMetadataService.js';
+import { setChannelDetached, restoreExplicitAddition, panelOwnership, checkModelIdle, customModelIds, manualModels, markManualModel, removeBindings } from './channelModelLifecycle.js';
 import { detachModelRoutes, getModelSpecifications, saveModelSpecification, validateLimits } from './modelRoutingService.js';
 import { existingModelLimits } from './modelInputPresets.js';
 import { rememberPublicModelNames, resolvePublicModelId, validatePublicModelName } from './publicModelNameService.js';
@@ -97,9 +98,17 @@ function readConfiguration(channel: Channel) {
     const kind = capabilities.includes('video') ? 'video' : capabilities.some(capability => ['image', 'image_gen'].includes(capability)) ? 'image' : null;
     const editable = Boolean((['image2pro', 'maxforai'].includes(channel.type) && model?.provider === channel.type || canAdd && !protocol && !['huss', 'apipath', 'image2pro', 'pokoo', 'maxforai', 'xdeal', 'hmstudio'].includes(channel.type) && model) && capabilities.includes('text') && !spec && typeof mapping[modelId] === 'string') || Boolean(canAdd && model && spec?.routes.length === 1 && (routes[0]?.id.startsWith(CHANNEL_MODEL_ROUTE_PREFIX) || channel.type === 'huss' && routes[0]?.id.startsWith('huss-' + channel.id + '-') || channel.type === 'apipath' && routes[0]?.id.startsWith('apipath-' + channel.id + '-') || channel.type === 'image2pro' && routes[0]?.id.startsWith('image2pro-' + channel.id + '-') || channel.type === 'pokoo' && routes[0]?.id.startsWith('pokoo-' + channel.id + '-') || channel.type === 'maxforai' && routes[0]?.id.startsWith('maxforai-' + channel.id + '-') || channel.type === 'xdeal' && routes[0]?.id.startsWith('xdeal-' + channel.id + '-') || channel.type === 'yinhe' && routes[0]?.id.startsWith('yinhe-' + channel.id + '-'))
       && routes[0].executionModel === modelId && allowsChannelModelConfigurationRoute(sqlite, channel, routes[0].id));
+    // Before the ownership registry, text drafts had a mapping but no route.
+    // Exclude catalog-generated descriptions and MaxForAI's dual-capability imports.
+    const legacyText = editable && model?.provider === channel.type && !spec && capabilities.includes('text')
+      && Object.hasOwn(mapping,modelId) && Boolean(mapping[modelId]?.trim()) && mapping[modelId] !== '*'
+      && (channel.type === 'maxforai' ? capabilities.length === 1
+        : channel.type === 'image2pro' ? !model.description?.startsWith('Image2Pro Chat Completions')
+        : ['openai','custom'].includes(channel.type) && !isChannelSyncDescription(model.description)
+          && (mapping[modelId] !== modelId || !model.description?.trim() || capabilities.includes('image')));
     return {
       modelId, displayName: model?.displayName || modelId,
-      ...(model && (panel ? panel.provider === model.provider && panel.ids.has(modelId) : manual.get(modelId) === model.id || custom.has(modelId))
+      ...(model && (panel ? panel.provider === model.provider && panel.ids.has(modelId) : manual.get(modelId) === model.id || custom.has(modelId) || legacyText)
         ? {custom:true, linkedChannelCount:links.get(modelId)?.size} : {}),
       upstreamModel: [...new Set(routes.map(route => route.upstreamModel))].join('、')
         || (Object.hasOwn(mapping, modelId) ? mapping[modelId] : modelId),
@@ -157,6 +166,7 @@ export function removeChannelModelConfiguration(channelId: number, modelId: stri
         r.channelId === channelId && r.executionModel === modelId))) {
         throw fail('当前渠道仍有其他规格使用此模型，请先解除对应引用', 409);
       }
+      if (!panelOwnership(getChannel(channelId), current.specs)) setChannelDetached(channelId,modelId,true);
       const linked = removeBindings(modelId, channelId);
       const routed = detachModelRoutes(modelId, channelId);
       if (!linked && !routed) db.update(models).set({isActive:0}).where(eq(models.id, model.id)).run();
@@ -519,6 +529,11 @@ export async function saveChannelModelConfiguration(channelId: number, draft: Ch
     let current = readConfiguration(live);
     const model = assertVersion(current);
     if (channel.type === 'image2pro' && model) { migrateImage2proIdentity(model,draft,channelId); current=readConfiguration(getChannel(channelId)); }
+    if (model && original.result.models.find(row => row.modelId === originalId)?.custom && originalId !== draft.modelId) {
+      markManualModel(draft.modelId,model.id);
+      setChannelDetached(channelId,originalId,true);
+    }
+    setChannelDetached(channelId,draft.modelId,false);
     if (!model) db.insert(models).values({
       provider: live.type, modelId: draft.modelId, displayName: draft.displayName.trim(),
       capabilities: JSON.stringify(draft.kind === 'text' && live.type === 'openai' ? ['text', 'image'] : [draft.kind]), isActive: 0,

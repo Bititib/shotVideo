@@ -1,3 +1,4 @@
+import { excludedFromCatalog } from './channelModelLifecycle.js';
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { db, sqlite } from '../db/index.js';
@@ -41,7 +42,9 @@ export async function syncYinheModels(channel: Channel) {
     const mapping: Record<string,string> = Object.create(null);
     const warnings: string[] = [];
     let added = 0;
+    const excluded = excludedFromCatalog(channel.id);
     for (const row of rows) {
+      if (excluded.has(row.id)) continue;
       const id = row.id;
       if (row.availability?.enabled === false) { warnings.push(id + ' 已暂停'); continue; }
       if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id) || Object.hasOwn(Object.prototype,id) || isRetiredVideoModel(id)) {

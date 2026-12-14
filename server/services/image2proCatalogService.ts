@@ -1,3 +1,4 @@
+import { excludedFromCatalog } from './channelModelLifecycle.js';
 import { resolvePublicModelId } from './publicModelNameService.js';
 import { image2proLimits } from './image2proCapabilities.js';
 import { eq } from 'drizzle-orm';
@@ -9,7 +10,8 @@ import { getModelSpecification, saveModelSpecification } from './modelRoutingSer
 export async function syncImage2proModels(c: Image2proChannel & { id: number; priority: number }) {
   const discovered = await image2proModels(c);
   // Synchronize only self describing media and Veo/Omni capabilities; legacy profiles are not guessed.
-  const entries = discovered.filter((m: any) => resolvePublicModelId(m.id) === m.id).filter((m: any) => m.metadata.type === 'text' || m.metadata.type === 'image' || m.metadata.media_contract === 1 || typeof m.metadata.supports_frame_control === 'boolean' || Number.isInteger(m.metadata.duration_min) && Number.isInteger(m.metadata.duration_max));
+  const excluded = excludedFromCatalog(c.id);
+  const entries = discovered.filter((m:any)=>!excluded.has(m.id)).filter((m: any) => resolvePublicModelId(m.id) === m.id).filter((m: any) => m.metadata.type === 'text' || m.metadata.type === 'image' || m.metadata.media_contract === 1 || typeof m.metadata.supports_frame_control === 'boolean' || Number.isInteger(m.metadata.duration_min) && Number.isInteger(m.metadata.duration_max));
   let added = 0;
   sqlite.transaction(() => {
     for (const m of entries) {

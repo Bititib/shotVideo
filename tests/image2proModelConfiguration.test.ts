@@ -14,7 +14,7 @@ import { db, sqlite } from '../server/db/index.js';
 import { channels, models, modelPricing, users, contents } from '../server/db/schema.js';
 import { defaultRoutingLimits } from '../shared/modelRouting.js';
 import type { ChannelModelDraft } from '../shared/channelModelConfiguration.js';
-import { listAuthorizedChannelModels, listChannelModelConfigurations, saveChannelModelConfiguration, previewAuthorizedChannelModelRequest } from '../server/services/channelModelConfigurationService.js';
+import { removeChannelModelConfiguration, listAuthorizedChannelModels, listChannelModelConfigurations, saveChannelModelConfiguration, previewAuthorizedChannelModelRequest } from '../server/services/channelModelConfigurationService.js';
 import { getModelSpecification, selectModelRoutes } from '../server/services/modelRoutingService.js';
 import { submitSpecificationVideo, generateSpecificationImage, pollSpecificationVideo } from '../server/services/specificationAdapters.js';
 import { pruneChannelCatalogBindings } from '../server/services/channelCatalogBindings.js';
@@ -319,4 +319,33 @@ it('rolls back a rename conflicting with an existing price',async()=>{
  db.insert(modelPricing).values({modelPattern:model+'-taken',billingType:'per_call',inputPrice:5}).run();
  await expect(saveChannelModelConfiguration(channelId,{...draft,originalModelId:model,modelId:model+'-taken'},listChannelModelConfigurations(channelId).version)).rejects.toThrow('售价');
  expect(db.select().from(models).where(eq(models.modelId,model)).get()).toBeTruthy();expect(getModelSpecification(model)).toBeTruthy();
+});
+
+it.each(['text','image','video'] as const)('keeps legacy manual %s removable and respects detach and delete on sync',async kind=>{
+ const {channelId,model,draft}=setup(kind);
+ const list=()=>listChannelModelConfigurations(channelId);
+ const save=()=>saveChannelModelConfiguration(channelId,draft,list().version);
+ const remove=(action:'detach'|'delete')=>removeChannelModelConfiguration(channelId,model,action,list().version);
+ await save();
+ sqlite.prepare("DELETE FROM settings WHERE key='internal_channel_model_ownership_v1'").run();
+ expect(list().models[0]).toMatchObject({custom:true,modelId:model});
+ remove('detach');
+ await ChannelService.syncModels(channelId);
+ expect(list().models).toEqual([]);
+ expect(getModelSpecification(model)?.routes.length??0).toBe(0);
+ await save();
+ remove('delete');
+ await ChannelService.syncModels(channelId);
+ expect(list().models).toEqual([]);
+ expect(db.select().from(models).where(eq(models.modelId,model)).get()).toBeUndefined();
+ await save();
+ await ChannelService.syncModels(channelId);
+ expect(list().models[0]).toMatchObject({custom:true,enabled:false});
+});
+it('does not treat a catalog text import as a manual addition',async()=>{
+ const {channelId,model}=setup('text');
+ await ChannelService.syncModels(channelId);
+ const config=listChannelModelConfigurations(channelId);
+ expect(config.models[0].custom).toBeFalsy();
+ expect(()=>removeChannelModelConfiguration(channelId,model,'delete',config.version)).toThrow('自定义模型');
 });

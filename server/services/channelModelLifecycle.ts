@@ -61,10 +61,31 @@ export function detachedPanelModel(model: typeof models.$inferSelect | undefined
       || Object.hasOwn(JSON.parse(c.modelMapping),model.modelId)));
 }
 
+// An unlink is scoped to one channel. Deletion remains global until an explicit add.
+const detachKey = (channelId:number) => 'internal_channel_model_detached_' + channelId;
+function savedIds(name:string):string[] {
+  const row = db.select().from(settings).where(eq(settings.key,name)).get();
+  const ids = JSON.parse(row?.value ?? '[]');
+  if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string')) throw new Error('模型移除记录格式无效，已停止同步');
+  return ids;
+}
+export function excludedFromCatalog(channelId:number) {
+  return new Set([...savedIds('deleted_model_ids'), ...savedIds(detachKey(channelId))]);
+}
+export function setChannelDetached(channelId:number, id:string, detached:boolean) {
+  const key = detachKey(channelId);
+  const ids = new Set(savedIds(key));
+  if (ids.has(id) === detached) return;
+  if (detached) ids.add(id); else ids.delete(id);
+  const value = JSON.stringify([...ids]);
+  db.insert(settings).values({key,value,label:'手动解除关联的模型'})
+    .onConflictDoUpdate({target:settings.key,set:{value}}).run();
+}
+
 export function restoreExplicitAddition(id:string) {
   const row = db.select().from(settings).where(eq(settings.key,'deleted_model_ids')).get();
   if (!row) return;
-  const deleted:string[] = JSON.parse(row.value);
+  const deleted = savedIds(row.key);
   if (deleted.includes(id)) db.update(settings).set({value:JSON.stringify(deleted.filter(x => x !== id))})
     .where(eq(settings.key,row.key)).run();
 }
