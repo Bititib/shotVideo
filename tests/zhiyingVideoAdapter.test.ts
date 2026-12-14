@@ -348,3 +348,23 @@ it('requires dedicated refusal evidence and never releases a conflicting, possib
   await expect(send()).rejects.toMatchObject({confirmedFailure:false});
   await expect(send()).rejects.toMatchObject({confirmedFailure:false});
 });
+it.each(['', '?sig=a%2Fb'])('accepts Rush content from unified polling and protects credentials %s', async suffix => {
+  const model = 'happywan-rush', taskId = 'video_happywanrush_' + 'a'.repeat(24);
+  const path = '/v1/happywan-rush/generations/' + taskId + '/content';
+  const transport = zhiyingCatalogProfile(decemberRows.find(r=>r.id===model)!).transport!;
+  const url = 'https://zhiyingai.xyz' + path + suffix;
+  request.mockResolvedValueOnce(json({id:taskId,model,status:'succeeded',result_url:suffix ? url : path}));
+  const task = await pollZhiyingVideo(channel,taskId,model,transport);
+  expect(task.resultUrl).toBe(url);
+  if (!suffix) request.mockResolvedValueOnce(new Response(null,{status:307,headers:{Location:cdn}}));
+  vi.mocked(downloadPublicMedia).mockResolvedValueOnce(video);
+  expect(await fetchZhiyingVideoContent(channel,taskId,task.resultUrl,model,transport)).toEqual(video);
+  expect(request).toHaveBeenCalledTimes(suffix ? 1 : 2);
+  if (!suffix) expect(request).toHaveBeenLastCalledWith(url,expect.objectContaining({redirect:'manual',headers:{Authorization:'Bearer '+channel.apiKey}}));
+  expect(vi.mocked(downloadPublicMedia).mock.calls[0][0]).toBe(suffix ? url : cdn);
+  for (const invalid of [path.replace(taskId,taskId+'b'),path.replace('rush','special')]) {
+    request.mockResolvedValueOnce(json({id:taskId,model,status:'succeeded',result_url:invalid}));
+    expect((await pollZhiyingVideo(channel,taskId,model,transport)).resultUrl).toBeUndefined();
+  }
+  await expect(fetchZhiyingVideoContent(channel,taskId,path,'happywan-special',transport)).rejects.toThrow('结果链接格式无效');
+});

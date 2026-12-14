@@ -240,12 +240,21 @@ export async function prepareZhiyingVideo(channel: Channel, request: Request, op
 function validTaskId(id: unknown): id is string {
   return typeof id === 'string' && /^[A-Za-z0-9_-]{1,255}$/.test(id) && !/^(image|file)_/.test(id);
 }
-function signedResult(raw: unknown, base: string, taskId: string, transport: ZhiyingTransport): string | undefined {
+// Rush may return its dedicated download path from the unified task query.
+function rushContentPath(taskId: string, transport: ZhiyingTransport, model?: string) {
+  if (model === 'happywan-rush' && transport.createPath === '/v1/generations'
+    && /^video_happywanrush_[A-Za-z0-9_-]{24}$/.test(taskId))
+    return '/v1/happywan-rush/generations/' + taskId + '/content';
+}
+function signedResult(raw: unknown, base: string, taskId: string, transport: ZhiyingTransport, model?: string): string | undefined {
   if (typeof raw !== 'string' || !raw) return;
   try {
     const url = new URL(raw, base);
     if (url.protocol !== 'https:' || url.username || url.password) return;
     const expected = transport.queryPath.replace('{task_id}', taskId) + '/content';
+    const rush = rushContentPath(taskId, transport, model);
+    if (rush && url.origin === new URL(base).origin && url.pathname === rush
+      && (raw.split('?')[0] === rush || raw.split('?')[0] === base + rush)) return url.href;
     if (!/^https:\/\//i.test(raw) && (raw.split('?')[0] !== expected || url.origin !== new URL(base).origin)) return;
     if (url.origin === new URL(base).origin && url.pathname.endsWith('/content') && url.pathname !== expected) return;
     return url.href;
@@ -285,7 +294,7 @@ function parseTask(channel: Channel, stage: Stage, response: Response, raw: any,
     task.progress = 100;
     if (!['retrieving','delayed'].includes(raw.delivery_status)) {
       const link = raw.result_url || transport.contentPath?.replace('{task_id}', id);
-      task.resultUrl = signedResult(link, zhiyingApiBase(channel.baseUrl), id, transport);
+      task.resultUrl = signedResult(link, zhiyingApiBase(channel.baseUrl), id, transport, model || raw.model);
     }
   } else if (state === 'processing' || state === 'review') {
     task.status = 'processing';
@@ -323,12 +332,14 @@ export async function fetchZhiyingVideoContent(channel: Channel, taskId: string,
     if (task.status !== 'completed' || !task.resultUrl) throw new ZhiyingApiError('原视频尚未返回可保存的签名链接');
     return task.resultUrl;
   };
-  const source = resultUrl ? signedResult(resultUrl, base, taskId, transport) : await refresh();
+  const source = resultUrl ? signedResult(resultUrl, base, taskId, transport, model) : await refresh();
   if (!source) throw new ZhiyingApiError('原视频结果链接格式无效');
   const download = async (url: string) => {
     // Only the exact provider content endpoint can receive the channel key.
     // Never forward it to a CDN or an arbitrary result URL.
-    if (transport.contentPath && url === base + transport.contentPath.replace('{task_id}', taskId)) {
+    const rush = rushContentPath(taskId, transport, model);
+    if ((transport.contentPath && url === base + transport.contentPath.replace('{task_id}', taskId))
+      || (rush && url === base + rush)) {
       const res = await fetch(url, { headers: { Authorization: 'Bearer ' + channel.apiKey },
         redirect: 'manual', signal: AbortSignal.timeout(60_000) });
       const location = res.headers.get('location');

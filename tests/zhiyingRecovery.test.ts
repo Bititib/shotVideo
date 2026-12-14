@@ -155,6 +155,25 @@ function storeAcceptedOriginal(extra: Record<string, unknown> = {}) {
 }
 
 if (mode === 'manual') {
+  it('resumes a generated Rush order via its original unified GET and delivers once', async () => {
+    await loseFirstReceipt();
+    const rushId = 'video_happywanrush_' + 'A'.repeat(24);
+    const transport = zhiyingCatalogProfile(decemberRows.find(r=>r.id==='happywan-rush')!).transport!;
+    const path = '/v1/happywan-rush/generations/' + rushId + '/content?sig=test';
+    acceptVideoSubmission(order().id,rushId,{provider:'zhiying',channelId});
+    db.update(contents).set({status:'processing',metadata:JSON.stringify({...meta(),videoId:rushId,upstreamTaskId:rushId,
+      upstreamModel:'happywan-rush',zhiyingTransport:transport,upstreamGenerated:true,upstreamDeliveryPending:true,zhiyingResumeAt:0})}).where(eq(contents.id,order().id)).run();
+    const wire=vi.fn(async (_url:string,_init?:RequestInit)=>Response.json({id:rushId,model:'happywan-rush',object:'video',status:'succeeded',result_url:path}));
+    vi.stubGlobal('fetch',wire);
+    resumeSpecificationTasks(); resumeSpecificationTasks();
+    await vi.waitFor(()=>expect(order().status).toBe('completed'),{timeout:2000});
+    expect(wire).toHaveBeenCalledOnce();
+    expect(wire.mock.calls[0][0]).toBe(ZHIYING_BASE_URL+'/v1/generations/'+rushId);
+    expect(wire.mock.calls[0][1]?.method || 'GET').toBe('GET');
+    expect(downloadAndLocalizeVideo).toHaveBeenCalledOnce();
+    expect(vi.mocked(downloadAndLocalizeVideo).mock.calls[0].slice(0,3)).toEqual([ZHIYING_BASE_URL+path,rushId,'happywan-rush']);
+    expect(balance()).toBe(98);
+  });
   for (const accepted of [true,false]) it('recovers a dedicated route without replay, original ID known=' + accepted, async()=>{
     const {listZhiyingModelConfigurations}=await import('../server/services/zhiyingModelConfigurationService.js');
     const row=decemberRows.find(r=>r.id==='sd-2.5-fullblood-line1')!;
