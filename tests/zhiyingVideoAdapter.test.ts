@@ -368,3 +368,14 @@ it.each(['', '?sig=a%2Fb'])('accepts Rush content from unified polling and prote
   }
   await expect(fetchZhiyingVideoContent(channel,taskId,path,'happywan-special',transport)).rejects.toThrow('结果链接格式无效');
 });
+it('refreshes a dedicated 404 via the saved route without re-creating the task', async () => {
+  const model = 'happywan-special';
+  const transport = zhiyingCatalogProfile(decemberRows.find(r => r.id === model)!).transport!;
+  const query = 'https://zhiyingai.xyz/v1/happywan-special/generations/' + id;
+  request.mockResolvedValueOnce(new Response(null,{status:404}))
+    .mockResolvedValueOnce(json({id,model,status:'succeeded',result_url:cdn}));
+  vi.mocked(downloadPublicMedia).mockResolvedValueOnce(video);
+  expect(await fetchZhiyingVideoContent(channel,id,query+'/content',model,transport)).toEqual(video);
+  expect(request.mock.calls.map(([url,init])=>[url,init?.method || 'GET'])).toEqual([[query+'/content','GET'],[query,'GET']]);
+  expect(vi.mocked(downloadPublicMedia).mock.calls[0][0]).toBe(cdn);
+});

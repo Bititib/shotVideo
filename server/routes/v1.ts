@@ -3612,7 +3612,11 @@ router.get('/videos/:id/content', async (req: Request, res: Response) => {
       zhiying ? metadata.upstreamModel || metadata.actualModel : record.modelId || metadata.model || 'video',
       metadata.channelId,
       metadata.channelApiKeyId,
-      ...(yinhe ? [undefined, undefined, undefined, undefined, undefined, metadata.yinheCredential] as const : zhiying ? [undefined, metadata.zhiyingCredential] as const : []),
+      ...(yinhe ? [undefined, undefined, undefined, undefined, undefined, metadata.yinheCredential] as const : zhiying
+        ? metadata.zhiyingTransport
+          ? [undefined, metadata.zhiyingCredential, undefined, undefined, undefined, undefined, metadata.zhiyingTransport] as const
+          : [undefined, metadata.zhiyingCredential] as const
+        : []),
     );
     const cleanPath = localizedUrl.replace(/^.*\/uploads\//, '');
     const localizedPath = path.join(process.cwd(), 'data', 'uploads', cleanPath);

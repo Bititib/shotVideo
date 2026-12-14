@@ -354,7 +354,8 @@ export async function fetchZhiyingVideoContent(channel: Channel, taskId: string,
   try {
     return await download(source);
   } catch (error: any) {
-    if (![401,403,404,410].includes(error?.httpStatus)) throw error;
+    const status = error instanceof ZhiyingApiError ? error.status : error?.httpStatus;
+    if (![401,403,404,410].includes(status)) throw error;
     const fresh = await refresh();
     if (fresh === source) throw error;
     return download(fresh);

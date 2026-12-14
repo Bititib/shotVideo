@@ -285,13 +285,14 @@ it('dispatches every inline batch reference in its original order', async () => 
   expect(accountBalance()).toBe(98);
 });
 
-it('uses the upstream receipt and original credential to recover a missing API download', async () => {
+it('uses the original credential for a legacy API download without a route snapshot', async () => {
   const result = await (await call('/v1/videos',{model:line2,prompt:'森林'})).json() as any;
   await vi.waitFor(() => expect(db.select().from(contents).get()?.status).toBe('completed'));
   const row = db.select().from(contents).get()!;
   const meta = JSON.parse(row.metadata);
   delete meta.upstreamResultUrl;
   delete meta.zhiyingCompletedReceipt;
+  delete meta.zhiyingTransport;
   db.update(contents).set({metadata:JSON.stringify(meta)}).where(eq(contents.id,row.id)).run();
   const localize = vi.mocked(downloadAndLocalizeVideo);
   localize.mockClear();
@@ -399,4 +400,21 @@ it('keeps a backend-added API model private media scoped to its token owner', as
     await vi.waitFor(() => expect(db.select().from(contents).get()?.status).toBe('completed'));
     expect(uploaded).toEqual([bytes]); expect(created[0].payload.model).toBe(manualUpstream);
   } finally { fs.rmSync(store.filePath(mine), { force: true }); fs.rmSync(store.filePath(theirs), { force: true }); }
+});
+it('retains the dedicated content route when a local API download is missing', async () => {
+  const row = decemberRows.find(r=>r.id==='happywan-special')!;
+  await enableManual(row);
+  db.update(apiTokens).set({allowedModels:JSON.stringify([manualId])}).run();
+  const result = await (await call('/v1/videos',{model:manualId,prompt:'A calm ocean at sunrise.'})).json() as any;
+  await vi.waitFor(()=>expect(db.select().from(contents).get()?.status).toBe('completed'));
+  const record = db.select().from(contents).get()!;
+  const meta = JSON.parse(record.metadata);
+  expect(meta.zhiyingTransport.createPath).toBe(row.create_endpoint);
+  const localize = vi.mocked(downloadAndLocalizeVideo);
+  localize.mockClear();
+  localize.mockRejectedValueOnce(new Error('simulated unavailable storage'));
+  expect((await call('/v1/videos/'+result.id+'/content')).status).toBe(502);
+  expect(localize.mock.calls[0][11]).toEqual(meta.zhiyingTransport);
+  expect(created).toHaveLength(1);
+  expect(tokenBalance()).toBe(98);
 });

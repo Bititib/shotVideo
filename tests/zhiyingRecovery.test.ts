@@ -155,6 +155,18 @@ function storeAcceptedOriginal(extra: Record<string, unknown> = {}) {
 }
 
 if (mode === 'manual') {
+  it('reuses a saved result without pretending to have queried again', async () => {
+    await loseFirstReceipt();
+    const lastQueryAt = '2026-12-01T00:00:00Z';
+    storeAcceptedOriginal({lastQueryAt, lastQueryStatus:503, upstreamStatus:'succeeded',
+      zhiyingCompletedReceipt:{taskId,resultUrl:'https://media.example.test/saved.mp4'}});
+    vi.stubGlobal('fetch',vi.fn());
+    resumeSpecificationTasks();
+    await vi.waitFor(()=>expect(order().status).toBe('completed'));
+    expect(fetch).not.toHaveBeenCalled();
+    expect(meta()).toMatchObject({lastQueryAt,lastQueryStatus:503,upstreamStatus:'succeeded',upstreamDeliveryPending:false});
+    expect(balance()).toBe(98);
+  });
   it('resumes a generated Rush order via its original unified GET and delivers once', async () => {
     await loseFirstReceipt();
     const rushId = 'video_happywanrush_' + 'A'.repeat(24);
@@ -190,6 +202,12 @@ if (mode === 'manual') {
     await setRoute(manualCatalogRow);
     const wire=vi.fn(async()=>Response.json({id:taskId,model:row.id,object:'video',status:'failed',error:{code:'invalid_input',message:'素材无效'}}));
     vi.stubGlobal('fetch',wire);
+    if (accepted) {
+      const { VideoRecoveryService } = await import('../server/services/videoRecoveryService.js');
+      expect((await VideoRecoveryService.inspect(order().id)).status).toBe('failed');
+      expect(wire.mock.calls[0][0]).toBe(ZHIYING_BASE_URL+row.create_endpoint+'/'+taskId);
+      wire.mockClear();
+    }
     resumeSpecificationTasks(); resumeSpecificationTasks();
     if (accepted) {
       await vi.waitFor(()=>expect(order().status).toBe('failed'));

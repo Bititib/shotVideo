@@ -368,8 +368,9 @@ async function pollVideo(id: number, channel: any, taskId: string, onEvent: (dat
         if (!['failed','cancelled','canceled'].includes(task.status) && !(task.status === 'completed' && task.resultUrl)) {
           patch(id, { zhiyingInitialTask: null, ...(task.status === 'completed' ? { upstreamGenerated:true, upstreamDeliveryPending:true } : {}) });
         }
-      } else if (zhiying && hussMeta.zhiyingCompletedReceipt?.taskId === taskId) {
-        task = { status: 'completed', progress: 100, resultUrl: hussMeta.zhiyingCompletedReceipt.resultUrl };
+      } else if (zhiying && hussMeta.zhiyingCompletedReceipt?.taskId === taskId && hussMeta.zhiyingCompletedReceipt.resultUrl) {
+        localCompletion = true;
+        task = { status: 'completed', progress: 100, upstreamStatus: hussMeta.upstreamStatus || 'succeeded', resultUrl: hussMeta.zhiyingCompletedReceipt.resultUrl };
       } else if (hussInitial && ['completed','failed','cancelled','canceled'].includes(hussInitial.status)) {
         localCompletion = true;
         task = normalizeHussTask(hussInitial, channel.baseUrl, taskId);
