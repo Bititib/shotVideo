@@ -105,6 +105,18 @@ describe('batch worker and prepaid bridge (no real database/upstream)', () => {
     expect(batchStore.item(i.id)).toMatchObject({ status: 'retry_wait', retry_count: 1 });
     expect(balance()).toBe(98.5); expect(fetch).not.toHaveBeenCalled();
   });
+  it('stops a previously confirmed disabled-model retry before dispatch, without touching review items', () => {
+    const message = '[通联 提交] HTTP 400 code=model_not_found；原因：模型不存在或未启用';
+    const pending = running(), unknown = running();
+    recordBatchFailure(unknown.content_id, message, false);
+    recordBatchFailure(pending.content_id, message, true);
+    sqlite.prepare("UPDATE video_batch_items SET status='retry_wait',error=?,next_run=0 WHERE id=?").run(message, pending.id);
+    tickVideoBatches(); tickVideoBatches();
+    expect(batchStore.item(pending.id)).toMatchObject({status: 'failed', billing_state: 'refunded', attempts: 1});
+    expect(batchStore.item(unknown.id)).toMatchObject({status: 'review', billing_state: 'reserved'});
+    expect(balance()).toBe(98.5);
+    expect(fetch).not.toHaveBeenCalled();
+  });
   it('uses a durable, one-shot submission marker', () => {
     const i = running(); expect(markBatchSubmitting(i.content_id)).toBe(true);
     expect(markBatchSubmitting(i.content_id)).toBe(false);

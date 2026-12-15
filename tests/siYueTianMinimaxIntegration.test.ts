@@ -105,6 +105,48 @@ describe('四月天 MiniMax H3 integration', () => {
     expect(validateBatchInput(input).creatives[0].reference_images).toHaveLength(9);
     expect(() => validateBatchInput({ ...input, creatives: [{ ...input.creatives[0], reference_images: Array(10).fill('https://cdn.example/image.png') }] })).toThrow();
   });
+  const duplicate = { code: 'duplicate_failed_request', message: '相同任务之前已经失败过，请修改参数或参考素材后重试' };
+  it.each([duplicate, { error_code: duplicate.code, error_message: duplicate.message },
+    { error: duplicate, data: {} }, { error: duplicate }])('refunds a refused duplicate submission exactly once %#', async body => {
+    enable();
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(body, { status: 400 })));
+    await handleSpecificationGeneration(request(), response(), 'video');
+    expect(record()).toMatchObject({ status: 'failed', cost: 0 });
+    const meta = JSON.parse(record().metadata);
+    expect(meta).toMatchObject({requiresReview: false, billingStatus: 'refunded', videoSubmissionState: 'rejected'});
+    expect(meta.error).toContain('HTTP 400 code=duplicate_failed_request');
+    expect(meta.error).toContain(duplicate.message);
+    expect(meta.error).not.toContain('待核实');
+    resumeSpecificationTasks(); resumeSpecificationTasks();
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(balance()).toBe(100);
+    expect(sqlite.prepare('SELECT state,actual FROM billing_reservations WHERE id=?').get(meta.billingReservationId))
+      .toEqual({state: 'refunded', actual: 0});
+  });
+  it.each([
+    [400, {error: duplicate, status: 'queued'}],
+    [400, {...duplicate, data: {task_id: 'opaque-id'}}],
+    [400, {error: duplicate, submission_uncertain: true}],
+    [400, {...duplicate, code: 'unknown_code'}],
+    [502, duplicate],
+  ] as const)('retains conflicting or ambiguous submission %# without retry', async (status, body) => {
+    enable();
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(body, {status})));
+    await handleSpecificationGeneration(request(), response(), 'video');
+    resumeSpecificationTasks();
+    expect(JSON.parse(record().metadata).requiresReview).toBe(true);
+    expect(balance()).toBe(98); expect(fetch).toHaveBeenCalledOnce();
+  });
+  it('polls the original task if a duplicate error also carries a valid receipt', async () => {
+    enable();
+    vi.stubGlobal('fetch', vi.fn(async (_url: any, init: any) => init.method === 'POST'
+      ? Response.json({error: duplicate, task_id: taskId}, {status: 400})
+      : Response.json({id: taskId, status: 'completed'})));
+    await handleSpecificationGeneration(request(), response(), 'video');
+    expect(JSON.parse(record().metadata).videoId).toBe(taskId);
+    expect(record().status).toBe('completed');
+    expect(balance()).toBe(98); expect(fetch).toHaveBeenCalledTimes(2);
+  });
   it.each([200, 400, 451])('ends an explicit error envelope (HTTP %s) and keeps its cause', async httpStatus => {
     enable(); vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: { code: 'rejected_input', message: '输入被拒绝' } }, { status: httpStatus })));
     await handleSpecificationGeneration(request(), response(), 'video');
@@ -116,7 +158,7 @@ describe('四月天 MiniMax H3 integration', () => {
     enable(); completed(); const res = response();
     const token = { id: 1, userId: 1, allowedModels: [] };
     await handleSpecificationGeneration(request(), res, 'video', { token, reserve: amount => reserveUserCharge(1, amount, 'api_test') });
-    expect(res.body).toMatchObject({ model: MODEL, status: 'queued', id: expect.stringMatching(/^task_\d+$/) });
+    expect(res.body).toMatchObject({ model: MODEL, status: 'processing', phase: 'submitting', id: expect.stringMatching(/^task_\d+$/) });
     await vi.waitFor(() => expect(record().status).toBe('completed'));
     expect(record().cost).toBe(2); expect(balance()).toBe(98);
   });
