@@ -638,7 +638,13 @@ async function runVideo(id: number, candidates: RouteCandidate[], request: Speci
         if (e instanceof SpecificationUpstreamError && e.zonghengSubmissionError) recordZonghengSubmissionError(id, e.zonghengSubmissionError);
         const uncertain = Boolean(taskId) || e instanceof SpecificationUpstreamError && e.uncertain
           || dispatchPrepared && !(e instanceof SpecificationUpstreamError && (e.retrySafe || e.confirmedFailure));
-        if (claimed && target.channel.type === 'yinhe' && !uncertain && e instanceof SpecificationUpstreamError && e.confirmedFailure) {
+        if (claimed && isApipathChannel(target.channel) && !uncertain && e instanceof SpecificationUpstreamError && e.confirmedFailure) {
+          // Preserve this POST's rejection if the worker stops before failTask settles it.
+          sqlite.transaction(() => {
+            endVideoSubmission(id, 'rejected');
+            patch(id, { apipathRejection: { requestId: metadata(id).apipathLogicalRequestId, message: e.message, httpStatus: e.upstreamStatus } });
+          }).immediate();
+        } else if (claimed && target.channel.type === 'yinhe' && !uncertain && e instanceof SpecificationUpstreamError && e.confirmedFailure) {
           sqlite.transaction(() => {
             endVideoSubmission(id, 'rejected');
             patch(id, { yinheRejection:e.message });
@@ -1461,6 +1467,24 @@ export function resumeSpecificationTasks() {
     if ((meta.siYueTianVideoCredential || isSiYueTianManagedVideoModel(meta.actualModel)) && Number(meta.siYueTianMinimaxResumeAt) > Date.now()) continue;
     if (meta.zonghengProtocol === 'v6k' && Number(meta.v6kQueryResumeAt) > Date.now()) continue;
     if (row.type === 'video' && videoSubmissionPending(row.id, meta)) continue;
+    if (row.type === 'video' && meta.actualChannel === 'apipath' && meta.videoSubmissionState === 'rejected'
+      && meta.apipathRejection?.message && !meta.refundPending && !meta.reviewKind) {
+      try {
+        sqlite.transaction(() => {
+          const latest = db.select().from(contents).where(eq(contents.id, row.id)).get();
+          if (!latest || latest.resultUrl || latest.metadata !== row.metadata) return;
+          const current = JSON.parse(latest.metadata);
+          if (!current.apipathLogicalRequestId || current.apipathRejection.requestId !== current.apipathLogicalRequestId
+            || current.videoId || current.upstreamTaskId || current.taskId || current.task_id || findVideoSubmissionReceipt(row.id)) {
+            holdForReview(row.id, '通联拒绝回执与原提交记录不一致，请核实原任务', 'submission');
+            return;
+          }
+          assertOriginalVideoReservation(row.id, current, '通联');
+          failTask(row.id, current.apipathRejection.message);
+        }).immediate();
+      } catch (error: any) { console.error('[specification] 通联退款恢复失败', row.id, error.message); }
+      continue;
+    }
     if (Number(meta.yinheResumeAt || 0) > Date.now()) continue;
     if ((meta.yinheRejection || meta.wanfengRejection) && !meta.videoId) {
       if (!meta.refundPending) {

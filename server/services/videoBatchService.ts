@@ -6,7 +6,7 @@ import { sqlite } from '../db/index.js';
 import { env } from '../config/env.js';
 import { BalanceService } from './balanceService.js';
 import { captureFundEntries } from '../db/fundLedger.js';
-import { VideoBatchStore } from './videoBatchStore.js';
+import { isDisabledModelDiagnostic, VideoBatchStore } from './videoBatchStore.js';
 import type { TierRequest } from '../middleware/tier.js';
 import { v6kManualBinding } from './v6kApprovedBindings.js';
 
@@ -212,7 +212,7 @@ export function tickVideoBatches() {
       FROM video_batch_items i JOIN video_batches b ON b.id=i.batch_id LEFT JOIN contents c ON c.id=i.content_id
       WHERE i.status IN ('queued','retry_wait') AND i.next_run<=? ORDER BY i.next_run,i.id`).all(Date.now()) as any[];
     for (const p of pending) {
-      if (p.status === 'retry_wait' && v6kManualBinding(sqlite, p.previous_model || p.model)) {
+      if (p.status === 'retry_wait' && (isDisabledModelDiagnostic(p.error) || v6kManualBinding(sqlite, p.previous_model || p.model))) {
         batchStore.finishScheduledRetry(p.id, p.error || '原任务失败，已停止自动重试');
         continue;
       }

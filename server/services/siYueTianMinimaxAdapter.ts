@@ -4,7 +4,7 @@ import { SI_YUE_TIAN_MINIMAX_MODEL, siYueTianMinimaxInputErrors, isSiYueTianVide
 import type { SpecificationRequest } from './specificationAdapters.js';
 import { fetchVideoTaskResponse } from './videoPollDeadline.js';
 import { upstreamDiagnostic, transportDiagnostic } from './upstreamDiagnostic.js';
-import { videoRequestNotSent } from './videoSubmissionErrors.js';
+import { videoErrorTaskId, videoRequestNotSent } from './videoSubmissionErrors.js';
 
 const base = (url: string) => url.replace(/\/+$/, '').replace(/\/v1$/i, '');
 const dataOf = (raw: any) => raw?.data && !Array.isArray(raw.data) ? raw.data : raw;
@@ -91,7 +91,19 @@ export async function submitSiYueTianMinimax(channel: any, request: Specificatio
     || typeof data?.error?.message === 'string' && Boolean(data.error.message.trim());
   const terminal = ['failed', 'error', 'cancelled', 'canceled', 'failure'].includes(String(data?.status || '').toLowerCase());
   // Follow the existing channel's OpenAI error envelope; HTTP status alone proves neither acceptance nor rejection.
-  const rejected = terminal || explicitError && response.status < 500 && response.status !== 408;
+  // SiYueTian can put the rejection code beside message, or wrap
+  // it in error while data is empty. A receipt always takes precedence above.
+  const code = raw?.error?.code ?? raw?.error_code ?? raw?.code;
+  let rejected = terminal || explicitError && response.status < 500 && response.status !== 408;
+  if (code === 'duplicate_failed_request') {
+    const evidence = [raw, ...(Array.isArray(raw?.data) ? raw.data : [data]), raw?.result, raw?.output];
+    const conflicting = videoErrorTaskId(raw, response.headers) || evidence.some(item =>
+      item?.id || item?.task_id || item?.taskId || item?.submission_uncertain || item?.accepted ||
+      item?.success === true || item?.video_url || item?.result_url || item?.url ||
+      ['accepted', 'pending', 'queued', 'processing', 'running', 'in_progress', 'completed', 'success', 'succeeded', 'done']
+        .includes(String(item?.status || item?.state).trim().toLowerCase()));
+    rejected = response.status === 400 && !conflicting;
+  }
   throw new SiYueTianMinimaxError(upstreamDiagnostic('四月天视频', rejected ? '提交被拒绝' : '提交未取得任务编号，受理结果未知', raw, channel.apiKey, response.status), !rejected, response.status);
 }
 export async function pollSiYueTianMinimax(channel: any, taskId: string) {
