@@ -9,6 +9,7 @@ import { ChannelService } from '../server/services/channelService.js';
 import { getModelSpecification, saveModelSpecification } from '../server/services/modelRoutingService.js';
 import { handleSpecificationGeneration, resumeSpecificationTasks } from '../server/services/specificationGenerationService.js';
 import { VideoRecoveryService } from '../server/services/videoRecoveryService.js';
+import { pollApipathVideo } from '../server/services/apipathAdapter.js';
 import { downloadAndLocalizeVideo } from '../server/services/videoLocalizationService.js';
 import * as referenceValidation from '../server/services/imageReferenceValidationService.js';
 import { APIPATH_MODELS } from '../shared/apipathModels.js';
@@ -347,6 +348,96 @@ describe('通联 actual specification entry and isolated billing', () => {
     expect(db.select().from(contents).all().at(-1)).toMatchObject({status,cost:status==='completed'?2:0});
     expect(db.select().from(users).all()[0].balance).toBe(status==='completed'?98:100);
     resumeSpecificationTasks(); expect(db.select().from(users).all()[0].balance).toBe(status==='completed'?98:100);
+  });
+  const disabledReason = '模型不存在或未启用，请检查 model 是否为后台模型编码或接入模型名';
+  const disabled = { error: { code: 'model_not_found', message: disabledReason } };
+  it.each([
+    ['video', disabled],
+    ['video', { error_code: 'model_not_found', error_message: disabledReason }],
+    ['video', { code: 'model_not_found', message: disabledReason }],
+    ['image', disabled],
+  ] as const)('refunds HTTP 400 model_not_found once for %s submission %#', async (kind, body) => {
+    if (kind === 'image') modelId = APIPATH_SUNBURST;
+    enable();
+    if (kind === 'image') db.update(modelPricing).set({ extraParams: '{"4K":7}' }).where(eq(modelPricing.modelPattern, modelId)).run();
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(body, { status: 400 })));
+    await handleSpecificationGeneration(request(kind === 'image' ? { resolution: '4K' } : {}), response(), kind);
+    const row = db.select().from(contents).all().at(-1)!;
+    expect(row).toMatchObject({ status: 'failed', cost: 0 });
+    const meta = JSON.parse(row.metadata);
+    expect(meta.requiresReview).not.toBe(true);
+    expect(meta.error).toContain('HTTP 400 code=model_not_found');
+    expect(meta.error).toContain(disabledReason);
+    expect(meta.error).not.toContain('待核实');
+    if (kind === 'video') {
+      expect(meta.videoSubmissionState).toBe('rejected');
+      expect(meta.apipathRejection).toEqual({ requestId: expect.any(String), message: meta.error, httpStatus: 400 });
+      expect(meta.apipathRejection.requestId).toBe(meta.apipathLogicalRequestId);
+    }
+    resumeSpecificationTasks(); resumeSpecificationTasks();
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(sqlite.prepare('SELECT amount,actual,state FROM billing_reservations WHERE id=?').get(meta.billingReservationId))
+      .toEqual({ amount: kind === 'image' ? 7 : 2, actual: 0, state: 'refunded' });
+    expect(db.select().from(users).all()[0].balance).toBe(100);
+  });
+  it.each([
+    [400, { ...disabled, task_no: 'accepted_1' }],
+    [400, { ...disabled, status: 'queued' }],
+    [400, { ...disabled, data: { task_id: 'conflict' } }],
+    [400, { ...disabled, data: [{ url: 'https://cdn.example/output.png' }] }],
+    [400, { ...disabled, state: 'accepted' }],
+    [400, { ...disabled, submission_uncertain: true }],
+    [400, { error: { code: 'other_error', message: disabledReason } }],
+    [503, disabled],
+  ] as const)('holds conflicting or unverified model rejection %# without replay', async (status, body) => {
+    enable();
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(body, { status })));
+    await handleSpecificationGeneration(request(), response(), 'video');
+    resumeSpecificationTasks(); resumeSpecificationTasks();
+    const meta = JSON.parse(db.select().from(contents).all().at(-1)!.metadata);
+    expect(meta.requiresReview).toBe(true);
+    if ('task_no' in body) expect(meta.videoId).toBe(body.task_no);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(db.select().from(users).all()[0].balance).toBe(98);
+  });
+  it.each(['same', 'different', 'receipt'])('recovers only the matching persisted POST rejection after interruption (%s)', async scenario => {
+    enable();
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('disconnect'); }));
+    await handleSpecificationGeneration(request(), response(), 'video');
+    const row = db.select().from(contents).all().at(-1)!;
+    const meta = JSON.parse(row.metadata);
+    const message = '[通联 提交] HTTP 400 code=model_not_found；原因：' + disabledReason;
+    Object.assign(meta, { videoSubmissionState: 'rejected', requiresReview: false, reviewKind: null, billingStatus: 'reserved',
+      apipathRejection: { requestId: scenario === 'different' ? 'old-id' : meta.apipathLogicalRequestId, message, httpStatus: 400 } });
+    sqlite.prepare("UPDATE billing_reservations SET state='reserved' WHERE id=?").run(meta.billingReservationId);
+    db.update(contents).set({ metadata: JSON.stringify(meta) }).where(eq(contents.id, row.id)).run();
+    if (scenario === 'receipt') {
+      const { persistVideoSubmissionReceipt } = await import('../server/services/videoSubmissionReceiptService.js');
+      persistVideoSubmissionReceipt({contentId: row.id, upstreamTaskId: 'existing', provider: 'apipath', channelId, channelApiKeyId: null});
+    }
+    resumeSpecificationTasks(); resumeSpecificationTasks();
+    const updated = db.select().from(contents).all().at(-1)!;
+    if (scenario === 'same') {
+      expect(updated).toMatchObject({status: 'failed', cost: 0});
+      expect(JSON.parse(updated.metadata).error).toBe(message);
+    } else {
+      expect(updated.status).not.toBe('failed');
+      expect(JSON.parse(updated.metadata).requiresReview).toBe(true);
+    }
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(db.select().from(users).all()[0].balance).toBe(scenario === 'same' ? 100 : 98);
+  });
+  it('does not refund a model error with a conflicting task header', async () => {
+    enable();
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(disabled, {status: 400, headers: {'x-task-id': 'possible-task'}})));
+    await handleSpecificationGeneration(request(), response(), 'video');
+    expect(JSON.parse(db.select().from(contents).all().at(-1)!.metadata).requiresReview).toBe(true);
+    expect(db.select().from(users).all()[0].balance).toBe(98);
+  });
+  it('keeps a 400 model_not_found on GET as a query error', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(disabled, { status: 400 })));
+    await expect(pollApipathVideo({ baseUrl: 'https://provider.invalid', apiKey: key }, 'original'))
+      .rejects.toMatchObject({ status: 400, uncertain: true });
   });
   it.each([400,401])('refunds documented rejection %s exactly once',async status=>{
     enable();vi.stubGlobal('fetch',vi.fn(async()=>Response.json({error:{code:status===400?'invalid_request_error':'invalid_api_key',message:'真实拒绝原因'}},{status})));

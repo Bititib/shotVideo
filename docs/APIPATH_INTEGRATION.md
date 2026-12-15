@@ -1,5 +1,42 @@
 # 通联 / Vx-魅影接入记录
 
+## 2026-12-15 模型未启用时的提交拒绝
+
+通联文档样本 `tests/fixtures/apipath-docs-20261120.json` 把模型不存在或未启用列为 HTTP 400，示例错误码为 `invalid_request_error`。本次后台记录显示，同一原因也会返回 `model_not_found`。图片和视频 POST 遇到后者且无受理证据时，保留诊断、结束订单并按原预扣来源退款。查询报错、任务编号、受理状态或结果与错误并存时，不凭此错误退款。
+
+视频提交拒绝记录绑定本次逻辑请求。重启时须匹配原请求、订单和预扣，并排除已有受理回执。批量任务仅在渠道已确认失败后，用诊断中的模型关闭错误码阻止自动重试。旧版待核实记录仅有展示文本，不能据此批量退款。
+
+### 只读排查旧订单
+
+在服务器执行以下命令可查看仍待核实的同类记录。批量订单查批次账本，普通订单查预扣账本。核对通联侧是否受理、实际扣费和本地退款流水后再处理。查询不会修改订单或余额。
+
+```bash
+cd /opt/shotVideo && docker compose exec -T app node - <<'NODE'
+const db = require('better-sqlite3')('/app/data/app.db', { readonly: true });
+db.pragma('query_only = ON');
+console.table(db.prepare(`
+  WITH pending AS (
+    SELECT id, type, model_id, created_at, metadata AS m
+    FROM contents WHERE status IN ('queued','processing','review') AND json_valid(metadata)
+  )
+  SELECT c.id, datetime(c.created_at,'+8 hours') AS beijing_time, c.type, c.model_id,
+    json_extract(m,'$.reviewKind') AS review_kind,
+    coalesce(nullif(json_extract(m,'$.videoId'),''),json_extract(m,'$.upstreamTaskId'),v.upstream_task_id) AS upstream_id,
+    json_extract(m,'$.batchItemId') AS batch_item, coalesce(b.billing_state,r.state) AS billing_state,
+    coalesce(b.unit_cost,r.amount) AS reserved_amount
+  FROM pending c
+  LEFT JOIN video_submission_receipts v ON v.content_id=c.id
+  LEFT JOIN billing_reservations r ON r.id=json_extract(m,'$.billingReservationId')
+  LEFT JOIN video_batch_items b ON b.id=json_extract(m,'$.batchItemId') AND b.content_id=c.id
+  WHERE json_extract(m,'$.actualChannel')='apipath'
+    AND json_extract(m,'$.requiresReview')=1
+    AND instr(json_extract(m,'$.error'),'[通联 提交] HTTP 400 code=model_not_found；')>0
+  ORDER BY c.id DESC
+`).all());
+db.close();
+NODE
+```
+
 ## 渠道通用 API Key
 
 后台只需填写一次渠道 API Key，目录查询和图片、视频请求使用同一凭据。编辑时留空保留当前设置。替换时沿用已有模型绑定，并保留旧任务原凭据用于恢复查询。历史分类密钥配置继续兼容。

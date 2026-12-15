@@ -17,12 +17,26 @@ export function apipathTaskId(raw: any): string {
   if (new Set(ids).size > 1) throw new ApipathError('通联返回的任务编号互相冲突，请核实原请求');
   return ids[0] || '';
 }
+const apipathCode = (raw: any) => raw?.error?.code ?? raw?.error_code ?? raw?.code ?? (typeof raw?.error === 'string' ? raw.error : undefined);
 const diagnostic = (c: ApipathChannel, stage: string, raw: any, status = 0) => {
-  const code = raw?.error?.code ?? raw?.error_code ?? raw?.code ?? (typeof raw?.error === 'string' ? raw.error : undefined);
+  const code = apipathCode(raw);
   const reason = raw?.error?.message ?? raw?.error_message ?? raw?.message ?? (typeof raw?.error === 'string' ? raw.error : '上游未提供具体原因');
   const text = `[通联 ${stage}] HTTP ${status || '未提供'} code=${String(code ?? '未提供')}；原因：${sanitizedGenerationReason(reason)}`;
   return sanitizedGenerationReason(c.apiKey ? text.split(c.apiKey).join('[密钥已隐藏]') : text);
 };
+
+// A conflicting receipt must prevent a refund even when its shape is not
+// sufficient to start polling (for example, an ID inside an image result).
+function hasDispatchEvidence(raw: any, headers: Headers): boolean {
+  if (headers.get('x-task-id') || headers.get('task-id') || headers.get('location')) return true;
+  const data = Array.isArray(raw?.data) ? raw.data : [raw?.data];
+  return [raw, ...data, raw?.task, raw?.result].some(item =>
+    item?.task_no || item?.task_id || item?.taskId || item?.id || item?.poll_url || item?.url || item?.b64_json ||
+    item?.submission_uncertain || item?.accepted || item?.success === true ||
+    [item?.status, item?.state].some(state =>
+      ['queued', 'pending', 'running', 'processing', 'in_progress', 'completed', 'success', 'succeeded', 'accepted']
+        .includes(String(state).trim().toLowerCase())));
+}
 
 /** No POST retries: the provider explicitly does not implement idempotency. */
 export async function apipathRequest(c: ApipathChannel, endpoint: string, body?: object | FormData,
@@ -45,9 +59,12 @@ export async function apipathRequest(c: ApipathChannel, endpoint: string, body?:
   const id = submitting ? apipathTaskId(raw) : '';
   if (id) onTask(id);
   if (!response.ok || (submitting && !id && raw?.error)) {
-    // Only documented pre-dispatch rejections constitute refund evidence.
+    // Live HTTP 400 model_not_found is the disabled-model variant of the
+    // documented invalid_request_error. Never infer it from the message alone.
     const code = raw?.error?.code ?? raw?.error_code ?? (typeof raw?.error === 'string' ? raw.error : undefined);
-    const rejected = submitting && !id && ((response.status === 400 && ['invalid_request_error','invalid_request','reference_duration_missing','unsupported_media','provider_param_rejected'].includes(code))
+    const rejected = submitting && !id && !hasDispatchEvidence(raw, response.headers) && (
+      (response.status === 400 && apipathCode(raw) === 'model_not_found')
+      || (response.status === 400 && ['invalid_request_error','invalid_request','reference_duration_missing','unsupported_media','provider_param_rejected'].includes(code))
       || (endpoint==='/v1/video/generations' && response.status===400 && typeof raw?.error==='string' && Boolean(raw.error.trim()))
       || (response.status === 401 && code === 'invalid_api_key') || (response.status === 429 && code === 'rate_limit_exceeded')
       || ([500,502].includes(response.status) && code === 'provider_error'));

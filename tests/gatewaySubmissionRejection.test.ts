@@ -8,6 +8,13 @@ import {
 import { submissionFailure } from '../server/services/specificationAdapters.js';
 
 describe('gateway hidden-model and missing-ID submission classification', () => {
+  it.each(['openai', 'siyuetian', 'newtoken', 'mjnewapi', 'julun', 'snumom', 'longxia', 'miaowu', 'sudashui', 'megaby', 'pidoi', 'mingfei'])(
+    '%s handles a structured 400 model_not_found on the shared video gateway only without an accepted task', type => {
+      const error = { code: 'model_not_found', message: '模型不存在或未启用，请检查 model 是否为后台模型编码或接入模型名' };
+      const classify = (extra: object) => submissionFailure(400, JSON.stringify({ error, ...extra }), { type }, true);
+      expect(classify({})).toMatchObject({ confirmedFailure: true, uncertain: false, retrySafe: false });
+      expect(classify({ task_id: 'already-accepted' })).toMatchObject({ confirmedFailure: false, uncertain: true });
+    });
   it.each(['openai', 'siyuetian', 'newtoken', 'mjnewapi', 'julun', 'longxia', 'miaowu', 'megaby', 'snumom'] as const)(
     '%s classifies 503 hidden-model / no-available-channel routing errors as explicit rejection instead of pending review',
     (type) => {

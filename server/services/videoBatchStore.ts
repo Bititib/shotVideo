@@ -11,8 +11,12 @@ export interface BatchLedger {
 }
 export const BATCH_ACTIVE = ['dispatching', 'running', 'review'];
 const permanentFailure = /提示词|5000|审核|违规|敏感|不支持|不允许|参数|格式|鉴权|余额不足|未配置|\((?:400|401|403|404|413|415|422)\)|素材.*(无效|错误)|invalid|moderation|policy|unsupported|permission|unauthorized/i;
+// Only apply to already confirmed failures. Never infer refund eligibility from text.
+export function isDisabledModelDiagnostic(message: string) {
+  return /^\[[^\]\r\n]+\] HTTP \d{3} code=(?:model_not_found|model_disabled)(?=$|[\s:：;；])/i.test(message);
+}
 export function canRetryBatchFailure(message: string, confirmedFailure: boolean) {
-  return confirmedFailure && !permanentFailure.test(message);
+  return confirmedFailure && !isDisabledModelDiagnostic(message) && !permanentFailure.test(message);
 }
 export function isBatchQueryUncertain(payload: any, normalizedStatus: unknown) {
   const values = [payload, payload?.data, payload?.error].filter(v => v && typeof v === 'object');
