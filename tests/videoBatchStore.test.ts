@@ -150,6 +150,8 @@ describe('batch reservation ledger (isolated SQLite)', () => {
   });
   it('requires explicit confirmation before automatic retry', () => {
     expect(canRetryBatchFailure('network timeout', false)).toBe(false);
+    expect(canRetryBatchFailure('[上游诊断 四月天视频 提交被拒绝] HTTP 400 code=duplicate_failed_request：相同任务之前已经失败过', true)).toBe(false);
+    expect(canRetryBatchFailure('[上游诊断 其他渠道 提交] HTTP 400 code=duplicate_failed_request：重试', true)).toBe(true);
     expect(canRetryBatchFailure('[通联 提交] HTTP 400 code=model_not_found；原因：模型不存在或未启用', true)).toBe(false);
     expect(canRetryBatchFailure('[上游诊断 晚风 提交] HTTP 503 code=model_not_found：分组无此模型', true)).toBe(false);
     expect(canRetryBatchFailure('[上游诊断 openai 提交] HTTP 400 code=model_disabled：已关闭', true)).toBe(false);

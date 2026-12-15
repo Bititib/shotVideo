@@ -274,7 +274,7 @@ describe('四月天 Seedance C4 integration', () => {
     enable(); completed(); const res = response();
     const token = { id: 1, userId: 1, allowedModels: [] };
     await handleSpecificationGeneration(request(), res, 'video', { token, reserve: amount => reserveUserCharge(1, amount, 'api_test') });
-    expect(res.body).toMatchObject({ model: MODEL, status: 'queued', id: expect.stringMatching(/^task_\d+$/) });
+    expect(res.body).toMatchObject({ model: MODEL, status: 'processing', phase: 'submitting', id: expect.stringMatching(/^task_\d+$/) });
     await vi.waitFor(() => expect(record().status).toBe('completed'));
     expect(record().cost).toBe(6); expect(balance()).toBe(94);
   });

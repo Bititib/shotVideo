@@ -16,7 +16,9 @@ export function isDisabledModelDiagnostic(message: string) {
   return /^\[[^\]\r\n]+\] HTTP \d{3} code=(?:model_not_found|model_disabled)(?=$|[\s:：;；])/i.test(message);
 }
 export function canRetryBatchFailure(message: string, confirmedFailure: boolean) {
-  return confirmedFailure && !isDisabledModelDiagnostic(message) && !permanentFailure.test(message);
+  return confirmedFailure && !isDisabledModelDiagnostic(message)
+    && !/^\[上游诊断 四月天视频 提交被拒绝\] HTTP 400 code=duplicate_failed_request\b/.test(message)
+    && !permanentFailure.test(message);
 }
 export function isBatchQueryUncertain(payload: any, normalizedStatus: unknown) {
   const values = [payload, payload?.data, payload?.error].filter(v => v && typeof v === 'object');
