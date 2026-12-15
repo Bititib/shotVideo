@@ -19,6 +19,8 @@ import { VideoRecoveryService } from '../server/services/videoRecoveryService.js
 import { validateBatchInput } from '../server/routes/videoBatches.js';
 import { defaultRoutingLimits } from '../shared/modelRouting.js';
 import { saveSiYueTianModelConfiguration } from '../server/services/siYueTianModelConfigurationService.js';
+import { createServer } from 'node:http';
+import { attachAdminSiYueTianTraces } from '../server/services/siYueTianSubmissionAudit.js';
 
 let channelId: number;
 const base = 'https://llm.chre3.com', taskId = 'task_minimax_original';
@@ -48,6 +50,59 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
 afterAll(() => sqlite.close());
+
+it('observes two identical 45s submissions with 12 references over loopback and records the actual HTTP refusal', async () => {
+  const modelId = 'configured-audit-video';
+  const received: string[] = [];
+  const local = createServer(async (req, res) => {
+    let text = '';
+    for await (const chunk of req) text += chunk;
+    received.push(text);
+    res.writeHead(400, {'content-type':'application/json', 'x-request-id':'req-' + received.length});
+    res.end(JSON.stringify({code:'duplicate_failed_request',
+      message:'相同任务之前已经失败过，请修改参数或参考素材后重试'}));
+  });
+  await new Promise<void>(resolve => local.listen(0,'127.0.0.1',resolve));
+  const port = (local.address() as import('node:net').AddressInfo).port;
+  const nativeFetch = globalThis.fetch;
+  try {
+    vi.stubGlobal('fetch',vi.fn(async (url:string,init?:RequestInit) => {
+      if (url.endsWith('/api/pricing')) return Response.json({
+        supported_endpoint:{'openai-video':{path:'/v1/videos',method:'POST'}},
+        data:[{model_name:modelId,supported_endpoint_types:['openai-video']}],
+      });
+      if (url.endsWith('/v1/models')) return Response.json({data:[{id:modelId}]});
+      expect(url).toBe(base+'/v1/videos');
+      return nativeFetch('http://127.0.0.1:'+port+'/v1/videos',init);
+    }));
+    const limits = defaultRoutingLimits();
+    await saveSiYueTianModelConfiguration(channelId, {modelId, upstreamModel:modelId,displayName:'诊断测试',
+      enabled:true,routeEnabled:true,limits:{...limits,maxImages:9,maxVideos:3,duration:{...limits.duration,max:45}}},null);
+    db.update(models).set({isActive:1}).where(eq(models.modelId,modelId)).run();
+    db.insert(modelPricing).values({modelPattern:modelId,billingType:'per_call',inputPrice:3}).run();
+    vi.spyOn(referenceValidation,'validateAndNormalizeImageReferences').mockImplementation(async images=>images);
+    const body = {model:modelId,seconds:45,aspect_ratio:'16:9',prompt:'never-log-this-prompt',
+      image_refs:Array.from({length:9},(_,i)=>'https://cdn.example/'+i+'.png'),
+      video_refs:Array.from({length:3},(_,i)=>'https://cdn.example/'+i+'.mp4')};
+    for (let n=1;n<=2;n++) {
+      await handleSpecificationGeneration(request(body),response(),'video');
+      expect(record()).toMatchObject({status:'failed',cost:0});
+      expect(balance()).toBe(100);
+      const item = record();
+      attachAdminSiYueTianTraces(sqlite,[item]);
+      expect(item).toMatchObject({siYueTianTrace:{stage:'rejected',code:'duplicate_failed_request',httpStatus:400,
+        bodySentMs:expect.any(Number),requestId:'req-'+n}});
+      expect(JSON.stringify((item as any).siYueTianTrace)).not.toMatch(/never-log|cdn.example|test-only-key/);
+      expect(item.metadata).not.toContain('siYueTianTrace');
+    }
+    expect(received).toHaveLength(2);
+    expect(received[0]).toBe(received[1]);
+    expect(JSON.parse(received[1])).toMatchObject({duration:45,image_refs:body.image_refs,video_refs:body.video_refs});
+  } finally {
+    local.closeAllConnections();
+    await new Promise<void>(resolve=>local.close(()=>resolve()));
+  }
+});
 
 it('executes a model saved from the Siyuetian editor, then recovers its original task after its mapping is removed', async () => {
   const modelId = 'operator-video', upstreamModel = 'provider-video';

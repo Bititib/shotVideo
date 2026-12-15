@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import type { Request, Response } from 'express';
 import { sqlite } from '../db/index.js';
+import { noteSiYueTianReplay } from './siYueTianSubmissionAudit.js';
 import { createApiVideoRequestStore, type ApiVideoRequestRecord } from './apiVideoRequestStore.js';
 import { publicGenerationError } from '../../shared/generationMessages.js';
 import { zhiyingVideoDisplayName, zhiyingVideoInternalId } from '../../shared/zhiyingVideo.js';
@@ -52,6 +53,7 @@ export async function claimApiVideoRequest(req: Request, token: { id: number; us
     : requests.claim(tokenId, userId, createHash('sha256').update('header:' + key).digest('hex'), fingerprint, alternate);
   if (claim.mismatch) throw Object.assign(new Error('同一个 Idempotency-Key 已用于不同参数或素材，请为新任务使用新的键'), { status: 409, code: 'idempotency_conflict' });
   if (claim.fresh) (req as VideoRequest)[context] = claim.record.id;
+  else if (claim.record.contentId) noteSiYueTianReplay(sqlite, claim.record.contentId);
   return claim;
 }
 

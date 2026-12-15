@@ -7,6 +7,9 @@ import { image2proCredential, Image2proError } from './image2proAdapter.js';
 import { isMinikeyChannel, minikeyCredential } from './minikeyAdapter.js';
 import { prepareMediaSubmission } from '../../shared/mediaReferences.js';
 import { isSiYueTianManagedVideoModel, siYueTianManagedVideoInputErrors } from '../../shared/siYueTianManagedVideo.js';
+import { logSiYueTianSettlement, saveSiYueTianTrace } from './siYueTianSubmissionAudit.js';
+import type { SiYueTianSubmissionTrace } from '../../shared/siYueTianSubmissionTrace.js';
+import { CHANNEL_MODEL_ROUTE_PREFIX } from '../../shared/channelModelConfiguration.js';
 import { isConfiguredZhiyingModel as isZhiyingVideoModel } from './zhiyingModelRegistry.js';
 import { normalizeZhiyingRequest, assertZhiyingOriginalChannel, zhiyingPayloadHash } from './zhiyingVideoExecution.js';
 import { createZhiyingVideo } from './zhiyingVideoAdapter.js';
@@ -539,19 +542,25 @@ async function pollVideo(id: number, channel: any, taskId: string, onEvent: (dat
 }
 async function runVideo(id: number, candidates: RouteCandidate[], request: SpecificationRequest, onEvent: (data: any) => void) {
   for (const target of candidates) {
+    const siYueTian = target.route.siYueTianVideo || (!target.route.id.startsWith(CHANNEL_MODEL_ROUTE_PREFIX)
+      && isSiYueTianManagedVideoModel(target.route.executionModel));
+    const localBlock = (localReason: SiYueTianSubmissionTrace['localReason']) => {
+      if (siYueTian) saveSiYueTianTrace(sqlite, id, { stage:'local_block', at:new Date().toISOString(), localReason });
+    };
     // Re-read manual switches immediately before submission, including queued jobs.
     const unavailable = () => routeUnavailableReason(metadata(id).requestedModel, target, request.input);
     const skippedReason = unavailable();
     if (skippedReason) {
+      localBlock('route');
       patch(id, { routingAttempts: [...(metadata(id).routingAttempts || []), { routeId: target.route.id, reason: skippedReason, stage: 'pre_submit', at: new Date().toISOString() }] });
       continue;
     }
-    if (!claimRouteProbe(target.healthKey)) continue;
+    if (!claimRouteProbe(target.healthKey)) { localBlock('capacity'); continue; }
     const attempt = async () => {
       const current = db.select().from(contents).where(eq(contents.id, id)).get();
       if (!current || ['completed', 'failed'].includes(current.status || '')) return;
       const changed = unavailable();
-      if (changed) throw new SpecificationUpstreamError(changed, true);
+      if (changed) { localBlock('route'); throw new SpecificationUpstreamError(changed, true); }
       patch(id, { routingRouteId: target.route.id, routingHealthKey: target.healthKey, channelId: target.channel.id,
         channelApiKeyId: target.channel.apiKeyId, upstreamModel: target.route.upstreamModel, actualModel: target.route.executionModel,
         actualChannel: target.channel.type, progressText: '正在提交生成任务' }, 'processing');
@@ -560,8 +569,10 @@ async function runVideo(id: number, candidates: RouteCandidate[], request: Speci
       let claimed = false;
       let dispatchPrepared = false;
       let pollingStarted = false;
+      let beforeSend: SiYueTianSubmissionTrace['localReason'] = 'batch_guard';
       try {
         if (!['zhiying','yinhe'].includes(target.channel.type) && !markBatchSubmitting(id)) throw fail('任务已停止', 409);
+        beforeSend = 'preparation';
         taskId = await submitSpecificationVideo(target, metadata(id).kkLogicalRequestId ? { ...request, submissionKey: metadata(id).kkLogicalRequestId } : request, submissionMetadata => {
           if (target.channel.type === 'zhiying') {
             if (submissionMetadata?.zhiyingInitialTask) {
@@ -598,6 +609,7 @@ async function runVideo(id: number, candidates: RouteCandidate[], request: Speci
               const reason = unavailable();
               if (reason || !markBatchSubmitting(id)) throw new SpecificationUpstreamError(reason || '原任务已提交或停止',false,false,false,0,true);
             }
+            beforeSend = 'submission_guard';
             try { claimVideoSubmission(id, target.channel.timeout || 120_000); claimed = true; }
             catch (error: any) { throw new SpecificationUpstreamError(error.message, false, true); }
           }
@@ -625,7 +637,7 @@ async function runVideo(id: number, candidates: RouteCandidate[], request: Speci
           }
           patch(id, { ...submissionMetadata, submissionStartedAt: new Date().toISOString() });
           dispatchPrepared = true;
-        });
+        }, trace => saveSiYueTianTrace(sqlite, id, trace));
         if (!['wanfeng','yinhe'].includes(target.channel.type)) {
           acceptVideoSubmission(id, taskId, { provider: isSnumomWanChannel(target.channel) ? 'snumom' : target.channel.type || '',
             channelId: target.channel.id, channelApiKeyId: target.channel.apiKeyId });
@@ -635,6 +647,7 @@ async function runVideo(id: number, candidates: RouteCandidate[], request: Speci
         pollingStarted = true;
         await pollVideo(id, target.channel, taskId, onEvent);
       } catch (e: any) {
+        if (!dispatchPrepared && !taskId) localBlock(beforeSend);
         if (e instanceof SpecificationUpstreamError && e.zonghengSubmissionError) recordZonghengSubmissionError(id, e.zonghengSubmissionError);
         const uncertain = Boolean(taskId) || e instanceof SpecificationUpstreamError && e.uncertain
           || dispatchPrepared && !(e instanceof SpecificationUpstreamError && (e.retrySafe || e.confirmedFailure));
@@ -1180,6 +1193,7 @@ export async function handleSpecificationGeneration(req: Request, res: Response,
       catch (e: any) { handleUnexpectedGenerationError(id!, e.message || '任务处理异常'); emit({ type: kind === 'video' ? 'status' : 'error', message: '请在生成记录查看任务状态' }); }
       finally {
         active.delete(id!);
+        if (kind === 'video' && (configuredSiYueTian || isSiYueTianManagedVideoModel(modelId))) logSiYueTianSettlement(sqlite, id!);
         if (apiContext) { const record = db.select().from(contents).where(eq(contents.id, id!)).get();
           if (record) { const meta = JSON.parse(record.metadata); try { db.insert(apiLogs).values({ tokenId: token.id, channelId: meta.channelId, model: modelId, upstreamModel: meta.upstreamModel, cost: record.cost, status: record.status === 'completed' ? 'success' : 'error', errorMessage: record.status === 'completed' ? null : meta.error || meta.upstreamQueryError || null, durationMs: Date.now() - meta.startedAt }).run(); } catch (error: any) { console.warn('[specification] api log failed', id, error.message); } }
         }

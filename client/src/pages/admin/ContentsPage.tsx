@@ -13,6 +13,7 @@ import { adminApi } from '../../api/admin';
 import { getVideoReferenceAssets } from '../../utils/videoPromptRefs';
 import { getContentFailureInfo } from '../../utils/contentFailure';
 import { formatBeijingTime } from '../../../../shared/time';
+import type { SiYueTianSubmissionTrace } from '../../../../shared/siYueTianSubmissionTrace';
 import { formatContentGenerationTime } from '../../utils/videoTiming';
 import './ContentsPage.css';
 
@@ -32,6 +33,32 @@ interface ContentItem {
   userEmail: string | null;
   userName: string | null;
   canCancelLegacyPidoiImage?: boolean;
+  siYueTianTrace?: SiYueTianSubmissionTrace;
+}
+
+function SubmissionTrace({trace}: {trace: SiYueTianSubmissionTrace}) {
+  const title = {
+    local_block: '本地已拦截，本次未发送', dispatch_started: '已开始提交，尚无响应记录',
+    transport_error: '连接异常，无法确认是否受理', response_unreadable: '已收到响应，无法解析',
+    response_uncertain: '已收到响应，受理结果待核实', rejected: '接口已明确拒绝本次提交',
+    task_received: '接口已返回任务编号',
+  }[trace.stage];
+  const reason = trace.localReason && {
+    route:'线路检查未通过', capacity:'线路暂不可用', preparation:'请求准备失败',
+    batch_guard:'批次状态阻止提交', submission_guard:'订单提交保护',
+  }[trace.localReason];
+  return <section aria-label="四月天提交记录" className="rounded-xl border p-4 text-xs space-y-1 break-words">
+    <div className="font-semibold">四月天提交记录</div>
+    <p>{title}{reason && ' · ' + reason}</p>
+    <p>北京时间 {formatBeijingTime(trace.at)}{trace.elapsedMs != null && ' · 耗时 ' + trace.elapsedMs + ' ms'}</p>
+    {trace.endpoint && <p className="font-mono break-all">POST {trace.endpoint}</p>}
+    {trace.bodySentMs != null && <p>已观测到请求体发出 · {trace.bodySentMs} ms</p>}
+    {(trace.httpStatus || trace.code) && <p className="font-mono break-all">
+      {[trace.httpStatus && 'HTTP ' + trace.httpStatus, trace.code].filter(Boolean).join(' · ')}</p>}
+    {trace.requestId && <p className="break-all">接口请求 ID（非任务编号） {trace.requestId}</p>}
+    {!!trace.replayCount && <p>API 在本地复用原订单 {trace.replayCount} 次，未重复提交
+      {trace.lastReplayAt && ' · 最近一次 ' + formatBeijingTime(trace.lastReplayAt)}</p>}
+  </section>;
 }
 
 type AdminRoutingInfo = {
@@ -786,6 +813,7 @@ export default function ContentsPage() {
                     <span>{['failed', 'error'].includes(previewItem.status) ? '本次生成未获得结果' : '生成结果暂未就绪'}</span>
                   </div>}
 
+                  {previewItem.type === 'video' && previewItem.siYueTianTrace && <SubmissionTrace trace={previewItem.siYueTianTrace} />}
                   {previewItem.type === 'video' && ['queued', 'processing'].includes(displayStatus(previewItem)) && (() => {
                     const meta = parseMeta(previewItem.metadata);
                     const details = [...new Set([meta.progressText, meta.upstreamQueryError, meta.resultSaveError]

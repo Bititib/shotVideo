@@ -45,6 +45,19 @@ beforeEach(() => {
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
+it('separates provider response, request ID and local API replay in the admin dialog', async () => {
+  const row = {...item, siYueTianTrace:{stage:'rejected', at:'2026-12-15T14:10:32Z', httpStatus:400,
+    requestId:'req-18899', code:'duplicate_failed_request', replayCount:1, endpoint:'https://llm.chre3.com/v1/videos'}};
+  vi.mocked(adminApi.getContents).mockResolvedValue({items:[row],total:1} as any);
+  render(<MemoryRouter><ContentsPage /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button',{name:'查看本地记录 13360 详情'}));
+  const trace = await screen.findByLabelText('四月天提交记录');
+  expect(trace.textContent).toContain('接口已明确拒绝本次提交');
+  expect(trace.textContent).toContain('HTTP 400 · duplicate_failed_request');
+  expect(trace.textContent).toContain('req-18899');
+  expect(trace.textContent).toContain('复用原订单 1 次');
+});
+
 it('shows the supplement and confirmed-refund controls for historical placeholder IDs', async () => {
   const broken = {...item, status:'review',cost:7,metadata:JSON.stringify({reviewKind:'submission',billingStatus:'review',requiresReview:true,
     videoId:'未取得上游任务 ID',upstreamTaskId:'未取得上游任务 ID',error:'HTTP 502'})};

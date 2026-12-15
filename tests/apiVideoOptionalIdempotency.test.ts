@@ -7,6 +7,9 @@ import { createHash } from 'node:crypto';
 import { db, sqlite } from '../server/db/index.js';
 import { users, apiTokens, models, modelPricing, contents } from '../server/db/schema.js';
 import v1Routes from '../server/routes/v1.js';
+import adminRoutes from '../server/routes/admin.js';
+import { env } from '../server/config/env.js';
+import jwt from 'jsonwebtoken';
 import { ChannelService } from '../server/services/channelService.js';
 import { resumeSpecificationTasks } from '../server/services/specificationGenerationService.js';
 
@@ -30,6 +33,7 @@ async function settled(id: string) {
 }
 beforeAll(async () => {
   const app = express(); app.use(express.json()); app.use('/v1', v1Routes);
+  app.use('/admin', adminRoutes);
   server = await new Promise<Server>(resolve => { const instance = app.listen(0, '127.0.0.1', () => resolve(instance)); });
   origin = 'http://127.0.0.1:' + (server.address() as any).port;
 });
@@ -53,6 +57,34 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 afterAll(async () => { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); sqlite.close(); });
 
 describe('optional video idempotency through real routes and isolated billing', () => {
+  it('records an actual SiYueTian replay without exposing the diagnostic or issuing a second POST', async () => {
+    const { SI_YUE_TIAN_MINIMAX_MODEL:model } = await import('../shared/siYueTianMinimax.js');
+    const { ensureSiYueTianMinimaxModel } = await import('../server/services/siYueTianMinimaxCatalog.js');
+    ChannelService.createChannel({name:'四月天',type:'openai',baseUrl:'https://llm.chre3.com/v1/',apiKey:'mock-api-key',
+      modelMapping:{[model]:model}});
+    ensureSiYueTianMinimaxModel(sqlite);
+    db.update(models).set({isActive:1}).run();
+    vi.stubGlobal('fetch',vi.fn(async () => {
+      posts++;
+      return Response.json({code:'duplicate_failed_request',message:'相同任务之前已经失败过'}, {
+        status:400, headers:{'x-request-id':'req-private-upstream'}});
+    }));
+    const body={model,prompt:'test',seconds:15,aspect_ratio:'21:9'};
+    const first=await api(paths[0],body,'retry-syt');
+    await vi.waitFor(()=>expect(rows()[0]?.status).toBe('failed'));
+    const replay=await api(paths[0],body,'retry-syt');
+    expect(replay.replayed).toBe('true');
+    expect(JSON.stringify([first.body,replay.body])).not.toMatch(/req-private-upstream|siyuetian_video_trace|siYueTianTrace|llm\.chre3\.com/);
+    expect(sqlite.prepare('SELECT replays FROM siyuetian_video_trace WHERE content_id=?').get(rows()[0].id)).toEqual({replays:1});
+    const detailUrl = origin + '/admin/contents/' + rows()[0].id;
+    const auth = (userId:number) => ({headers:{Authorization:'Bearer '+jwt.sign({userId}, env.JWT_SECRET)}});
+    expect((await nativeFetch(detailUrl,auth(1))).status).toBe(403);
+    db.insert(users).values({id:2,email:'audit-admin@example.test',username:'admin',role:'super_admin',passwordHash:'test'}).run();
+    const expected = {siYueTianTrace:{stage:'rejected',httpStatus:400,requestId:'req-private-upstream',replayCount:1}};
+    expect(await (await nativeFetch(detailUrl,auth(2))).json()).toMatchObject(expected);
+    expect(await (await nativeFetch(origin+'/admin/contents',auth(2))).json()).toMatchObject({items:[expected]});
+    expect(posts).toBe(1); expect(balance()).toBe(100);
+  });
   it.each(['', 'contains spaces'])('rejects an invalid explicit key %j before creating an order or charging', async key => {
     const response = await api(paths[0], video, key);
     expect(response.status).toBe(400); expect(rows()).toEqual([]); expect(posts).toBe(0); expect(balance()).toBe(100);

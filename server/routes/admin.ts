@@ -1,6 +1,7 @@
 import fundLedgerRoutes from './fundLedger.js';
 import { withFundContext } from '../db/fundLedger.js';
 import { sqlite as ledgerDb } from '../db/index.js';
+import { attachAdminSiYueTianTraces } from '../services/siYueTianSubmissionAudit.js';
 import modelSpecificationRoutes from './modelSpecifications.js';
 import pidoiImageAdminRoutes from './pidoiImageAdmin.js';
 import { canCancelLegacyPidoiImage } from '../services/legacyPidoiImageCancellation.js';
@@ -319,6 +320,7 @@ router.get('/contents', async (req: AuthRequest, res: Response) => {
       status: status as string,
       search: search as string,
     });
+    attachAdminSiYueTianTraces(ledgerDb, result.items);
     res.json(result);
   } catch (err: any) {
     res.status(500).json({ error: err.message || '获取内容列表失败' });
@@ -348,6 +350,7 @@ router.get('/contents/:id', async (req: AuthRequest, res: Response) => {
     const contentId = parseInt(req.params.id);
     const { ContentService, withAdminChannelName } = await import('../services/contentService.js');
     const item = ContentService.materializeAssetsForContent(contentId);
+    if (item.type === 'video') attachAdminSiYueTianTraces(ledgerDb, [item]);
     res.json({ ...withAdminChannelName(item),
       canCancelLegacyPidoiImage: item.type === 'image' && canCancelLegacyPidoiImage(contentId),
     });

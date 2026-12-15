@@ -275,7 +275,8 @@ export function standardVideoFormFields(model: string, prompt: string, input: Pi
   return { model, prompt, seconds: String(input.seconds), size: sizes[input.ratio] || input.ratio, resolution_name: input.resolution };
 }
 
-export async function submitSpecificationVideo(target: RouteCandidate, request: SpecificationRequest, onStarting: (metadata?: Record<string, unknown>) => void) {
+export async function submitSpecificationVideo(target: RouteCandidate, request: SpecificationRequest, onStarting: (metadata?: Record<string, unknown>) => void,
+  observeSiYueTian?: (trace: import('../../shared/siYueTianSubmissionTrace.js').SiYueTianSubmissionTrace) => void) {
   if (isXdealChannel(target.channel)) {
     const c = target.channel;
     const publish = (sources: string[]) => sources.map(source => publishSpecificationAsset(source, request.publicBaseUrl));
@@ -510,7 +511,7 @@ export async function submitSpecificationVideo(target: RouteCandidate, request: 
   }
   if (target.route.siYueTianVideo || !standard && isSiYueTianManagedVideoModel(exec)) {
     if (!target.route.siYueTianVideo && model !== siYueTianManagedVideoUpstreamModel(exec)) throw new SpecificationUpstreamError('四月天视频上游模型映射不一致', false, false, false, 0, true);
-    try { return await submitSiYueTianMinimax(c, request, url => publishSpecificationAsset(url, request.publicBaseUrl), onStarting, exec, target.route.siYueTianVideo ? model : undefined); }
+    try { return await submitSiYueTianMinimax(c, request, url => publishSpecificationAsset(url, request.publicBaseUrl), onStarting, exec, target.route.siYueTianVideo ? model : undefined, observeSiYueTian); }
     catch (error) {
       if (error instanceof SiYueTianMinimaxError) throw new SpecificationUpstreamError(error.message, false, error.uncertain, false, error.status, !error.uncertain);
       throw error;

@@ -7,6 +7,7 @@ import { env } from '../config/env.js';
 import { BalanceService } from './balanceService.js';
 import { captureFundEntries } from '../db/fundLedger.js';
 import { isDisabledModelDiagnostic, VideoBatchStore } from './videoBatchStore.js';
+import { logSiYueTianSettlement } from './siYueTianSubmissionAudit.js';
 import type { TierRequest } from '../middleware/tier.js';
 import { v6kManualBinding } from './v6kApprovedBindings.js';
 
@@ -165,6 +166,7 @@ function reconcile() {
       batchStore.fail(i.id, meta.error || '上游生成失败', confirmed && !finishOriginal, confirmed && finishOriginal);
       const settled = batchStore.item(i.id);
       const refunded = settled.billing_state === 'refunded';
+      if (refunded) logSiYueTianSettlement(sqlite, c.id);
       if (!refunded) {
         Object.assign(meta, { billingStatus: 'batch_reserved', queueRefunded: false, refundAmount: 0 });
         sqlite.prepare('UPDATE contents SET metadata=? WHERE id=?').run(JSON.stringify(meta), c.id);

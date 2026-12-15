@@ -15,6 +15,9 @@ import { canvasVideoReferenceLimits } from '../shared/canvasVideoReferences.js';
 import * as referenceValidation from '../server/services/imageReferenceValidationService.js';
 import { VideoRecoveryService } from '../server/services/videoRecoveryService.js';
 import { validateBatchInput } from '../server/routes/videoBatches.js';
+import { attachAdminSiYueTianTraces, noteSiYueTianReplay } from '../server/services/siYueTianSubmissionAudit.js';
+import * as guard from '../server/services/videoSubmissionGuard.js';
+import type { SiYueTianSubmissionTrace } from '../shared/siYueTianSubmissionTrace.js';
 
 let channelId: number;
 const base = 'https://llm.chre3.com', taskId = 'task_minimax_original';
@@ -106,6 +109,68 @@ describe('四月天 MiniMax H3 integration', () => {
     expect(() => validateBatchInput({ ...input, creatives: [{ ...input.creatives[0], reference_images: Array(10).fill('https://cdn.example/image.png') }] })).toThrow();
   });
   const duplicate = { code: 'duplicate_failed_request', message: '相同任务之前已经失败过，请修改参数或参考素材后重试' };
+  function adminTrace() {
+    const row: {id:number;type:string;siYueTianTrace?:SiYueTianSubmissionTrace} = {id:record().id, type:'video'};
+    attachAdminSiYueTianTraces(sqlite, [row]);
+    return row.siYueTianTrace;
+  }
+  it('distinguishes two identical POSTs from reusing one local order and never logs the request body', async () => {
+    enable();
+    const log = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const upstream = vi.fn(async () => {
+      expect(adminTrace()?.stage).toBe('dispatch_started');
+      return Response.json({ ...duplicate, detail:'untrusted body', request_id:'test-only-key' },
+        {status:400, headers:{'x-request-id':'req-18899'}});
+    });
+    vi.stubGlobal('fetch', upstream);
+    const ids = [];
+    for (let i=0; i<2; i++) {
+      await handleSpecificationGeneration(request({prompt:'private prompt'}), response(), 'video');
+      ids.push(record().id);
+      expect(adminTrace()).toMatchObject({stage:'rejected', endpoint:base+'/v1/videos', httpStatus:400,
+        code:'duplicate_failed_request', requestId:'req-18899', elapsedMs:expect.any(Number)});
+      expect(record().metadata).not.toContain('req-18899');
+      expect(record().status).toBe('failed');
+    }
+    expect(new Set(ids).size).toBe(2);
+    noteSiYueTianReplay(sqlite, record().id);
+    expect(adminTrace()).toMatchObject({stage:'rejected',replayCount:1, lastReplayAt:expect.any(String)});
+    expect(balance()).toBe(100);
+    expect(upstream).toHaveBeenCalledTimes(2);
+    const events = log.mock.calls.filter(([tag]) => tag === '[siyuetian-submit]');
+    expect(events.map(([,data]) => JSON.parse(data).stage)).toEqual([
+      'dispatch_started','rejected','billing','dispatch_started','rejected','billing','api_replay',
+    ]);
+    expect(JSON.parse(events[2][1]).state).toBe('refunded');
+    expect(JSON.stringify(events)).not.toMatch(/test-only-key|private prompt|untrusted body|Authorization/);
+  });
+  it('keeps refunds operational even if the diagnostics table cannot be written', async () => {
+    enable();
+    sqlite.exec('DROP TABLE IF EXISTS siyuetian_video_trace; CREATE TABLE siyuetian_video_trace (unavailable INTEGER)');
+    try {
+      vi.stubGlobal('fetch',vi.fn(async () => Response.json(duplicate, {status:400})));
+      await handleSpecificationGeneration(request(), response(), 'video');
+      expect(record()).toMatchObject({status:'failed', cost:0});
+      expect(balance()).toBe(100); expect(fetch).toHaveBeenCalledOnce();
+    } finally { sqlite.exec('DROP TABLE siyuetian_video_trace'); }
+  });
+  it('shows local submission guard refusal without implying a request was made', async () => {
+    enable(); vi.stubGlobal('fetch',vi.fn());
+    vi.spyOn(guard,'claimVideoSubmission').mockImplementationOnce(() => { throw new Error('本地提交保护'); });
+    await handleSpecificationGeneration(request(), response(), 'video');
+    expect(fetch).not.toHaveBeenCalled();
+    expect(adminTrace()).toMatchObject({stage:'local_block',localReason:'submission_guard'});
+    expect(adminTrace()?.httpStatus).toBeUndefined();
+  });
+  it('redacts secret-bearing fields and separates non-JSON responses from disconnects', async () => {
+    enable();
+    vi.stubGlobal('fetch',vi.fn(async () => new Response('<html>private content</html>', {
+      status:502,headers:{'x-request-id':'ref-test-only-key'}})));
+    await handleSpecificationGeneration(request(),response(),'video');
+    expect(adminTrace()).toMatchObject({stage:'response_unreadable',httpStatus:502});
+    expect(JSON.stringify(adminTrace())).not.toMatch(/private content|test-only-key/);
+    expect(balance()).toBe(98);
+  });
   it.each([duplicate, { error_code: duplicate.code, error_message: duplicate.message },
     { error: duplicate, data: {} }, { error: duplicate }])('refunds a refused duplicate submission exactly once %#', async body => {
     enable();
@@ -200,6 +265,7 @@ describe('四月天 MiniMax H3 integration', () => {
       return Response.json({ status: 'queued' });
     }));
     await handleSpecificationGeneration(request(), response(), 'video');
+    expect(adminTrace()?.stage).toBe(mode === 'disconnect' ? 'transport_error' : 'response_uncertain');
     expect(JSON.parse(record().metadata).requiresReview).toBe(true);
     resumeSpecificationTasks(); resumeSpecificationTasks();
     expect(fetch).toHaveBeenCalledOnce(); expect(balance()).toBe(98);

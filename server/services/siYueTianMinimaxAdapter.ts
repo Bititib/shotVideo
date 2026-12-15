@@ -5,6 +5,8 @@ import type { SpecificationRequest } from './specificationAdapters.js';
 import { fetchVideoTaskResponse } from './videoPollDeadline.js';
 import { upstreamDiagnostic, transportDiagnostic } from './upstreamDiagnostic.js';
 import { videoErrorTaskId, videoRequestNotSent } from './videoSubmissionErrors.js';
+import { submissionTransportTrace } from './submissionTransportTrace.js';
+import type { SiYueTianSubmissionTrace } from '../../shared/siYueTianSubmissionTrace.js';
 
 const base = (url: string) => url.replace(/\/+$/, '').replace(/\/v1$/i, '');
 const dataOf = (raw: any) => raw?.data && !Array.isArray(raw.data) ? raw.data : raw;
@@ -58,32 +60,53 @@ export function normalizeSiYueTianMinimaxTask(raw: any, channel: any, taskId: st
 }
 export async function submitSiYueTianMinimax(channel: any, request: SpecificationRequest,
   publish: (url: string) => string, onStarting: (meta?: Record<string, unknown>) => void, model = SI_YUE_TIAN_MINIMAX_MODEL,
-  configuredUpstreamModel?: string) {
+  configuredUpstreamModel?: string, observe?: (trace: SiYueTianSubmissionTrace) => void) {
   if (!isSiYueTianVideoHost(channel.baseUrl)) throw new SiYueTianMinimaxError('此线路须使用四月天渠道', false);
   const origin = configuredUpstreamModel ? siYueTianVideoOrigin(channel.baseUrl) : base(channel.baseUrl);
   if (!origin) throw new SiYueTianMinimaxError('请使用四月天 HTTPS 渠道地址', false);
   const payload = configuredUpstreamModel
     ? buildSiYueTianVideoPayload(request, publish, configuredUpstreamModel)
     : buildSiYueTianMinimaxPayload(request, publish, model);
+  const body = JSON.stringify(payload), timeout = channel.timeout || 120_000;
   onStarting(configuredUpstreamModel ? { siYueTianVideoCredential: siYueTianVideoCredential(channel) } : undefined);
+  const trace = submissionTransportTrace(timeout, Buffer.byteLength(body));
+  const safeId = (value: unknown) => typeof value === 'string' && /^[A-Za-z0-9_.-]{1,128}$/.test(value)
+    && !/^(sk-|sess-|bearer|gh[pousr]_|github_pat_)/i.test(value) && !(channel.apiKey && value.includes(channel.apiKey)) ? value : undefined;
+  const record = (stage: SiYueTianSubmissionTrace['stage'], raw?: any) => {
+    try {
+      const t = trace.snapshot();
+      observe?.({stage, at:t.startedAt, endpoint:new URL(origin).origin + '/v1/videos',
+        elapsedMs:t.elapsedMs, bodySentMs:t.requestBodySentMs, httpStatus:t.httpStatus,
+        requestId:safeId(t.requestId) || safeId(raw?.request_id ?? raw?.requestId ?? raw?.error?.request_id ?? raw?.data?.request_id),
+        code:safeId(raw?.error?.code ?? raw?.error_code ?? raw?.code ?? t.transportCode)});
+    } catch { /* Diagnostics must not affect generation, receipt persistence or settlement. */ }
+  };
+  record('dispatch_started');
   let response: Response;
+  let text: string;
   try {
-    response = await fetchVideoTaskResponse(origin + '/v1/videos', { method: 'POST', redirect: 'error',
-      headers: { Authorization: 'Bearer ' + channel.apiKey, 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }, channel.timeout || 120_000);
-  } catch (error: any) { throw new SiYueTianMinimaxError(transportDiagnostic('四月天视频', '提交', error, channel.apiKey), !videoRequestNotSent(error)); }
-  const text = await response.text();
+    response = await trace.run(() => fetchVideoTaskResponse(origin + '/v1/videos', { method: 'POST', redirect: 'error',
+      headers: { Authorization: 'Bearer ' + channel.apiKey, 'Content-Type': 'application/json' }, body }, timeout));
+    trace.response(response);
+    text = await response.text();
+    trace.bodyComplete();
+  } catch (error: any) {
+    record('transport_error');
+    throw new SiYueTianMinimaxError(transportDiagnostic('四月天视频', '提交', error, channel.apiKey), !videoRequestNotSent(error));
+  } finally { trace.close(); }
   let raw: any;
   try { raw = JSON.parse(text); }
-  catch { throw new SiYueTianMinimaxError(upstreamDiagnostic('四月天视频', '提交响应非 JSON，受理结果未知', text, channel.apiKey, response.status), true, response.status); }
+  catch { record('response_unreadable'); throw new SiYueTianMinimaxError(upstreamDiagnostic('四月天视频', '提交响应非 JSON，受理结果未知', text, channel.apiKey, response.status), true, response.status); }
   let taskId: string;
   try { taskId = siYueTianMinimaxTaskId(raw); }
-  catch (error: any) { throw new SiYueTianMinimaxError(error.message, true, response.status); }
+  catch (error: any) { record('response_uncertain', raw); throw new SiYueTianMinimaxError(error.message, true, response.status); }
   // Save the original receipt before interpreting a gateway HTTP error or a terminal task state.
   if (taskId) {
     const state = String(dataOf(raw)?.status || '').toLowerCase();
     onStarting({ videoId: taskId, upstreamTaskId: taskId,
       ...(['completed', 'succeeded', 'success', 'done', 'failed', 'error', 'cancelled', 'canceled', 'failure'].includes(state)
         ? { siYueTianMinimaxInitialTask: raw } : {}) });
+    record('task_received', raw);
     return taskId;
   }
   const data = dataOf(raw);
@@ -104,6 +127,7 @@ export async function submitSiYueTianMinimax(channel: any, request: Specificatio
         .includes(String(item?.status || item?.state).trim().toLowerCase()));
     rejected = response.status === 400 && !conflicting;
   }
+  record(rejected ? 'rejected' : 'response_uncertain', raw);
   throw new SiYueTianMinimaxError(upstreamDiagnostic('四月天视频', rejected ? '提交被拒绝' : '提交未取得任务编号，受理结果未知', raw, channel.apiKey, response.status), !rejected, response.status);
 }
 export async function pollSiYueTianMinimax(channel: any, taskId: string) {
