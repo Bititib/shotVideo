@@ -1,3 +1,4 @@
+import { fetchMuyeContent } from './muyeAdapter.js';
 import type { ZhiyingTransport } from '../../shared/zhiyingModelConfiguration.js';
 import { isMinikeyChannel, fetchMinikeyFile, minikeyCredential } from './minikeyAdapter.js';
 import { isHussChannel } from './hussVideoAdapter.js';
@@ -92,7 +93,7 @@ export async function downloadAndLocalizeVideo(
   const snumomContent = channel && isSnumomWanChannel(channel) && url === snumomContentUrl(channel.baseUrl,videoId);
   const authenticatedV6kContent = channel && isZonghengChannel(channel) && url === zonghengTaskUrl(channel.baseUrl, videoId) + '/content';
   const headers: Record<string, string> = {};
-  const maySendAuthorization = channel?.type === 'yinhe' || isPokooChannel(channel) || isMaxforaiChannel(channel) || isXdealChannel(channel) ? false : originalSiYueTianCredential
+  const maySendAuthorization = channel?.type === 'muye' || channel?.type === 'yinhe' || isPokooChannel(channel) || isMaxforaiChannel(channel) || isXdealChannel(channel) ? false : originalSiYueTianCredential
     ? url === siYueTianVideoOrigin(exactChannel!.baseUrl) + '/v1/videos/' + encodeURIComponent(videoId) + '/content'
     : isApipathChannel(channel) ? false : channel?.type === 'wanfeng' ? false : channel?.type==='image2pro' ? false : isMinikeyChannel(channel) ? false : channel?.type === 'zhiying' ? false : isHussChannel(channel) ? false : isMegabyChannel(channel) ? false : isAsyncVideoChannel(channel) ? false : isFunAiChannel(channel) ? shouldSendFunAiAuthorization(url, channel.baseUrl) : isZonghengChannel(channel) ? Boolean(authenticatedV6kContent) : isHayaChannel(channel) ? shouldSendHayaAuthorization(url, channel.baseUrl) : isHmStudioChannel(channel)
     ? shouldSendHmStudioAuthorization(url, channel.baseUrl)
@@ -133,6 +134,7 @@ export async function downloadAndLocalizeVideo(
     buffer = await fetchZhiyingVideoContent(channel, videoId, url, model, zhiyingTransport);
   } else {
     let response = snumomContent ? await fetchSnumomVideoContent(channel!, videoId)
+      : channel?.type === 'muye' ? await fetchMuyeContent(channel,videoId,url)
       : channel?.type === 'yinhe' ? await downloadYinhe(channel, videoId) : isXdealChannel(channel) ? await fetchXdealContent(channel!, videoId, url) : isMaxforaiChannel(channel) ? await fetchMaxforaiVideoContent(channel!, videoId, url) : isPokooChannel(channel) ? await fetchPokooVideoContent(channel!, videoId, url) : isApipathChannel(channel) ? await fetchApipathVideoContent(channel!,videoId,url) : channel?.type === 'wanfeng' ? await fetchWanfengVideoContent(channel, videoId, url) : isMinikeyChannel(channel) ? await fetchMinikeyFile(channel, 'videos', videoId) : authenticatedV6kContent ? await fetchV6kVideoContent(channel, videoId) : isMegabyChannel(channel) ? await fetchMegabyVideoContent(channel, url, videoId) : await fetch(url, { headers, signal: AbortSignal.timeout(300_000),
       ...(originalSiYueTianCredential && headers.Authorization ? { redirect: 'error' } : {}) });
     if (isMegabyChannel(channel) && [401, 403, 404].includes(response.status) && url !== megabyContentUrl(channel.baseUrl, videoId)) response = await fetchMegabyVideoContent(channel, megabyContentUrl(channel.baseUrl, videoId), videoId);

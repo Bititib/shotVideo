@@ -87,7 +87,7 @@ export function publicGenerationReason(value: unknown, privateNames: readonly st
     ...CHANNEL_TYPES.filter(n=>n!=='custom'),
     'HM Studio','V6K','Fun AI','智赢 AI','智赢','纵横科技','四月天','苏打水','海底月','喵呜 API','喵呜',
     '通联','银河视频','银河','迈柯斯','晚风 API','晚风','巨轮','龙虾','Vx-魅影','魅影','Vx-乐','明飞','小橘子',
-    'miniKey','Suno','Pidoi','Pokoo','MaxForAI','Xdeal','Image2Pro','Megaby','NewToken','MJNewAPI',
+    'miniKey','Suno','Pidoi','牧野','Pokoo','MaxForAI','Xdeal','Image2Pro','Megaby','NewToken','MJNewAPI',
     ...privateNames,
   ];
   for(const name of names){

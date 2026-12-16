@@ -1,3 +1,4 @@
+import { muyeCredential } from './muyeAdapter.js';
 import { snumomImageData, snumomImageCredential } from './snumomImageAdapter.js';
 import { snumomImagePayload } from '../../shared/snumomImage.js';
 import { originalZhiyingTransport } from './zhiyingTransport.js';
@@ -41,7 +42,7 @@ import { modelAvailabilityMessage } from '../../shared/upstreamAvailability.js';
 import { startSseHeartbeat } from './sseHeartbeat.js';
 import { publicGenerationError, publicGenerationEvent } from '../../shared/generationMessages.js';
 import { isFunAiChannel } from './funAiAdapter.js';
-import { validateSpecificationVideoParameters } from './specificationAdapters.js';
+import { muyePayload, validateSpecificationVideoParameters } from './specificationAdapters.js';
 import { SNUMOM_MUSE_MODEL } from '../../shared/snumomMuse.js';
 import { KK_VIDEO_MODEL } from '../../shared/kkVideoRouting.js';
 import { V6K_FULL_720_MODEL, normalizeFull720VideoInput } from '../../shared/v6kFullReferenceVideo.js';
@@ -114,8 +115,9 @@ export function specificationRequest(body: any, kind: MediaKind, publicBaseUrl: 
   if (body.mask !== undefined) throw fail('当前统一规格未配置蒙版编辑，请使用支持蒙版的独立入口');
   if (body.response_format && !['url', 'b64_json'].includes(body.response_format)) throw fail('response_format 仅支持 url 或 b64_json');
   const fullV6k = body.model === V6K_FULL_720_MODEL || v6kConfigured;
-  const images = list(body, ['reference_images', 'image_urls', 'image_url', 'images', ...(fullV6k ? ['image_refs','reference_image_urls','Ingredients_images'] : siYueTianMinimax ? ['image_refs'] : [])]);
-  const videos = list(body, ['reference_videos', 'reference_video', 'video_urls', 'video_url', ...(fullV6k ? ['videos','video','video_refs','reference_video_urls'] : isBbHssKkEntry(body.model) ? ['videos'] : siYueTianMinimax ? ['video_refs'] : [])]);
+  const muye = (body.input_reference || body.image || body.videos) && getModelSpecification(body.model)?.routes.some(route => route.muye);
+  const images = list(body, [...(muye ? ['input_reference','image'] : []), 'reference_images', 'image_urls', 'image_url', 'images', ...(fullV6k ? ['image_refs','reference_image_urls','Ingredients_images'] : siYueTianMinimax ? ['image_refs'] : [])]);
+  const videos = list(body, ['reference_videos', 'reference_video', 'video_urls', 'video_url', ...(muye ? ['videos'] : []), ...(fullV6k ? ['videos','video','video_refs','reference_video_urls'] : isBbHssKkEntry(body.model) ? ['videos'] : siYueTianMinimax ? ['video_refs'] : [])]);
   const audios = list(body, ['audio_urls', 'audio_url', 'reference_audios', 'audios', ...(fullV6k ? ['audio','reference_audio','audio_refs','reference_audio_urls'] : siYueTianMinimax ? ['audio_refs'] : [])]);
   const firstFrame = body.first_frame || body.first_frame_url || '';
   const lastFrame = body.last_frame || body.last_frame_url || body.end_frame_url || '';
@@ -231,7 +233,7 @@ function holdForReview(id: number, message: string, reviewKind: 'submission' | '
   const meta = metadata(id);
   if (meta.billingReservationId && reviewKind !== 'query') sqlite.prepare("UPDATE billing_reservations SET state='review' WHERE id=? AND state='reserved'").run(meta.billingReservationId);
   patch(id, { requiresReview: true, reviewKind, progressText: message, error: message,
-    ...(reviewKind !== 'query' ? { billingStatus: 'review' } : {}) }, (record?.type === 'video' && reviewKind !== 'submission') || (meta.snumomImageRequest && !meta.upstreamTaskId) ? 'review' : undefined);
+    ...(reviewKind !== 'query' ? { billingStatus: 'review' } : {}) }, (record?.type === 'video' && reviewKind !== 'submission') || (meta.snumomImageRequest && !meta.upstreamTaskId) || !!meta.muyeImageRequest ? 'review' : undefined);
   if (meta.batchItemId) recordBatchFailure(id, message, false);
 }
 function handleUnexpectedGenerationError(id: number, message: string) {
@@ -265,7 +267,7 @@ function completeContent(id: number, urls: string[]) {
   patch(id, { imageUrls: record.type === 'image' ? urls : undefined, ...(meta.nativeImageOutputs ? { count: urls.length } : {}), progress: 100, progresses: urls.map(() => 100),
     completedAt: new Date().toISOString(), billingStatus: 'settled', requiresReview: false, reviewKind: null, upstreamQueryError: null,
     resultSaveError: null, upstreamDeliveryPending: false,
-    ...(meta.snumomImageRequest ? {error:null, submissionStartedAt:null} : {}),
+    ...(meta.muyeImageRequest || meta.snumomImageRequest ? {error:null, submissionStartedAt:null} : {}),
     ...(meta.videoDeliveryUnavailable ? { videoDeliveryUnavailable: false, v6kDeliveryDiagnostics: undefined } : {}), progressText: '生成完成' }, 'completed');
   db.update(contents).set({ resultUrl: urls[0], cost: actual }).where(eq(contents.id, id)).run();
   if (record.userId) { try { logUsage(record.userId, record.type === 'video' ? 'video' : 'generate_image', undefined, Date.now() - meta.startedAt); } catch (error: any) { console.warn('[specification] usage log failed', id, error.message); } }
@@ -315,6 +317,15 @@ async function pollVideo(id: number, channel: any, taskId: string, onEvent: (dat
     }
     if (isApipathChannel(channel) && !metadata(id).apipathCompletedReceipt
       && Date.now()-Number(metadata(id).apipathWaitStartedAt)>=12*60*60_000) break;
+    const originalMuye = metadata(id).muyeRequest;
+    if (originalMuye || channel.type === 'muye') {
+      const current = ChannelService.getChannelRaw(channel.id);
+      if (current?.type !== 'muye' || channel.type !== 'muye' || originalMuye?.credential !== muyeCredential(current) ||
+          originalMuye.credential !== muyeCredential(channel)) {
+        holdForReview(id,'牧野原渠道或密钥已变化，请恢复原配置后查询原任务','query');
+        return;
+      }
+    }
     const originalYinhe = metadata(id).yinheCredential;
     if ((originalYinhe || channel.type === 'yinhe') && (!matchesYinheCredential(channel,originalYinhe) ||
         !matchesYinheCredential(ChannelService.getChannelRaw(channel.id,channel.apiKeyId),originalYinhe))) {
@@ -354,7 +365,10 @@ async function pollVideo(id: number, channel: any, taskId: string, onEvent: (dat
       const miniInitial=channel.type==='image2pro'?hussMeta.image2proInitialTask:isMinikeyChannel(channel)?hussMeta.minikeyInitialTask:null;
       const miniCompleted=isMinikeyChannel(channel)?hussMeta.minikeyCompletedReceipt:null;
       const wanfengReceipt = wanfeng && hussMeta.wanfengReceipt;
-      if (channel.type === 'yinhe' && hussMeta.yinheInitialTask?.taskId === taskId) {
+      if (channel.type === 'muye' && (hussMeta.muyeCompletedTask || hussMeta.muyeInitialTask)?.taskId === taskId) {
+        task = hussMeta.muyeCompletedTask || hussMeta.muyeInitialTask;
+        localCompletion = true;
+      } else if (channel.type === 'yinhe' && hussMeta.yinheInitialTask?.taskId === taskId) {
         task = hussMeta.yinheInitialTask;
         localCompletion = true;
         if (task.status === 'needs_review') patch(id, { yinheInitialTask:null });
@@ -456,6 +470,7 @@ async function pollVideo(id: number, channel: any, taskId: string, onEvent: (dat
       let localized = '';
       try {
         patch(id, { upstreamResultUrl: task.resultUrl,
+          ...(channel.type === 'muye' ? { muyeCompletedTask:task, upstreamGenerated:true, upstreamDeliveryPending:true } : {}),
           ...(wanfeng ? { wanfengCompletedTask: task } : {}),
           ...(isMinikeyChannel(channel)?{minikeyCompletedReceipt:{taskId,resultUrl:task.resultUrl},minikeyInitialTask:null}:{}),
           ...(zhiying ? { zhiyingCompletedReceipt: { taskId, resultUrl: task.resultUrl }, zhiyingInitialTask: null, upstreamGenerated: true, upstreamDeliveryPending: true } : {}),
@@ -496,7 +511,7 @@ async function pollVideo(id: number, channel: any, taskId: string, onEvent: (dat
         }
       }
       if (localized) {
-        try { complete(id, [localized]); patch(id, { resultSaveError: null, ...(channel.type === 'yinhe' || isApipathChannel(channel) || wanfeng || isMegabyChannel(channel) || isHussChannel(channel) ? { upstreamDeliveryPending: false } : {}) }); }
+        try { complete(id, [localized]); patch(id, { resultSaveError: null, ...(channel.type === 'muye' || channel.type === 'yinhe' || isApipathChannel(channel) || wanfeng || isMegabyChannel(channel) || isHussChannel(channel) ? { upstreamDeliveryPending: false } : {}) }); }
         catch (error: any) {
           db.update(contents).set({ resultUrl: localized }).where(eq(contents.id, id)).run();
           holdForReview(id, error.message || '生成结果已保留，费用结算待核实', 'settlement');
@@ -527,6 +542,10 @@ async function pollVideo(id: number, channel: any, taskId: string, onEvent: (dat
     const message = '原任务尚未结束，将在后台继续查询，请勿重复提交';
     patch(id, { progressText: message, v6kQueryResumeAt: Date.now() + v6kQueryRetryDelay(Math.max(1, queryFailures)) });
     onEvent({ type: 'status', message }); return;
+  }
+  if (channel.type === 'muye') {
+    patch(id, { muyeResumeAt:Date.now() + 60_000 });
+    return;
   }
   if (channel.type === 'yinhe') {
     patch(id, { yinheResumeAt:Date.now() + 60_000 });
@@ -613,10 +632,10 @@ async function runVideo(id: number, candidates: RouteCandidate[], request: Speci
             try { claimVideoSubmission(id, target.channel.timeout || 120_000); claimed = true; }
             catch (error: any) { throw new SpecificationUpstreamError(error.message, false, true); }
           }
-          if (target.channel.type === 'yinhe' && typeof submissionMetadata?.videoId === 'string') {
+          if (['muye','yinhe'].includes(target.channel.type) && typeof submissionMetadata?.videoId === 'string') {
             taskId = submissionMetadata.videoId;
             sqlite.transaction(() => {
-              acceptVideoSubmission(id, taskId, { provider:'yinhe', channelId:target.channel.id, channelApiKeyId:target.channel.apiKeyId });
+              acceptVideoSubmission(id, taskId, { provider:target.channel.type, channelId:target.channel.id, channelApiKeyId:target.channel.apiKeyId });
               patch(id, submissionMetadata);
             }).immediate();
             return;
@@ -638,7 +657,7 @@ async function runVideo(id: number, candidates: RouteCandidate[], request: Speci
           patch(id, { ...submissionMetadata, submissionStartedAt: new Date().toISOString() });
           dispatchPrepared = true;
         }, trace => saveSiYueTianTrace(sqlite, id, trace));
-        if (!['wanfeng','yinhe'].includes(target.channel.type)) {
+        if (!['wanfeng','yinhe','muye'].includes(target.channel.type)) {
           acceptVideoSubmission(id, taskId, { provider: isSnumomWanChannel(target.channel) ? 'snumom' : target.channel.type || '',
             channelId: target.channel.id, channelApiKeyId: target.channel.apiKeyId });
         }
@@ -657,10 +676,10 @@ async function runVideo(id: number, candidates: RouteCandidate[], request: Speci
             endVideoSubmission(id, 'rejected');
             patch(id, { apipathRejection: { requestId: metadata(id).apipathLogicalRequestId, message: e.message, httpStatus: e.upstreamStatus } });
           }).immediate();
-        } else if (claimed && target.channel.type === 'yinhe' && !uncertain && e instanceof SpecificationUpstreamError && e.confirmedFailure) {
+        } else if (claimed && ['muye','yinhe'].includes(target.channel.type) && !uncertain && e instanceof SpecificationUpstreamError && e.confirmedFailure) {
           sqlite.transaction(() => {
             endVideoSubmission(id, 'rejected');
-            patch(id, { yinheRejection:e.message });
+            patch(id, target.channel.type === 'muye' ? {muyeRejection:e.message} : {yinheRejection:e.message});
           }).immediate();
         } else if (claimed && target.channel.type === 'wanfeng' && !uncertain && e instanceof SpecificationUpstreamError && e.confirmedFailure) {
           sqlite.transaction(() => {
@@ -724,8 +743,8 @@ async function runImages(id: number, candidates: RouteCandidate[], request: Spec
         patch(id, { routingRouteId: target.route.id, routingHealthKey: target.healthKey, channelId: target.channel.id, channelApiKeyId: target.channel.apiKeyId, upstreamModel: target.route.upstreamModel, actualModel: target.route.executionModel, actualChannel: target.channel.type });
         const invoke = () => {
           if (!routeStillEnabled(metadata(id).requestedModel, target, request.input)) throw new SpecificationUpstreamError('线路已手动禁用或修改', true);
-          return generateSpecificationImage(target, request, (receipt) => patch(id, { submissionStartedAt: new Date().toISOString(), imageSubmissionIndex: index, ...(receipt?.snumomImageRequest ? receipt : receipt ? {image2proRequests:{...(metadata(id).image2proRequests || {}),[index]:receipt.image2proRequest}} : {}) }),
-            taskId => { accepted = true; taskIds.push(taskId); jobs.push({ index, taskId, ...(target.channel.type==='snumom'?{snumomCredential:snumomImageCredential(target.channel)}:{}), ...(isMinikeyChannel(target.channel)?{minikeyCredential:minikeyCredential(target.channel)}:{}), channelId: target.channel.id, apiKeyId: target.channel.apiKeyId, healthKey: target.healthKey, status: 'pending' }); patch(id, { upstreamTaskIds: taskIds, upstreamTaskId: taskId, imageJobs: jobs, ...(['image2pro','snumom'].includes(target.channel.type) ? { serverTracksImage: true } : {}) }, ['image2pro','snumom'].includes(target.channel.type) ? 'processing' : undefined); },
+          return generateSpecificationImage(target, request, (receipt) => patch(id, { submissionStartedAt: new Date().toISOString(), imageSubmissionIndex: index, ...(receipt?.muyeImageRequest || receipt?.snumomImageRequest ? receipt : receipt ? {image2proRequests:{...(metadata(id).image2proRequests || {}),[index]:receipt.image2proRequest}} : {}) }),
+            taskId => { accepted = true; taskIds.push(taskId); jobs.push({ index, taskId, ...(target.channel.type==='snumom'?{snumomCredential:snumomImageCredential(target.channel)}:{}), ...(isMinikeyChannel(target.channel)?{minikeyCredential:minikeyCredential(target.channel)}:{}), channelId: target.channel.id, apiKeyId: target.channel.apiKeyId, healthKey: target.healthKey, status: 'pending' }); patch(id, { upstreamTaskIds: taskIds, upstreamTaskId: taskId, imageJobs: jobs, ...(['image2pro','snumom','muye'].includes(target.channel.type) ? { serverTracksImage: true } : {}) }, ['image2pro','snumom','muye'].includes(target.channel.type) ? 'processing' : undefined); },
             evidence => {
               const meta = metadata(id), responses = [...(meta.upstreamResponses || [])];
               responses[index] = evidence;
@@ -753,8 +772,8 @@ async function runImages(id: number, candidates: RouteCandidate[], request: Spec
         onEvent({ type: 'image_ready', imageUrl: url, index, total: request.input.outputs, contentId: id }); done = true; break;
       } catch (e: any) {
         if (e instanceof HmStudioQueueFullError) e = new SpecificationUpstreamError(e.message, true);
-        if (target.channel.type==='snumom' && accepted && !(e instanceof SpecificationUpstreamError && e.confirmedFailure)) {
-          const detail = transportDiagnostic('snumom','图片已受理，继续查询或保存原任务',e,target.channel.apiKey);
+        if (['muye','snumom'].includes(target.channel.type) && accepted && !(e instanceof SpecificationUpstreamError && e.confirmedFailure)) {
+          const detail = transportDiagnostic(target.channel.type,'图片已受理，继续查询或保存原任务',e,target.channel.apiKey);
           patch(id,{upstreamQueryError:detail,progressText:detail,serverTracksImage:true},'processing');
           onEvent({type:'status',message:detail,contentId:id});
           return;
@@ -1095,7 +1114,7 @@ export async function handleSpecificationGeneration(req: Request, res: Response,
     }
     if (nativeImageOutputs && body.n !== undefined && ![1, 4].includes(Number(body.n))) throw fail('MJ 每次仅提交一次任务，图片数量以上游实际结果为准');
     if (configuredSiYueTian) body.model = modelId;
-    const defaultSeconds = (model.provider === 'yinhe' || v6kConfigured || configuredSiYueTian || spec.routes.some(r=>r.snumom || r.huss) ? spec.limits.defaultSeconds : undefined)
+    const defaultSeconds = (model.provider === 'yinhe' || model.provider === 'muye' || v6kConfigured || configuredSiYueTian || spec.routes.some(r=>r.snumom || r.huss) ? spec.limits.defaultSeconds : undefined)
       ?? (model.provider === 'megaby' && !spec.routes.some(route => route.id.startsWith(MEGABY_MODEL_ROUTE_PREFIX)) ? 5
         : spec.limits.duration.mode === 'options' ? spec.limits.duration.values[0] : spec.limits.duration.min);
     const request = specificationRequest({ ...body, ...(nativeImageOutputs ? { n: nativeImageOutputs } : {}), resolution: body.resolution || body.output_resolution || spec.limits.resolutions[0], video_length: body.video_length ?? body.seconds ?? body.duration ?? (modelId === SNUMOM_WAN_NSFW_MODEL ? body.parameters?.duration ?? body.duration_seconds : undefined) ?? defaultSeconds }, kind, process.env.BACKEND_URL || req.protocol + '://' + req.get('host'), v6kConfigured, image2proConfigured, model.provider === 'apipath' ? spec.routes[0]?.upstreamModel : undefined);
@@ -1129,6 +1148,17 @@ export async function handleSpecificationGeneration(req: Request, res: Response,
     const quote = batch?.pricingSnapshot ? { ...PricingService.quoteSnapshot(batch.pricingSnapshot, usage), pricingSnapshot: batch.pricingSnapshot }
       : PricingService.quote(modelId, usage, false, userId || null);
     if (!quote.billingType) throw fail('该规格尚未配置用户售价');
+    if (candidates.some(t => t.channel.type === 'muye')) {
+      if (request.input.outputs !== 1) throw fail('牧野每次生成一份结果');
+      if (kind === 'image') {
+        if (quote.billingType !== 'per_call') throw fail('牧野图片请配置按次计费');
+        try {
+          for (const t of candidates.filter(t=>t.channel.type === 'muye')) {
+            muyePayload('image',t,request,false);
+          }
+        } catch (error:any) { throw fail(error.message); }
+      }
+    }
     if (kind==='image' && candidates.some(t=>t.channel.type==='snumom')) {
       if (quote.billingType!=='per_call' || request.input.outputs!==1) throw fail('snumom 图片按次计费，每次仅生成一张');
       if (['quality','background','mask','output_format','output_compression','video','audio','videos','reference_audio'].some(k=>body[k]!=null)) throw fail('snumom 图片仅接受提示词、画幅、分辨率和参考图片');
@@ -1207,7 +1237,7 @@ export async function handleSpecificationGeneration(req: Request, res: Response,
       await run();
       if (apiContext) {
         const row = db.select().from(contents).where(eq(contents.id, id!)).get()!, meta = JSON.parse(row.metadata);
-        if ((meta.hussImage || meta.snumomImageRequest) && row.status === 'processing' && meta.upstreamTaskId) res.status(202).json({id:'task_'+id, task_id:'task_'+id, status:'processing', status_url:request.publicBaseUrl+'/v1/images/tasks/task_'+id});
+        if ((meta.hussImage || meta.snumomImageRequest || meta.muyeImageRequest) && row.status === 'processing' && (meta.upstreamTaskId || meta.muyeImageRequest && meta.imageJobs?.length)) res.status(202).json({id:'task_'+id, task_id:'task_'+id, status:'processing', status_url:request.publicBaseUrl+'/v1/images/tasks/task_'+id});
         else if (row.status !== 'completed') res.status(meta.requiresReview ? 202 : 502).json({ id: 'task_' + id, status: row.status, requires_review: Boolean(meta.requiresReview), error: publicGenerationError((meta.error || meta.upstreamQueryError || '生成失败') + (meta.requiresReview ? '；提交结果待核实，请勿重复提交' : '')) });
         else res.json({ created: Math.floor(Date.now() / 1000), data: meta.imageUrls.map((url: string) => (request.body.response_format === 'b64_json' ? { b64_json: fs.readFileSync(path.join('data/uploads', path.basename(url))).toString('base64') } : { url: issueUploadUrl(url, request.publicBaseUrl) })) });
       } else if (!res.writableEnded && !res.destroyed) res.end('data: [DONE]\n\n');
@@ -1261,6 +1291,13 @@ async function recoverImages(id: number) {
     for (const job of jobs) {
       if (['completed','failed'].includes(job.status)) continue;
       const channel = ChannelService.getChannelRaw(job.channelId, job.apiKeyId || null);
+      if (initial.muyeImageRequest || channel?.type === 'muye') {
+        assertImageReservation(id);
+        if (channel?.type !== 'muye' || initial.muyeImageRequest?.credential !== muyeCredential(channel)) {
+          holdForReview(id,'牧野原图片渠道或密钥已变化，请恢复后查询原任务','query');
+          return;
+        }
+      }
       if ((job.snumomCredential || channel?.type==='snumom') && (!channel || channel.type!=='snumom' || job.snumomCredential!==snumomImageCredential(channel))) {
         holdForReview(id,'snumom 原图片渠道或凭据已变化，请恢复原配置','query');return;
       }
@@ -1302,6 +1339,7 @@ async function recoverImages(id: number) {
     }
     await wait(pollDelay);
   }
+  if (initial.muyeImageRequest) { patch(id,{muyeResumeAt:Date.now()+30_000}); return; }
   holdForReview(id, '图片原任务仍在处理中，请勿重复提交');
 }
 
@@ -1499,10 +1537,11 @@ export function resumeSpecificationTasks() {
       } catch (error: any) { console.error('[specification] 通联退款恢复失败', row.id, error.message); }
       continue;
     }
+    if (Number(meta.muyeResumeAt || 0) > Date.now()) continue;
     if (Number(meta.yinheResumeAt || 0) > Date.now()) continue;
-    if ((meta.yinheRejection || meta.wanfengRejection) && !meta.videoId) {
+    if ((meta.muyeRejection || meta.yinheRejection || meta.wanfengRejection) && !meta.videoId) {
       if (!meta.refundPending) {
-        try { failTask(row.id, meta.yinheRejection || meta.wanfengRejection); }
+        try { failTask(row.id, meta.muyeRejection || meta.yinheRejection || meta.wanfengRejection); }
         catch (error: any) { console.error('[specification] 晚风退款恢复失败', row.id, error.message); }
       }
       continue;
@@ -1551,15 +1590,26 @@ export function resumeSpecificationTasks() {
     const resumableWanfeng = meta.wanfengCredential && meta.wanfengReceipt?.id === meta.videoId
       && meta.videoId && !meta.billingShortfall && !meta.refundPending && !meta.queueRefunded
       && !['refunded', 'settled', 'charged'].includes(meta.billingStatus) && ['query', 'local'].includes(meta.reviewKind);
+    if (row.status === 'review' && (meta.muyeImageRequest || meta.muyeRequest) && meta.reviewKind === 'query' &&
+        !meta.refundPending && !meta.billingShortfall && !meta.queueRefunded && !['refunded','charged','settled'].includes(meta.billingStatus)) {
+      const original = ChannelService.getChannelRaw(Number(meta.channelId));
+      if (original?.type !== 'muye' || muyeCredential(original) !== (meta.muyeImageRequest || meta.muyeRequest).credential) continue;
+      if (row.type === 'image') {
+        if (!meta.imageJobs?.length) continue;
+        try { assertImageReservation(row.id); } catch { continue; }
+      } else if (!meta.videoId) continue;
+      patch(row.id,{requiresReview:false,reviewKind:null,error:null},'processing');
+      row.status = 'processing';
+    }
     if (row.status === 'review' && !knownMjResult && !resumableMj && !resumableHuss && !resumableMini && !resumableWanfeng) continue;
     if (resumableHuss) {
       meta.videoId = meta.videoId || meta.upstreamTaskId;
       patch(row.id, { videoId: meta.videoId, requiresReview: false, reviewKind: null, error: null }, 'processing');
     }
-    if (knownMjResult || resumableMj || (meta.snumomImageRequest && meta.imageJobs?.length)) { try { assertImageReservation(row.id); } catch { continue; } }
+    if (knownMjResult || resumableMj || ((meta.muyeImageRequest || meta.snumomImageRequest) && meta.imageJobs?.length)) { try { assertImageReservation(row.id); } catch { continue; } }
     if (row.type === 'image' && (meta.nativeImageBatch || meta.imageJobs?.length || resumableMj)) {
       active.add(row.id);
-      const recovery = meta.snumomImageRequest
+      const recovery = meta.muyeImageRequest || meta.snumomImageRequest
         ? mediaOwnerContext.run(row.userId, () => recoverImages(row.id))
         : recoverImages(row.id);
       void recovery.catch((error: any) => {

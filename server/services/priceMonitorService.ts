@@ -82,6 +82,7 @@ export const UNMONITORABLE_CHANNEL_REASONS: Record<string, string> = {
   apipath: 'Vx-魅影未提供实时价格查询接口，需人工维护',
   minikey: 'miniKey 未提供实时价格查询接口，需人工维护',
   suno: 'Suno 音乐渠道未提供实时价格查询接口，需人工维护',
+  muye: '牧野目录按积分和模式报价，本站售价由管理员单独配置',
   pokoo: 'Pokoo 官方 API 文档暂未提供公开实时价格查询接口，仅提供 /v1/models 模型目录，需人工核对报价',
   maxforai: 'MaxForAI 公开 API 未提供统一报价接口（仅开发者中心模型广场展示价格），需人工核对报价',
   xdeal: 'Xdeal 官方 API 未提供公开实时价格查询接口（仅控制台模型页展示价格），需人工核对报价',

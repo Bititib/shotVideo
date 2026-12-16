@@ -1,3 +1,4 @@
+import { muyeCredential, pollMuyeVideo } from './muyeAdapter.js';
 import { isSiYueTianManagedVideoModel, siYueTianManagedVideoInputErrors } from '../../shared/siYueTianManagedVideo.js';
 import { assertZhiyingOriginalChannel } from './zhiyingVideoExecution.js';
 import { pollZhiyingVideo } from './zhiyingVideoAdapter.js';
@@ -314,6 +315,16 @@ export class VideoRecoveryService {
     const configuredChannel = metadata.channelId
       ? ChannelService.getChannelRaw(Number(metadata.channelId), Number(metadata.channelApiKeyId) || null)
       : ChannelService.findChannelForModel(record.modelId || metadata.model || '');
+    if (metadata.muyeRequest || configuredChannel?.type === 'muye') {
+      if (configuredChannel?.type !== 'muye' || metadata.muyeRequest?.credential !== muyeCredential(configuredChannel)
+        || videoId !== (upstreamTaskId(metadata) || receipt?.upstreamTaskId))
+        throw { status:409, message:'牧野仅允许原配置查询已关联的任务编号' };
+      const saved = metadata.muyeCompletedTask || metadata.muyeInitialTask;
+      const task = saved?.taskId === videoId ? saved : await pollMuyeVideo(configuredChannel,videoId);
+      return { status:task.status === 'completed' ? 'completed' : task.status === 'failed' ? 'failed' : 'processing',
+        message:task.error || '牧野原任务状态为 ' + task.status, upstreamResultUrl:task.resultUrl || undefined,
+        videoId, channelId:configuredChannel.id, channelApiKeyId:configuredChannel.apiKeyId };
+    }
     if (metadata.yinheCredential || configuredChannel?.type === 'yinhe') {
       if (!matchesYinheCredential(configuredChannel, metadata.yinheCredential) || videoId !== (upstreamTaskId(metadata) || receipt?.upstreamTaskId))
         throw { status:409, message:'银河仅允许原配置查询已关联的任务编号' };

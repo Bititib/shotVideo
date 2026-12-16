@@ -162,7 +162,7 @@ function reconcile() {
       // A confirmed Zhiying rejection or terminal task ends this paid generation.
       // Configured V6K routes can change between attempts. Settle the original
       // failure without creating another provider request on the edited route.
-      const finishOriginal = Boolean(meta.actualChannel === 'yinhe' || meta.zhiyingOrder || v6kManualBinding(sqlite, c.model_id));
+      const finishOriginal = Boolean(meta.actualChannel === 'muye' || meta.actualChannel === 'yinhe' || meta.zhiyingOrder || v6kManualBinding(sqlite, c.model_id));
       batchStore.fail(i.id, meta.error || '上游生成失败', confirmed && !finishOriginal, confirmed && finishOriginal);
       const settled = batchStore.item(i.id);
       const refunded = settled.billing_state === 'refunded';

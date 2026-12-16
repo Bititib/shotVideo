@@ -1,3 +1,4 @@
+import { buildMuyeRequest, createMuye, muyeCredential, MuyeError, normalizeMuyeVideo, pollMuyeImage, pollMuyeVideo } from './muyeAdapter.js';
 import { snumomImagePayload } from '../../shared/snumomImage.js';
 import { pollSnumomImage, submitSnumomImage, SnumomImageError, snumomImageCredential } from './snumomImageAdapter.js';
 import { originalZhiyingTransport } from './zhiyingTransport.js';
@@ -104,6 +105,7 @@ export function validateSpecificationVideoParameters(request: SpecificationReque
     if (problems.length) throw new Error(problems.join('；'));
   }
   for (const target of candidates) {
+    if (target.channel.type === 'muye') muyePayload('video',target,request,false);
     if(target.route.snumom) {
       if(target.channel.type!=='snumom')throw new Error('snumom 原渠道配置已变化');
       validateConfiguredSnumomRequest(request);
@@ -275,8 +277,41 @@ export function standardVideoFormFields(model: string, prompt: string, input: Pi
   return { model, prompt, seconds: String(input.seconds), size: sizes[input.ratio] || input.ratio, resolution_name: input.resolution };
 }
 
+export function muyePayload(kind: 'image' | 'video', target: RouteCandidate, request: SpecificationRequest, publish: boolean) {
+  const asset = (s: string) => publish && s ? publishSpecificationAsset(s, request.publicBaseUrl) : s;
+  return buildMuyeRequest(kind, {
+    ...request.input, model:target.route.upstreamModel, options:request.body,
+    prompt:kind === 'video' ? renderMediaReferences(request.prompt,{ names:MEDIA_REFERENCE_LABELS, include:ref => ref.syntax !== 'bare' }) : request.prompt,
+    images:request.images.map(asset), videos:request.videos.map(asset), audios:request.audios.map(asset),
+    firstFrame:asset(request.firstFrame), lastFrame:asset(request.lastFrame),
+  },target.route.muye);
+}
+
+async function submitMuye(kind: 'image' | 'video', target: RouteCandidate, request: SpecificationRequest,
+  onStarting: (metadata?:Record<string,unknown>) => void) {
+  const creation = muyePayload(kind,target,request,true);
+  const key = randomUUID(), credential = muyeCredential(target.channel);
+  onStarting(kind === 'video' ? {muyeRequest:{key,credential}} : {muyeImageRequest:{key,credential}});
+  try { return await createMuye(target.channel,creation,key); }
+  catch (error:any) {
+    const rejected = error instanceof MuyeError && error.rejected;
+    throw new SpecificationUpstreamError(error.message,false,!rejected,false,error.status || 0,rejected);
+  }
+}
+
 export async function submitSpecificationVideo(target: RouteCandidate, request: SpecificationRequest, onStarting: (metadata?: Record<string, unknown>) => void,
   observeSiYueTian?: (trace: import('../../shared/siYueTianSubmissionTrace.js').SiYueTianSubmissionTrace) => void) {
+  if (target.channel.type === 'muye') {
+    const { taskId, initial } = await submitMuye('video',target,request,onStarting);
+    // Persist the receipt even if an inline result is malformed. Recovery only queries this ID.
+    onStarting({videoId:taskId,upstreamTaskId:taskId});
+    if (['completed','failed','canceled','cancelled'].includes(initial?.status)) {
+      let task;
+      try { task = normalizeMuyeVideo(target.channel,initial,taskId); } catch { return taskId; }
+      onStarting({muyeInitialTask:task});
+    }
+    return taskId;
+  }
   if (isXdealChannel(target.channel)) {
     const c = target.channel;
     const publish = (sources: string[]) => sources.map(source => publishSpecificationAsset(source, request.publicBaseUrl));
@@ -739,6 +774,7 @@ export async function submitSpecificationVideo(target: RouteCandidate, request: 
   return String(id);
 }
 export async function pollSpecificationVideo(channel: any, taskId: string, executionModel?: string, referenceVideoSeconds = 0, transport?: ZhiyingTransport) {
+  if (channel.type === 'muye') return pollMuyeVideo(channel,taskId);
   if (isApipathChannel(channel)) return pollApipathVideo(channel, taskId);
   if (channel.type === 'wanfeng') return pollWanfengVideo(channel, taskId);
   if(isImage2proChannel(channel))return pollImage2pro(channel,'video',taskId);
@@ -875,6 +911,12 @@ export async function generateSpecificationImage(target: RouteCandidate, request
   onPidoiFallback?: (state: import('./pidoiImageAdapter.js').PidoiFallbackState) => void,
   onImageQuery?: (error: string | null) => void) {
   const c = { ...target.channel, timeout: imageGenerationTimeout(target.channel) }, model = target.route.upstreamModel, i = request.input;
+  if (c.type === 'muye') {
+    const {taskId,imageUrl} = await submitMuye('image',target,request,onStarting);
+    if (taskId) onSubmitted(taskId);
+    if (!imageUrl) throw new SpecificationUpstreamError('图片仍在生成，继续查询原任务',false,true);
+    return {taskId,imageUrl,reportedImageUrl:imageUrl,raw:{}};
+  }
   if (c.type === 'snumom') {
     const payload = snumomImagePayload(model,request.prompt,i.ratio,i.resolution,request.images.map(src=>publishSpecificationAsset(src,request.publicBaseUrl)));
     onStarting({snumomImageRequest:{requestId:randomUUID(),credential:snumomImageCredential(c),model}});
@@ -1206,6 +1248,7 @@ export function imageSize(ratio: string) {
 
 /** Resume a previously accepted image job; this function never submits a POST. */
 export async function pollSpecificationImage(channel: any, taskId: string) {
+  if (channel.type === 'muye') return pollMuyeImage(channel,taskId);
   if(channel.type==='snumom') return pollSnumomImage(channel,taskId);
   if(isImage2proChannel(channel))return pollImage2pro(channel,'image',taskId);
   if (isMinikeyChannel(channel)) return pollMinikey(channel, 'images', taskId);

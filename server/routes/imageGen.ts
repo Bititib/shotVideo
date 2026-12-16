@@ -199,7 +199,7 @@ export async function localizeGeneratedImage(
   const absoluteSource = new URL(sourceUrl, channel?.baseUrl || siteBase);
   if (!['http:', 'https:'].includes(absoluteSource.protocol)) throw new Error('不支持的图片 URL 协议');
   const headers: Record<string, string> = {};
-  if (channel?.apiKey && channel.baseUrl && channel.type !== 'image2pro' && !isPidoiImageChannel(channel)) {
+  if (channel?.apiKey && channel.baseUrl && channel.type !== 'muye' && channel.type !== 'image2pro' && !isPidoiImageChannel(channel)) {
     try {
       const channelOrigin = new URL(channel.baseUrl).origin;
       const authorizedOrigins = new Set([channelOrigin]);
@@ -260,7 +260,7 @@ router.get('/download', authMiddleware, async (req: TierRequest, res: Response) 
 
     const headers: Record<string, string> = {};
     const channel = ownedRecord.modelId ? ChannelService.findChannelForModel(ownedRecord.modelId) : null;
-    if (channel?.apiKey && channel.type !== 'image2pro') {
+    if (channel?.apiKey && channel.type !== 'muye' && channel.type !== 'image2pro') {
       try {
         if (new URL(channel.baseUrl).origin === requestUrl.origin) {
           headers.Authorization = `Bearer ${channel.apiKey}`;
