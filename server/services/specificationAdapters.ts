@@ -153,6 +153,7 @@ export function validateSpecificationVideoParameters(request: SpecificationReque
 }
 export class SpecificationUpstreamError extends Error {
   zonghengSubmissionError?: ZonghengSubmissionError;
+  siYueTianRejection?: 'route_not_found';
   constructor(message: string, public readonly retrySafe: boolean, public readonly uncertain = false, public readonly blocked = false, public readonly upstreamStatus = 0, public readonly confirmedFailure = false) { super(message); }
 }
 export function submissionFailure(status: number, text: string, channel?: { type?: string | null; baseUrl?: string | null }, videoSubmission = false, headers?: Pick<Headers, 'get'>): SpecificationUpstreamError {
@@ -513,7 +514,11 @@ export async function submitSpecificationVideo(target: RouteCandidate, request: 
     if (!target.route.siYueTianVideo && model !== siYueTianManagedVideoUpstreamModel(exec)) throw new SpecificationUpstreamError('四月天视频上游模型映射不一致', false, false, false, 0, true);
     try { return await submitSiYueTianMinimax(c, request, url => publishSpecificationAsset(url, request.publicBaseUrl), onStarting, exec, target.route.siYueTianVideo ? model : undefined, observeSiYueTian); }
     catch (error) {
-      if (error instanceof SiYueTianMinimaxError) throw new SpecificationUpstreamError(error.message, false, error.uncertain, false, error.status, !error.uncertain);
+      if (error instanceof SiYueTianMinimaxError) {
+        const failure = new SpecificationUpstreamError(error.message, false, error.uncertain, false, error.status, !error.uncertain);
+        failure.siYueTianRejection = error.rejectionKind;
+        throw failure;
+      }
       throw error;
     }
   }

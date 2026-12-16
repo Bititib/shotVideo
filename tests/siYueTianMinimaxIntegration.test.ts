@@ -7,7 +7,7 @@ import { channels, contents, models, modelPricing, settings, users } from '../se
 import { ChannelService } from '../server/services/channelService.js';
 import { ensureSiYueTianMinimaxModel } from '../server/services/siYueTianMinimaxCatalog.js';
 import { getModelSpecification } from '../server/services/modelRoutingService.js';
-import { handleSpecificationGeneration, resumeSpecificationTasks } from '../server/services/specificationGenerationService.js';
+import { handleSpecificationGeneration, resumeSpecificationTasks, finalizeFailedSpecificationTask } from '../server/services/specificationGenerationService.js';
 import { downloadAndLocalizeVideo } from '../server/services/videoLocalizationService.js';
 import { reserveUserCharge } from '../server/services/billingReservation.js';
 import { SI_YUE_TIAN_MINIMAX_MODEL as MODEL, siYueTianMinimaxLimits } from '../shared/siYueTianMinimax.js';
@@ -18,6 +18,9 @@ import { validateBatchInput } from '../server/routes/videoBatches.js';
 import { attachAdminSiYueTianTraces, noteSiYueTianReplay } from '../server/services/siYueTianSubmissionAudit.js';
 import * as guard from '../server/services/videoSubmissionGuard.js';
 import type { SiYueTianSubmissionTrace } from '../shared/siYueTianSubmissionTrace.js';
+import { videoReviewKind } from '../shared/videoReview.js';
+import { persistVideoSubmissionReceipt } from '../server/services/videoSubmissionReceiptService.js';
+import { BalanceService } from '../server/services/balanceService.js';
 
 let channelId: number;
 const base = 'https://llm.chre3.com', taskId = 'task_minimax_original';
@@ -170,6 +173,84 @@ describe('四月天 MiniMax H3 integration', () => {
     expect(adminTrace()).toMatchObject({stage:'response_unreadable',httpStatus:502});
     expect(JSON.stringify(adminTrace())).not.toMatch(/private content|test-only-key/);
     expect(balance()).toBe(98);
+  });
+  it.each(['404 page not found', '404 page not found\n'])('ends the observed plain-text POST router 404, retains diagnostics and refunds once: %j', async body => {
+    enable();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(body, {status:404, headers:{'x-request-id':'req-router-404'}})));
+    const res = response();
+    await handleSpecificationGeneration(request(), res, 'video');
+    const meta = JSON.parse(record().metadata);
+    expect(record()).toMatchObject({status:'failed',cost:0});
+    expect(meta).toMatchObject({requiresReview:false,reviewKind:null,billingStatus:'refunded',videoSubmissionState:'rejected',
+      siYueTianRejection:{kind:'route_not_found',attempt:meta.videoSubmissionAttempt,httpStatus:404}});
+    expect(meta.error).toContain('HTTP 404 request_id=req-router-404：404 page not found');
+    expect(meta.error).not.toContain('待核实');
+    expect(videoReviewKind(meta)).toBeNull();
+    expect(adminTrace()).toMatchObject({stage:'rejected',httpStatus:404,requestId:'req-router-404'});
+    expect(res.write.mock.calls.some(([text]:[string]) => text.includes('"type":"error"') && text.includes('404 page not found'))).toBe(true);
+    finalizeFailedSpecificationTask(record().id, 'duplicate finalization');
+    resumeSpecificationTasks(); resumeSpecificationTasks();
+    expect(balance()).toBe(100); expect(fetch).toHaveBeenCalledOnce();
+    expect(sqlite.prepare('SELECT state,actual FROM billing_reservations WHERE id=?').get(meta.billingReservationId))
+      .toEqual({state:'refunded',actual:0});
+  });
+  it.each([
+    [404,'<html>404 page not found</html>',{}], [404,'404 page not found; status=queued',{}],
+    [200,'404 page not found',{}], [502,'404 page not found',{}], [404,'',{}],
+    [404,'404 page not found',{'x-task-id':taskId}], [404,'404 page not found',{location:'/v1/videos/'+taskId}],
+  ] as const)('does not infer rejection from ambiguous non-JSON response %#', async (status, body, headers) => {
+    enable();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(body,{status,headers})));
+    await handleSpecificationGeneration(request(), response(), 'video');
+    resumeSpecificationTasks(); resumeSpecificationTasks();
+    expect(JSON.parse(record().metadata)).toMatchObject({requiresReview:true,billingStatus:'review',videoSubmissionState:'unknown'});
+    expect(JSON.parse(record().metadata).siYueTianRejection).toBeUndefined();
+    expect(balance()).toBe(98); expect(fetch).toHaveBeenCalledOnce();
+  });
+  it('does not refund an incomplete 404 body even when its received prefix matches the router message', async () => {
+    enable();
+    const broken = {status:404,headers:new Headers(),text:async () => {throw new Error('socket closed after 404 page not found');}};
+    vi.stubGlobal('fetch', vi.fn(async () => broken));
+    await handleSpecificationGeneration(request(), response(), 'video');
+    expect(JSON.parse(record().metadata).requiresReview).toBe(true);
+    expect(adminTrace()?.stage).toBe('transport_error');
+    expect(balance()).toBe(98); expect(fetch).toHaveBeenCalledOnce();
+  });
+  it('persists and polls a JSON task receipt returned with HTTP 404', async () => {
+    enable();
+    vi.stubGlobal('fetch', vi.fn(async (_url:any,init:any) => init?.method === 'POST'
+      ? Response.json({id:taskId,status:'queued'}, {status:404}) : Response.json({id:taskId,status:'completed'})));
+    await handleSpecificationGeneration(request(), response(), 'video');
+    expect(record()).toMatchObject({status:'completed',cost:2});
+    expect(JSON.parse(record().metadata)).toMatchObject({upstreamTaskId:taskId,videoSubmissionState:'accepted'});
+    expect(balance()).toBe(98); expect(fetch).toHaveBeenCalledTimes(2);
+  });
+  it.each(['none','attempt','receipt','ledger','refund_error'] as const)('recovers only this POST rejection against its original reservation after restart: %s', async conflict => {
+    enable();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('404 page not found',{status:404})));
+    const refund = vi.spyOn(BalanceService,'refundToSource').mockImplementationOnce(() => {throw new Error('simulated shutdown before refund');});
+    await handleSpecificationGeneration(request(), response(), 'video');
+    refund.mockRestore();
+    const row = record(), meta = JSON.parse(row.metadata);
+    expect(balance()).toBe(98);
+    expect(meta.siYueTianRejection).toMatchObject({kind:'route_not_found',attempt:meta.videoSubmissionAttempt});
+    // Simulate the durable rejection / unrefunded ledger left by a process exit.
+    Object.assign(meta,{requiresReview:false,reviewKind:null,refundPending:false,billingStatus:'reserved'});
+    if (conflict === 'attempt') meta.videoSubmissionAttempt = 'a-different-post';
+    if (conflict === 'receipt') persistVideoSubmissionReceipt({contentId:row.id,upstreamTaskId:taskId,channelId,channelApiKeyId:null,provider:'openai'});
+    if (conflict === 'ledger') sqlite.prepare('UPDATE billing_reservations SET amount=3 WHERE id=?').run(meta.billingReservationId);
+    sqlite.prepare("UPDATE contents SET status='processing',metadata=? WHERE id=?").run(JSON.stringify(meta),row.id);
+    if (conflict === 'refund_error') vi.spyOn(BalanceService,'refundToSource').mockImplementation(() => {throw new Error('refund unavailable');});
+    resumeSpecificationTasks(); resumeSpecificationTasks();
+    if (conflict === 'none') {
+      expect(record()).toMatchObject({status:'failed',cost:0}); expect(balance()).toBe(100);
+      expect(JSON.parse(record().metadata)).toMatchObject({requiresReview:false,billingStatus:'refunded'});
+    } else {
+      expect(JSON.parse(record().metadata).requiresReview).toBe(true); expect(balance()).toBe(98);
+      expect(record().status).not.toBe('failed');
+      if (['ledger','refund_error'].includes(conflict)) expect(JSON.parse(record().metadata).reviewKind).toBe('settlement');
+    }
+    expect(fetch).toHaveBeenCalledOnce();
   });
   it.each([duplicate, { error_code: duplicate.code, error_message: duplicate.message },
     { error: duplicate, data: {} }, { error: duplicate }])('refunds a refused duplicate submission exactly once %#', async body => {

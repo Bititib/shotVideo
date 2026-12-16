@@ -26,7 +26,8 @@ export function siYueTianMinimaxTaskId(raw: any): string {
   return ids[0] || '';
 }
 export class SiYueTianMinimaxError extends Error {
-  constructor(message: string, public uncertain: boolean, public status = 0) { super(message); }
+  constructor(message: string, public uncertain: boolean, public status = 0,
+    public rejectionKind?: 'route_not_found') { super(message); }
 }
 export function buildSiYueTianMinimaxPayload(request: SpecificationRequest, publish: (url: string) => string, model = SI_YUE_TIAN_MINIMAX_MODEL) {
   const errors = siYueTianManagedVideoInputErrors(model, request.input);
@@ -96,7 +97,20 @@ export async function submitSiYueTianMinimax(channel: any, request: Specificatio
   } finally { trace.close(); }
   let raw: any;
   try { raw = JSON.parse(text); }
-  catch { record('response_unreadable'); throw new SiYueTianMinimaxError(upstreamDiagnostic('四月天视频', '提交响应非 JSON，受理结果未知', text, channel.apiKey, response.status), true, response.status); }
+  catch {
+    // Observed SiYueTian POST /v1/videos router rejection, not a generic HTTP rule.
+    // Only a complete, exact plain-text response without receipt headers qualifies.
+    // Query 404s, HTML, truncated bodies and conflicting receipts remain separate.
+    if (response.status === 404 && text.trim() === '404 page not found'
+      && !videoErrorTaskId(undefined, response.headers)) {
+      record('rejected');
+      throw new SiYueTianMinimaxError(upstreamDiagnostic('四月天视频', '提交接口路由不存在，本次提交被拒绝',
+        text, channel.apiKey, response.status, response.headers.get('x-request-id') || undefined), false, response.status, 'route_not_found');
+    }
+    record('response_unreadable');
+    throw new SiYueTianMinimaxError(upstreamDiagnostic('四月天视频', '提交响应非 JSON，受理结果未知', text,
+      channel.apiKey, response.status, response.headers.get('x-request-id') || undefined), true, response.status);
+  }
   let taskId: string;
   try { taskId = siYueTianMinimaxTaskId(raw); }
   catch (error: any) { record('response_uncertain', raw); throw new SiYueTianMinimaxError(error.message, true, response.status); }

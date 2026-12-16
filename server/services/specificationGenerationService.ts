@@ -657,6 +657,15 @@ async function runVideo(id: number, candidates: RouteCandidate[], request: Speci
             endVideoSubmission(id, 'rejected');
             patch(id, { apipathRejection: { requestId: metadata(id).apipathLogicalRequestId, message: e.message, httpStatus: e.upstreamStatus } });
           }).immediate();
+        } else if (claimed && siYueTian && !uncertain && e instanceof SpecificationUpstreamError
+          && e.confirmedFailure && e.siYueTianRejection === 'route_not_found') {
+          // Anchor this exact POST's rejection before refund; a restart must not
+          // turn the gap between the response and settlement into permanent review.
+          sqlite.transaction(() => {
+            endVideoSubmission(id, 'rejected');
+            patch(id, { siYueTianRejection: { kind: e.siYueTianRejection, attempt: metadata(id).videoSubmissionAttempt,
+              message: e.message, httpStatus: e.upstreamStatus } });
+          }).immediate();
         } else if (claimed && target.channel.type === 'yinhe' && !uncertain && e instanceof SpecificationUpstreamError && e.confirmedFailure) {
           sqlite.transaction(() => {
             endVideoSubmission(id, 'rejected');
@@ -1468,6 +1477,30 @@ export function resumeSpecificationTasks() {
   for (const row of db.select().from(contents).where(inArray(contents.status, ['processing', 'queued', 'review'])).all()) {
     let meta: any; try { meta = JSON.parse(row.metadata || '{}'); } catch { continue; }
     if (!meta.managedSpecification || active.has(row.id)) continue;
+    if (row.type === 'video' && meta.siYueTianRejection?.kind === 'route_not_found') {
+      if (meta.refundPending || meta.billingShortfall) continue;
+      try {
+        sqlite.transaction(() => {
+          const latest = db.select().from(contents).where(eq(contents.id, row.id)).get();
+          if (!latest || latest.metadata !== row.metadata || ['completed', 'failed'].includes(latest.status || '')) return;
+          const current = JSON.parse(latest.metadata), rejection = current.siYueTianRejection;
+          if (latest.resultUrl || !rejection.attempt || rejection.attempt !== current.videoSubmissionAttempt
+            || current.videoSubmissionState !== 'rejected' || rejection.httpStatus !== 404 || !rejection.message
+            || !(current.siYueTianVideoCredential || isSiYueTianManagedVideoModel(current.actualModel))
+            || current.videoId || current.upstreamTaskId || current.taskId || current.task_id || findVideoSubmissionReceipt(row.id)) {
+            holdForReview(row.id, '四月天提交拒绝记录与原任务不一致，请核实原回执');
+            return;
+          }
+          assertOriginalVideoReservation(row.id, current, '四月天');
+          patch(row.id, { requiresReview: false, reviewKind: null, upstreamQueryError: null });
+          failTask(row.id, rejection.message);
+        }).immediate();
+      } catch (error: any) {
+        patch(row.id, { refundPending: true });
+        holdForReview(row.id, error.message || '四月天原提交退款处理待核实', 'settlement');
+      }
+      continue;
+    }
     if (row.type === 'image' && meta.hussImage && meta.upstreamTaskId) {
       if (meta.hussImageStopped && !meta.nativeImageBatch?.sourceUrls?.length) continue;
       if (meta.hussImageStopped) patch(row.id,{hussImageStopped:false});
