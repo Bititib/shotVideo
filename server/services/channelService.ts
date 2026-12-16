@@ -22,6 +22,7 @@ import { isSnumomReconnectChannel } from '../../shared/retiredVideoModels.js';
 import { reconnectedSnumomModels } from './snumomReconnectedModels.js';
 import { isMjChannel, normalizeMjBaseUrl, fetchMjModels } from './mjAdapter.js';
 import { yinheBase } from './yinheVideoAdapter.js';
+import { muyeBase, muyeCatalog } from './muyeAdapter.js';
 import { pokooBase, pokooCatalog } from './pokooAdapter.js';
 import { maxforaiBalance, maxforaiBase, maxforaiCatalog } from './maxforaiAdapter.js';
 import { xdealBase, xdealCatalog } from './xdealAdapter.js';
@@ -446,6 +447,11 @@ export class ChannelService {
       catch (error) { throw { status:400, message:(error as Error).message }; }
       maxRetries = 0;
     }
+    if (type === 'muye') {
+      try { baseUrl = muyeBase(baseUrl || ''); }
+      catch (error) { throw { status: 400, message: (error as Error).message }; }
+      maxRetries = 0;
+    }
     if (type === 'pokoo') {
       try { baseUrl = pokooBase(baseUrl || ''); }
       catch (error) { throw { status: 400, message: (error as Error).message }; }
@@ -557,6 +563,10 @@ export class ChannelService {
     if (nextType === 'yinhe') {
       try { data = { ...data, baseUrl:yinheBase(data.baseUrl ?? channel.baseUrl, false), maxRetries:0 }; }
       catch (error) { throw { status:400, message:(error as Error).message }; }
+    }
+    if (nextType === 'muye') {
+      try { data = { ...data, baseUrl: muyeBase(data.baseUrl ?? channel.baseUrl), maxRetries: 0 }; }
+      catch (error) { throw { status: 400, message: (error as Error).message }; }
     }
     if (nextType === 'pokoo') {
       try { data = { ...data, baseUrl: pokooBase(data.baseUrl ?? channel.baseUrl), maxRetries: 0 }; }
@@ -675,6 +685,12 @@ export class ChannelService {
         const message = '银河鉴权成功，当前可用型号 ' + rows.filter(row => row.availability?.enabled !== false).length + ' 个';
         db.update(channels).set({ lastTestAt:new Date().toISOString(), lastTestResult:message }).where(eq(channels.id,id)).run();
         return { success:true, message, durationMs:Date.now() - start };
+      }
+      if (channel.type === 'muye') {
+        const rows = await muyeCatalog(channel);
+        const message = `Muye 鉴权成功，共 ${rows.length} 个视频与图片模型`;
+        db.update(channels).set({ lastTestAt: new Date().toISOString(), lastTestResult: message }).where(eq(channels.id, id)).run();
+        return { success: true, message, durationMs: Date.now() - start };
       }
       if (channel.type === 'pokoo') {
         const rows = await pokooCatalog(channel);
@@ -803,6 +819,7 @@ export class ChannelService {
     const channel = this.getChannelRaw(id);
     if (!channel) throw { status: 404, message: '渠道不存在' };
     if (channel.type === 'yinhe') return (await import('./yinheCatalogService.js')).syncYinheModels(channel);
+    if (channel.type === 'muye') return (await import('./muyeCatalogService.js')).syncMuyeModels(channel);
     if (channel.type === 'pokoo') return (await import('./pokooCatalogService.js')).syncPokooModels(channel);
     if (channel.type === 'maxforai') return (await import('./maxforaiCatalogService.js')).syncMaxforaiModels(channel);
     if (channel.type === 'xdeal') return (await import('./xdealCatalogService.js')).syncXdealModels(channel);

@@ -163,7 +163,7 @@ function reconcile() {
       // A SiYueTian router 404 cannot be fixed by paying for the same POST again.
       // Configured V6K routes can change between attempts. Settle the original
       // failure without creating another provider request on the edited route.
-      const finishOriginal = Boolean(meta.actualChannel === 'yinhe' || meta.zhiyingOrder
+      const finishOriginal = Boolean(meta.actualChannel === 'muye' || meta.actualChannel === 'yinhe' || meta.zhiyingOrder
         || meta.siYueTianRejection?.kind === 'route_not_found' || v6kManualBinding(sqlite, c.model_id));
       batchStore.fail(i.id, meta.error || '上游生成失败', confirmed && !finishOriginal, confirmed && finishOriginal);
       const settled = batchStore.item(i.id);

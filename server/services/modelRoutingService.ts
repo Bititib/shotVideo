@@ -74,7 +74,7 @@ export function saveModelSpecification(value: ModelSpecification): ModelSpecific
   validateLimits(value.limits);
   const multiResolutionSunburst = value.routes?.length > 0 && value.routes.every(route => route.upstreamModel === APIPATH_SUNBURST) && model.provider === 'apipath'
     && value.limits.resolutions.length > 0 && value.limits.resolutions.every(r => ['1K', '2K', '4K'].includes(r));
-  if (value.kind === 'image' && model.provider !== 'image2pro' && model.provider !== 'snumom' && value.limits.resolutions.length !== 1 && !multiResolutionSunburst && !(value.modelId === HUSS_MJ_MODEL && model.provider === 'huss' && value.limits.resolutions.length > 0 && value.limits.resolutions.every(r => ['1K','2K'].includes(r)))) throw error('图片入口必须固定一个输出分辨率，请为不同分辨率分别创建规格');
+  if (value.kind === 'image' && model.provider !== 'muye' && model.provider !== 'image2pro' && model.provider !== 'snumom' && value.limits.resolutions.length !== 1 && !multiResolutionSunburst && !(value.modelId === HUSS_MJ_MODEL && model.provider === 'huss' && value.limits.resolutions.length > 0 && value.limits.resolutions.every(r => ['1K','2K'].includes(r)))) throw error('图片入口必须固定一个输出分辨率，请为不同分辨率分别创建规格');
   if (value.imageFamily !== undefined && (value.kind !== 'image' || typeof value.imageFamily !== 'string' || !value.imageFamily.trim() || value.imageFamily !== value.imageFamily.trim() || value.imageFamily.length > 100)) throw error('所属图片模型无效');
   if (value.limits.maxOutputs > (value.kind === 'image' ? 4 : 1)) throw error('图片每次最多 4 张，视频每次只支持 1 条');
   if (!Array.isArray(value.aliases) || !value.aliases.every(id => typeof id === 'string' && rows.some(m => m.modelId === id && JSON.parse(m.capabilities).includes(value.kind)))) throw error('关联的旧模型不存在或生成类型不一致');
@@ -89,6 +89,7 @@ export function saveModelSpecification(value: ModelSpecification): ModelSpecific
   const routes = value.routes.map(r => {
     validateLimits(r.limits);
     const ch = channelRows.find(c => c.id === r.channelId);
+    if (r.muye && (ch?.type !== 'muye' || !Array.isArray(r.muye.capabilities) || !r.muye.modes || !Array.isArray(r.muye.ratios))) throw error('牧野渠道或规格配置无效');
     if (r.huss && (ch?.type!=='huss'||value.kind!=='video'||r.huss.protocol!=='unified-v1')) throw error('HUSS 统一视频协议配置无效');
     if(r.apipath && (ch?.type!=='apipath'||value.kind!=='video'||!Array.isArray(r.apipath.fields)||!Array.isArray(r.apipath.modes)
       || !r.apipath.modes.length && !(r.apipath.modeOptional===true && !r.apipath.fields.includes('generation_mode'))
@@ -167,6 +168,7 @@ export function inspectModelRoutes(spec: ModelSpecification, input?: RoutingInpu
           && c.supportedModels.includes(spec.modelId) && c.modelMapping?.[spec.modelId] === spec.modelId));
     const executions = activeChannels.filter(c => c.id === route.channelId && Boolean(String(c.apiKey || '').trim())
       && (c.supportedModels.includes(route.executionModel) || c.supportedModels.includes('*'))
+      && (!route.muye || c.type === 'muye' && c.modelMapping?.[route.executionModel] === route.upstreamModel)
       && (!route.siYueTianVideo || c.type === 'openai' && isSiYueTianVideoHost(c.baseUrl) && c.modelMapping?.[route.executionModel] === route.upstreamModel)
       && (!route.id.startsWith(CHANNEL_MODEL_ROUTE_PREFIX)
         || c.modelMapping?.[route.executionModel] === route.upstreamModel
@@ -235,6 +237,8 @@ export function routeUnavailableReason(modelId: string, target: RouteCandidate, 
   if (!original || !original.apiKey) return '提交前检查：原 Key 已禁用或未配置';
   if (original.apiKey !== target.channel.apiKey || original.baseUrl !== target.channel.baseUrl) return '提交前检查：原渠道地址或 Key 已变更';
   if (!original.supportedModels.includes(route.executionModel) && !original.supportedModels.includes('*')) return '提交前检查：渠道不再关联当前执行模型';
+  if (route.muye && (original.type !== 'muye' || original.modelMapping?.[route.executionModel] !== route.upstreamModel))
+    return '提交前检查：牧野上游模型映射已变更';
   if (route.siYueTianVideo && (original.type !== 'openai' || original.modelMapping?.[route.executionModel] !== route.upstreamModel))
     return '提交前检查：四月天上游模型映射已变更';
   if (route.id.startsWith(CHANNEL_MODEL_ROUTE_PREFIX)

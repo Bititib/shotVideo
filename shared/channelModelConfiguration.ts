@@ -70,6 +70,7 @@ export type ChannelModelConfigurations = {
   huss?: boolean;
   image2pro?: boolean;
   apipath?: boolean;
+  muye?: boolean;
   pokoo?: boolean;
   maxforai?: boolean;
   xdeal?: boolean;
@@ -91,5 +92,5 @@ export type Image2proUpstreamPricing = {
   checkedAt: string;
   source: string;
 };
-export type ChannelModelCatalogEntry = { id: string; unavailableReason?: string; apipathKeyKinds?: string[]; kind?: MediaKind | 'text'; imageOptions?: Image2proImageOptions; upstreamPricing?: Image2proUpstreamPricing; imageEvidence?: { checkedAt: string; notes: string[] }; limits?: ModelInputLimits };
+export type ChannelModelCatalogEntry = { muye?: import('./muye.js').MuyeProfile; id: string; unavailableReason?: string; apipathKeyKinds?: string[]; kind?: MediaKind | 'text'; imageOptions?: Image2proImageOptions; upstreamPricing?: Image2proUpstreamPricing; imageEvidence?: { checkedAt: string; notes: string[] }; limits?: ModelInputLimits };
 export type ChannelModelRequestPreview = { method: string; path: string; headers?: Record<string,string>; body: Record<string, unknown> };

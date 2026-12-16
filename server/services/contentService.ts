@@ -130,7 +130,7 @@ export function sanitizeContentRoutingForClient<T extends { metadata?: string | 
   for (const field of INTERNAL_VIDEO_ROUTING_FIELDS) delete metadata[field];
   for(const field of Object.keys(metadata)) {
     if(['upstreamQueryError','upstreamGenerated','upstreamDeliveryPending'].includes(field))continue;
-    if (/^(?:upstream|channel|routing|minikey|megaby|huss|zhiying|zongheng|snumom|siYueTian|haya|pidoi|mj)(?:[A-Z_]|$)/.test(field)
+    if (/^(?:upstream|channel|routing|muye|minikey|megaby|huss|zhiying|zongheng|snumom|siYueTian|haya|pidoi|mj)(?:[A-Z_]|$)/.test(field)
       || ['videoId','submissionId','billingReservationId','pricingSnapshot','queueUserKey','tokenId','publicBaseUrl'].includes(field)) delete metadata[field];
   }
   if (wasRouted && !needsReview && !['failed', 'error', 'review'].includes(state || '') && typeof metadata.progressText === 'string') {
