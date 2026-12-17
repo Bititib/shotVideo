@@ -115,6 +115,16 @@ describe('batch HTTP endpoints', () => {
     const cancelled = await request(`/${id}/cancel-pending`, {});
     expect(cancelled.body.refunded).toBe(30); expect(balance()).toBe(100);
   });
+  it('applies the server deadline and only releases the specified unstarted item once',async()=>{
+    const {body}=await request('',input);
+    const item=body.items[0];
+    expect(item.next_run-body.serverNow).toBeGreaterThan(8000);
+    const path='/'+body.id+'/items/'+item.id+'/cancel';
+    expect((await request(path,{},2)).status).toBe(400);
+    expect(balance()).toBe(70);
+    for(let n=0;n<2;n++)expect((await request(path,{})).body.items[0].status).toBe('cancelled');
+    expect(balance()).toBe(71.5);
+  });
   it('does not accept a client-specified free price or hidden prepaid flag', async () => {
     expect((await request('', { ...input, expectedUnitCost: 0, prepaid: true, batchItemId: 100 })).status).toBe(400);
     expect(balance()).toBe(100);

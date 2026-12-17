@@ -1,7 +1,8 @@
+import { notifyUndo } from '../api/generationUndo';
 import { HUSS_MJ_MODEL, hussMjOptions, type HussMjOptions } from '../../../shared/hussMidjourney';
 import { publicGenerationEvent, publicGenerationError } from '../../../shared/generationMessages';
 import { uid, type CanvasNode } from './model';
-export type GenerationEvent = { type: string; position?: number; message?: string; contentId?: number; progress?: number; imageUrl?: string; imageUrls?: string[]; videoUrl?: string };
+export type GenerationEvent = { type: string; undone?: boolean; position?: number; message?: string; contentId?: number; progress?: number; imageUrl?: string; imageUrls?: string[]; videoUrl?: string };
 export function parseEvent(line: string): GenerationEvent | null {
   if (!line.startsWith('data:')) return null;
   try { const event = JSON.parse(line.slice(5).trim()); return typeof event.type === 'string' ? publicGenerationEvent(event) : null; } catch { return null; }
@@ -18,8 +19,8 @@ export async function streamGeneration(kind: 'image' | 'video', params: Record<s
     while (true) {
       const chunk = await reader.read(); buffer += decoder.decode(chunk.value, { stream: !chunk.done });
       const lines = buffer.split('\n'); buffer = lines.pop() || '';
-      for (const line of lines) { const event = parseEvent(line); if (event) onEvent(event); }
-      if (chunk.done) { const event = parseEvent(buffer); if (event) onEvent(event); break; }
+      for (const line of lines) { const event = parseEvent(line); if (event) {notifyUndo(event);onEvent(event);} }
+      if (chunk.done) { const event = parseEvent(buffer); if (event) {notifyUndo(event);onEvent(event);} break; }
     }
   } finally { reader.releaseLock(); }
 }
@@ -27,6 +28,7 @@ export function applyGenerationEvent(node: CanvasNode, event: GenerationEvent): 
   if (!node.job) return node;
   event = publicGenerationEvent(event);
   const job = { ...node.job, contentId: event.contentId ?? node.job.contentId };
+  if(event.undone)return {...node,job:{...job,status:'error',message:'已撤销，预扣费用已全额退回'}};
   const urls = [...new Set([event.imageUrl, ...(event.imageUrls || []), event.videoUrl].filter(Boolean))] as string[];
   if (urls.length) {
     const versions = (node.versions || []).map(v => v.requestId === job.requestId && job.contentId ? { ...v, contentId: job.contentId } : v);

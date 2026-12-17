@@ -3,6 +3,7 @@ import { Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-
 import { ProtectedRoute, ApiKeyRoute, AdminRoute, OrgAdminRoute } from './components/ProtectedRoute';
 import { useAuthStore } from './stores/authStore';
 import { usePhoneLayout } from './hooks/usePhoneLayout';
+import GenerationUndo from './components/GenerationUndo';
 import Layout from './components/Layout';
 import LoginModal from './components/LoginModal';
 
@@ -84,7 +85,7 @@ function ImageWorkspace() {
     // Consume an explicit re-use once. A subsequent Back should open the edited draft.
     if (phone && state?.workPrompt) navigate(pathname + search, {replace:true, state:null});
   }, [phone,state,pathname,search,navigate]);
-  return <ImageGenPage initialPrompt={typeof state?.workPrompt==='string' ? state.workPrompt : ''}/>;
+  return <ImageGenPage initialImages={Array.isArray(state?.workImages)?state.workImages:[]} initialModel={state?.workModel} initialPrompt={typeof state?.workPrompt==='string' ? state.workPrompt : ''}/>;
 }
 
 export default function App() {
@@ -97,6 +98,7 @@ export default function App() {
     <>
       {/* 全局登录弹窗 */}
       <LoginModal />
+      <GenerationUndo />
 
       <Suspense fallback={<PageLoading />}>
       <Routes>

@@ -1,3 +1,5 @@
+import { initGenerationUndo } from './services/generationUndo.js';
+import { resumeUndoWindows } from './services/generationUndoRecovery.js';
 import { cleanupVideoUploads } from './routes/videoUploads.js';
 import { startMusicWorker } from './services/musicGenerationService.js';
 import { startImageAnalysisWorker } from './services/imageAnalysisJobs.js';
@@ -14,6 +16,7 @@ async function main() {
 
   // 初始化数据库
   await initDatabase();
+  initGenerationUndo();
   migrateZonghengModelPrefix();
   const retiredChannels = retireBlobDrawChannels();
   migrateHussChannelA();
@@ -28,6 +31,7 @@ async function main() {
     console.log(`📦 环境: ${env.NODE_ENV}`);
 
     const { startVideoBatchWorker } = await import('./services/videoBatchService.js');
+    resumeUndoWindows();
     startVideoBatchWorker();
     startMusicWorker();
     startImageAnalysisWorker();

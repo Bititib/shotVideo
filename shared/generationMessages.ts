@@ -40,7 +40,7 @@ export function publicGenerationStatus(value: unknown): string {
   if (/退款处理待核实|结算待核实|查询.*(?:异常|不可用|暂停|不到|重试|被拒绝|时限)|本地处理异常/i.test(value)) return publicGenerationError(value);
   if (/待核实|请勿重复|禁止重复/i.test(value)) return publicGenerationError(value);
   // Only approved status templates can carry through; arbitrary names/URLs never do.
-  if (['视频生成中', '图片生成中', '视频已生成，正在保存到本站存储', '视频已生成，正在等待结果交付', '图片生成完成', '图片生成失败', '正在提交视频生成任务...', '正在提交任务，等待生成结果...', '正在上传参考素材...', '已完成', '已提交过此任务，正在恢复结果，请勿重复提交'].includes(value)) return value;
+  if (['等待发送，可撤销并全额退款', '视频生成中', '图片生成中', '视频已生成，正在保存到本站存储', '视频已生成，正在等待结果交付', '图片生成完成', '图片生成失败', '正在提交视频生成任务...', '正在提交任务，等待生成结果...', '正在上传参考素材...', '已完成', '已提交过此任务，正在恢复结果，请勿重复提交'].includes(value)) return value;
   if (/^(?:视频生成中|图片生成中) ?\d{1,3}%$/.test(value)) return value;
   return '正在处理任务，请在生成记录查看进度。';
 }

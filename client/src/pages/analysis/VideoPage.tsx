@@ -595,6 +595,8 @@ export default function VideoPage() {
   }, [selectedModel, maxRefVideos, maxRefAudios]);
   const firstFrameInputRef = useRef<HTMLInputElement>(null);
   const lastFrameInputRef = useRef<HTMLInputElement>(null);
+  const draftEmpty = useRef(false);
+  draftEmpty.current = !prompt && !firstFrame && !lastFrame && !referenceImages.length && !referenceVideos.length && !referenceAudios.length;
   const [tasks, setTasks] = useState<VideoTask[]>([]);
   const [cancellingIds, setCancellingIds] = useState<Set<number>>(new Set());
   const [feedbackTask, setFeedbackTask] = useState<VideoTask | null>(null);
@@ -1646,6 +1648,14 @@ export default function VideoPage() {
             useAuthStore.getState().fetchProfile().catch(() => { });
             break;
           case 'error':
+            if((event as VideoSSEEvent & {undone?:boolean}).undone && draftEmpty.current){
+              setSelectedModel(selectedModel);setPrompt(prompt);setResolution(resolution);
+              setAspectRatio(aspectRatio);setDuration(duration);
+              setReferenceImages(referenceImages);setReferenceVideos(referenceVideos);
+              setReferenceAudios(referenceAudios);setReferenceAudioNames(referenceAudioNames);
+              setFirstFrame(firstFrame);setLastFrame(lastFrame);setLocallyProcessedImages(locallyProcessedImages);
+              setComplianceEnabled(complianceEnabled);setComplianceMode(complianceMode);
+            }
             videoQuote.refresh();
             updateTask({ status: 'error', error: event.message || '生成失败', statusMessage: '' });
             abortRef.current.delete(taskId);
@@ -1677,7 +1687,7 @@ export default function VideoPage() {
     setReferenceAudioNames([]);
     setFirstFrame(null);
     setLastFrame(null);
-  }, [replicationLoading, prompt, selectedModel, aspectRatio, duration, resolution, referenceImages, referenceVideos, referenceAudios, firstFrame, lastFrame, locallyProcessedImages, complianceEnabled, complianceMode, currentModel, videoQuote.quote, videoQuote.loading, videoQuote.error, videoQuote.refresh]);
+  }, [replicationLoading, prompt, selectedModel, aspectRatio, duration, resolution, referenceImages, referenceVideos, referenceAudios, referenceAudioNames, firstFrame, lastFrame, locallyProcessedImages, complianceEnabled, complianceMode, currentModel, videoQuote.quote, videoQuote.loading, videoQuote.error, videoQuote.refresh]);
 
   const handleRemove = (taskId: string) => {
     if (taskId.startsWith('db_')) {
@@ -2010,7 +2020,7 @@ export default function VideoPage() {
                           {isFailed ? (
                             <div className="flex max-w-[85%] flex-col items-center gap-2 text-center">
                               <AlertCircle className="h-9 w-9 text-red-300/80" />
-                              <span className="text-sm font-semibold text-red-200">生成失败</span>
+                              <span className="text-sm font-semibold text-red-200">{failure?.message?.startsWith('已撤销')?'已撤销':'生成失败'}</span>
                               <p className="line-clamp-2 text-[11px] leading-relaxed text-red-200/70">{generationProblemSummary(failure?.message || '未记录失败原因')}</p>
                             </div>
                           ) : (

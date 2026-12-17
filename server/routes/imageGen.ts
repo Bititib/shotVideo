@@ -9,6 +9,7 @@ import { generateZonghengImages } from '../services/zonghengImageService.js';
 import { handleSpecificationGeneration } from '../services/specificationGenerationService.js';
 import { getModelSpecification, specificationAvailability } from '../services/modelRoutingService.js';
 import { issueUploadUrl, registerUpload, ownsUpload, uploadPath } from '../services/uploadAccess.js';
+import { holdGeneration, isUndoRecovery, resumeHeld, waitForUndo } from '../services/generationUndo.js';
 import { reserveUserCharge } from '../services/billingReservation.js';
 import { canvasRequestMiddleware, recordCanvasEvent } from '../middleware/canvasRequest.js';
 import { getEnabledPublicModels } from '../services/modelCatalogService.js';
@@ -453,7 +454,7 @@ router.post('/generate', authMiddleware, canvasRequestMiddleware, tierMiddleware
   const pricingQuote = PricingService.quote(model, { resolution: billingResolution, count }, false, req.userId);
   const estimatedCost = Math.round(pricingQuote.cost * 1_000_000) / 1_000_000;
   const { sufficient, balance: currentBalance } = BalanceService.checkBalance(req.userId!, estimatedCost);
-  if (!sufficient) {
+  if (!sufficient && !isUndoRecovery(req)) {
     sendEvent({ type: 'error', message: `余额不足，预估费用 ¥${estimatedCost.toFixed(2)}，当前余额 ¥${currentBalance.toFixed(2)}` });
     finishStream();
     return;
@@ -482,28 +483,36 @@ router.post('/generate', authMiddleware, canvasRequestMiddleware, tierMiddleware
     upstreamTaskIds: [],
     progressText: '图片任务已提交，正在生成',
   };
-  const contentId = ContentService.save({
-    userId: req.userId!,
-    orgId: req.orgId || null,
-    type: 'image',
-    title: (prompt as string).slice(0, 200),
-    inputText: (prompt as string).slice(0, 500),
-    modelId: model,
-    metadata: persistedMetadata,
-    status: 'processing',
-  });
-  let reservation: ReturnType<typeof reserveUserCharge>;
+  let contentId:number;
+  let reservation:ReturnType<typeof reserveUserCharge>;
   try {
-    reservation = sqlite.transaction(() => {
+    reservation=sqlite.transaction(()=>{
+      const resumed=resumeHeld(req,'image',req.userId!,model,estimatedCost);
+      if(resumed){
+        contentId=resumed.id;
+        Object.assign(persistedMetadata,resumed.metadata);
+        return resumed.charge;
+      }
+      contentId=ContentService.save({
+        userId: req.userId!,
+        orgId: req.orgId || null,
+        type: 'image',
+        title: (prompt as string).slice(0, 200),
+        inputText: (prompt as string).slice(0, 500),
+        modelId: model,
+        metadata: persistedMetadata,
+        status: 'processing',
+      });
       const charge = reserveUserCharge(req.userId!, estimatedCost, 'generate_image', {contentId, model, pricingSnapshot: pricingQuote.pricingSnapshot});
       Object.assign(persistedMetadata, { billingReservationId: charge.id, billingStatus: 'reserved', reservedCost: estimatedCost, billingBalanceSource: charge.receipt.source, billingOrgId: charge.receipt.orgId });
       db.update(contents).set({cost: estimatedCost, metadata: JSON.stringify(persistedMetadata)}).where(eq(contents.id, contentId)).run();
+      holdGeneration(req,contentId,'image');
       return charge;
     })();
   } catch (error: any) {
-    db.update(contents).set({status:'failed'}).where(eq(contents.id,contentId)).run();
     sendEvent({type:'error',message:publicGenerationError(error.message)}); finishStream(); return;
   }
+  if(!await waitForUndo(req,contentId,sendEvent)){finishStream();return}
   sendEvent({ type: 'status', message: '图片任务已提交，正在后台生成...', contentId, total: count });
 
   const persistJob = (patch: Record<string, any>, status = 'processing') => {

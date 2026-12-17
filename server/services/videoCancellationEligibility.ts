@@ -18,6 +18,7 @@ export function canCancelVideoContent(item: VideoContent | undefined): boolean {
 }
 
 export function assertVideoContentDeletable(item: VideoContent): void {
+  if (item.status==='undo_wait') throw Object.assign(new Error('请先撤销任务，不能直接删除'),{status:409});
   if (item.type === 'video' && ['queued', 'processing', 'review'].includes(item.status || '')) {
     throw Object.assign(new Error('任务尚未结束，不能删除；只有尚未提交上游的任务可以取消'), { status: 409 });
   }

@@ -139,6 +139,7 @@ export function sanitizeContentRoutingForClient<T extends { metadata?: string | 
 
   return {
     ...publicItem,
+    ...((item as any).status==='undo_wait'?{status:'processing'}:{}),
     ...((item as any).type === 'video' ? { canCancel: canCancelVideoContent(item as any) } : {}),
     metadata: typeof item.metadata === 'string' ? JSON.stringify(metadata) : metadata,
   };
@@ -498,7 +499,7 @@ export class ContentService {
     if (source==='web' && status==='review') conditions.push(or(eq(contents.status,'review'),
       sql`CASE WHEN json_valid(${contents.metadata}) THEN json_extract(${contents.metadata}, '$.requiresReview') = 1 ELSE 0 END`)!);
     else if (status === 'completed') conditions.push(or(eq(contents.status, 'completed'), eq(contents.status, 'success'))!);
-    else if (status === 'processing') conditions.push(or(eq(contents.status, 'processing'), eq(contents.status, 'queued'))!);
+    else if (status === 'processing') conditions.push(or(eq(contents.status, 'processing'), eq(contents.status, 'queued'),eq(contents.status,'undo_wait'))!);
     else if (status === 'failed') conditions.push(or(eq(contents.status, 'failed'), eq(contents.status, 'error'))!);
     else if (status) conditions.push(eq(contents.status, status));
     if (search) conditions.push(or(
@@ -529,6 +530,7 @@ export class ContentService {
           const materialized = this.materializeAssetsForContent(item.id, item);
           return compactContentForList(materialized);
         }
+        if (item.type === 'image' && item.status === 'failed' && item.metadata?.includes('cancelledBeforeSubmission')) return compactContentForList(item);
         if (item.type === 'audio') return compactAudioContentForList(item);
         return sanitizeContentRoutingForClient(item);
       }),

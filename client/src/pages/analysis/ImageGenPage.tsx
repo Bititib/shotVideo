@@ -6,7 +6,7 @@ import { generationProblemSummary } from '../../../../shared/generationMessages'
 import { modelAvailabilityMessage } from '../../../../shared/upstreamAvailability';
 import { startPolling } from '../../utils/polling';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Image as ImageIcon, ArrowUpRight, Pencil, Plus, ChevronDown, SlidersHorizontal, Square, Download, RotateCcw, Loader2, AlertCircle, Monitor, Smartphone, RectangleHorizontal, X, Maximize2, Trash2 } from 'lucide-react';
+import { Image as ImageIcon, ArrowUpRight, Pencil, Plus, ChevronDown, SlidersHorizontal, Download, RotateCcw, Loader2, AlertCircle, Monitor, Smartphone, RectangleHorizontal, X, Maximize2, Trash2 } from 'lucide-react';
 import './ImageGenPage.css';
 import { ImageThumbnail } from '../../components/MediaPreview';
 import { downloadGeneratedImage, fetchImageModels, generateImage, generatedImageReference, getCachedImageModels, imageReferenceLimit, type ImageGenerateParams, type ImageModel, type ImageSSEEvent } from '../../api/imageGen';
@@ -256,7 +256,7 @@ function Lightbox({ url, onClose, onEdit, editing }: { url: string; onClose: () 
   );
 }
 
-export default function ImageGenPage({initialPrompt=''}:{initialPrompt?:string} = {}) {
+export default function ImageGenPage({initialPrompt='',initialImages=[],initialModel}:{initialPrompt?:string;initialImages?:string[];initialModel?:string} = {}) {
   const phone=usePhoneLayout();
   const styles = ['自然','胶片','插画','水彩'];
   const styleTag = /【风格：(自然|胶片|插画|水彩)】/;
@@ -266,7 +266,7 @@ export default function ImageGenPage({initialPrompt=''}:{initialPrompt?:string} 
   const [models, setModels] = useState<ImageModel[]>(getCachedImageModels);
   const draftKey = (field: string) => phone ? 'image:' + (pricingUserId ?? 'guest') + ':' + field : null;
   const freshDraft = Boolean(initialPrompt);
-  const [selectedModel, setSelectedModel] = usePhoneDraft<string>(draftKey('selectedModel'), () => models[0]?.id || '', freshDraft);
+  const [selectedModel, setSelectedModel] = usePhoneDraft<string>(draftKey('selectedModel'), () => initialModel || models[0]?.id || '', freshDraft);
   const selectedImageModel = models.find(m => m.id === selectedModel);
   // Refresh availability only; never submit or replay a generation automatically.
   useEffect(() => {
@@ -280,7 +280,7 @@ export default function ImageGenPage({initialPrompt=''}:{initialPrompt?:string} 
   }, [selectedImageModel?.retryAt]);
   const managedLimits = selectedImageModel?.routingLimits;
   const maxReferenceImages = imageReferenceLimit(selectedImageModel);
-  const [generationMode, setGenerationMode] = usePhoneDraft<'text' | 'image'>(draftKey('generationMode'), 'text', freshDraft);
+  const [generationMode, setGenerationMode] = usePhoneDraft<'text' | 'image'>(draftKey('generationMode'), initialImages.length?'image':'text', freshDraft);
   const [referenceImporting, setReferenceImporting] = useState(false);
   const referenceImportingRef = useRef(false);
   const [referenceNotice, setReferenceNotice] = useState('');
@@ -307,7 +307,7 @@ export default function ImageGenPage({initialPrompt=''}:{initialPrompt?:string} 
   const [historyPage, setHistoryPage] = useState(1);
   const [historyTotal, setHistoryTotal] = useState(0);
   const [historyLoading, setHistoryLoading] = useState(false);
-  const [referenceImages, setReferenceImages] = usePhoneDraft<string[]>(draftKey('referenceImages'), [], freshDraft);
+  const [referenceImages, setReferenceImages] = usePhoneDraft<string[]>(draftKey('referenceImages'), initialImages, freshDraft);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const batchControllersRef = useRef<Map<string, AbortController>>(new Map());
   const recoveringHistoryIdsRef = useRef<Set<number>>(new Set());
@@ -629,6 +629,12 @@ export default function ImageGenPage({initialPrompt=''}:{initialPrompt?:string} 
             break;
           }
           case 'error':
+            if('undone' in event && event.undone){
+              batchControllersRef.current.delete(batchId);
+              updateBatch(batch=>({...batch,phase:'failed',statusMessage:'已撤销，预扣费用已全额退回'}));
+              void useAuthStore.getState().fetchProfile().catch(()=>{});
+              break;
+            }
             setError(event.message || '生成失败');
             batchControllersRef.current.delete(batchId);
             updateBatch(batch => ({ ...batch, phase: batch.contentId ? 'checking' : 'failed', statusMessage: event.message || '生成失败' }));
@@ -638,12 +644,6 @@ export default function ImageGenPage({initialPrompt=''}:{initialPrompt?:string} 
     );
     batchControllersRef.current.set(batchId, ctrl);
   }, [prompt, selectedModel, aspectRatio, pidoiQuality, mingFeiQuality, mingFeiResolution, imageCount, activeBatchCount, referenceImages, guard, managedLimits, managedQuality, generationMode, maxReferenceImages, referenceImporting, mjOptions]);
-
-  const handleCancelBatch = useCallback((batchId: string) => {
-    batchControllersRef.current.get(batchId)?.abort();
-    batchControllersRef.current.delete(batchId);
-    setActiveBatches(previous => previous.filter(batch => batch.id !== batchId));
-  }, []);
 
   const recoverHistoryImage = useCallback(async (historyItem: GeneratedImage) => {
     const contentId = Number.parseInt(String(historyItem.id).split('_')[0], 10);
@@ -795,12 +795,13 @@ export default function ImageGenPage({initialPrompt=''}:{initialPrompt?:string} 
             <div className="ig-artwork-grid ig-unified-grid">
               {visibleCards.map(({ key, record, batch, image, index, count, url, contentId, status }) => {
                 const canManage = !batch || batch.phase === 'failed';
-                const statusLabel = image?.missing ? '文件待恢复' : status === 'completed' ? '成功' : batchPhaseLabel(batch?.phase === 'checking' ? 'checking' : status === 'failed' ? 'failed' : batch?.phase);
+                const undone = batch?.statusMessage?.startsWith('已撤销');
+                const statusLabel = undone ? '已撤销' : image?.missing ? '文件待恢复' : status === 'completed' ? '成功' : batchPhaseLabel(batch?.phase === 'checking' ? 'checking' : status === 'failed' ? 'failed' : batch?.phase);
                 return <article className="ig-artwork ig-task-card" key={key} data-task-id={contentId || record.id} data-status={status} aria-label={`${contentId ? '任务 #' + contentId : '本次任务'} · 图片 ${index + 1}`}>
                   <header className="ig-task-heading"><span className={`ig-task-status ig-task-status-${image?.missing ? 'review' : status}`}>{statusLabel}</span><span>{count > 1 ? `第 ${index + 1} / ${count} 张` : '1 张'}</span></header>
                   {image?.missing ? <div className="ig-missing"><AlertCircle size={25} /><strong>原文件暂时无法读取</strong><button type="button" className="ig-text-button" disabled={recoveringHistoryIds.has(contentId!)} onClick={() => void recoverHistoryImage(image)}>{recoveringHistoryIds.has(contentId!) ? '获取中…' : '重新获取'}</button></div>
                     : url ? <button type="button" className="ig-artwork-preview" aria-label="预览图片" onClick={() => setLightboxUrl(url)}><ImageThumbnail src={url} alt={image ? '历史图片' : `生成图片 ${index + 1}`} loading="lazy" onError={image ? () => markHistoryImageMissing(image.id) : undefined} /><span className="ig-preview-badge"><Maximize2 size={15} /></span></button>
-                    : <PlaceholderCard index={index} progress={batch?.progresses[index] || 0} phase={status === 'failed' ? 'failed' : batch?.phase} />}
+                    : undone ? <div className="ig-failed">已撤销 · 费用已退回</div> : <PlaceholderCard index={index} progress={batch?.progresses[index] || 0} phase={status === 'failed' ? 'failed' : batch?.phase} />}
                   <div className="ig-task-info">
                     <p className="ig-task-prompt" title={record.prompt}>{record.prompt || '未填写描述'}</p>
                     <div className="ig-task-meta"><span>{contentId ? `任务 #${contentId}` : '本次任务'}</span><time dateTime={record.createdAt.toISOString()} title="北京时间">{record.createdAt.getTime() ? formatBeijingTime(record.createdAt, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '时间未记录'}</time></div>
@@ -809,7 +810,7 @@ export default function ImageGenPage({initialPrompt=''}:{initialPrompt?:string} 
                   <div className="ig-record-actions" aria-label={`任务 ${contentId || record.id} 操作`}>
                     {url && !image?.missing && <><button type="button" aria-label="继续改图" className="ig-text-button" disabled={referenceImporting} onClick={() => void continueEditing(url)}><Pencil size={14} />改图</button><button type="button" className="ig-text-button" aria-label="下载图片" onClick={event => void downloadImageFile(event, url, `generated-image-${contentId || record.id}-${index + 1}.png`)}><Download size={14} />下载</button></>}
                     {canManage && <><button type="button" className="ig-text-button ig-regenerate" title={count > 1 ? '套用整批生成参数' : '套用生成参数'} disabled={busyRecords.has(record.id) || referenceImporting} onClick={() => void prepareRegeneration(record)}><RotateCcw size={14} />重新生成</button><button type="button" className="ig-text-button ig-delete" disabled={busyRecords.has(record.id)} onClick={() => void deleteImageRecord(record)}><Trash2 size={14} />删除</button></>}
-                    {batch && !canManage && !batch.contentId && !batch.persisted && <button type="button" className="ig-text-button" onClick={() => handleCancelBatch(batch.id)}><Square size={13} />取消本批</button>}
+                    {batch && !canManage && !batch.contentId && !batch.persisted && <span role="status">正在确认任务编号</span>}
                     {batch && !canManage && !url && (batch.contentId || batch.persisted) && <span className="ig-task-wait">{status === 'review' ? '结果待核实，请勿重复提交' : batch.phase === 'saving' ? '图片已生成，正在保存原结果' : '后台生成中，可继续提交其他任务'}</span>}
                   </div>
                 </article>;

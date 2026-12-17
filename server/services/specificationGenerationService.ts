@@ -62,6 +62,7 @@ import { ChannelService } from './channelService.js';
 import { PricingService } from './pricingService.js';
 import { BalanceService } from './balanceService.js';
 import { TokenService } from './tokenService.js';
+import { holdGeneration, resumeHeld, waitForUndo } from './generationUndo.js';
 import { reserveUserCharge, linkReservationContent } from './billingReservation.js';
 import { linkApiVideoRequest } from './apiVideoIdempotency.js';
 import { withFundContext } from '../db/fundLedger.js';
@@ -1203,12 +1204,15 @@ export async function handleSpecificationGeneration(req: Request, res: Response,
         ...(batch ? { batchId: batch.batch.id, batchItemId: batch.item.id, batchAttempt: batch.item.attempts, batchReservedAmount:batch.item.unit_cost, reservedCost:batch.item.unit_cost, billingStatus: 'batch_reserved' } : {}) } });
     let charge: any;
     sqlite.transaction(() => {
+      const resumed=!batch && !apiContext ? resumeHeld(req,'spec',userId,modelId,quote.cost) : undefined;
+      if(resumed){id=resumed.id;charge=resumed.charge;return}
       id = batch ? batchStore.attach(batch.item.id, batch.item.attempts, userId, create) : create();
       if (apiContext && kind === 'video') linkApiVideoRequest(req, id!);
       if (!batch) {
         charge = apiContext ? apiContext.reserve(quote.cost, modelId, quote.pricingSnapshot) : reserveUserCharge(userId, quote.cost, 'specification_generate', { contentId: id, model: modelId, pricingSnapshot: quote.pricingSnapshot });
         linkReservationContent(charge.id, id!);
         patch(id!, { billingReservationId: charge.id, reservedCost: quote.cost, billingStatus: 'reserved' });
+        if(!apiContext)holdGeneration(req,id!,'spec');
       }
     })();
     const emit = (data: any) => {
@@ -1224,7 +1228,9 @@ export async function handleSpecificationGeneration(req: Request, res: Response,
       res.setHeader('Content-Type', 'text/event-stream'); res.setHeader('Cache-Control', 'no-cache, no-transform');
       res.setHeader('Connection', 'keep-alive'); res.setHeader('X-Accel-Buffering', 'no'); res.flushHeaders();
       stopHeartbeat = startSseHeartbeat(res);
-      emit({ type: 'content_id', contentId: id }); emit({ type: 'status', message: '任务已保存，正在选择可用线路', contentId: id, total: request.input.outputs });
+      emit({ type: 'content_id', contentId: id });
+      if(!batch && !await waitForUndo(req,id!,emit)){res.end('data: [DONE]\n\n');return true}
+      emit({ type: 'status', message: '任务已保存，正在选择可用线路', contentId: id, total: request.input.outputs });
     }
     active.add(id!);
     const run = async () => {

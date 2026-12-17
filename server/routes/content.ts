@@ -8,6 +8,7 @@ import { eq } from 'drizzle-orm';
 import { isProductDetailCopy } from '../../shared/copywriting.js';
 import { activePolls, enqueueHmStudioVideoContent, resumePollForTask } from './video.js';
 import { ChannelService } from '../services/channelService.js';
+import { cancelHeld, listUndo } from '../services/generationUndo.js';
 import { cancelVideoContent } from '../services/videoCancellationService.js';
 import { localizeGeneratedImage } from './imageGen.js';
 import {
@@ -122,6 +123,17 @@ router.get('/org', orgAdminMiddleware, (req: AuthRequest, res: Response) => {
 });
 
 /** GET /api/contents/:id — 内容详情 */
+router.get('/undo-window', (req:AuthRequest,res:Response)=>{
+  res.set('Cache-Control','no-store').json({items:listUndo(req.userId!),serverNow:Date.now()});
+});
+
+router.post('/:id/undo', (req:AuthRequest,res:Response)=>{
+  try{
+    if(!cancelHeld(Number(req.params.id),req.userId!))return res.status(409).json({error:'任务已开始发送或不可撤销'});
+    res.json({message:'已撤销，预扣费用已全额退回'});
+  }catch(e:any){res.status(e.status||500).json({error:e.message})}
+});
+
 router.get('/:id', (req: AuthRequest, res: Response) => {
   try {
     const contentId = parseInt(req.params.id);

@@ -29,6 +29,10 @@ export function reserveCharge<T>(amount: number, deduct: (amount: number) => T, 
     sqlite.prepare('INSERT INTO billing_reservations(id,amount,state,receipt,context) VALUES(?,?,?,?,?)').run(id, amount, 'reserved', JSON.stringify(receipt), JSON.stringify({ ...context, fundLedgerEntryIds: captured.entryIds }));
     return receipt;
   })();
+  return reservationHandle(id, amount, receipt, refund);
+}
+
+function reservationHandle<T>(id:string, amount:number, receipt:T, refund:(amount:number,receipt:T)=>void) {
   const settle = (actual: number) => sqlite.transaction(() => {
     if (!Number.isFinite(actual) || actual < 0) throw new Error('Invalid settlement amount');
     const row = sqlite.prepare('SELECT state,context FROM billing_reservations WHERE id=?').get(id) as {state: string;context:string};
@@ -72,4 +76,16 @@ export function reserveUserCharge(userId: number, amount: number, operation: str
     if (!receipt) throw Object.assign(new Error('余额不足，请充值后重试'), { status: 402 });
     return receipt;
   }, (cost, receipt) => { BalanceService.refundToSource(userId, cost, receipt.source, receipt.orgId, operation + '_refund'); }, { ...context, userId, operation });
+}
+
+/** Reopen the original website debit only for its own still-held order. */
+export function reopenWebReservation(id:string, userId:number, contentId:number, amount:number) {
+  const row=sqlite.prepare('SELECT * FROM billing_reservations WHERE id=?').get(id) as any;
+  const c=JSON.parse(row?.context || '{}');
+  if(row?.state!=='reserved'||c.tokenId!=null||c.userId!==userId||c.contentId!==contentId||row.amount!==amount)
+    throw Object.assign(new Error('原预扣金额或归属不一致，已阻止发送'),{status:409});
+  const receipt=JSON.parse(row.receipt) as ReturnType<typeof reserveUserCharge>['receipt'];
+  return reservationHandle(id,amount,receipt,(cost,r)=>{
+    BalanceService.refundToSource(userId,cost,r.source,r.orgId,c.operation+'_refund');
+  });
 }

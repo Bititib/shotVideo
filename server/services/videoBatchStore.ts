@@ -71,7 +71,7 @@ export class VideoBatchStore {
   existing(userId: number, key: string): any {
     return this.sql.prepare('SELECT id FROM video_batches WHERE user_id=? AND request_key=?').get(userId, key);
   }
-  create(userId: number, key: string, input: VideoBatchInput, unitCost: number, origin: string, pricingSnapshot?: PricingSnapshot) {
+  create(userId: number, key: string, input: VideoBatchInput, unitCost: number, origin: string, pricingSnapshot?: PricingSnapshot, delaySeconds=0) {
     return this.sql.transaction(() => {
       const old = this.existing(userId, key);
       if (old) return old.id as number;
@@ -82,20 +82,21 @@ export class VideoBatchStore {
       const id = Number(this.sql.prepare(`INSERT INTO video_batches
         (user_id,request_key,name,model,payload,public_origin,total,auto_retry,max_retries) VALUES (?,?,?,?,?,?,?,?,?)`)
         .run(userId, key, input.name, input.model, JSON.stringify({ ...input, pricingSnapshot }), origin, total, +input.autoRetry, input.maxRetries).lastInsertRowid);
+      const due=delaySeconds ? Date.now()+delaySeconds*1000 : 0;
       const insert = this.sql.prepare(`INSERT INTO video_batch_items
-        (batch_id,user_id,creative_index,ordinal,unit_cost,receipt) VALUES (?,?,?,?,?,?)`);
+        (batch_id,user_id,creative_index,ordinal,unit_cost,receipt,next_run) VALUES (?,?,?,?,?,?,?)`);
       input.creatives.forEach((c, index) => {
-        for (let ordinal = 1; ordinal <= c.count; ordinal++) insert.run(id, userId, index, ordinal, unitCost, JSON.stringify(receipt));
+        for (let ordinal = 1; ordinal <= c.count; ordinal++) insert.run(id, userId, index, ordinal, unitCost, JSON.stringify(receipt),due);
       });
       return id;
     }).immediate();
   }
   detail(id: number, userId: number) {
     const b = this.batch(id, userId);
-    const items = this.sql.prepare(`SELECT id,creative_index,ordinal,status,attempts,retry_count,unit_cost,charged,
+    const items = this.sql.prepare(`SELECT id,creative_index,ordinal,status,next_run,attempts,retry_count,unit_cost,charged,
       billing_state,content_id,result_url,error,created_at,started_at,finished_at FROM video_batch_items WHERE batch_id=? ORDER BY id`).all(id) as any[];
     const sum = (state: string) => Math.round(items.filter(i => i.billing_state === state).reduce((n, i) => n + i.unit_cost, 0) * 1e6) / 1e6;
-    return { id: b.id, name: b.name, model: b.model, total: b.total, auto_retry: b.auto_retry, max_retries: b.max_retries,
+    return { serverNow:Date.now(), id: b.id, name: b.name, model: b.model, total: b.total, auto_retry: b.auto_retry, max_retries: b.max_retries,
       created_at: b.created_at, reserved: sum('reserved'), spent: sum('charged'), refunded: sum('refunded'), items };
   }
   claim(id: number): any {
@@ -173,6 +174,16 @@ export class VideoBatchStore {
         result_url=?,error=NULL,finished_at=datetime('now') WHERE id=?`).run(resultUrl, id);
     }).immediate();
   }
+  cancelItem(batchId:number,itemId:number,userId:number) {
+    this.sql.transaction(()=>{
+      this.batch(batchId,userId);
+      const item=this.item(itemId);
+      if(!item||item.batch_id!==batchId||item.user_id!==userId)throw new Error('找不到该批次任务');
+      if(item.status==='cancelled')return;
+      if(!['queued','retry_wait'].includes(item.status)||item.billing_state!=='reserved')throw new Error('任务已开始提交，无法撤销');
+      this.release(item,'cancelled','用户撤销未开始任务');
+    }).immediate();
+  }
   cancelPending(batchId: number, userId: number) {
     this.sql.transaction(() => {
       this.batch(batchId, userId);
@@ -189,7 +200,7 @@ export class VideoBatchStore {
       waiting.forEach(i => this.release(i, 'failed', '已关闭自动重试'));
     }).immediate();
   }
-  retryFailed(batchId: number, userId: number, requestKey: string, prepared?: { expectedPayload: string; images: Record<number, string[]> }) {
+  retryFailed(batchId: number, userId: number, requestKey: string, prepared?: { expectedPayload: string; images: Record<number, string[]> },delaySeconds=0) {
     return this.sql.transaction(() => {
       const batch = this.batch(batchId, userId);
       const previous = this.sql.prepare('SELECT * FROM video_batch_commands WHERE user_id=? AND request_key=?').get(userId, requestKey) as any;
@@ -209,8 +220,9 @@ export class VideoBatchStore {
       const receipt = this.ledger.deduct(userId, amount);
       if (!receipt) throw new Error('余额不足，无法重新预扣失败任务费用');
       const reset = this.sql.prepare(`UPDATE video_batch_items SET status='queued',billing_state='reserved',receipt=?,
-        retry_count=0,content_id=NULL,error=NULL,next_run=0,started_at=NULL,finished_at=NULL WHERE id=?`);
-      failed.forEach(i => reset.run(JSON.stringify(receipt), i.id));
+        retry_count=0,content_id=NULL,error=NULL,next_run=?,started_at=NULL,finished_at=NULL WHERE id=?`);
+      const due=delaySeconds ? Date.now()+delaySeconds*1000 : 0;
+      failed.forEach(i => reset.run(JSON.stringify(receipt),due,i.id));
       this.sql.prepare('INSERT INTO video_batch_commands(user_id,request_key,batch_id,amount) VALUES (?,?,?,?)').run(userId, requestKey, batchId, amount);
       return amount;
     }).immediate();

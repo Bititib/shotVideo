@@ -226,7 +226,12 @@ export default function DashboardPage() {
           {settingsList.filter(s => !s.key.includes('_rate') && s.key !== 'image_rate').map(s => (
             <div key={s.key} className={s.key === 'site_notice' ? 'md:col-span-2' : ''}>
               <label className="block text-xs text-zinc-400 mb-1.5">{s.label}</label>
-              {s.key === 'site_notice' ? (
+              {s.key === 'generation_undo_seconds' ? <div>
+                <input type="number" min="0" max="60" step="1" aria-label="生成撤销等待时间" className="w-full rounded-xl px-4 py-2.5 text-sm"
+                  value={settingsForm[s.key]??'10'} onChange={e=>setSettingsForm(prev=>({...prev,[s.key]:e.target.value}))}/>
+                <div className="flex gap-3 py-2">{[0,5,10,15].map(n=><button key={n} type="button" className="text-xs underline" onClick={()=>setSettingsForm(prev=>({...prev,[s.key]:String(n)}))}>{n?n+' 秒':'关闭'}</button>)}</div>
+                <p className="text-xs">自定义 1–60 秒，仅对新建的网站图片、视频、画布及批量任务生效。外部 API 不等待。</p>
+              </div> : s.key === 'site_notice' ? (
                 <textarea
                   value={settingsForm[s.key] || ''}
                   onChange={e => setSettingsForm(prev => ({ ...prev, [s.key]: e.target.value }))}

@@ -216,6 +216,7 @@ export default function HistoryPage({works=false}:{works?:boolean} = {}) {
     if (!works || !params.has('open') || loading) return;
     const target = items.find(item=>item.id===Number(params.get('open')));
     if (target) void openDetail(target);
+    else if(Number(params.get('open'))>0) void contentApi.getById(Number(params.get('open'))).then(setSelected).catch(()=>setError('无法打开此记录'));
     const next = new URLSearchParams(params);
     next.delete('open');
     setParams(next,{replace:true});
@@ -363,7 +364,7 @@ export default function HistoryPage({works=false}:{works?:boolean} = {}) {
               <button className="history-item-main" onClick={() => openDetail(item)}>
                 <span className="history-item-heading">
                   <strong>{item.title || item.inputText || `未命名记录 #${item.id}`}</strong>
-                  <StatusBadge status={works && parseMetadata(item.metadata).requiresReview ? 'review' : item.status} />
+                  <StatusBadge status={parseMetadata(item.metadata).cancelledBeforeSubmission ? 'cancelled' : works && parseMetadata(item.metadata).requiresReview ? 'review' : item.status} />
                 </span>
                 <span className="history-item-meta">
                   <em className={config.tone}><TypeIcon />{config.label}</em>
@@ -412,7 +413,7 @@ export default function HistoryPage({works=false}:{works?:boolean} = {}) {
               </header>
               {detailLoading && <div className="history-detail-loading"><Loader2 className="animate-spin" />正在刷新任务状态</div>}
               <div className="history-drawer-body">
-                <div className="history-detail-status"><StatusBadge status={works && metadata.requiresReview?'review':selected.status} /><span><CalendarDays />{formatDate(selected.createdAt)}</span></div>
+                <div className="history-detail-status"><StatusBadge status={metadata.cancelledBeforeSubmission?'cancelled':works && metadata.requiresReview?'review':selected.status} /><span><CalendarDays />{formatDate(selected.createdAt)}</span></div>
 
                 {selected.type==='music' ? <MusicContentResults contentId={selected.id}/> : mediaUrls.length > 0 && (
                   <section className="history-detail-media">
@@ -462,7 +463,7 @@ export default function HistoryPage({works=false}:{works?:boolean} = {}) {
               <footer>
                 {selected.type === 'copywriting' && <button className="history-secondary-action" onClick={() => navigate(`/app/copywriting?contentId=${selected.id}`)}><Copy />查看 / 编辑文案</button>}
                 {selected.type === 'video' && <button className="history-secondary-action" onClick={() => navigate(`/app/video?replicate=${selected.id}&from=${works?'works':'api-history'}`)}><Copy />再次创作</button>}
-                {works && selected.type==='image' && selected.inputText && <button className="history-secondary-action" onClick={()=>navigate('/app/image-gen',{state:{workPrompt:selected.inputText}})}><Copy />使用此提示词</button>}
+                {works && selected.type==='image' && selected.inputText && <button className="history-secondary-action" onClick={()=>navigate('/app/image-gen',{state:{workPrompt:selected.inputText,workImages:metadata.cancelledBeforeSubmission?metadata.reference_images:undefined,workModel:metadata.cancelledBeforeSubmission?selected.modelId:undefined}})}><Copy />{metadata.cancelledBeforeSubmission?'恢复原稿':'使用此提示词'}</button>}
                 <button className="history-delete-action" disabled={deletingId === selected.id} onClick={() => handleDelete(selected)}><Trash2 />删除记录</button>
               </footer>
             </aside>

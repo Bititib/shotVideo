@@ -16,6 +16,23 @@ import VideoModelStatusIndicator from '../../components/VideoModelStatusIndicato
 import { WX_HAIDIYUE_MULTIMODAL_MODEL } from '../../utils/videoModelCapabilities';
 
 const emptyCreative = () => ({ prompt: '', count: 10, reference_images: [] as string[], reference_videos: [] as string[], audio_urls: [] as string[] });
+function BatchCountdown({detail,undo,busy}:{detail:VideoBatchDetail;undo:()=>void;busy:boolean}){
+  const [clock,setClock]=useState(()=>Date.now());
+  const deadline=Math.max(0,...detail.items.filter(i=>i.status==='queued' && !i.error).map(i=>i.next_run||0));
+  const offset=useRef(0);
+  useEffect(()=>{
+    offset.current=(detail.serverNow||Date.now())-Date.now();
+    setClock(Date.now());
+    if(!deadline||deadline<=Date.now()+offset.current)return;
+    const timer=setInterval(()=>{setClock(Date.now());if(Date.now()+offset.current>=deadline)clearInterval(timer)},250);
+    return ()=>clearInterval(timer);
+  },[detail,deadline]);
+  const seconds=Math.ceil((deadline-clock-offset.current)/1000);
+  return seconds>0?<aside className="undo-tray"><div><span><strong>{seconds} 秒后开始发送 · 批次 #{detail.id}</strong>
+    <small>撤销未开始任务并全额退款</small></span>
+    <button disabled={busy} onClick={undo}>{detail.items.every(i=>i.status==='queued')?'撤销整批':'撤销未开始'}</button></div></aside>:null;
+}
+
 const statusLabels: Record<BatchItemStatus, string> = { queued: '等待排队', dispatching: '提交中', running: '生成中', retry_wait: '等待重试', completed: '已完成', failed: '失败已退款', cancelled: '取消已退款', review: '结果待核实' };
 const money = (value: number) => `¥${Number(value || 0).toFixed(2)}`;
 function elapsed(item: VideoBatchItem) {
@@ -158,10 +175,10 @@ export default function VideoBatchPage() {
     if (!detail) return;
     const batchId = detail.id;
     const failedCost = detail.items.filter(i => i.status === 'failed').reduce((n, i) => n + i.unit_cost, 0);
-    const message = kind === 'retry-failed' ? `重新生成已确认失败的任务，需重新预扣 ${money(failedCost)}。确定继续？`
+    const message = kind.startsWith('items/')?'撤销此任务并退回本条预扣费用？':kind === 'retry-failed' ? `重新生成已确认失败的任务，需重新预扣 ${money(failedCost)}。确定继续？`
       : kind === 'cancel-pending' ? '取消所有尚未开始的任务并退款？正在生成的任务会继续，之后不再自动重试。'
         : '关闭这个批次的自动重试？已经进入重试等待的任务将退款。';
-    if (!window.confirm(message)) return;
+    if (!kind.startsWith('items/') && !window.confirm(message)) return;
     setBusy(true); setError('');
     try {
       if (actionKey.current?.batchId !== batchId || actionKey.current.kind !== kind) actionKey.current = { batchId, kind, key: crypto.randomUUID() };
@@ -223,13 +240,14 @@ export default function VideoBatchPage() {
           <div className="vb-progress"><div className="vb-row"><strong>成功 {completed} / {detail.total} 条</strong><span>已结束 {ended} 条</span></div><progress max={detail.total} value={ended} /><p className="vb-help">{detail.auto_retry ? `自动重试已开启 · 每条最多 ${detail.max_retries} 次` : '自动重试已关闭'} · 时间均为北京时间</p></div>
           <div className="vb-summary"><div><span>预扣待结算</span><strong>{money(detail.reserved)}</strong></div><div><span>成功实扣</span><strong>{money(detail.spent)}</strong></div><div><span>已退回</span><strong>{money(detail.refunded)}</strong></div></div>
           {detail.items.some(i => i.status === 'review') && <p className="vb-alert">部分任务结果待核实，预扣仍保留且不会自动补发。请联系管理员核对原上游任务，避免重复生成。</p>}
+          <BatchCountdown detail={detail} busy={busy} undo={()=>action('cancel-pending')}/>
           <div className="vb-actions"><button disabled={busy || !completed} onClick={downloadAll}><Download size={15} /> 打包下载成功视频</button><button disabled={busy || !detail.items.some(i => i.status === 'failed')} onClick={() => action('retry-failed')}><RotateCcw size={15} /> 重试失败项（重新预扣）</button><button disabled={busy || !detail.auto_retry} onClick={() => action('stop-retries')}>关闭自动重试</button><button disabled={busy || !detail.items.some(i => ['queued', 'retry_wait'].includes(i.status))} onClick={() => action('cancel-pending')}>取消未开始任务</button></div>
           <div className="vb-row"><span className="vb-help">生成用时包含重试等待，不代表视频时长</span><select aria-label="筛选任务状态" value={filter} onChange={e => setFilter(e.target.value)}><option value="all">所有状态</option>{Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></div>
           <div className="vb-table-wrap"><table><thead><tr><th>任务</th><th>状态 / 次数</th><th>用时</th><th>费用</th><th>结果</th></tr></thead><tbody>{detail.items.filter(i => filter === 'all' || filter === i.status).map(i => <tr key={i.id}>
             <td><strong>创意 {i.creative_index + 1} · #{i.ordinal}</strong><small>记录 {i.content_id ? `#${i.content_id}` : '未提交'}</small></td>
             <td><span className={`vb-status vb-status-${i.status}`}>{statusLabels[i.status]}</span><small>已尝试 {i.attempts} 次</small>{i.error && <details className="vb-error-detail"><summary>查看原因</summary><p>{generationProblemSummary(i.error)}</p></details>}</td>
             <td>{elapsed(i)}</td><td>{money(i.unit_cost)}<small>{i.billing_state === 'reserved' ? '预扣保留' : i.billing_state === 'refunded' ? '已退款' : '已结算'}</small></td>
-            <td>{i.result_url ? <button onClick={() => setPreview(i.result_url)}>预览</button> : '—'}</td>
+            <td>{['queued','retry_wait'].includes(i.status)?<button className="vb-undo" disabled={busy} onClick={()=>action('items/'+i.id+'/cancel')}>撤销</button>:i.result_url ? <button onClick={() => setPreview(i.result_url)}>预览</button> : '—'}</td>
           </tr>)}</tbody></table></div>
         </>}
       </section>

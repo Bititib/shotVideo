@@ -18,6 +18,7 @@ import { tierMiddleware, type TierRequest } from '../middleware/tier.js';
 import { quotaMiddleware } from '../middleware/quota.js';
 import { sqlite } from '../db/index.js';
 import { env } from '../config/env.js';
+import { undoSeconds } from '../services/generationUndo.js';
 import { batchStore, tickVideoBatches } from '../services/videoBatchService.js';
 import { materializeContentMetadataAssets } from '../services/contentService.js';
 import { validateVideoPrompt } from '../services/videoPromptValidation.js';
@@ -148,14 +149,20 @@ router.post('/', tierMiddleware('video'), quotaMiddleware, handle(async (req, re
   if (active.n + quote.total > 200) throw new Error('您尚有较多未完成任务，请等待现有批次完成（最多 200 条）');
   // Store each creative's assets once instead of duplicating base64 for 100 tasks.
   input.creatives = input.creatives.map(c => ({ ...c, ...materializeContentMetadataAssets(c, { publicBaseUrl: originFor(req) }).metadata }));
-  const id = batchStore.create(req.userId!, key, input, quote.unitCost, originFor(req), quote.pricingSnapshot);
+  const delay=undoSeconds();
+  const id = batchStore.create(req.userId!, key, input, quote.unitCost, originFor(req), quote.pricingSnapshot, delay);
   res.json(batchStore.detail(id, req.userId!));
-  tickVideoBatches();
+  if(delay)setTimeout(tickVideoBatches,delay*1000).unref();
+  else tickVideoBatches();
 }));
 router.get('/', handle((req, res) => {
   res.json(sqlite.prepare(`SELECT id,name,model,total,created_at FROM video_batches WHERE user_id=? ORDER BY id DESC LIMIT 100`).all(req.userId!));
 }));
 router.get('/:id', handle((req, res) => { res.json(batchStore.detail(Number(req.params.id), req.userId!)); }));
+router.post('/:id/items/:item/cancel',handle((req,res)=>{
+  batchStore.cancelItem(Number(req.params.id),Number(req.params.item),req.userId!);
+  res.json(batchStore.detail(Number(req.params.id),req.userId!));
+}));
 router.post('/:id/cancel-pending', handle((req, res) => {
   batchStore.cancelPending(Number(req.params.id), req.userId!);
   res.json(batchStore.detail(Number(req.params.id), req.userId!));
@@ -188,9 +195,11 @@ router.post('/:id/retry-failed', tierMiddleware('video'), quotaMiddleware, handl
       prepared = { expectedPayload: batch.payload, images: Object.fromEntries(failed.map((item, index) => [item.creative_index, selected.creatives[index].reference_images])) };
     }
   }
-  batchStore.retryFailed(batchId, req.userId!, key, prepared);
+  const delay=undoSeconds();
+  batchStore.retryFailed(batchId, req.userId!, key, prepared, delay);
   res.json(batchStore.detail(Number(req.params.id), req.userId!));
-  tickVideoBatches();
+  if(delay)setTimeout(tickVideoBatches,delay*1000).unref();
+  else tickVideoBatches();
 }));
 router.post('/:id/download', handle(async (req, res) => {
   const detail = batchStore.detail(Number(req.params.id), req.userId!);

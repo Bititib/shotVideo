@@ -107,6 +107,7 @@ import {
   snumomContentUrl,
 } from '../services/snumomWanAdapter.js';
 import { probeReferenceAudioSeconds, probeReferenceVideoSeconds } from '../services/videoDurationProbe.js';
+import { holdGeneration, resumeHeld, waitForUndo } from '../services/generationUndo.js';
 import { reserveLegacyVideo, finalizeLegacyVideo, failLegacyVideo, markLegacyVideoSubmitting } from '../services/legacyVideoBilling.js';
 import { settleDirectVideoBilling, refundUnreservedVideo } from '../services/directVideoBillingService.js';
 import { sanitizeUpstreamCreateResponse } from '../services/videoTaskMetadataService.js';
@@ -1404,12 +1405,20 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
         publicBaseUrl: process.env.BACKEND_URL || `${req.headers['x-forwarded-proto'] || req.protocol}://${req.get('host')}`
       }
     });
-    contentId = batchContext
+    const resumed = !batchContext ? resumeHeld(req,'video',req.userId!,model,estimatedCost) : undefined;
+    if(resumed){
+      contentId=resumed.id;
+      balanceDeduction=resumed.charge.receipt;
+      predeductedBalance=balanceDeduction.balance;
+      billingReservationId=resumed.charge.id;
+    } else contentId = batchContext
       ? batchStore.attach(batchContext.item.id, batchContext.item.attempts, req.userId!, saveContent)
       : reserveLegacyVideo(req.userId!, estimatedCost, charge => {
         balanceDeduction = charge.receipt; predeductedBalance = charge.receipt.balance;
         billingReservationId = charge.id;
-        return saveContent();
+        const id=saveContent();
+        holdGeneration(req,id,'video');
+        return id;
       }, { model, pricingSnapshot: unifiedQuote.pricingSnapshot }).contentId;
     if (estimatedCost > 0) sendEvent({ type: 'billing', cost: estimatedCost, resolution, seconds: estimatedSeconds, rate: estimatedRate, billingType: unifiedQuote.billingType, remainingBalance: predeductedBalance });
     if (contentId !== null) {
@@ -1418,6 +1427,11 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
         activePolls.add(contentId);
       }
       sendEvent({ type: 'content_id', contentId });
+      if(!batchContext && !await waitForUndo(req,contentId,sendEvent)){
+        liveVideoRequests.delete(contentId);
+        activePolls.delete(contentId);
+        return res.end('data: [DONE]\n\n');
+      }
     }
   } catch (e) {
     console.error('[content] 初始视频记录保存失败:', e);

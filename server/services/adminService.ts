@@ -658,6 +658,8 @@ export class AdminService {
   }
 
   static updateSettings(items: { key: string; value: string }[]) {
+    if(items.some(i=>i.key==='generation_undo_seconds' && !/^(0|[1-9]|[1-5][0-9]|60)$/.test(i.value)))
+      throw {status:400,message:'撤销时间必须是 0 至 60 的整数，0 表示关闭'};
     for (const item of items) {
       if (item.key.startsWith('internal_channel_model_')) throw {status:400, message:'渠道模型来源由系统维护'};
       if (item.key.startsWith('model_specification_')) throw { status: 400, message: '模型规格及线路健康状态请在「模型规格与线路」中管理' };

@@ -82,3 +82,11 @@ it('canvas backups retain Midjourney options on drafts, nodes and historical ver
  const doc=parseDocument({...newDocument(),nodes:[node],drafts:{[node.id]:{kind:'image',model:'Midjourney V8.2',prompt:'test',ratio:'1:1',resolution:'1K',seconds:5,mjOptions}}});
  expect(doc.nodes[0].settings?.mjOptions).toEqual(mjOptions);expect(doc.nodes[0].versions?.[0].mjOptions).toEqual(mjOptions);expect(doc.drafts?.[node.id].mjOptions).toEqual(mjOptions);
 });
+
+it('keeps canvas references and prompt when the server confirms undo',()=>{
+  const node={...newNode('video',{x:0,y:0}),text:'@Image1 @Audio1',job:{status:'running' as const,requestId:'canvas-test',progress:0,message:'等待发送'}};
+  const updated=applyGenerationEvent(node,{type:'error',undone:true,contentId:42});
+  expect(updated.text).toBe(node.text);
+  expect(updated.job).toMatchObject({status:'error',contentId:42,message:expect.stringContaining('已撤销')});
+  expect(updated.src).toBe(node.src);
+});

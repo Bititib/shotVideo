@@ -1,3 +1,4 @@
+import { notifyUndo } from './generationUndo';
 import type { HussMjOptions } from '../../../shared/hussMidjourney';
 import type { ModelAvailability } from '../../../shared/upstreamAvailability';
 import { requestModelList, isGenerationModel } from './modelListRequest';
@@ -170,6 +171,7 @@ export function generateImage(
     // SSE stream after this handoff, so that close is not a lost result.
     if (event.background && contentId) backgroundHandoff = true;
     if (event.type === 'complete' || event.type === 'error') terminal = true;
+    notifyUndo(event);
     onEvent(publicGenerationEvent({ ...event, contentId }));
   };
   const disconnected = () => {

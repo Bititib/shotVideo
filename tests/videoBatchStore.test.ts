@@ -170,3 +170,27 @@ describe('batch reservation ledger (isolated SQLite)', () => {
     expect(() => guardBatchSubmissionResponse(false, { status: 502 })).not.toThrow();
   });
 });
+
+it('prevents dispatch during the grace period, supports a single refund and then a bulk refund',()=>{
+  const id=store.create(1,'undo-batch',input,1.5,'https://site.example',undefined,10);
+  const items=store.detail(id,1).items;
+  expect(balance()).toBe(95.5);
+  expect(store.claim(items[0].id)).toBeNull();
+  expect(()=>store.cancelItem(id,items[0].id,2)).toThrow();
+  store.cancelItem(id,items[0].id,1);
+  store.cancelItem(id,items[0].id,1);
+  expect(balance()).toBe(97);
+  store.cancelPending(id,1);
+  expect(balance()).toBe(100);
+  expect(store.detail(id,1).refunded).toBe(4.5);
+  expect(JSON.parse(store.batch(id,1).payload).creatives).toEqual(input.creatives);
+});
+it('never releases a batch item which won dispatch at the deadline',()=>{
+  const id=store.create(1,'race',input,1.5,'https://site.example',undefined,10);
+  const item=first(id);
+  sql.prepare('UPDATE video_batch_items SET next_run=? WHERE id=?').run(Date.now(),item.id);
+  expect(store.claim(item.id)).toBeTruthy();
+  expect(()=>store.cancelItem(id,item.id,1)).toThrow();
+  store.cancelPending(id,1);
+  expect(balance()).toBe(98.5);
+});

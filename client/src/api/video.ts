@@ -1,3 +1,4 @@
+import { notifyUndo } from './generationUndo';
 import { publicGenerationEvent } from '../../../shared/generationMessages';
 import { requestModelList, isGenerationModel } from './modelListRequest';
 import type { ModelInputLimits } from '../../../shared/modelRouting';
@@ -119,7 +120,7 @@ export function generateVideo(
   params: VideoGenerateParams,
   onEvent: (event: VideoSSEEvent) => void,
 ): AbortController {
-  const emit = (event: VideoSSEEvent) => onEvent(publicGenerationEvent(event));
+  const emit = (event: VideoSSEEvent) => { notifyUndo(event); onEvent(publicGenerationEvent(event)); };
   const controller = new AbortController();
   const token = localStorage.getItem('token');
 
