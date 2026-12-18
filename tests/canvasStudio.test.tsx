@@ -16,7 +16,8 @@ import { contentApi } from '../client/src/api/content';
 import { fetchImageModels, downloadGeneratedImage } from '../client/src/api/imageGen';
 import { MJ_MODEL_ID, mjLimits } from '../shared/mj';
 
-vi.mock('../client/src/api/imageGen', () => ({ getCachedImageModels: () => [], fetchImageModels: vi.fn().mockResolvedValue([{ id: 'test-image', name: 'Test Image', available: true }]), downloadGeneratedImage: vi.fn() }));
+vi.mock('../client/src/api/imageGen', async importOriginal => ({ ...await importOriginal<typeof import('../client/src/api/imageGen')>(),
+  getCachedImageModels: () => [], fetchImageModels: vi.fn().mockResolvedValue([{ id: 'test-image', name: 'Test Image', available: true, maxReferenceImages: 5 }]), downloadGeneratedImage: vi.fn() }));
 vi.mock('../client/src/api/video', () => ({ getCachedVideoModels: () => [], fetchVideoQuote: vi.fn(async (model, resolution, seconds) => ({ model, resolution, seconds, cost: 1, billingType: 'per_call' })), fetchVideoModels: vi.fn().mockResolvedValue([{ id: 'ad-seedance-2.5-480p', name: 'AD Multi', available: true, rates: { '480p': 1 }, allowedSeconds: [5] }, { id: 'test-video', name: 'Test Video', available: true, rates: { '720p': 1 }, allowedSeconds: [5] }, { id: 'veo-omni-flash-video-edit', name: 'Test Video Edit', available: true, rates: { '720p': 1 }, allowedSeconds: [10] }]) }));
 vi.mock('../client/src/canvas/videoInputs', async importOriginal => ({ ...await importOriginal<any>(), readVideoDuration: vi.fn().mockResolvedValue(8) }));
 vi.mock('../client/src/api/content', () => ({ contentApi: { getById: vi.fn().mockResolvedValue({ status: 'processing' }) } }));
@@ -418,7 +419,7 @@ describe('canvas user workflows', () => {
     expect(screen.getByLabelText('创作类型')).toHaveProperty('value','video');
     await waitFor(()=>expect(screen.getByLabelText('生成模型').getAttribute('disabled')).toBeNull());
   });
-  it('distinguishes node and canvas menus and acts on the right-clicked node', () => {
+  it('distinguishes node and canvas menus and acts on the right-clicked node', async () => {
     const first = { ...newNode('image', { x: 0, y: 0 }), title: '原素材', src: '/original.png' };
     const second = { ...newNode('video', { x: 400, y: 0 }), title: '右击目标', src: '/target.mp4' };
     const board = mount({ ...newDocument(), nodes: [first, second] });
@@ -437,6 +438,7 @@ describe('canvas user workflows', () => {
     expect(board.current().nodes.some(n => n.id === second.id)).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: '撤销', exact: true }));
     expect(board.current().nodes.some(n => n.id === second.id)).toBe(true);
+    await act(async () => {});
   });
   it('uploads a context-menu asset at the clicked canvas position', async () => {
     const initial = newDocument();
@@ -1061,6 +1063,97 @@ describe('project library folders', () => {
   });
 });
 
+
+describe('smart canvas references', () => {
+  it.each([false, true])('links image, video and audio by identity and sends the actual per-media ordinals, phone=%s', async phone => {
+    vi.stubGlobal('matchMedia', () => ({ matches: phone, addEventListener() {}, removeEventListener() {} }));
+    const background = { ...newNode('image', {x:0,y:0}), title:'街景', src:'/scene.png' };
+    const portrait = { ...newNode('image', {x:0,y:330}), title:'张三.png', src:'/actor.png' };
+    const voice = { ...newNode('audio', {x:0,y:650}), title:'张三.wav', src:'/voice.wav' };
+    const motion = { ...newNode('video', {x:0,y:930}), title:'飞跃.mp4', src:'/motion.mp4' };
+    const target = { ...newNode('video', {x:400,y:0}), generator:true, title:'短片' };
+    const draft = { kind:'video' as const, prompt:'', model:'ad-seedance-2.5-480p', resolution:'480p', seconds:5, ratio:'16:9',
+      referenceBindings: { 图片1:'disconnected-node', 图片2:background.id } };
+    const board = mount({ ...newDocument(), nodes:[background,portrait,voice,motion,target], drafts:{[target.id]:draft},
+      edges:[{id:'prior', from:background.id, to:target.id}] });
+    fireEvent.doubleClick(screen.getByRole('article', {name:target.title}));
+    const smart = await screen.findByRole('button', {name:'智能引用'});
+    await waitFor(() => expect(smart.hasAttribute('disabled')).toBe(false));
+    const input = screen.getByLabelText('你想创作什么？') as HTMLTextAreaElement;
+    const original = '背景 @Image2。张三说：你好。动作参考飞跃，张三。';
+    fireEvent.change(input, {target: {value:original}});
+    expect(screen.getByRole('switch',{name:'自动匹配素材'}).getAttribute('aria-checked')).toBe('false');
+    expect(board.current().edges).toHaveLength(1);
+    fireEvent.click(smart);
+    await waitFor(() => expect(board.current().edges).toHaveLength(4));
+    expect(input.value).toBe('背景 @Image2。张三 @Audio1 @Image3 说：你好。动作参考飞跃 @Video1，张三。');
+    expect(board.current().drafts?.[target.id]).toMatchObject({prompt:input.value, videoMode:'multimodal',
+      referenceBindings: {图片1:'disconnected-node', 图片2:background.id, 图片3:portrait.id, 视频1:motion.id, 音频1:voice.id}});
+    expect(board.current().nodes).toHaveLength(5);
+    expect(streamGeneration).not.toHaveBeenCalled();
+    vi.mocked(streamGeneration).mockImplementation(async (_kind,_params,_signal,cb)=>cb({type:'complete',videoUrl:'/result.mp4'}));
+    const submit = screen.getByRole('button', {name:'生成视频',exact:true});
+    await waitFor(() => expect(submit.hasAttribute('disabled')).toBe(false));
+    fireEvent.click(submit);
+    await waitFor(() => expect(streamGeneration).toHaveBeenCalledWith('video',expect.objectContaining({
+      prompt:'背景 @Image1。张三 @Audio1 @Image2 说：你好。动作参考飞跃 @Video1，张三。',
+      reference_images:['data:image/png;base64,aGVsbG8=','data:image/png;base64,aGVsbG8='],
+      reference_videos:['/motion.mp4'],audio_urls:['/voice.wav'],
+    }),expect.anything(),expect.anything()));
+    expect(streamGeneration).toHaveBeenCalledOnce();
+  });
+
+  it('creates a target only after choosing an identically named asset in another project and undoes the whole edit', async () => {
+    const portrait = { ...newNode('image',{x:0,y:0}), title:'小红.png', src:'/local.png' };
+    const initial = { ...newDocument('本地场景'), nodes:[portrait] };
+    const other = { ...newDocument('另一部短片'), nodes:[{ ...portrait, src:'/other.png' }] };
+    const board = mount(initial, [initial,other]);
+    fireEvent.click(screen.getByRole('button', {name:'创作', exact:true}));
+    const smart = screen.getByRole('button', {name:'智能引用'});
+    await waitFor(() => expect(smart.hasAttribute('disabled')).toBe(false));
+    fireEvent.change(screen.getByLabelText('你想创作什么？'), {target:{value:'小红站在海边。'}});
+    fireEvent.click(screen.getByRole('button', {name:'展开编辑'}));
+    fireEvent.click(smart);
+    const dialog = await screen.findByRole('dialog', {name:'确认引用素材'});
+    expect(board.current().nodes).toHaveLength(1);
+    expect(within(dialog).getByRole('button',{name:'确认引用'}).hasAttribute('disabled')).toBe(true);
+    fireEvent.click(within(dialog).getByRole('button',{name:/另一部短片/}));
+    fireEvent.click(within(dialog).getByRole('button',{name:'确认引用'}));
+    await waitFor(() => expect(board.current().edges).toHaveLength(1));
+    const { from, to } = board.current().edges[0];
+    expect(from).not.toBe(portrait.id);
+    expect(board.current().nodes).toHaveLength(3);
+    expect(board.current().nodes.find(n => n.id === from)).toMatchObject({src:'/other.png',origin:{projectId:other.id,nodeId:portrait.id}});
+    expect(board.current().drafts?.[to]).toMatchObject({prompt:'小红 @Image1 站在海边。',referenceBindings:{图片1:from}});
+    expect(streamGeneration).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', {name:'撤销', exact:true}));
+    expect(board.current().edges).toHaveLength(0);
+    expect(board.current().nodes).toEqual(initial.nodes);
+    expect(board.current().drafts?.[to]).toBeUndefined();
+    expect(board.current().drafts?.general.prompt).toBe('小红站在海边。');
+    await act(async () => {});
+  });
+
+  it('never reads candidate media during regular typing and skips descendants when auto matching', async () => {
+    let reads = 0;
+    const target = { ...newNode('image',{x:350,y:0}), title:'编辑节点', generator:true };
+    const unrelated = { ...newNode('image',{x:0,y:0}), title:'星空', get src(){ reads++; return '/sky.png'; } };
+    const invalid = { ...newNode('image',{x:700,y:0}), title:'星空', src:'/descendant.png' };
+    const doc = { ...newDocument(), nodes:[target,unrelated,invalid], edges:[{id:'e',from:target.id,to:invalid.id}] };
+    const onSmartReferences = vi.fn((draft,result) => ({...draft,prompt:result.prompt}));
+    render(<MemoryRouter><GeneratorPanel selected={target} document={doc} projects={[doc]} references={[]} busy={false}
+      onSmartReferences={onSmartReferences} onGenerate={vi.fn()} onClose={vi.fn()} onConnect={vi.fn()} /></MemoryRouter>);
+    const auto = screen.getByRole('switch',{name:'自动匹配素材'});
+    await waitFor(() => expect(auto.hasAttribute('disabled')).toBe(false));
+    const input = screen.getByLabelText('你想创作什么？');
+    for (const value of ['普通输入', '场景'.repeat(10000), '星空']) fireEvent.change(input, {target:{value}});
+    expect(reads).toBe(0);
+    fireEvent.click(auto);
+    await waitFor(() => expect(onSmartReferences).toHaveBeenCalledOnce(), {timeout:3000});
+    expect(onSmartReferences.mock.calls[0][1].additions.map((a:any)=>a.id)).toEqual([unrelated.id]);
+    expect((input as HTMLTextAreaElement).value).toBe('星空 @Image1');
+  });
+});
 
 describe('prompt reference mentions', () => {
   it('offers the selected uploaded image as a reference for a new generation', async () => {

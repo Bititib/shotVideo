@@ -1,18 +1,207 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 
-const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), profile: vi.fn() }));
+const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), profile: vi.fn(), library: vi.fn(), readImage: vi.fn(), models: vi.fn() }));
 vi.mock('../client/src/api/client', () => ({ api: { get: mocks.get, post: mocks.post } }));
-vi.mock('../client/src/api/video', () => ({ fetchVideoModels: async () => [{ id: 'test-video', name: '测试视频模型', description: '测试模型', available: true, rates: { '720p': 1.5 }, allowedSeconds: [6, 10] }] }));
-vi.mock('../client/src/stores/authStore', () => ({ useAuthStore: () => ({ isAuthenticated: true, fetchProfile: mocks.profile }) }));
+vi.mock('../client/src/api/video', () => ({ fetchVideoModels: mocks.models }));
+vi.mock('../client/src/utils/smartAssetLibrary', () => ({ loadSmartLibrary: mocks.library }));
+vi.mock('../client/src/api/imageGen', () => ({ generatedImageReference: mocks.readImage }));
+vi.mock('../client/src/stores/authStore', () => ({ useAuthStore: (selector?: any) => {
+  const auth = { user: { id: 7 }, isAuthenticated: true, fetchProfile: mocks.profile };
+  return selector ? selector(auth) : auth;
+} }));
 vi.mock('../client/src/hooks/useAuthGuard', () => ({ useAuthGuard: () => () => true }));
 import VideoBatchPage from '../client/src/pages/analysis/VideoBatchPage';
+const model = { id: 'test-video', name: '测试视频模型', description: '测试模型', available: true, rates: { '720p': 1.5 }, allowedSeconds: [6, 10] };
+const limits = { ratios: ['9:16'], maxImages: 3, maxVideos: 1, maxAudios: 2, maxReferences: 5 };
+const data = 'data:image/png;base64,YQ==';
+const quote = { unitCost: 1.5, total: 10, totalCost: 15 };
+const creative = (index = 0) => within(screen.getAllByRole('article')[index]);
+const smart = (index = 0) => fireEvent.click(creative(index).getByRole('button', { name: /智能引用/ }));
 
 beforeEach(() => {
+  localStorage.clear();
+  mocks.models.mockReset().mockResolvedValue([model]);
+  mocks.library.mockReset().mockResolvedValue({ entries: [], warning: '' });
+  mocks.readImage.mockReset().mockResolvedValue(data);
   mocks.get.mockReset().mockResolvedValue([]); mocks.post.mockReset(); mocks.profile.mockReset().mockResolvedValue(undefined);
+});
+
+describe('smart batch references', () => {
+  beforeEach(() => {
+    mocks.models.mockResolvedValue([{ ...model, routingLimits: limits }]);
+    mocks.post.mockResolvedValue(quote);
+  });
+  it('uses uploaded filenames and decoded URL basenames with the same numbering in quote and submit', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(<VideoBatchPage />);
+    await screen.findByText(model.name);
+    fireEvent.change(screen.getByLabelText('添加参考图片'), { target: { files: [new File(['a'], '张三.png', { type: 'image/png' })] } });
+    await screen.findByAltText('创意 1 参考图 1');
+    const video = 'https://example.test/转身.mp4?key=123';
+    const audio = 'https://example.test/' + encodeURIComponent('张三') + '.wav?code=5';
+    fireEvent.change(screen.getByLabelText(/参考视频链接/), { target: { value: video } });
+    fireEvent.change(screen.getByLabelText(/参考音频链接/), { target: { value: '\n   \n ' + audio + '  ' } });
+    const prompt = screen.getByLabelText('原始提示词');
+    fireEvent.change(prompt, { target: { value: '张三说：“出发！”参考转身动作。' } });
+    smart();
+    await waitFor(() => expect(prompt).toHaveValue('张三 @Audio1 @Image1 说：“出发！”参考转身 @Video1 动作。'));
+    expect(mocks.readImage).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /校验并预估/ }));
+    const submit = await screen.findByRole('button', { name: /确认预扣/ });
+    mocks.post.mockRejectedValueOnce(new Error('模拟中断'));
+    fireEvent.click(submit);
+    await screen.findByRole('alert');
+    expect(mocks.post.mock.calls.map(([path]) => path)).toEqual(['/video-batches/quote', '/video-batches']);
+    for (const [, payload] of mocks.post.mock.calls) {
+      expect(payload.creatives).toEqual([{ prompt: (prompt as HTMLTextAreaElement).value, count: 10, reference_images: [data],
+        reference_videos: [video], audio_urls: [audio] }]);
+    }
+  });
+  it('keeps library identities for repeated matches and invalidates old quotes on smart edits and removal', async () => {
+    const source = '/api/media/12345678-1234-1234-1234-123456789abc';
+    mocks.library.mockResolvedValue({ entries: [
+      { kind: 'image', id: 'city', title: '古城', src: '/uploads/city.png' },
+      { kind: 'audio', id: 'voice', title: '小红.wav', src: source },
+    ], warning: '' });
+    mocks.post.mockImplementation(async path => path.endsWith('/link') ? { url: 'https://example.test' + source } : quote);
+    render(<VideoBatchPage />);
+    await screen.findByText(model.name);
+    const prompt = screen.getByLabelText('原始提示词');
+    fireEvent.change(prompt, { target: { value: '古城，小红的声音。' } });
+    fireEvent.click(screen.getByRole('button', { name: /校验并预估/ }));
+    await screen.findByRole('button', { name: /确认预扣/ });
+    smart();
+    await waitFor(() => expect(prompt).toHaveValue('古城 @Image1，小红 @Audio1 的声音。'));
+    expect(screen.queryByRole('button', { name: /确认预扣/ })).toBeNull();
+    expect(mocks.post).toHaveBeenCalledWith(source.slice(4) + '/link');
+    fireEvent.change(prompt, { target: { value: '古城，小红的声音。' } });
+    smart();
+    await waitFor(() => expect(prompt).toHaveValue('古城 @Image1，小红 @Audio1 的声音。'));
+    expect(mocks.readImage).toHaveBeenCalledTimes(1);
+    expect(mocks.post.mock.calls.filter(([path]) => path.endsWith('/link'))).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: /校验并预估/ }));
+    await screen.findByRole('button', { name: /确认预扣/ });
+    expect(mocks.post.mock.calls.at(-1)?.[1].creatives[0].audio_urls).toEqual(['https://example.test' + source]);
+    fireEvent.click(screen.getByRole('button', { name: '移除参考音频 1' }));
+    expect(screen.queryByRole('button', { name: /确认预扣/ })).toBeNull();
+    expect((prompt as HTMLTextAreaElement).value).not.toContain('@Audio');
+    expect((prompt as HTMLTextAreaElement).value).toContain('@Image1');
+  });
+  it('keeps other creatives editable and never applies a late download to a changed prompt', async () => {
+    mocks.library.mockResolvedValue({ entries: [
+      { kind: 'image', id: 'one', title: '古城', src: '/uploads/a.png' },
+      { kind: 'image', id: 'two', title: '湖面', src: '/uploads/b.png' },
+    ], warning: '' });
+    let finish!: (src: string) => void;
+    mocks.readImage.mockImplementationOnce(() => new Promise<string>(resolve => { finish = resolve; }));
+    render(<VideoBatchPage />);
+    await screen.findByText(model.name);
+    fireEvent.click(screen.getByRole('button', { name: /添加一组创意/ }));
+    const [first, second] = screen.getAllByLabelText('原始提示词');
+    fireEvent.change(first, { target: { value: '古城' } });
+    fireEvent.change(second, { target: { value: '湖面' } });
+    smart(0);
+    await screen.findByRole('button', { name: /正在准备参考素材/ });
+    smart(1);
+    await waitFor(() => expect(second).toHaveValue('湖面 @Image1'));
+    fireEvent.change(first, { target: { value: '新提示词' } });
+    finish(data);
+    await screen.findByRole('button', { name: /校验并预估/ });
+    expect(first).toHaveValue('新提示词');
+    expect(creative(0).queryByRole('img')).toBeNull();
+    expect(creative(1).getByRole('img')).toHaveAttribute('src', data);
+    fireEvent.click(screen.getByRole('button', { name: /删除创意 1/ }));
+    expect(screen.getByLabelText('原始提示词')).toHaveValue('湖面 @Image1');
+  });
+  it('rejects additions exceeding the model combined reference cap before any media fetch', async () => {
+    mocks.models.mockResolvedValue([{ ...model, routingLimits: { ...limits, maxReferences: 1 } }]);
+    mocks.library.mockResolvedValue({ entries: [{ kind: 'image', id: 'one', title: '古城', src: '/uploads/a.png' }], warning: '' });
+    render(<VideoBatchPage />);
+    await screen.findByText(model.name);
+    fireEvent.change(screen.getByLabelText(/参考视频链接/), { target: { value: 'https://example.test/a.mp4' } });
+    fireEvent.change(screen.getByLabelText('原始提示词'), { target: { value: '古城 @Video1' } });
+    smart();
+    await screen.findByText(/参考素材合计最多/);
+    expect(mocks.readImage).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('原始提示词')).toHaveValue('古城 @Video1');
+  });
+  it('keeps auto matching opt-in per group and removes the quote for the pre-match draft', async () => {
+    mocks.library.mockResolvedValue({ entries: [{ kind: 'image', id: 'a', title: '古城', src: '/uploads/a.png' }], warning: '' });
+    render(<VideoBatchPage />);
+    await screen.findByText(model.name);
+    fireEvent.click(screen.getByRole('button', { name: /添加一组创意/ }));
+    const [first, second] = screen.getAllByLabelText('原始提示词');
+    for (const prompt of [first, second]) fireEvent.change(prompt, { target: { value: '古城' } });
+    fireEvent.click(screen.getByRole('button', { name: /校验并预估/ }));
+    await screen.findByRole('button', { name: /确认预扣/ });
+    expect(mocks.library).not.toHaveBeenCalled();
+    const switches = screen.getAllByRole('switch', { name: '自动匹配素材' });
+    fireEvent.click(switches[0]);
+    await waitFor(() => expect(first).toHaveValue('古城 @Image1'), { timeout: 3000 });
+    expect(second).toHaveValue('古城');
+    expect(switches[1]).toHaveAttribute('aria-checked', 'false');
+    expect(screen.queryByRole('button', { name: /确认预扣/ })).toBeNull();
+  });
+  it('requires a same-name choice, appends after the hand-written reference and renumbers on removal', async () => {
+    mocks.library.mockResolvedValue({ entries: [
+      { kind: 'image', id: 'a', title: '古城', src: '/uploads/a.png', projectTitle: '日景' },
+      { kind: 'image', id: 'b', title: '古城', src: '/uploads/b.png', projectTitle: '夜景' },
+    ], warning: '' });
+    render(<VideoBatchPage />);
+    await screen.findByText(model.name);
+    fireEvent.change(screen.getByLabelText('添加参考图片'), { target: { files: [new File(['b'], '角色.png', { type: 'image/png' })] } });
+    await screen.findByAltText('创意 1 参考图 1');
+    const prompt = screen.getByLabelText('原始提示词');
+    fireEvent.change(prompt, { target: { value: '@Image1 进入古城' } });
+    smart();
+    const picker = within(await screen.findByRole('dialog'));
+    expect(picker.getByRole('button', { name: '确认引用' })).toBeDisabled();
+    expect(mocks.readImage).not.toHaveBeenCalled();
+    fireEvent.click(picker.getByRole('button', { name: /夜景/ }));
+    fireEvent.click(picker.getByRole('button', { name: '确认引用' }));
+    await waitFor(() => expect(prompt).toHaveValue('@Image1 进入古城 @Image2'));
+    expect(mocks.readImage).toHaveBeenCalledWith('/uploads/b.png');
+    fireEvent.click(screen.getByRole('button', { name: '移除参考图 1' }));
+    expect(prompt).toHaveValue('进入古城 @Image1');
+    expect(screen.getByAltText('创意 1 参考图 1')).toHaveAttribute('src', data);
+  });
+  it('applies neither the new prompt nor a partial reference list after an owned audio link fails', async () => {
+    mocks.library.mockResolvedValue({ entries: [
+      { kind: 'image', id: 'a', title: '古城', src: '/uploads/a.png' },
+      { kind: 'audio', id: 'b', title: '小红', src: '/api/media/12345678-1234-1234-1234-123456789abc' },
+    ], warning: '' });
+    mocks.post.mockRejectedValueOnce(new Error('素材不存在'));
+    render(<VideoBatchPage />);
+    await screen.findByText(model.name);
+    const prompt = screen.getByLabelText('原始提示词');
+    fireEvent.change(prompt, { target: { value: '小红的声音，古城' } });
+    smart();
+    await screen.findByText('素材不存在');
+    expect(prompt).toHaveValue('小红的声音，古城');
+    expect(creative().queryByRole('img')).toBeNull();
+    expect(screen.getByLabelText(/参考音频链接/)).toHaveValue('');
+  });
+  it('publishes a local library clip via owned media, keeping local bytes and library fields out of the batch request', async () => {
+    const privatePath = '/api/media/12345678-1234-1234-1234-123456789abc';
+    mocks.library.mockResolvedValue({ entries: [{ kind: 'video', id: 'v', title: '转身.mp4', src: 'data:video/mp4;base64,YQ==' }], warning: '' });
+    mocks.post.mockImplementation(async path => path === '/media' ? { url: privatePath }
+      : path.endsWith('/link') ? { url: 'https://example.test' + privatePath } : quote);
+    render(<VideoBatchPage />);
+    await screen.findByText(model.name);
+    const prompt = screen.getByLabelText('原始提示词');
+    fireEvent.change(prompt, { target: { value: '参考转身动作。' } });
+    smart();
+    await waitFor(() => expect(prompt).toHaveValue('参考转身 @Video1 动作。'));
+    fireEvent.click(screen.getByRole('button', { name: /校验并预估/ }));
+    await screen.findByRole('button', { name: /确认预扣/ });
+    expect(mocks.post.mock.calls.map(([path]) => path)).toEqual(['/media', privatePath.slice(4) + '/link', '/video-batches/quote']);
+    expect(mocks.post.mock.calls[2][1].creatives[0]).toEqual({ prompt: '参考转身 @Video1 动作。', count: 10,
+      reference_images: [], reference_videos: ['https://example.test' + privatePath], audio_urls: [] });
+  });
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 

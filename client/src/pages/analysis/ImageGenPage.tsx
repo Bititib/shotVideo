@@ -1,3 +1,5 @@
+import SmartReference, { type SmartAsset } from '../../components/SmartReference';
+import { removeVideoPromptReference } from '../../utils/videoPromptRefs';
 import { usePhoneDraft } from '../../hooks/usePhoneDraft';
 import { usePhoneLayout } from '../../hooks/usePhoneLayout';
 import { HussMidjourneySettings } from '../../components/HussMidjourneySettings';
@@ -307,7 +309,45 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
   const [historyPage, setHistoryPage] = useState(1);
   const [historyTotal, setHistoryTotal] = useState(0);
   const [historyLoading, setHistoryLoading] = useState(false);
-  const [referenceImages, setReferenceImages] = usePhoneDraft<string[]>(draftKey('referenceImages'), initialImages, freshDraft);
+  // Keep the filename and the original library URL next to the value sent to the API.
+  const [imageInputs, setImageInputs] = usePhoneDraft<{ value: string; src?: string; title?: string }[]>(
+    draftKey('referenceImages'), () => initialImages.map(value => ({ value })), freshDraft);
+  const referenceImages = React.useMemo(() => imageInputs.map(item => item.value), [imageInputs]);
+  const currentAssets = React.useMemo<SmartAsset[]>(() => imageInputs.map((item, i) => ({
+    id: 'image-' + i, kind: 'image', title: item.title || '', src: item.src || item.value,
+  })), [imageInputs]);
+  const smartLimit = Math.min(maxReferenceImages, managedLimits?.maxReferences ?? maxReferenceImages);
+  const draft = React.useMemo(() => ({ prompt, selectedModel, currentAssets, generationMode, smartLimit, pricingUserId }),
+    [prompt, selectedModel, currentAssets, generationMode, smartLimit, pricingUserId]);
+  const latestDraft = useRef(draft);
+  latestDraft.current = draft;
+  const smartReference = <SmartReference compact={phone} prompt={prompt} current={currentAssets}
+    disabled={referenceImporting || !selectedImageModel?.available || smartLimit < 1}
+    limits={{ image: smartLimit }}
+    onApply={async ({ prompt: next, additions, isCurrent }) => {
+      if (referenceImportingRef.current) throw new Error('正在读取参考图，请稍候');
+      if (additions.some(asset => asset.kind !== 'image') || imageInputs.length + additions.length > smartLimit)
+        throw new Error(`当前模型最多支持 ${smartLimit} 张参考图`);
+      referenceImportingRef.current = true;
+      if (additions.length) setReferenceImporting(true);
+      try {
+        const inputs = await Promise.all(additions.map(async asset => {
+          const value = await generatedImageReference(asset.src);
+          if (!value.startsWith('data:image/') || value.length - value.indexOf(',') - 1 > Math.ceil(20 * 1024 * 1024 / 3) * 4)
+            throw new Error('参考图无效或超过 20 MB，请更换图片');
+          return { value, title: asset.title, src: asset.src };
+        }));
+        if (!isCurrent() || latestDraft.current !== draft) throw new Error('提示词、素材或模型已变化，请重新匹配');
+        if (inputs.length) setImageInputs([...imageInputs, ...inputs]);
+        if (imageInputs.length || inputs.length) setGenerationMode('image');
+        setPrompt(next);
+        setError(null);
+        setReferenceNotice('');
+      } finally {
+        referenceImportingRef.current = false;
+        if (additions.length) setReferenceImporting(false);
+      }
+    }} />;
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const batchControllersRef = useRef<Map<string, AbortController>>(new Map());
   const recoveringHistoryIdsRef = useRef<Set<number>>(new Set());
@@ -327,7 +367,7 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
     try {
       const reference = await generatedImageReference(url);
       setSelectedModel(target.id);
-      setReferenceImages([reference]);
+      setImageInputs([{ value: reference, src: url }]);
       setGenerationMode('image');
       setPrompt('');
       setReferenceNotice(target.id === selectedModel ? '已带入原图，请填写修改要求。' : `已带入原图并切换至 ${target.name}，请填写修改要求。`);
@@ -474,12 +514,20 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
     referenceImportingRef.current = true;
     setReferenceImporting(true);
     setError(null);
-    try { const urls = await Promise.all(validFiles.map(readFileAsDataURL)); setReferenceImages(prev => [...prev, ...urls]); setGenerationMode('image'); setReferenceNotice(''); }
+    try {
+      const inputs = await Promise.all(validFiles.map(async file => ({ value: await readFileAsDataURL(file), title: file.name })));
+      setImageInputs(prev => [...prev, ...inputs]);
+      setGenerationMode('image');
+      setReferenceNotice('');
+    }
     catch (error: any) { setError(error?.message || '图片读取失败'); }
     finally { referenceImportingRef.current = false; setReferenceImporting(false); }
   };
 
-  const removeRefImage = (index: number) => setReferenceImages(prev => prev.filter((_, i) => i !== index));
+  const removeRefImage = (index: number) => {
+    setImageInputs(prev => prev.filter((_, i) => i !== index));
+    setPrompt(previous => removeVideoPromptReference(previous, '图', index + 1));
+  };
 
   // 全局拖拽 + Ctrl+V 粘贴上传参考图
   useImageDropPaste(handleFileSelect);
@@ -721,7 +769,7 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
       if (params.quality) { setManagedQuality(params.quality); if (['low','medium','high'].includes(params.quality)) setMingFeiQuality(params.quality as 'low'|'medium'|'high'); }
       if (target.id === 'gpt-image-2') setPidoiQuality(params.quality === 'low' || params.resolution === '1K' ? 'low' : 'high');
       const references = params.reference_images || [];
-      setReferenceImages(references);
+      setImageInputs(references.map(value => imageInputs.find(item => item.value === value) || { value }));
       setGenerationMode(references.length || target.routingLimits?.minImages ? 'image' : 'text');
       setError(null);
       setActionNotice(`已恢复原任务参数，确认后点击“生成”创建新任务，将按当前价格计费。${unknownReferences ? '历史记录未保存参考图；如原任务为图生图，请切换图生图并重新上传。' : ''}`);
@@ -833,12 +881,13 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
               <button type="button" aria-pressed={generationMode === 'text'} onClick={() => { setGenerationMode('text'); setError(null); setReferenceNotice(''); }}>文生图</button>
               <button type="button" aria-label="图生图 / 改图" aria-pressed={generationMode === 'image'} onClick={() => { setGenerationMode('image'); setError(null); setReferenceNotice(''); }}>图生图</button>
             </div>
+            {!phone && smartReference}
             {activeBatchCount > 0 && <span className="ig-processing"><Loader2 size={13} className="ig-spin" />{activeBatchCount} 批进行中</span>}
           </div>
           <input ref={fileInputRef} type="file" accept={MOBILE_IMAGE_ACCEPT} multiple hidden onChange={event => { void handleFileSelect(event.target.files); event.target.value = ''; }} />
           {generationMode === 'image' && <section className="ig-original-section" aria-label="原图上传">
             <div className="ig-references">
-              {referenceImages.map((image, index) => <div className="ig-reference" key={index}><img src={image} alt={'参考图 ' + (index + 1)} /><span className="ig-reference-number">{index + 1}</span><button type="button" className="ig-reference-remove" aria-label={'移除参考图 ' + (index + 1)} onClick={() => removeRefImage(index)}><X size={12} /></button></div>)}
+              {referenceImages.map((image, index) => <div className="ig-reference" key={index}><img src={image} title={imageInputs[index].title} alt={'参考图 ' + (index + 1)} /><span className="ig-reference-number">{index + 1}</span><button type="button" className="ig-reference-remove" aria-label={'移除参考图 ' + (index + 1)} onClick={() => removeRefImage(index)}><X size={12} /></button></div>)}
               <button type="button" className="ig-upload" aria-label={'上传原图 (' + referenceImages.length + '/' + maxReferenceImages + ')'} title={'最多 ' + maxReferenceImages + ' 张，单张不超过 20 MB'} disabled={maxReferenceImages === 0 || referenceImporting || referenceImages.length >= maxReferenceImages} onClick={() => fileInputRef.current?.click()}><Plus size={20} /><span>{referenceImages.length ? '添加' : '原图'}</span></button>
             </div>
             {maxReferenceImages === 0 && <p className="ig-warning" role="status">当前模型仅支持文生图{phone && models.some(m=>m.available && imageReferenceLimit(m)>0) && <button type="button" className="underline ml-2" onClick={()=>setSelectedModel(models.find(m=>m.available && imageReferenceLimit(m)>0)!.id)}>切换至可改图模型</button>}</p>}
@@ -848,6 +897,7 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
             ? <button type="button" className="ph-add" onClick={()=>{ setGenerationMode('image'); setError(null); setReferenceNotice(''); }}>＋ 添加参考</button>
             : <span>修改要求</span>}
             <button type="button" aria-label={expanded?'收起输入框':'展开输入框'} aria-expanded={expanded} onClick={()=>setExpanded(v=>!v)}><Maximize2 size={16}/></button></div>}
+          {phone && <div className="ig-smart-reference">{smartReference}</div>}
           <textarea data-expanded={phone && expanded || undefined} id="ig-prompt" ref={textareaRef} value={prompt} onChange={event => setPrompt(event.target.value)} onKeyDown={handleKeyDown}
             aria-label={generationMode === 'image' ? '修改要求' : '图片描述'} rows={2} placeholder={generationMode === 'image' ? '想修改哪里？' : '描述你想要的画面…'} />
           {!selectedImageModel?.available && selectedImageModel && <p role="status" className="ig-error">{modelAvailabilityMessage(selectedImageModel)}</p>}

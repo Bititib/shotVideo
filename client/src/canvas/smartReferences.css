@@ -1,0 +1,16 @@
+.studio-reference-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 100%;
+}
+.studio-prompt-editor .studio-reference-actions .studio-mention-trigger {
+  margin: 0;
+  white-space: nowrap;
+}
+@media (max-width: 600px) {
+  .studio-reference-actions .studio-mention-trigger {
+    min-height: 32px;
+  }
+}

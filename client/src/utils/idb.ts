@@ -3,6 +3,7 @@ export const STORE_NAME = 'assets';
 
 export interface Asset {
   id: string;
+  ownerId?: number; // Legacy records have no owner and require manual selection.
   name?: string;
   dataUrl: string;
   type: 'image' | 'video';

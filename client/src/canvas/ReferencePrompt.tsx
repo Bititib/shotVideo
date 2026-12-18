@@ -2,7 +2,7 @@ import { ImageThumbnail } from '../components/MediaPreview';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { type CanvasDocument, type CanvasNode } from './model';
-import { referenceKinds, referenceLabel, type ReferenceBindings } from './referenceMentions';
+import { cyclicReferenceIds, referenceKinds, referenceLabel, type ReferenceBindings } from './referenceMentions';
 import { connectionError } from './videoInputs';
 import type { CSSProperties, ReactNode } from 'react';
 import { Maximize2 } from 'lucide-react';
@@ -14,6 +14,7 @@ type Props = {
   onPick: (node: CanvasNode, start: number, end: number) => number | {error: string} | undefined;
   toolbar?: ReactNode;
   panelActions?: ReactNode;
+  smartAction?: ReactNode;
 };
 export default function ReferencePrompt(props: Props) {
   const input = useRef<HTMLTextAreaElement>(null);
@@ -141,22 +142,8 @@ export default function ReferencePrompt(props: Props) {
     // Existing media is an input to a NEW generation; only a generator/empty node is the actual target.
     const target = props.target && (props.target.generator || !props.target.src) ? props.target : undefined;
     const connected = new Set(props.references.map(node => node.id));
-    const blocked = new Set<string>();
-    if (scope !== 'projects' && target && props.document) {
-      const outgoing = new Map<string, string[]>();
-      for (const edge of props.document.edges) {
-        const next = outgoing.get(edge.from) || [];
-        next.push(edge.to); outgoing.set(edge.from, next);
-        if (edge.to === target.id) blocked.add(edge.from);
-      }
-      const visited = new Set<string>(), pending = [target.id];
-      while (pending.length) {
-        const id = pending.pop()!;
-        if (visited.has(id)) continue;
-        visited.add(id); blocked.add(id);
-        for (const next of outgoing.get(id) || []) pending.push(next);
-      }
-    }
+    const blocked = scope !== 'projects' && target && props.document
+      ? cyclicReferenceIds(props.document.edges, target.id) : new Set<string>();
     const seen = new Set<string>();
     const canvasCandidates = [...props.references, ...local].filter(node => {
       if (seen.has(node.id)) return false;
@@ -187,7 +174,7 @@ export default function ReferencePrompt(props: Props) {
   return <div ref={editor} className={`studio-prompt-editor${expanded ? ' is-expanded' : ''}`} role={expanded ? 'dialog' : undefined} aria-modal={expanded ? true : undefined} aria-label={expanded ? '长文提示词编辑器' : undefined}
     style={{'--prompt-font-size':`${fontSize}px`} as CSSProperties}
     onKeyDown={event=>{
-      if (!expanded) return;
+      if (!expanded || (event.target as HTMLElement).closest('.smart-ref-overlay')) return;
       event.stopPropagation();
       if(event.key==='Escape' && !event.nativeEvent.isComposing) {event.preventDefault();collapse();}
       if(event.key==='Tab') {
@@ -217,12 +204,12 @@ export default function ReferencePrompt(props: Props) {
         if (e.key === 'ArrowUp') setIndex((activeIndex-1+nodes.length) % Math.max(1,nodes.length));
         if (e.key === 'Enter' && nodes[activeIndex]) pick(nodes[activeIndex]);
       }} placeholder={props.placeholder}/>
-    <div className="studio-prompt-editor-bottom">{props.kind !== 'audio' && <button className="studio-mention-trigger" onClick={() => {
+    <div className="studio-prompt-editor-bottom">{props.kind !== 'audio' && <div className="studio-reference-actions"><button type="button" className="studio-mention-trigger" onClick={() => {
       const caret=input.current?.selectionStart ?? props.value.length;
       const value=props.value.slice(0,caret)+'@'+props.value.slice(caret);
       props.onChange(value);input.current?.focus();inspect(value,caret+1);
       requestAnimationFrame(()=>input.current?.setSelectionRange(caret+1,caret+1));
-    }}>@ 引用素材</button>}{expanded && <span className="studio-prompt-editor-count">{props.value.length.toLocaleString('zh-CN')} 字符 · 编辑同步到画布草稿</span>}</div>
+    }}>@ 引用素材</button>{props.smartAction}</div>}{expanded && <span className="studio-prompt-editor-count">{props.value.length.toLocaleString('zh-CN')} 字符 · 编辑同步到画布草稿</span>}</div>
     {query && createPortal(<div className="studio-mention-menu" data-canvas-ui data-theme={input.current?.closest('[data-theme]')?.getAttribute('data-theme') || 'mood'} style={{position:'fixed',...position}}
       onPointerDown={e => {menuPointer.current=true; e.stopPropagation();}}
       onPointerUp={e => {menuPointer.current=false; e.stopPropagation();}}

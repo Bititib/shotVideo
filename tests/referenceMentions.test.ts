@@ -9,7 +9,7 @@ describe('canvas reference identity',()=>{
   it('binds identical titles to distinct nodes and translates reordered input arrays',()=>{
     const bindings=bindReferences({},[first,second]);
     expect(resolveReferenceMentions('@图片1 的主体，@图片2 的背景',bindings,[second,first],options))
-      .toEqual({prompt:'参考图片2 的主体，参考图片1 的背景',error:''});
+      .toEqual({prompt:'@Image2 的主体，@Image1 的背景',error:''});
     expect(bindReferences(bindings,[{...first,title:'改名'},second])).toEqual(bindings);
   });
   it('does not silently reassign disconnected references or reuse their labels',()=>{
@@ -27,7 +27,20 @@ describe('canvas reference identity',()=>{
     expect(resolveReferenceMentions('@图片1',bindings,[first,second],mode).error).toContain('未设为');
   });
   it('inserts at the caret and retains following text',()=>{
-    expect(insertReference('使用@猫 做背景',2,4,'图片2')).toEqual({prompt:'使用@图片2  做背景',caret:7});
+    expect(insertReference('使用@猫 做背景',2,4,'图片2')).toEqual({prompt:'使用@Image2  做背景',caret:10});
+  });
+  it('keeps duplicate names, independent media numbering and repeated hand-written mentions after reordering', () => {
+    const audio = {...newNode('audio',{x:0,y:0}),title:first.title,src:'/a.wav'};
+    const audio2 = {...audio,id:'other-audio',src:'/b.wav'};
+    const video = {...newNode('video',{x:0,y:0}),title:first.title,src:'/walk.mp4'};
+    const bindings = bindReferences({}, [first, audio, video, second, audio2, first]);
+    expect(bindings).toEqual({图片1:first.id,图片2:second.id,视频1:video.id,音频1:audio.id,音频2:audio2.id});
+    expect(resolveReferenceMentions('@Image1 使用 @Audio2，@图片2 使用 ＠音频1。@Image1 参考 @Video1', bindings,
+      [audio2, second, first, video, audio], {kind:'video', videoMode:'multimodal'}))
+      .toEqual({prompt:'@Image2 使用 @Audio1，@Image1 使用 @Audio2。@Image2 参考 @Video1',error:''});
+    expect(resolveReferenceMentions('＠图2 @image1 @audio1 @video1 @Image2_suffix', bindings,
+      [audio2, second, first, video, audio], {kind:'video', videoMode:'multimodal'}))
+      .toEqual({prompt:'@Image1 @Image2 @Audio2 @Video1 @Image2_suffix',error:''});
   });
   it('preserves bindings through saved project reload and discards invalid binding keys',()=>{
     const doc=newDocument();

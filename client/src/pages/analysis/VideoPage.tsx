@@ -1,3 +1,6 @@
+import SmartReference, { type SmartAsset } from '../../components/SmartReference';
+import { generatedImageReference } from '../../api/imageGen';
+import { selectionError } from '../../utils/smartReferences';
 import { usePhoneDraft } from '../../hooks/usePhoneDraft';
 import { getAuthSession } from '../../api/authSession';
 import { isSiYueTianManagedVideoModel, siYueTianManagedVideoInputErrors } from '../../../../shared/siYueTianManagedVideo.js';
@@ -197,6 +200,10 @@ const GROUP_ORDER = [
   'MiniMax 系列',
   '其他模型'
 ];
+
+type VideoReferenceInput = { value: string; src?: string; title?: string };
+const restoreReferenceInputs = (values: string[], names?: string[]): VideoReferenceInput[] =>
+  values.map((value, index) => ({ value, title: names?.[index] }));
 
 function readReferenceData(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -490,7 +497,8 @@ export default function VideoPage() {
     return groups;
   }, [modelCards]);
   const resolutionFamily = modelCards.find(card => card.resolutionModels && Object.values<VideoModel>(card.resolutionModels).some(model => model.id === selectedModel));
-  const [referenceImages, setReferenceImages] = usePhoneDraft<string[]>(draftKey('referenceImages'), [], freshDraft);
+  const [imageInputs, setImageInputs] = usePhoneDraft<VideoReferenceInput[]>(draftKey('referenceImages'), [], freshDraft);
+  const referenceImages = React.useMemo(() => imageInputs.map(item => item.value), [imageInputs]);
   const maxRefs = getMaxReferenceImages(selectedModel, models);
 
   useEffect(() => {
@@ -516,13 +524,15 @@ export default function VideoPage() {
   useEffect(() => {
     if (searchParams.get('replicate') || replicatedModelRef.current === selectedModel) return;
     if (referenceImages.length > maxRefs) {
-      setReferenceImages(prev => prev.slice(0, maxRefs));
+      setImageInputs(prev => prev.slice(0, maxRefs));
     }
   }, [selectedModel, maxRefs]);
 
-  const [referenceVideos, setReferenceVideos] = usePhoneDraft<string[]>(draftKey('referenceVideos'), [], freshDraft);
-  const [referenceAudios, setReferenceAudios] = usePhoneDraft<string[]>(draftKey('referenceAudios'), [], freshDraft);
-  const [referenceAudioNames, setReferenceAudioNames] = usePhoneDraft<string[]>(draftKey('referenceAudioNames'), [], freshDraft);
+  const [videoInputs, setVideoInputs] = usePhoneDraft<VideoReferenceInput[]>(draftKey('referenceVideos'), [], freshDraft);
+  const referenceVideos = React.useMemo(() => videoInputs.map(item => item.value), [videoInputs]);
+  const [audioInputs, setAudioInputs] = usePhoneDraft<VideoReferenceInput[]>(draftKey('referenceAudios'), [], freshDraft);
+  const referenceAudios = React.useMemo(() => audioInputs.map(item => item.value), [audioInputs]);
+  const referenceAudioNames = React.useMemo(() => audioInputs.map(item => item.title || ''), [audioInputs]);
   const [firstFrame, setFirstFrame] = usePhoneDraft<string | null>(draftKey('firstFrame'), null, freshDraft);
   const [lastFrame, setLastFrame] = usePhoneDraft<string | null>(draftKey('lastFrame'), null, freshDraft);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -589,9 +599,8 @@ export default function VideoPage() {
   const maxRefAudios = getMaxRefAudios(selectedModel);
   useEffect(() => {
     if (searchParams.get('replicate') || replicatedModelRef.current === selectedModel) return;
-    setReferenceVideos(previous => previous.length > maxRefVideos ? previous.slice(0, maxRefVideos) : previous);
-    setReferenceAudios(previous => previous.length > maxRefAudios ? previous.slice(0, maxRefAudios) : previous);
-    setReferenceAudioNames(previous => previous.length > maxRefAudios ? previous.slice(0, maxRefAudios) : previous);
+    setVideoInputs(previous => previous.length > maxRefVideos ? previous.slice(0, maxRefVideos) : previous);
+    setAudioInputs(previous => previous.length > maxRefAudios ? previous.slice(0, maxRefAudios) : previous);
   }, [selectedModel, maxRefVideos, maxRefAudios]);
   const firstFrameInputRef = useRef<HTMLInputElement>(null);
   const lastFrameInputRef = useRef<HTMLInputElement>(null);
@@ -620,7 +629,8 @@ export default function VideoPage() {
 
   // 资产库状态
   const [showAssetPicker, setShowAssetPicker] = useState(false);
-  const [myAssets, setMyAssets] = useState<Asset[]>([]);
+  const [localAssets, setLocalAssets] = useState<Asset[]>([]);
+  const myAssets = React.useMemo(() => localAssets.filter(asset => asset.ownerId == null || asset.ownerId === quoteUser?.id), [localAssets, quoteUser?.id]);
   const [assetsLoaded, setAssetsLoaded] = useState(false);
   const [cursorPos, setCursorPos] = useState<number | null>(null);
 
@@ -698,10 +708,10 @@ export default function VideoPage() {
 
   const renderHighlightedText = (text: string) => {
     if (!text) return null;
-    const splitRegex = /([@＠]图\d+|[@＠]视频\d*|[@＠]音频\d*)/g;
+    const splitRegex = /([@＠](?:图片?|Image)\d+|[@＠](?:视频\d*|Video\d+)|[@＠](?:音频\d*|Audio\d+))/gi;
     const parts = text.split(splitRegex);
     return parts.map((part, index) => {
-      if (/^[@＠]图\d+$/.test(part)) {
+      if (/^[@＠](?:图片?|Image)\d+$/i.test(part)) {
         const match = part.match(/\d+/);
         const idx = match ? parseInt(match[0], 10) - 1 : -1;
         const exists = idx >= 0 && idx < referenceImages.length;
@@ -719,7 +729,7 @@ export default function VideoPage() {
         );
       }
 
-      if (/^[@＠]视频\d*$/.test(part)) {
+      if (/^[@＠](?:视频|Video)\d*$/i.test(part)) {
         const numMatch = part.match(/\d+/);
         const vidIdx = numMatch ? parseInt(numMatch[0], 10) - 1 : 0;
         const exists = vidIdx >= 0 && vidIdx < referenceVideos.length;
@@ -736,7 +746,7 @@ export default function VideoPage() {
         );
       }
 
-      if (/^[@＠]音频\d*$/.test(part)) {
+      if (/^[@＠](?:音频|Audio)\d*$/i.test(part)) {
         const numMatch = part.match(/\d+/);
         const audIdx = numMatch ? parseInt(numMatch[0], 10) - 1 : 0;
         const exists = audIdx >= 0 && audIdx < referenceAudios.length;
@@ -802,9 +812,9 @@ export default function VideoPage() {
         setError(`切分后的参考图超过 ${maxRefs} 张，请减少选择`); return;
       }
       const sourceWasProcessed = Boolean(slicingImageUrl && locallyProcessedImages.has(slicingImageUrl));
-      setReferenceImages(prev => {
+      setImageInputs(prev => {
         const next = [...prev];
-        next.splice(slicingImageIndex, 1, ...sliced);
+        next.splice(slicingImageIndex, 1, ...sliced.map(value => ({ value, title: prev[slicingImageIndex]?.title })));
         return next.slice(0, maxRefs);
       });
       if (sourceWasProcessed) {
@@ -823,7 +833,7 @@ export default function VideoPage() {
   const handleConfirmFaceProcessing = (processedUrl: string) => {
     if (faceProcessingImageIndex !== null) {
       const sourceUrl = referenceImages[faceProcessingImageIndex];
-      setReferenceImages(prev => prev.map((image, index) => index === faceProcessingImageIndex ? processedUrl : image));
+      setImageInputs(prev => prev.map((image, index) => index === faceProcessingImageIndex ? { ...image, value: processedUrl } : image));
       setLocallyProcessedImages(prev => {
         const next = new Set(prev);
         if (sourceUrl) next.delete(sourceUrl);
@@ -837,7 +847,7 @@ export default function VideoPage() {
 
   const removeReferenceImage = (index: number) => {
     const image = referenceImages[index];
-    setReferenceImages(previous => previous.filter((_, itemIndex) => itemIndex !== index));
+    setImageInputs(previous => previous.filter((_, itemIndex) => itemIndex !== index));
     setPrompt(previous => removeVideoPromptReference(previous, '图', index + 1));
     setError(null);
     if (image) {
@@ -858,14 +868,13 @@ export default function VideoPage() {
   };
 
   const removeReferenceVideo = (index: number) => {
-    setReferenceVideos(previous => previous.filter((_, itemIndex) => itemIndex !== index));
+    setVideoInputs(previous => previous.filter((_, itemIndex) => itemIndex !== index));
     setPrompt(previous => removeVideoPromptReference(previous, '视频', index + 1));
     setError(null);
   };
 
   const removeReferenceAudio = (index: number) => {
-    setReferenceAudios(previous => previous.filter((_, itemIndex) => itemIndex !== index));
-    setReferenceAudioNames(previous => previous.filter((_, itemIndex) => itemIndex !== index));
+    setAudioInputs(previous => previous.filter((_, itemIndex) => itemIndex !== index));
     setPrompt(previous => removeVideoPromptReference(previous, '音频', index + 1));
     setError(null);
   };
@@ -957,12 +966,18 @@ export default function VideoPage() {
 
   // 素材库可能很大，仅在用户首次打开 @ 素材选择器时读取。
   useEffect(() => {
+    setAssetsLoaded(false);
+    setLocalAssets([]);
+  }, [quoteUser?.id]);
+  useEffect(() => {
     if (!showAssetPicker || assetsLoaded) return;
+    let closed = false;
     getAssets()
-      .then(setMyAssets)
+      .then(rows => { if (!closed) setLocalAssets(rows); })
       .catch(() => { })
-      .finally(() => setAssetsLoaded(true));
-  }, [showAssetPicker, assetsLoaded]);
+      .finally(() => { if (!closed) setAssetsLoaded(true); });
+    return () => { closed = true; };
+  }, [showAssetPicker, assetsLoaded, quoteUser?.id]);
 
   const loadMoreHistory = async () => {
     const nextPage = historyPage + 1;
@@ -1043,14 +1058,13 @@ export default function VideoPage() {
       }
 
       // 恢复参考图片
-      setReferenceImages(restoredImages);
+      setImageInputs(restoreReferenceInputs(restoredImages, meta.image_names));
 
       // 恢复参考视频
-      setReferenceVideos(restoredVideos);
+      setVideoInputs(restoreReferenceInputs(restoredVideos, meta.video_names));
 
       // 恢复参考音频
-      setReferenceAudios(restoredAudios);
-      setReferenceAudioNames(restoredAudios.map((_: any, i: number) => meta.audio_names?.[i] || `音频_${i + 1}`));
+      setAudioInputs(restoreReferenceInputs(restoredAudios, meta.audio_names));
 
       // 清除 URL 参数，避免刷新页面重复触发
       setSearchParams({}, { replace: true });
@@ -1280,11 +1294,10 @@ export default function VideoPage() {
     const isSoraV3Pro = selectedModel === 'seedance-2.0-fast';
     const isWan30 = isWan30Model(selectedModel);
     if (!getZonghengVideoReferenceLimits(selectedModel)?.videos && !isOmniVideoEditModel(selectedModel) && !isSudashui && !isSoraV3Pro && !isWan30 && !getHayaVideoSpec(selectedModel)) {
-      setReferenceVideos([]);
+      setVideoInputs([]);
     }
     if (!getZonghengVideoReferenceLimits(selectedModel)?.audios && !isLongxiaModel(selectedModel) && !isSudashui && !isSoraV3Pro && !isWan30 && !getHayaVideoSpec(selectedModel)) {
-      setReferenceAudios([]);
-      setReferenceAudioNames([]);
+      setAudioInputs([]);
     }
     const supportsFirstLast = isSoraV4Model(selectedModel) || selectedModel === 'veo-3-1'
       || isWan30Model(selectedModel) || supportsHmDedicatedFrames(selectedModel);
@@ -1305,7 +1318,16 @@ export default function VideoPage() {
     return normalized.dataUrl;
   };
 
-  const handleFileSelect = async (files: FileList | null) => {
+  const matchingRef = useRef(false);
+  const loadingReferences = useRef(0);
+  const readFiles = (read: (files: FileList | null) => Promise<void>) => async (files: FileList | null) => {
+    if (matchingRef.current) { setError('正在匹配素材，请稍后再添加'); return; }
+    loadingReferences.current++;
+    try { await read(files); }
+    finally { loadingReferences.current--; }
+  };
+
+  const handleFileSelect = readFiles(async (files) => {
     if (!files) return;
     const remaining = maxRefs - referenceImages.length;
     if (remaining <= 0) { setError(`当前模型最多支持 ${maxRefs} 张参考图`); return; }
@@ -1318,27 +1340,26 @@ export default function VideoPage() {
         url: await compressImage(f),
         name: f.name
       })));
-      const urls = compressed.map(c => c.url);
-      setReferenceImages(prev => [...prev, ...urls]);
+      setImageInputs(prev => [...prev, ...compressed.map(c => ({ value: c.url, title: c.name }))]);
       setError(null);
 
       // 保存到本地持久化资产库
       compressed.forEach(c => {
         const newAsset: Asset = {
           id: `img_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`,
-          name: c.name,
+          name: c.name, ownerId: quoteUser?.id,
           dataUrl: c.url,
           type: 'image',
           createdAt: Date.now()
         };
-        saveAsset(newAsset).then(() => setMyAssets(prev => [newAsset, ...prev])).catch(() => { });
+        saveAsset(newAsset).then(() => setLocalAssets(prev => [newAsset, ...prev])).catch(() => { });
       });
     } catch (error: any) {
       setError(error?.message || '图片读取失败');
     }
-  };
+  });
 
-  const handleVideoSelect = async (files: FileList | null) => {
+  const handleVideoSelect = readFiles(async (files) => {
     if (!files || files.length === 0) return;
     const file = files[0];
     if (!file.type.startsWith('video/')) {
@@ -1382,14 +1403,14 @@ export default function VideoPage() {
       }
       try {
         const dataUrl = await readReferenceData(f);
-        setReferenceVideos(prev => prev.length < maxRefVideos ? [...prev, dataUrl] : prev);
-        const newAsset: Asset = { id: `vid_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`, name: f.name, dataUrl, type: 'video', createdAt: Date.now() };
-        saveAsset(newAsset).then(() => setMyAssets(prev => [newAsset, ...prev])).catch(() => {});
+        setVideoInputs(prev => prev.length < maxRefVideos ? [...prev, { value: dataUrl, title: f.name }] : prev);
+        const newAsset: Asset = { id: `vid_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`, name: f.name, ownerId: quoteUser?.id, dataUrl, type: 'video', createdAt: Date.now() };
+        saveAsset(newAsset).then(() => setLocalAssets(prev => [newAsset, ...prev])).catch(() => {});
       } catch (error) { setError((error as Error).message); }
     }
-  };
+  });
 
-  const handleAudioSelect = async (files: FileList | null) => {
+  const handleAudioSelect = readFiles(async (files) => {
     if (!files || files.length === 0) return;
     const remaining = maxRefAudios - referenceAudios.length;
     if ((isZhiyingVideoModel(selectedModel) || models.find(m => m.id === selectedModel)?.strictReferences) && files.length > remaining) { setError(`当前还可添加 ${remaining} 段参考音频，请重新选择`); return; }
@@ -1416,11 +1437,10 @@ export default function VideoPage() {
       }
       try {
         const dataUrl = await readReferenceData(file);
-        setReferenceAudios(prev => prev.length < maxRefAudios ? [...prev, dataUrl] : prev);
-        setReferenceAudioNames(prev => prev.length < maxRefAudios ? [...prev, file.name] : prev);
+        setAudioInputs(prev => prev.length < maxRefAudios ? [...prev, { value: dataUrl, title: file.name }] : prev);
       } catch (error) { setError((error as Error).message); }
     }
-  };
+  });
 
   const handleMediaDrop = useCallback((files: FileList | null) => {
     if (!files) return;
@@ -1457,6 +1477,8 @@ export default function VideoPage() {
       reference_videos?: string[];
       audio_url?: string | null;
       audio_urls?: string[];
+      image_names?: string[];
+      video_names?: string[];
       audio_names?: string[];
       first_frame?: string | null;
       first_frame_url?: string | null;
@@ -1501,10 +1523,9 @@ export default function VideoPage() {
       const restoredImages = restoredAssets.images;
       const restoredVideos = restoredAssets.videos;
       const restoredAudios = restoredAssets.audios;
-      setReferenceImages(restoredImages);
-      setReferenceVideos(restoredVideos);
-      setReferenceAudios(restoredAudios);
-      setReferenceAudioNames(meta.audio_names || restoredAudios.map((_: string, index: number) => `音频_${index + 1}`));
+      setImageInputs(restoreReferenceInputs(restoredImages, meta.image_names));
+      setVideoInputs(restoreReferenceInputs(restoredVideos, meta.video_names));
+      setAudioInputs(restoreReferenceInputs(restoredAudios, meta.audio_names));
       setFirstFrame(meta.first_frame || meta.first_frame_url || null);
       setLastFrame(meta.last_frame || meta.last_frame_url || meta.end_frame_url || null);
 
@@ -1517,10 +1538,9 @@ export default function VideoPage() {
     } else {
       if (sourceItem.modelId) setSelectedModel(sourceItem.modelId);
       setPrompt(restorePrompt(sourceItem.inputText || sourceItem.title || sourceItem.prompt || ''));
-      setReferenceImages([]);
-      setReferenceVideos([]);
-      setReferenceAudios([]);
-      setReferenceAudioNames([]);
+      setImageInputs([]);
+      setVideoInputs([]);
+      setAudioInputs([]);
       setFirstFrame(null);
       setLastFrame(null);
     }
@@ -1544,8 +1564,71 @@ export default function VideoPage() {
   };
 
   const checkingSubmission = useRef(false);
+  const [matchingAssets, setMatchingAssets] = useState(false);
+  const currentAssets = React.useMemo<SmartAsset[]>(() => {
+    const list = (kind: SmartAsset['kind'], inputs: VideoReferenceInput[]) => inputs.map((item, i) => ({
+      id: kind + '-' + i, kind, title: item.title || '', src: item.src || item.value,
+    }));
+    return [...list('image', imageInputs), ...list('video', videoInputs), ...list('audio', audioInputs)];
+  }, [imageInputs, videoInputs, audioInputs]);
+  // Dedicated first/last frames keep their own fields. They consume model capacity
+  // but must never become ordinary image references as a side effect of matching.
+  const frameCount = Number(Boolean(firstFrame)) + Number(Boolean(lastFrame));
+  const total = currentModel?.routingLimits?.maxReferences;
+  const limits = React.useMemo(() => ({
+    image: Math.max(0, maxRefs - frameCount), video: maxRefVideos, audio: maxRefAudios,
+    total: total == null ? undefined : Math.max(0, total - frameCount),
+  }), [maxRefs, maxRefVideos, maxRefAudios, frameCount, total]);
+  const draft = React.useMemo(() => ({ prompt, currentAssets, selectedModel, limits, firstFrame, lastFrame, userId: quoteUser?.id }),
+    [prompt, currentAssets, selectedModel, limits, firstFrame, lastFrame, quoteUser?.id]);
+  const latestDraft = useRef(draft);
+  latestDraft.current = draft;
+  const smartReference = <SmartReference prompt={prompt} current={currentAssets} limits={limits} compact={phone}
+    disabled={replicationLoading || optimizingPrompt || !currentModel?.available || matchingAssets}
+    onApply={async ({ prompt: next, additions, isCurrent }) => {
+      if (matchingRef.current || checkingSubmission.current || loadingReferences.current) throw new Error('正在处理上一次操作，请稍候');
+      if (currentModel?.promptMax && next.length > currentModel.promptMax)
+        throw new Error(`添加引用后超过模型的 ${currentModel.promptMax} 字符上限，请缩短提示词`);
+      const error = selectionError(currentAssets, additions, limits);
+      if (error) throw new Error(error);
+      matchingRef.current = true;
+      if (additions.length) setMatchingAssets(true);
+      try {
+        const inputs = await Promise.all(additions.map(async asset => {
+          // Private audio/video IDs are resolved and ownership-checked by privateReferences.
+          const value = asset.kind === 'image' ? await generatedImageReference(asset.src) : asset.src;
+          const mb = asset.kind === 'video' && !getHayaVideoSpec(selectedModel) ? 100
+            : asset.kind === 'audio' && isLongxiaModel(selectedModel) ? 15 : 20;
+          if (value.startsWith('data:')) {
+            if (!value.startsWith('data:' + asset.kind + '/')) throw new Error(`素材「${asset.title}」格式不符`);
+            if (value.length - value.indexOf(',') - 1 > Math.ceil(mb * 1024 * 1024 / 3) * 4)
+              throw new Error(`素材「${asset.title}」超过单个文件 ${mb} MB 的上限`);
+            if (asset.kind === 'audio' && isLongxiaModel(selectedModel) && !/^data:audio\/(mpeg|mp3);/i.test(value))
+              throw new Error('当前模型的参考音频仅支持 MP3');
+            if (asset.kind === 'audio' && selectedModel === 'wan3.0th' && !/^data:audio\/(x-)?wav;/i.test(value))
+              throw new Error('当前模型的参考音频仅支持 WAV');
+          }
+          return { ...asset, value };
+        }));
+        if (!isCurrent() || latestDraft.current !== draft) throw new Error('提示词、素材或模型已变化，请重新匹配');
+        const added = (kind: SmartAsset['kind']) => inputs.filter(item => item.kind === kind)
+          .map(({ value, title, src }) => ({ value, title, src }));
+        if (inputs.length) {
+          setImageInputs([...imageInputs, ...added('image')]);
+          setVideoInputs([...videoInputs, ...added('video')]);
+          setAudioInputs([...audioInputs, ...added('audio')]);
+          setRefTab('all');
+        }
+        setPrompt(next);
+        setError(null);
+        setShowAssetPicker(false);
+      } finally {
+        matchingRef.current = false;
+        if (additions.length) setMatchingAssets(false);
+      }
+    }} />;
   const handleGenerate = useCallback(async () => {
-    if (replicationLoading) return;
+    if (replicationLoading || matchingRef.current) return;
     if (!prompt.trim()) return;
     if (!guard()) return;
     if (!videoQuote.quote || videoQuote.loading) { setError(videoQuote.error || '正在预估费用，请稍候'); return; }
@@ -1656,8 +1739,8 @@ export default function VideoPage() {
             if((event as VideoSSEEvent & {undone?:boolean}).undone && draftEmpty.current){
               setSelectedModel(selectedModel);setPrompt(prompt);setResolution(resolution);
               setAspectRatio(aspectRatio);setDuration(duration);
-              setReferenceImages(referenceImages);setReferenceVideos(referenceVideos);
-              setReferenceAudios(referenceAudios);setReferenceAudioNames(referenceAudioNames);
+              setImageInputs(imageInputs);setVideoInputs(videoInputs);
+              setAudioInputs(audioInputs);
               setFirstFrame(firstFrame);setLastFrame(lastFrame);setLocallyProcessedImages(locallyProcessedImages);
               setComplianceEnabled(complianceEnabled);setComplianceMode(complianceMode);
             }
@@ -1685,14 +1768,13 @@ export default function VideoPage() {
     );
     abortRef.current.set(taskId, ctrl);
     setPrompt('');
-    setReferenceImages([]);
+    setImageInputs([]);
     setLocallyProcessedImages(new Set());
-    setReferenceVideos([]);
-    setReferenceAudios([]);
-    setReferenceAudioNames([]);
+    setVideoInputs([]);
+    setAudioInputs([]);
     setFirstFrame(null);
     setLastFrame(null);
-  }, [replicationLoading, prompt, selectedModel, aspectRatio, duration, resolution, referenceImages, referenceVideos, referenceAudios, referenceAudioNames, firstFrame, lastFrame, locallyProcessedImages, complianceEnabled, complianceMode, currentModel, videoQuote.quote, videoQuote.loading, videoQuote.error, videoQuote.refresh]);
+  }, [replicationLoading, prompt, selectedModel, aspectRatio, duration, resolution, referenceImages, referenceVideos, referenceAudios, imageInputs, videoInputs, audioInputs, firstFrame, lastFrame, locallyProcessedImages, complianceEnabled, complianceMode, currentModel, videoQuote.quote, videoQuote.loading, videoQuote.error, videoQuote.refresh]);
 
   const handleRemove = (taskId: string) => {
     if (taskId.startsWith('db_')) {
@@ -2256,6 +2338,7 @@ export default function VideoPage() {
                     )}
                   </span>
                   <div className="flex items-center gap-2 flex-wrap">
+                    {!phone && smartReference}
                     <select
                       aria-label="选择 AI 导演优化模式"
                       value={promptOptimizeMode}
@@ -2373,13 +2456,18 @@ export default function VideoPage() {
                               <div key={asset.id} className={`relative group aspect-square rounded-lg overflow-hidden border cursor-pointer bg-[#eee0cf] transition-all ${isSelected ? 'border-[#a45736] shadow-[0_0_0_2px_rgba(164,87,54,0.20)]' : 'border-[#dbc1a0] hover:border-[#b86a44]'}`}
                                 onClick={() => {
                                   if (asset.type === 'video') {
+                                    const existingVideo = referenceVideos.indexOf(asset.dataUrl);
+                                    if (existingVideo !== -1) {
+                                      insertTextAtCursor(`@Video${existingVideo + 1} `);
+                                      return;
+                                    }
                                     if (referenceVideos.length >= maxRefVideos) {
                                       setError(`当前模型最多支持 ${maxRefVideos} 个参考视频`);
                                       setShowAssetPicker(false);
                                       return;
                                     }
                                     const vidIdx = referenceVideos.length;
-                                    setReferenceVideos(prev => [...prev, asset.dataUrl]);
+                                    setVideoInputs(prev => [...prev, { value: asset.dataUrl, title: asset.name }]);
                                     insertTextAtCursor(`@Video${vidIdx + 1} `);
                                   } else {
                                     let idx = referenceImages.indexOf(asset.dataUrl);
@@ -2390,7 +2478,7 @@ export default function VideoPage() {
                                         return;
                                       }
                                       idx = referenceImages.length;
-                                      setReferenceImages(prev => [...prev, asset.dataUrl]);
+                                      setImageInputs(prev => [...prev, { value: asset.dataUrl, title: asset.name }]);
                                     }
 
                                     // 插入对应的 @Image${idx + 1} 到文本中
@@ -2398,9 +2486,9 @@ export default function VideoPage() {
                                   }
                                 }}>
                                 {asset.type === 'image' ? (
-                                  <img src={asset.dataUrl} className="w-full h-full object-cover" />
+                                  <img src={asset.dataUrl} alt={asset.name || "参考图"} title={asset.name} className="w-full h-full object-cover" />
                                 ) : (
-                                  <video src={asset.dataUrl} className="w-full h-full object-cover" />
+                                  <video src={asset.dataUrl} title={asset.name} className="w-full h-full object-cover" />
                                 )}
                                 {/* 选中态遮罩与对号 */}
                                 {isSelected && (
@@ -2414,7 +2502,7 @@ export default function VideoPage() {
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     deleteAsset(asset.id).then(() => {
-                                      setMyAssets(prev => prev.filter(a => a.id !== asset.id));
+                                      setLocalAssets(prev => prev.filter(a => a.id !== asset.id));
                                     });
                                   }}
                                   className="absolute top-1 right-1 bg-black/70 rounded-full p-1 opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-500/90 z-10">
@@ -2434,7 +2522,7 @@ export default function VideoPage() {
                   <div className="ph-video-assets flex items-center gap-2.5 px-4 pt-3 pb-2 flex-wrap">
                     {referenceVideos.map((v, idx) => (
                       <div key={`pv_${idx}`} className="relative w-14 h-14 rounded-xl overflow-hidden border border-[#d1b796] bg-[#eadbc9] group shrink-0 shadow-sm hover:border-[#b77b58] transition-colors">
-                        <video src={v} className="w-full h-full object-cover" />
+                        <video src={v} title={videoInputs[idx].title} className="w-full h-full object-cover" />
                         <div className="absolute top-0 left-0 bg-[#8f4a31]/90 text-white text-[9px] px-1.5 py-1 rounded-br-lg font-mono leading-none pointer-events-none">V{idx + 1}</div>
                         <button type="button" aria-label={`删除参考视频 ${idx + 1}`} title={`删除参考视频 ${idx + 1}`} onClick={() => removeReferenceVideo(idx)}
                           className="absolute top-1 right-1 z-10 flex !h-5 !w-5 !min-h-5 !min-w-5 items-center justify-center rounded-md border border-white/30 bg-[#3f2d26]/80 p-0 shadow-sm backdrop-blur-sm transition-colors hover:bg-[#a33d34] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c98576]"><X className="w-2.5 h-2.5 text-white" /></button>
@@ -2449,7 +2537,7 @@ export default function VideoPage() {
                     ))}
                     {referenceImages.map((img, idx) => (
                       <div key={idx} className="relative w-14 h-14 rounded-xl overflow-hidden border border-[#d1b796] bg-[#eadbc9] group shrink-0 shadow-sm hover:border-[#b77b58] transition-colors">
-                        <img src={img} alt="" className="w-full h-full object-cover" />
+                        <img src={img} title={imageInputs[idx].title} alt="" className="w-full h-full object-cover" />
                         {!isHmStudioVideoModel(selectedModel) && locallyProcessedImages.has(img) && <div className="absolute bottom-0 right-0 rounded-tl bg-emerald-600/95 px-1 py-0.5 text-[8px] font-medium leading-none text-white">已拆脸</div>}
                         {/* 索引代号角标 */}
                         <div className="absolute top-0 left-0 bg-[#8f4a31]/90 text-white text-[9px] px-1.5 py-1 rounded-br-lg font-mono leading-none pointer-events-none">
@@ -2501,6 +2589,7 @@ export default function VideoPage() {
                   </div>
                 )}
 
+                {phone && <div className="flex justify-end order-[-6]">{smartReference}</div>}
                 <div className="ph-video-prompt relative flex-1 flex min-h-[80px]" data-expanded={phone && isMaximized || undefined}>
                   {phone && <button className="ph-expand" aria-label={isMaximized?'收起输入框':'展开输入框'} onClick={()=>setIsMaximized(v=>!v)}>{isMaximized?<Minimize2 size={17}/>:<Maximize2 size={17}/>}</button>}
                   {/* 背景高亮层 */}
@@ -2552,12 +2641,12 @@ export default function VideoPage() {
                   />
 
                   {/* 圆形发送按钮 */}
-                  {!phone && <button onClick={handleGenerate} disabled={replicationLoading || !prompt.trim() || Boolean(quoteUser && (!videoQuote.quote || videoQuote.loading))}
+                  {!phone && <button onClick={handleGenerate} disabled={matchingAssets || replicationLoading || !prompt.trim() || Boolean(quoteUser && (!videoQuote.quote || videoQuote.loading))}
                     className="absolute right-3 bottom-3 w-11 h-11 rounded-full flex items-center justify-center transition-all bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white shadow-lg shadow-indigo-500/20 disabled:opacity-30 disabled:cursor-not-allowed z-10" aria-label="开始生成视频">
                     <Play className="w-4 h-4 ml-0.5" />
                   </button>}
                 </div>
-                {phone && <button className="ph-generate" type="button" aria-label="开始生成视频" disabled={replicationLoading || !prompt.trim() || Boolean(quoteUser && (!videoQuote.quote || videoQuote.loading))} onClick={handleGenerate}>
+                {phone && <button className="ph-generate" type="button" aria-label="开始生成视频" disabled={matchingAssets || replicationLoading || !prompt.trim() || Boolean(quoteUser && (!videoQuote.quote || videoQuote.loading))} onClick={handleGenerate}>
                   <Sparkles size={19}/>生成视频{quoteUser && videoQuote.quote && !videoQuote.loading && ' · ¥'+videoQuote.quote.cost.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:6})}
                 </button>}
                 <div aria-live="polite" className="ph-video-quote flex flex-wrap items-center justify-between gap-2 px-2 pt-2 text-xs text-[#765b47]">

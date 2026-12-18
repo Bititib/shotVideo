@@ -1,9 +1,12 @@
-import { restoreVideoPromptRefs } from '../../utils/videoPromptRefs';
+import { removeVideoPromptReference, restoreVideoPromptRefs } from '../../utils/videoPromptRefs';
+import SmartReference, { type SmartAsset, type SmartLimits, type SmartReferenceResult } from '../../components/SmartReference';
+import { generatedImageReference } from '../../api/imageGen';
+import { uid } from '../../canvas/model';
+import { canvasVideoReferenceLimits } from '../../../../shared/canvasVideoReferences';
 import { generationProblemSummary } from '../../../../shared/generationMessages';
-import { getZonghengVideoReferenceLimits } from '../../../../shared/zonghengVideo';
 import { getHayaVideoSpec } from '../../../../shared/hayaVideo';
 import { getHmStudioAdditionalVideoModel } from '../../../../shared/hmStudioVideo';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Layers3, Plus, Trash2, Upload, Loader2, Download, RotateCcw } from 'lucide-react';
 import { api } from '../../api/client';
 import { fetchVideoModels, type VideoModel } from '../../api/video';
@@ -13,9 +16,74 @@ import { formatBeijingTime, parseUtcTimestamp } from '../../../../shared/time';
 import type { VideoBatchInput, VideoBatchDetail, VideoBatchItem, BatchItemStatus } from '../../../../shared/videoBatch';
 import './VideoBatchPage.css';
 import VideoModelStatusIndicator from '../../components/VideoModelStatusIndicator';
-import { WX_HAIDIYUE_MULTIMODAL_MODEL } from '../../utils/videoModelCapabilities';
+import { isOmniVideoEditModel, WX_HAIDIYUE_MULTIMODAL_MODEL } from '../../utils/videoModelCapabilities';
 
-const emptyCreative = () => ({ prompt: '', count: 10, reference_images: [] as string[], reference_videos: [] as string[], audio_urls: [] as string[] });
+// Keep file names and library identities local. Batch validation accepts only
+// prompt/count and the three ordered media arrays for each creative.
+type BatchAsset = { asset: SmartAsset; value: string };
+type Creative = { key: string; prompt: string; count: number; images: BatchAsset[]; links: BatchAsset[];
+  reference_videos: string[]; audio_urls: string[] };
+type Draft = Omit<VideoBatchInput, 'creatives'> & { creatives: Creative[] };
+type LinkField = 'reference_videos' | 'audio_urls';
+const emptyCreative = (): Creative => ({ key: uid(), prompt: '', count: 10, images: [], links: [], reference_videos: [], audio_urls: [] });
+const cleanLinks = (lines: string[]) => lines.map(url => url.trim()).filter(Boolean);
+
+function referenceLimits(model?: VideoModel) {
+  const id = model?.id || '';
+  const limits = model?.routingLimits;
+  const known = getHmStudioAdditionalVideoModel(id) ?? getHayaVideoSpec(id);
+  const fallback = canvasVideoReferenceLimits(id);
+  const wx = id === WX_HAIDIYUE_MULTIMODAL_MODEL;
+  return {
+    image: limits?.maxImages ?? known?.maxImages ?? fallback?.images ?? (wx ? 30 : 10),
+    video: limits?.maxVideos ?? known?.maxVideos ?? fallback?.videos ?? (wx ? 10 : isOmniVideoEditModel(id) ? 1 : 0),
+    audio: limits?.maxAudios ?? known?.maxAudios ?? fallback?.audios ?? (wx ? 10 : 0),
+    total: limits?.maxReferences,
+  };
+}
+
+function linkAsset(c: Creative, kind: 'audio' | 'video', src: string, index: number): SmartAsset {
+  const saved = c.links.find(link => link.value === src && link.asset.kind === kind);
+  if (saved) return saved.asset;
+  let title = '';
+  try {
+    if (/^(?:https?:\/\/|\/(?:api\/)?uploads\/)/i.test(src)) {
+      title = decodeURIComponent(new URL(src, window.location.origin).pathname.split('/').pop() || '');
+    }
+  } catch { /* An incomplete URL can still be edited in the original text area. */ }
+  return { id: c.key + '-' + kind + '-' + index, kind, src, title };
+}
+
+async function batchAsset(asset: SmartAsset, maxMB: number): Promise<BatchAsset> {
+  let value = asset.src;
+  if (asset.kind === 'image') {
+    value = await generatedImageReference(value);
+    if (!value.startsWith('data:image/')) throw new Error('参考图片读取失败，请更换素材后重试');
+    if (value.length > 20_000_000 || value.length - value.indexOf(',') - 1 > 4 * Math.ceil(maxMB * 1024 * 1024 / 3)) {
+      throw new Error('参考图片过大，请压缩后重试');
+    }
+  } else {
+    if (value.startsWith('data:' + asset.kind + '/')) {
+      value = (await api.post<{url: string}>('/media', { dataUrl: value, filename: asset.title })).url;
+    }
+    const owned = /^\/api\/media\/([a-f0-9-]{36})$/i.exec(value);
+    if (owned) value = (await api.post<{url: string}>('/media/' + owned[1] + '/link')).url;
+    if (!/^(?:https?:\/\/|\/(?:api\/)?uploads\/)/i.test(value)) throw new Error('该素材无法取得可用链接，请重新选择');
+  }
+  const { id, kind, title, src } = asset;
+  return { value, asset: { id, kind, title, src } };
+}
+
+function CreativeReferences({ creative: c, limits, disabled, onApply }: {
+  creative: Creative; limits: SmartLimits; disabled: boolean; onApply: (result: SmartReferenceResult) => Promise<void>;
+}) {
+  const current = useMemo(() => [
+    ...c.images.map(image => image.asset),
+    ...cleanLinks(c.reference_videos).map((url, i) => linkAsset(c, 'video', url, i)),
+    ...cleanLinks(c.audio_urls).map((url, i) => linkAsset(c, 'audio', url, i)),
+  ], [c.key, c.images, c.links, c.reference_videos, c.audio_urls]);
+  return <SmartReference compact prompt={c.prompt} current={current} limits={limits} disabled={disabled} onApply={onApply} />;
+}
 function BatchCountdown({detail,undo,busy}:{detail:VideoBatchDetail;undo:()=>void;busy:boolean}){
   const [clock,setClock]=useState(()=>Date.now());
   const deadline=Math.max(0,...detail.items.filter(i=>i.status==='queued' && !i.error).map(i=>i.next_run||0));
@@ -49,7 +117,11 @@ export default function VideoBatchPage() {
   const guard = useAuthGuard();
   const { isAuthenticated, fetchProfile } = useAuthStore();
   const [models, setModels] = useState<VideoModel[]>([]);
-  const [input, setInput] = useState<VideoBatchInput>({ name: '', model: '', aspect_ratio: '9:16', video_length: 6, resolution: '720p', autoRetry: false, maxRetries: 2, creatives: [emptyCreative()] });
+  const [input, setInput] = useState<Draft>(() => ({ name: '', model: '', aspect_ratio: '9:16', video_length: 6, resolution: '720p', autoRetry: false, maxRetries: 2, creatives: [emptyCreative()] }));
+  const applying = useRef(new Set<string>());
+  const [matchingCount, setMatchingCount] = useState(0);
+  const currentInput = useRef(input);
+  currentInput.current = input;
   const [quote, setQuote] = useState<Quote | null>(null);
   const [batches, setBatches] = useState<Summary[]>([]);
   const [selected, setSelected] = useState<number | null>(null);
@@ -65,6 +137,8 @@ export default function VideoBatchPage() {
   selectedRef.current = selected;
   const total = input.creatives.reduce((n, c) => n + c.count, 0);
   const model = models.find(m => m.id === input.model);
+  const limits = useMemo(() => referenceLimits(model), [model]);
+  const maxMB = getHayaVideoSpec(input.model) ? 20 : 10;
 
   useEffect(() => {
     fetchVideoModels().then(data => {
@@ -126,38 +200,93 @@ export default function VideoBatchPage() {
     return () => { document.body.style.overflow = previous; document.removeEventListener('keydown', close); };
   }, [preview]);
 
-  function edit(patch: Partial<VideoBatchInput>) {
-    setInput(old => ({ ...old, ...patch })); setQuote(null); requestKey.current = '';
+  function edit(patch: Partial<Draft> | ((old: Draft) => Partial<Draft>)) {
+    setInput(old => ({ ...old, ...(typeof patch === 'function' ? patch(old) : patch) }));
+    setQuote(null); requestKey.current = '';
   }
-  function creativeEdit(index: number, patch: Partial<VideoBatchInput['creatives'][number]>) {
-    edit({ creatives: input.creatives.map((c, i) => i === index ? { ...c, ...patch } : c) });
+  function creativeEdit(c: Creative, patch: Partial<Creative>) {
+    edit(old => ({ creatives: old.creatives.map(item => item.key === c.key ? { ...item, ...patch } : item) }));
   }
-  async function upload(index: number, files: File[]) {
+  function editLinks(c: Creative, field: LinkField, lines: string[], removedIndex?: number) {
+    const before = cleanLinks(c[field]), after = cleanLinks(lines);
+    const kind = field === 'audio_urls' ? 'audio' : 'video';
+    // Renumber only a definite deletion, never a link still being typed or replaced.
+    let prompt = c.prompt;
+    if (before.length > after.length) {
+      const removed: number[] = [];
+      let next = 0;
+      before.forEach((url, i) => {
+        if (i !== removedIndex && url === after[next]) next++;
+        else removed.push(i + 1);
+      });
+      if (next === after.length) {
+        for (const index of removed.reverse()) prompt = removeVideoPromptReference(prompt, kind === 'audio' ? '音频' : '视频', index);
+      }
+    }
+    creativeEdit(c, {
+      [field]: lines, prompt,
+      links: c.links.filter(link => link.asset.kind !== kind || after.includes(link.value)),
+    });
+  }
+  async function applyReferences(c: Creative, { prompt, additions, isCurrent }: SmartReferenceResult) {
+    if (prompt === c.prompt && !additions.length) return;
+    if (applying.current.has(c.key)) throw new Error('本组素材正在处理，请稍候');
+    if (model?.promptMax && prompt.length > model.promptMax)
+      throw new Error(`添加引用后超过模型的 ${model.promptMax} 字符上限，请缩短提示词`);
+    applying.current.add(c.key);
+    setMatchingCount(applying.current.size);
+    try {
+      const assets = await Promise.all(additions.map(asset => batchAsset(asset, maxMB)));
+      if (!isCurrent() || currentInput.current.model !== input.model || !currentInput.current.creatives.includes(c)) {
+        throw new Error('提示词、素材或模型已变化，请重新匹配');
+      }
+      const links = assets.filter(a => a.asset.kind !== 'image');
+      // Other groups may finish matching concurrently. Never restore a stale
+      // batch snapshot or apply an async response to a reindexed creative.
+      edit(old => ({ creatives: old.creatives.map(item => item !== c || old.model !== input.model ? item : {
+        ...item, prompt,
+        images: [...item.images, ...assets.filter(a => a.asset.kind === 'image')],
+        links: [...item.links, ...links],
+        reference_videos: [...item.reference_videos, ...links.filter(a => a.asset.kind === 'video').map(a => a.value)],
+        audio_urls: [...item.audio_urls, ...links.filter(a => a.asset.kind === 'audio').map(a => a.value)],
+      }) }));
+    } finally {
+      applying.current.delete(c.key);
+      setMatchingCount(applying.current.size);
+    }
+  }
+  async function upload(c: Creative, files: File[]) {
     if (!files.length) return;
-    const maxMB = getHayaVideoSpec(input.model) ? 20 : 10;
     if (files.some(f => !f.type.startsWith('image/') || f.size > maxMB * 1024 * 1024)) { setError('请上传 ' + maxMB + ' MB 以内的图片'); return; }
-    const maxImages = model?.routingLimits?.maxImages ?? getZonghengVideoReferenceLimits(input.model)?.images ?? (input.model === WX_HAIDIYUE_MULTIMODAL_MODEL
-      ? 30
-      : getHmStudioAdditionalVideoModel(input.model)?.maxImages ?? getHayaVideoSpec(input.model)?.maxImages ?? 10);
-    if (input.creatives[index].reference_images.length + files.length > maxImages) { setError('每组最多 ' + maxImages + ' 张参考图'); return; }
+    if (c.images.length + files.length > limits.image) { setError('每组最多 ' + limits.image + ' 张参考图'); return; }
+    if (limits.total != null && c.images.length + files.length + cleanLinks(c.reference_videos).length + cleanLinks(c.audio_urls).length > limits.total) {
+      setError('每组素材合计最多 ' + limits.total + ' 项'); return;
+    }
     setBusy(true);
     try {
       const urls = await Promise.all(files.map(f => new Promise<string>((resolve, reject) => {
         const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = () => reject(new Error('图片读取失败')); reader.readAsDataURL(f);
       })));
-      creativeEdit(index, { reference_images: [...input.creatives[index].reference_images, ...urls] });
+      const added = urls.map((value, i): BatchAsset => ({ value, asset: { id: uid(), src: value, title: files[i].name, kind: 'image' } }));
+      creativeEdit(c, { images: [...c.images, ...added] });
     } catch (e: any) { setError(e.message); } finally { setBusy(false); }
   }
-  const submissionInput = () => ({...input, creatives:input.creatives.map(c => ({...c,prompt:restoreVideoPromptRefs(c.prompt)}))});
+  const submissionInput = (): VideoBatchInput => ({...input, creatives:input.creatives.map(c => ({
+    prompt: restoreVideoPromptRefs(c.prompt), count: c.count, reference_images: c.images.map(image => image.value),
+    reference_videos: cleanLinks(c.reference_videos), audio_urls: cleanLinks(c.audio_urls),
+  }))});
   async function estimate() {
-    if (!guard()) return;
+    if (applying.current.size || !guard()) return;
     setBusy(true); setError(''); setNotice('');
-    try { setQuote(await api.post<Quote>('/video-batches/quote', submissionInput())); }
+    try {
+      const result = await api.post<Quote>('/video-batches/quote', submissionInput());
+      if (currentInput.current === input) setQuote(result);
+    }
     catch (e: any) { setError(e.message); }
     finally { setBusy(false); }
   }
   async function submit() {
-    if (!quote || !guard()) return;
+    if (applying.current.size || !quote || !guard()) return;
     if (!window.confirm(`生成 ${quote.total} 条视频，将预扣 ${money(quote.totalCost)}。自动重试不重复扣费，最终失败退款。是否开始？`)) return;
     setBusy(true); setError('');
     if (!requestKey.current) requestKey.current = crypto.randomUUID();
@@ -225,18 +354,41 @@ export default function VideoBatchPage() {
             <label>时长（秒）{model?.allowedSeconds?.length ? <select value={input.video_length} onChange={e => edit({ video_length: Number(e.target.value) })}>{model.allowedSeconds.map(v => <option key={v}>{v}</option>)}</select> : <input type="number" min={1} max={model?.maxSeconds || 120} value={input.video_length} onChange={e => edit({ video_length: Number(e.target.value) })} />}</label>
             <label>分辨率<select value={input.resolution} onChange={e => edit({ resolution: e.target.value })}>{Object.keys(model?.rates || { '720p': 0 }).map(v => <option key={v}>{v}</option>)}</select></label>
           </div>
-          {input.creatives.map((c, index) => <article className="vb-creative" key={index}>
-            <div className="vb-row"><h3>创意 {String(index + 1).padStart(2, '0')}</h3><button className="vb-icon" aria-label={`删除创意 ${index + 1}`} disabled={input.creatives.length === 1} onClick={() => edit({ creatives: input.creatives.filter((_, i) => i !== index) })}><Trash2 size={16} /></button></div>
-            <label>原始提示词<textarea rows={5} value={c.prompt} placeholder="粘贴你的完整提示词。该组每一条视频均使用此提示词与参考素材。" onChange={e => creativeEdit(index, { prompt: e.target.value })} /></label>
-            <div className="vb-row"><span className="vb-help">{c.prompt.length} 字符</span><label className="vb-count">生成 <input type="number" min={1} max={100} value={c.count} onChange={e => creativeEdit(index, { count: Number(e.target.value) })} /> 条</label></div>
-            <div className="vb-images">{c.reference_images.map((src, i) => <div key={i}><img src={src} alt={`创意 ${index + 1} 参考图 ${i + 1}`} /><button aria-label={`移除参考图 ${i + 1}`} onClick={() => creativeEdit(index, { reference_images: c.reference_images.filter((_, j) => i !== j) })}>×</button></div>)}</div>
-            <label className="vb-upload"><Upload size={16} /> 添加参考图片<input type="file" accept="image/*" multiple onChange={e => { void upload(index, Array.from(e.target.files || [])); e.target.value = ''; }} /></label>
-            <details><summary>参考视频 / 音频链接（可选）</summary><label>参考视频链接，每行一个<textarea rows={2} value={(c.reference_videos || []).join('\n')} onChange={e => creativeEdit(index, { reference_videos: e.target.value.split('\n') })} /></label><label>参考音频链接，每行一个<textarea rows={2} value={(c.audio_urls || []).join('\n')} onChange={e => creativeEdit(index, { audio_urls: e.target.value.split('\n') })} /></label><p className="vb-help">仅支持模型允许的素材类型；提交前会校验。</p></details>
+          {input.creatives.map((c, index) => <article className="vb-creative" key={c.key}>
+            <div className="vb-row"><h3>创意 {String(index + 1).padStart(2, '0')}</h3><button className="vb-icon" aria-label={`删除创意 ${index + 1}`} disabled={input.creatives.length === 1} onClick={() => edit(old => ({ creatives: old.creatives.filter(item => item.key !== c.key) }))}><Trash2 size={16} /></button></div>
+            <div className="vb-prompt-bar">
+              <label htmlFor={'vb-prompt-' + c.key}>原始提示词</label>
+              <CreativeReferences creative={c} limits={limits} disabled={busy || !model?.available}
+                onApply={result => applyReferences(c, result)} />
+            </div>
+            <textarea id={'vb-prompt-' + c.key} rows={5} value={c.prompt} placeholder="粘贴你的完整提示词。该组每一条视频均使用此提示词与参考素材。" onChange={e => creativeEdit(c, { prompt: e.target.value })} />
+            <div className="vb-row"><span className="vb-help">{c.prompt.length} 字符</span><label className="vb-count">生成 <input type="number" min={1} max={100} value={c.count} onChange={e => creativeEdit(c, { count: Number(e.target.value) })} /> 条</label></div>
+            <div className="vb-images">{c.images.map(({value, asset}, i) => <div key={asset.id} title={asset.title}>
+              <img src={value} alt={`创意 ${index + 1} 参考图 ${i + 1}`} /><span>@Image{i + 1}</span>
+              <button aria-label={`移除参考图 ${i + 1}`} onClick={() => creativeEdit(c, {
+                images: c.images.filter((_, j) => i !== j), prompt: removeVideoPromptReference(c.prompt, '图', i + 1),
+              })}>×</button>
+            </div>)}</div>
+            <label className="vb-upload"><Upload size={16} /> 添加参考图片<input type="file" disabled={applying.current.has(c.key)} accept="image/*" multiple onChange={e => { void upload(c, Array.from(e.target.files || [])); e.target.value = ''; }} /></label>
+            <div className="vb-link-list">{(['reference_videos', 'audio_urls'] as const).map(field => {
+              const values = cleanLinks(c[field]), video = field === 'reference_videos';
+              return values.map((url, i) => {
+                const asset = linkAsset(c, video ? 'video' : 'audio', url, i);
+                return <span className="vb-link" key={field + i}>
+                  <b>@{video ? 'Video' : 'Audio'}{i + 1}</b>
+                  <span title={asset.title}>{asset.title || (video ? '参考视频' : '参考音频')}</span>
+                  <button aria-label={`移除参考${video ? '视频' : '音频'} ${i + 1}`}
+                    onClick={() => editLinks(c, field, values.filter((_, j) => i !== j), i)}>×</button>
+                </span>;
+              });
+            })}</div>
+            <details><summary>参考视频 / 音频链接（可选）</summary><label>参考视频链接，每行一个<textarea rows={2} value={c.reference_videos.join('\n')} onChange={e => editLinks(c, 'reference_videos', e.target.value.split('\n'))} /></label><label>参考音频链接，每行一个<textarea rows={2} value={c.audio_urls.join('\n')} onChange={e => editLinks(c, 'audio_urls', e.target.value.split('\n'))} /></label><p className="vb-help">仅支持模型允许的素材类型；提交前会校验。</p></details>
           </article>)}
-          <button className="vb-secondary" disabled={input.creatives.length >= 20} onClick={() => edit({ creatives: [...input.creatives, emptyCreative()] })}><Plus size={16} /> 添加一组创意</button>
+          <button className="vb-secondary" disabled={input.creatives.length >= 20} onClick={() => { const added = emptyCreative(); edit(old => ({ creatives: [...old.creatives, added] })); }}><Plus size={16} /> 添加一组创意</button>
           <div className="vb-retry"><label className="vb-check"><input type="checkbox" checked={input.autoRetry} onChange={e => edit({ autoRetry: e.target.checked })} /> 确认失败后自动重新生成</label><p className="vb-help">同提示词、同素材、同参数，不重复扣费。审核或参数错误不重试；查询异常只查原任务。</p>{input.autoRetry && <label>每条最多重试<select value={input.maxRetries} onChange={e => edit({ maxRetries: Number(e.target.value) })}>{[1, 2, 3].map(n => <option value={n} key={n}>{n} 次</option>)}</select></label>}</div>
           <div className="vb-checkout"><div className="vb-row"><span>{input.creatives.length} 组创意 · 共 {total} 条</span><strong>{quote ? money(quote.totalCost) : '待预估'}</strong></div><p className="vb-help">单批最多 100 条。整批预扣，最终失败或取消未开始任务时原路退款。预扣尚未结算的任务会单独列出。</p>
-            {quote ? <button className="vb-primary" onClick={submit}>确认预扣 {money(quote.totalCost)} 并开始</button> : <button className="vb-primary" disabled={!input.model || total < 1 || total > 100} onClick={estimate}>{busy ? <Loader2 size={17} className="animate-spin" /> : null} 校验并预估费用</button>}
+            {matchingCount > 0 ? <button className="vb-primary" disabled><Loader2 size={17} className="animate-spin" /> 正在准备参考素材</button>
+              : quote ? <button className="vb-primary" onClick={submit}>确认预扣 {money(quote.totalCost)} 并开始</button> : <button className="vb-primary" disabled={!input.model || total < 1 || total > 100} onClick={estimate}>{busy ? <Loader2 size={17} className="animate-spin" /> : null} 校验并预估费用</button>}
           </div>
         </fieldset>
       </section>
