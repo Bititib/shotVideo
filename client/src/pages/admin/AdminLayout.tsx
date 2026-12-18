@@ -3,11 +3,12 @@ import BrandMark from '../../components/BrandMark';
 import React, { Suspense } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../../stores/authStore';
-import { LayoutDashboard, Users, Star, Cpu, ArrowLeft, LogOut, Radio, Key, Coins, Building2, Film, MessageSquareWarning, Sparkles, Radar } from 'lucide-react';
+import { LayoutDashboard, Users, Star, Cpu, ArrowLeft, LogOut, Radio, Key, Coins, Building2, Film, MessageSquareWarning, Sparkles, Radar, Ticket } from 'lucide-react';
 
 const adminNavItems = [
   { to: '/admin/fund-ledger', icon: Coins, label: '资金流水' },
   { to: '/admin/billing-review', icon: Coins, label: '异常账单' },
+  { to: '/admin/redemption-codes', icon: Ticket, label: '兑换码管理' },
   { to: '/admin', icon: LayoutDashboard, label: '仪表盘', end: true },
   { to: '/admin/channels', icon: Radio, label: '渠道管理' },
   { to: '/admin/gemini-keys', icon: Sparkles, label: 'Gemini Key 池' },
@@ -25,6 +26,7 @@ const adminNavItems = [
 const adminPagePreloads: Record<string, () => Promise<unknown>> = {
   '/admin/fund-ledger': () => import('./FundLedgerPage'),
   '/admin/billing-review': () => import('./BillingReviewPage'),
+  '/admin/redemption-codes': () => import('./RedemptionCodesPage'),
   '/admin': () => import('./DashboardPage'),
   '/admin/channels': () => import('./ChannelsPage'),
   '/admin/gemini-keys': () => import('./GeminiKeysPage'),

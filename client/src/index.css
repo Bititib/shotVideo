@@ -922,6 +922,12 @@ button.bg-gradient-to-r:disabled, a.bg-gradient-to-r[aria-disabled="true"] {
 .profile-feature-list > div { display:flex; align-items:center; gap:8px; color:var(--earth-ink); font-size:11px; }
 .profile-feature-list svg { color:var(--earth-moss); }
 .profile-balance-help > p { color:var(--earth-primary); font-size:11px; line-height:1.7; }
+.profile-redeem-card { margin-bottom:20px; }
+.profile-redeem-form { padding-bottom:0; border-bottom:0; }
+.profile-redeem-history { margin-top:14px; padding-top:12px; border-top:1px solid var(--earth-line); display:grid; gap:8px; }
+.profile-redeem-history-row { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; padding:8px 12px; border-radius:10px; border:1px solid var(--earth-line); background:var(--earth-surface-raised); font-size:12px; }
+.profile-redeem-history-row code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; color:var(--earth-ink); }
+.profile-redeem-history-row span { color:var(--earth-muted); font-size:11px; }
 .profile-contact-list { display:grid; gap:8px; }
 .profile-contact-list button { min-height:44px; display:flex; align-items:center; justify-content:space-between; gap:12px; padding:9px 11px; border:1px solid var(--earth-line-strong); border-radius:11px; color:var(--earth-primary); background:var(--earth-surface-raised); }
 .profile-contact-list button:hover { border-color:var(--earth-line-strong); background:var(--earth-surface-soft); }

@@ -138,7 +138,7 @@ export default function FundLedgerPage() {
             <div className="text-xs text-gray-600 mt-1">{FUND_ACCOUNTS[item.account_type]} #{item.account_id}</div>
             {item.account_type !== 'user' && <div className="text-xs text-gray-600">{item.account_name || '未命名'}</div>}</td>
           <td className="p-3">{kindLabel(item)}
-            <div className="text-xs text-gray-600 mt-1 break-all" title={item.operation || ''}>{item.operation ? operationLabels[item.operation] || '其他操作（悬停查看来源）' : '操作来源未记录'}</div>
+            <div className="text-xs text-gray-600 mt-1 break-all" title={item.operation || ''}>{item.operation ? (item.operation.startsWith('redeem_code:') ? `兑换码充值（${item.operation.slice('redeem_code:'.length)}）` : operationLabels[item.operation] || '其他操作（悬停查看来源）') : '操作来源未记录'}</div>
             {item.actor_id && <div className="text-xs text-gray-600">{item.actor_name || '管理员'} #{item.actor_id}</div>}</td>
           <td className="p-3 font-semibold whitespace-nowrap">{item.delta === null ? '额度模式变更' : (item.delta > 0 ? '+' : '') + money(item.delta)}</td>
           <td className="p-3 whitespace-nowrap">{counter(item, item.balance_before)} → {counter(item, item.balance_after)}</td>

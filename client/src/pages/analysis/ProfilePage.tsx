@@ -17,6 +17,7 @@ import {
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  Ticket,
   Trash2,
   User,
   WalletCards,
@@ -26,6 +27,8 @@ import { useAuthStore } from '../../stores/authStore';
 import { authApi } from '../../api/auth';
 import { getPublicSettings } from '../../api/admin';
 import { tokensApi } from '../../api/tokens';
+import { redemptionCodesApi } from '../../api/redemptionCodes';
+import type { UserRedemptionHistoryItem } from '../../../../shared/redemptionCodes';
 
 const SpendingPanel = lazy(() => import('./SpendingPanel'));
 
@@ -57,6 +60,22 @@ export default function ProfilePage() {
   const [copiedTokenId, setCopiedTokenId] = useState<number | null>(null);
   const [revealingTokenId, setRevealingTokenId] = useState<number | null>(null);
   const [visibleTokenKeys, setVisibleTokenKeys] = useState<Record<number, string>>({});
+  const [redeemCodeInput, setRedeemCodeInput] = useState('');
+  const [redeeming, setRedeeming] = useState(false);
+  const [redeemError, setRedeemError] = useState<string | null>(null);
+  const [redeemSuccess, setRedeemSuccess] = useState<string | null>(null);
+  const [redemptionHistory, setRedemptionHistory] = useState<UserRedemptionHistoryItem[]>([]);
+  const [showRedemptionHistory, setShowRedemptionHistory] = useState(false);
+  const [spendingRefreshKey, setSpendingRefreshKey] = useState(0);
+
+  const loadRedemptionHistory = async () => {
+    try {
+      const res = await redemptionCodesApi.getMyHistory(20);
+      setRedemptionHistory(res.items || []);
+    } catch {
+      // ignore non-blocking history load failure
+    }
+  };
 
   const loadTokens = async () => {
     setTokensLoading(true);
@@ -74,7 +93,31 @@ export default function ProfilePage() {
   useEffect(() => {
     getPublicSettings().then(setContactInfo).catch(() => {});
     loadTokens();
+    loadRedemptionHistory();
   }, []);
+
+  const handleRedeemCode = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const trimmed = redeemCodeInput.trim();
+    if (!trimmed) return;
+    setRedeeming(true);
+    setRedeemError(null);
+    setRedeemSuccess(null);
+    try {
+      const res = await redemptionCodesApi.redeem(trimmed);
+      setRedeemCodeInput('');
+      setRedeemSuccess(
+        `兑换成功！个人余额已增加 ¥${res.amount.toFixed(2)}，当前余额 ¥${res.balanceAfter.toFixed(2)}。`,
+      );
+      await fetchProfile();
+      await loadRedemptionHistory();
+      setSpendingRefreshKey(k => k + 1);
+    } catch (error: any) {
+      setRedeemError(error?.message || '兑换失败，请检查兑换码是否正确');
+    } finally {
+      setRedeeming(false);
+    }
+  };
 
   const handleCreateToken = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -230,6 +273,73 @@ export default function ProfilePage() {
         </div>
       </section>
 
+      <section className="profile-card profile-redeem-card" aria-label="兑换码充值">
+        <div className="profile-section-heading profile-section-heading-row">
+          <div className="flex items-start gap-3">
+            <div className="profile-section-icon is-moss"><Ticket className="w-4 h-4" /></div>
+            <div>
+              <h2>兑换码充值</h2>
+              <p>输入充值兑换码即可即时到账个人账户余额（自动记入资金流水）。</p>
+            </div>
+          </div>
+          {redemptionHistory.length > 0 && (
+            <button
+              type="button"
+              className="profile-count-badge cursor-pointer"
+              onClick={() => setShowRedemptionHistory(prev => !prev)}
+            >
+              {showRedemptionHistory ? '收起兑换记录' : `我的兑换记录 (${redemptionHistory.length})`}
+            </button>
+          )}
+        </div>
+
+        <form onSubmit={handleRedeemCode} className="profile-token-create profile-redeem-form">
+          <div className="profile-field">
+            <label htmlFor="redeem-code-input">充值兑换码</label>
+            <input
+              id="redeem-code-input"
+              value={redeemCodeInput}
+              onChange={event => setRedeemCodeInput(event.target.value)}
+              placeholder="例如：LX-ABCD-EFGH-JKLM（自动忽略空格与大小写）"
+              autoComplete="off"
+              spellCheck={false}
+              disabled={redeeming}
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={redeeming || !redeemCodeInput.trim()}
+            className="profile-primary-button"
+          >
+            {redeeming ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Ticket className="w-4 h-4" />}
+            {redeeming ? '正在核销…' : '立即兑换'}
+          </button>
+        </form>
+
+        {redeemError && (
+          <div role="alert" className="profile-feedback is-error mt-3">
+            <AlertCircle className="w-4 h-4" /> {redeemError}
+          </div>
+        )}
+        {redeemSuccess && (
+          <div role="status" className="profile-feedback is-success mt-3">
+            <CheckCircle2 className="w-4 h-4" /> {redeemSuccess}
+          </div>
+        )}
+
+        {showRedemptionHistory && redemptionHistory.length > 0 && (
+          <div className="profile-redeem-history">
+            {redemptionHistory.map(item => (
+              <div key={item.id} className="profile-redeem-history-row">
+                <code>{item.code}</code>
+                <strong className="text-emerald-700">+¥{item.amount.toFixed(2)}</strong>
+                <span>{formatBeijingTime(item.redeemedAt)}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
       <nav className="profile-tabs" role="tablist" aria-label="个人中心分区">
         <button
           type="button"
@@ -254,7 +364,7 @@ export default function ProfilePage() {
 
       {activeTab === 'billing' && (
         <Suspense fallback={<div className="profile-card"><div className="spending-loading"><RefreshCw className="w-5 h-5 animate-spin" /><span>加载消费看板…</span></div></div>}>
-          <SpendingPanel />
+          <SpendingPanel key={spendingRefreshKey} />
         </Suspense>
       )}
 
@@ -389,9 +499,9 @@ export default function ProfilePage() {
           <section className="profile-card profile-balance-help">
             <div className="profile-section-heading">
               <div className="profile-section-icon is-moss"><WalletCards className="w-4 h-4" /></div>
-              <div><h2>充值与续费</h2><p>当前暂未开放在线自助充值。</p></div>
+              <div><h2>充值与续费</h2><p>已支持兑换码自助充值个人余额。</p></div>
             </div>
-            <p>需要充值余额或调整套餐时，请联系管理员并提供当前账户邮箱。</p>
+            <p>可在页面上方输入兑换码直接到账；如需购买兑换码或调整套餐，请联系管理员并提供当前账户邮箱。</p>
           </section>
 
           {(contactInfo.contact_wechat || contactInfo.contact_qq) && (

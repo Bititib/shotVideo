@@ -43,6 +43,7 @@ const OrgsPage = lazy(() => import('./pages/admin/OrgsPage'));
 const ContentsPage = lazy(() => import('./pages/admin/ContentsPage'));
 const FundLedgerPage = lazy(() => import('./pages/admin/FundLedgerPage'));
 const BillingReviewPage = lazy(() => import('./pages/admin/BillingReviewPage'));
+const RedemptionCodesPage = lazy(() => import('./pages/admin/RedemptionCodesPage'));
 const FeedbackPage = lazy(() => import('./pages/admin/FeedbackPage'));
 const OrgLayout = lazy(() => import('./pages/org/OrgLayout'));
 const OrgDashboard = lazy(() => import('./pages/org/OrgDashboard'));
@@ -149,6 +150,7 @@ export default function App() {
           <Route path="feedback" element={<FeedbackPage />} />
           <Route path="fund-ledger" element={<FundLedgerPage />} />
           <Route path="billing-review" element={<BillingReviewPage />} />
+          <Route path="redemption-codes" element={<RedemptionCodesPage />} />
         </Route>
 
         {/* Org — 组织管理员面板 */}
