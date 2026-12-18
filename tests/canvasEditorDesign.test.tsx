@@ -14,6 +14,8 @@ vi.mock('../client/src/canvas/useCanvasModels', () => ({
   useCanvasModels: () => ({ models: [{
     id: 'test-video', name: '视频模型', description: '说明', available: true, rates: { '720p': 1 },
     allowedSeconds: [5], promptMax: 20000,
+  }, {
+    id: 'veo-3-1', name: '首尾帧模型', description: '', available: true, rates: { '720p': 1 }, allowedSeconds: [5],
   }] }),
 }));
 
@@ -108,4 +110,36 @@ it('follows the mobile keyboard and releases all viewport overrides on close', (
   viewport.dispatchEvent(new Event('scroll'));
   expect(anchor.style.getPropertyValue('--studio-keyboard-offset')).toBe('');
   expect(anchor.style.getPropertyValue('--studio-editor-height')).toBe('');
+});
+
+it.each([false, true])('keeps parameter and asset controls independent of generation when frame settings and a long estimate error coexist (phone=%s)', phone => {
+  const error = '该模型不支持当前规格，请核实视频时长与清晰度。'.repeat(12);
+  const refresh = vi.fn();
+  quote.mockReturnValue({ error, loading: false, refresh });
+  const view = mount(phone);
+  fireEvent.click(screen.getByRole('button', { name: '生成模型' }));
+  fireEvent.click(screen.getByRole('option', { name: '首尾帧模型' }));
+  if (phone) fireEvent.change(screen.getByLabelText('视频模式'), { target: { value: 'frames' } });
+  else fireEvent.click(screen.getByRole('button', { name: '首尾帧' }));
+  fireEvent.change(screen.getByLabelText('尾帧（选填）'), { target: { value: shore.id } });
+  fireEvent.click(screen.getByRole('button', { name: '生成参数' }));
+  expect(screen.getByRole('dialog', { name: '生成参数设置' })).toBeInTheDocument();
+  fireEvent.keyDown(document, { key: 'Escape' });
+  const long = '分镜描述。'.repeat(2100) + draft.prompt;
+  const input = screen.getByLabelText('你想创作什么？');
+  fireEvent.change(input, { target: { value: long } });
+  const chip = screen.getByRole('button', { name: /参考素材 海岸远景/ });
+  fireEvent.click(chip);
+  const asset = within(chip.parentElement!);
+  expect(asset.getByLabelText('参考用途 海岸远景')).toHaveValue('last');
+  expect(asset.getByRole('button', { name: '移除参考 海岸远景' })).toBeEnabled();
+  fireEvent.keyDown(chip, { key: 'Escape' });
+  expect(chip).toHaveAttribute('aria-expanded', 'false');
+  expect(screen.getByLabelText('本次生成费用')).toHaveTextContent(error);
+  expect(screen.getByRole('button', { name: '生成视频' })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: '重新预估' }));
+  expect(input).toHaveValue(long);
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(view.onGenerate).not.toHaveBeenCalled();
+  expect(view.onClose).not.toHaveBeenCalled();
 });

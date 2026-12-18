@@ -2,6 +2,18 @@ import { clamp, newNode, type CanvasNode, type NodeKind, type Point, type View }
 
 type Size = {width: number; height: number};
 
+// The title is above the node, in world units. The toolbar is 50 screen pixels tall.
+// Falling back to the top of the screen would put actions over the editable title.
+export function selectionToolbarTop(bounds: { y: number; height: number }, view: View, height: number, above = 0) {
+  const top = bounds.y * view.zoom + view.y;
+  const preferred = top - 34 * view.zoom - 62 - above;
+  const ceiling = height <= 550 ? 68 : 84;
+  const floor = Math.max(ceiling, height - (height <= 550 ? 118 : 140));
+  if (preferred >= ceiling) return Math.min(preferred, floor);
+  const below = top + (bounds.height + 36) * view.zoom + 12;
+  return clamp(below, ceiling, floor);
+}
+
 // Presentation defaults apply only at creation. Never reshape nodes when loading a saved board.
 export function studioNode(kind: NodeKind, at: Point, text = '') {
   const node = newNode(kind, at, text);
@@ -10,25 +22,25 @@ export function studioNode(kind: NodeKind, at: Point, text = '') {
   return node;
 }
 
-export function nextNode(source: CanvasNode, kind: NodeKind, phone: boolean) {
+export function nextNode(source: CanvasNode, kind: NodeKind, vertical: boolean) {
   const node = studioNode(kind, { x: source.x + source.width + 120, y: source.y });
-  if (phone) {
+  if (vertical) {
     node.x = source.x + (source.width - node.width) / 2;
     node.y = source.y + source.height + 140;
   }
   return node;
 }
 
-export function referencePosition(target: CanvasNode, media: Size, index: number, phone: boolean, existing: CanvasNode[] = []) {
-  const x = phone ? target.x + target.width / 2 + (index % 2 ? 20 : -20 - media.width)
+export function referencePosition(target: CanvasNode, media: Size, index: number, vertical: boolean, existing: CanvasNode[] = []) {
+  const x = vertical ? target.x + target.width / 2 + (index % 2 ? 20 : -20 - media.width)
     : target.x - media.width - 100;
-  let y = phone ? target.y - 116 - media.height - Math.floor(index / 2) * 360 : target.y + index * 340;
+  let y = vertical ? target.y - 116 - media.height - Math.floor(index / 2) * 360 : target.y + index * 340;
   // Scan only this column and advance past collisions, including taller manually resized originals.
   const column = existing.filter(n => n.x < x + media.width && n.x + n.width > x);
-  column.sort((a,b) => phone ? b.y + b.height - a.y - a.height : a.y - b.y);
+  column.sort((a,b) => vertical ? b.y + b.height - a.y - a.height : a.y - b.y);
   for (const other of column) {
     if (y + media.height + 72 <= other.y || y >= other.y + other.height + 72) continue;
-    y = phone ? other.y - media.height - 72 : other.y + other.height + 72;
+    y = vertical ? other.y - media.height - 72 : other.y + other.height + 72;
   }
   return {x, y};
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowLeft, Cloud, CloudCheck, CloudOff, ChevronDown, Download, Ellipsis, Eye, EyeOff, FolderClosed,
@@ -8,35 +8,88 @@ import {
 import BrandMark from '../components/BrandMark';
 import type { NodeKind } from './model';
 
-// Only open menus listen to document events. The same handler supports the two phone entry points.
-function useDisclosure() {
-  const [open, set] = useState(false);
-  const popover = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement | null>(null);
+// Keep the canvas shortcuts out of transient menus without intercepting text edits.
+function useMenuDismiss(open: boolean, inside: string, close: (restoreFocus?: boolean) => void) {
+  const latestClose = useRef(close);
+  latestClose.current = close;
   useEffect(() => {
     if (!open) return;
-    const dismiss = (event: PointerEvent) => {
-      const target = event.target as Node;
-      if (!popover.current?.contains(target) && !trigger.current?.contains(target)) set(false);
+    const dismiss = (event: Event) => {
+      // A drag can open a context menu on pointerup. Ignore its trailing mouse click.
+      if (event.type === 'click' && (event as MouseEvent).detail > 0) return;
+      if (!(event.target instanceof Element && event.target.closest(inside))) latestClose.current();
     };
-    const escape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+    const isolate = (event: KeyboardEvent | ClipboardEvent) => {
+      if ('key' in event && (event.isComposing || event.keyCode === 229)) return;
+      if ('key' in event && event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        latestClose.current(true);
+        return;
+      }
+      if (event.target instanceof Element && event.target.closest('input,textarea,select,[contenteditable="true"]')) return;
       event.stopPropagation();
-      set(false);
-      trigger.current?.focus();
+      if ('key' in event && (event.key === 'Backspace' || event.key === 'Delete'
+          || (event.ctrlKey || event.metaKey) && /^[adyzg]$/i.test(event.key))) event.preventDefault();
     };
-    document.addEventListener('pointerdown', dismiss, true);
-    window.addEventListener('keydown', escape, true);
+    const outsideEvents = ['pointerdown', 'click', 'contextmenu', 'focusin'];
+    for (const name of outsideEvents) document.addEventListener(name, dismiss, true);
+    window.addEventListener('blur', dismiss);
+    window.addEventListener('keydown', isolate, true);
+    window.addEventListener('paste', isolate, true);
     return () => {
-      document.removeEventListener('pointerdown', dismiss, true);
-      window.removeEventListener('keydown', escape, true);
+      for (const name of outsideEvents) document.removeEventListener(name, dismiss, true);
+      window.removeEventListener('blur', dismiss);
+      window.removeEventListener('keydown', isolate, true);
+      window.removeEventListener('paste', isolate, true);
     };
+  }, [open, inside]);
+}
+
+export function useCanvasContextDismiss(open: boolean, close: () => void) {
+  const trigger = useRef<HTMLElement | null>(null);
+  useMenuDismiss(open, '.studio-context,[data-board-add]', restoreFocus => {
+    close();
+    if (restoreFocus) trigger.current?.focus();
+  });
+  useEffect(() => {
+    const button = document.activeElement;
+    trigger.current = open && button instanceof HTMLElement && button.matches('[data-board-add],.studio-node-more') ? button : null;
+    if (trigger.current?.matches(':focus-visible')) {
+      document.querySelector<HTMLButtonElement>('.studio-context button:not(:disabled)')?.focus();
+    }
+  }, [open]);
+}
+
+// The global space-to-pan handler must not consume keyboard activation of buttons.
+function allowSpace(event: ReactKeyboardEvent<HTMLButtonElement>) {
+  if (event.code === 'Space') event.stopPropagation();
+}
+
+function useDisclosure() {
+  const [open, set] = useState(false);
+  const id = useId();
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const keyboard = useRef(false);
+  const popover = useRef<HTMLDivElement>(null);
+  // Both phone triggers and their popover form one interaction area.
+  useMenuDismiss(open, `[data-board-menu="${id}"]`, restoreFocus => {
+    set(false);
+    if (restoreFocus) trigger.current?.focus();
+  });
+  useEffect(() => {
+    if (open && keyboard.current) popover.current?.querySelector<HTMLElement>('button:not(:disabled),a[href]')?.focus();
   }, [open]);
   return {
-    open, popover, close: () => set(false),
-    toggle: (button: HTMLButtonElement) => {
-      trigger.current = button;
-      set(value => !value);
+    open, id, popover, close: () => set(false),
+    trigger: {
+      'data-board-menu': id, 'aria-expanded': open,
+      onKeyDown: allowSpace,
+      onClick: (event: ReactMouseEvent<HTMLButtonElement>) => {
+        trigger.current = event.currentTarget;
+        keyboard.current = event.detail === 0;
+        set(value => !value);
+      },
     },
   };
 }
@@ -44,10 +97,10 @@ function useDisclosure() {
 export function SelectionMore({phone, above, children}: {key?: string; phone: boolean; above: boolean; children: ReactNode}) {
   const menu = useDisclosure();
   return <>
-    <button aria-label="更多所选操作" title="更多操作" aria-expanded={menu.open} onClick={e => menu.toggle(e.currentTarget)}>
+    <button aria-label="更多所选操作" title="更多操作" {...menu.trigger}>
       <Ellipsis size={18} />{phone && '更多'}
     </button>
-    {menu.open && <div ref={menu.popover} role="group" aria-label="更多素材操作" data-above={above || undefined}
+    {menu.open && <div ref={menu.popover} data-board-menu={menu.id} role="group" aria-label="更多素材操作" data-above={above || undefined}
       className="board-menu board-secondary" onClick={menu.close}>{children}</div>}
   </>;
 }
@@ -75,7 +128,7 @@ export default function StudioControls(p: Controls) {
   const help = <button onClick={p.onHelp} aria-label="操作帮助" title="操作帮助"><HelpCircle size={18}/>{phone && '操作帮助'}</button>;
   const exportBoard = <button onClick={p.onExport}><Download size={16}/>导出画布</button>;
   const tools = <nav className="board-tools" aria-label="画布工具" data-canvas-ui>
-    {!phone && <><button className="is-active" aria-label="添加节点" title="添加节点" onClick={p.onMoreNodes}><Plus size={21}/></button><hr/></>}
+    {!phone && <><button className="is-active" data-board-add aria-label="添加节点" title="添加节点" onKeyDown={allowSpace} onClick={p.onMoreNodes}><Plus size={21}/></button><hr/></>}
     <button onClick={() => p.onAdd('text')} aria-label="添加文字" title="文字 T"><Type size={18}/>{phone && '文字'}</button>
     <button onClick={() => p.onAdd('image')} aria-label="添加图像节点" title="图像创作"><Image size={18}/>{phone && '图片'}</button>
     <button onClick={() => p.onAdd('video')} aria-label="添加视频节点" title="视频创作"><Video size={19}/>{phone && '视频'}</button>
@@ -110,13 +163,13 @@ export default function StudioControls(p: Controls) {
         <button aria-label="生成资产" title="生成资产" onClick={p.onAssets}>{phone ? <FolderClosed size={19}/> : <><Layers3 size={16}/>生成资产</>}</button>
         {!phone && exportBoard}
         {phone && <hr/>}
-        <button aria-label="更多画布操作" title="更多画布操作" aria-expanded={menu.open} onClick={e => menu.toggle(e.currentTarget)}>
+        <button aria-label="更多画布操作" title="更多画布操作" {...menu.trigger}>
           {menu.open ? <X size={18}/> : <Ellipsis size={18}/>}
         </button>
         {!phone && <><hr/><button className="board-primary" aria-pressed={p.panel} onClick={p.onCreate}><Sparkles size={16}/>创作</button></>}
       </div>
     </header>
-    {menu.open && <div ref={menu.popover} role="group" aria-label="画布操作" className="board-menu board-options"
+    {menu.open && <div ref={menu.popover} data-board-menu={menu.id} role="group" aria-label="画布操作" className="board-menu board-options"
       onClick={event => { if (!(event.target as Element).closest('.board-view button:not([aria-pressed])')) menu.close(); }}>
       {phone && <>{tools}{view}{exportBoard}</>}
       {!phone && p.panel && view}
@@ -134,7 +187,7 @@ export default function StudioControls(p: Controls) {
       <button onClick={p.onImport} disabled={p.importing}><Plus size={20}/>添加素材</button>
       <button onClick={() => p.onAdd('text')}><Type size={19}/>文字</button>
       <button className="board-primary" onClick={p.onCreate}><Sparkles size={18}/>创作</button>
-      <button aria-expanded={menu.open} onClick={e => menu.toggle(e.currentTarget)}>{menu.open ? <X size={19}/> : <Ellipsis size={19}/>}{menu.open ? '收起' : '更多'}</button>
+      <button {...menu.trigger}>{menu.open ? <X size={19}/> : <Ellipsis size={19}/>}{menu.open ? '收起' : '更多'}</button>
     </nav>}
   </div>;
 }

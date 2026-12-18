@@ -23,7 +23,7 @@ export type CanvasNodeActions = {
 type Props = {
   node: CanvasNode; isSelected: boolean; incomingReady: boolean; outgoingReady: boolean;
   linkState: '' | 'valid' | 'invalid'; actions: MutableRefObject<CanvasNodeActions>;
-  referenceLabel?: string; vertical?: boolean;
+  referenceLabel?: string; vertical?: boolean; phone?: boolean;
 };
 const playable = (src: string) => src.startsWith('data:') || src.startsWith('blob:') ? src : '/api/video/play?url=' + encodeURIComponent(src);
 
@@ -64,7 +64,7 @@ function emptyTitle({job, kind}: CanvasNode) {
 }
 
 // Events read the current controller; viewport/draft updates do not repaint unchanged media cards.
-export default memo(function CanvasNodeCard({ node, isSelected, incomingReady, outgoingReady, linkState, actions, referenceLabel, vertical }: Props) {
+export default memo(function CanvasNodeCard({ node, isSelected, incomingReady, outgoingReady, linkState, actions, referenceLabel, vertical, phone }: Props) {
   const Icon = node.kind === 'image' ? ImageIcon : node.kind === 'video' ? Video : node.kind === 'audio' ? Music2 : Type;
   const label = node.kind === 'image' ? '图片' : node.kind === 'video' ? '视频' : '音频';
   const running = node.job?.status === 'running';
@@ -75,7 +75,7 @@ export default memo(function CanvasNodeCard({ node, isSelected, incomingReady, o
   const summary = isSelected && node.src && node.kind !== 'text' && (done || versions > 0);
   const showJob = node.job && (!done || !node.src || (message && message !== '已完成'));
   return <article className={`studio-node kind-${node.kind} ${node.src ? 'has-media' : 'is-empty'} ${isSelected ? 'is-selected' : ''}`}
-    data-vertical={vertical || undefined} data-job={node.job?.status}
+    data-vertical={vertical || undefined} data-phone={phone || undefined} data-job={node.job?.status}
     data-compact={node.width < 320 || undefined} data-short={node.height < 192 || undefined}
     style={{ left: node.x, top: node.y, width: node.width, height: node.height }} aria-label={node.title}
     onPointerDown={event => actions.current.begin(event, [node.id])}
@@ -95,8 +95,9 @@ export default memo(function CanvasNodeCard({ node, isSelected, incomingReady, o
         onFocus={() => { actions.current.startEdit(); actions.current.select(node.id, false); }}
         onChange={event => actions.current.editNode(node.id, { title: event.target.value })} onBlur={() => actions.current.finishEdit()}/>
       {referenceLabel ? <span className="studio-node-reference">@{referenceLabel}</span>
-        : vertical && node.kind !== 'audio' && node.settings?.resolution ? <span className="studio-node-resolution">{node.settings.resolution}</span>
+        : phone && node.kind !== 'audio' && node.settings?.resolution ? <span className="studio-node-resolution">{node.settings.resolution}</span>
         : <button className="studio-node-more" aria-label={`更多操作 ${node.title}`} title="更多操作" onPointerDown={event => event.stopPropagation()}
+          onKeyDown={event => { if (event.code === 'Space') event.stopPropagation(); }}
           onClick={event => actions.current.context(event, node)}><Ellipsis size={17}/></button>}
     </header>
     {node.kind === 'text' ? <>
@@ -105,7 +106,7 @@ export default memo(function CanvasNodeCard({ node, isSelected, incomingReady, o
       <footer><span>{node.text.length} 字</span></footer>
     </> : node.src ? <div className="studio-media" onPointerDownCapture={event => {
       // A touch on a native player still selects its node and exposes the phone actions.
-      if (vertical && !isSelected && event.button === 0 && (event.target as Element).closest('audio,video[controls],.studio-node-play,.studio-node-retry')) {
+      if (phone && !isSelected && event.button === 0 && (event.target as Element).closest('audio,video[controls],.studio-node-play,.studio-node-retry')) {
         actions.current.select(node.id, false);
       }
     }}>
@@ -125,7 +126,7 @@ export default memo(function CanvasNodeCard({ node, isSelected, incomingReady, o
         <span className="studio-empty-badge">{running ? node.job?.message === '视频已生成，正在等待结果交付'
           ? <CheckCircle2 size={23}/> : <Loader2 size={23} className="studio-spin" /> : <Icon size={24}/>}</span>
         <strong>{emptyTitle(node)}</strong>
-        {!node.job && <span>{vertical ? '连接参考素材，点按创作' : '连接参考素材，双击节点开始创作'}</span>}
+        {!node.job && <span>{phone ? '连接参考素材，点按创作' : '连接参考素材，双击节点开始创作'}</span>}
       </button>
     </>}
     {showJob && <div className="studio-node-job" role="status" title={message}>
@@ -136,7 +137,7 @@ export default memo(function CanvasNodeCard({ node, isSelected, incomingReady, o
       onClick={() => actions.current.pick(node.id)}>从素材库选择 / 上传</button>}
     {summary && <footer className="studio-node-summary">
       {done && !showJob && <span className="studio-node-done" role="status">已完成</span>}
-      {node.kind !== 'audio' && <span className="studio-node-format">{[node.ratio, !vertical && node.settings?.resolution].filter(Boolean).join(' · ')}</span>}
+      {node.kind !== 'audio' && <span className="studio-node-format">{[node.ratio, !phone && node.settings?.resolution].filter(Boolean).join(' · ')}</span>}
       {versions > 0 && <button aria-label={`历史版本 ${versions}`} onPointerDown={event => event.stopPropagation()} onClick={() => actions.current.openHistory(node.id)}>
         <History size={14}/>历史版本 {versions}
       </button>}

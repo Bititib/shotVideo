@@ -134,6 +134,41 @@ describe('canvas reference candidate selection', () => {
     fireEvent.keyDown(input, { key: 'Enter' });
     expect(onPick).toHaveBeenCalledWith(expect.objectContaining({ id: image.id }), 0, 1);
   });
+  it.each([false, true])('lets the IME consume Escape and Enter without dismissing references or the editor (expanded=%s)', expanded => {
+    const onPick = vi.fn();
+    const canvasShortcut = vi.fn();
+    function Editor() {
+      const [text, setText] = React.useState('');
+      return <div onKeyDown={canvasShortcut}>
+        <ReferencePrompt {...props} references={[image]} value={text} onChange={setText} onPick={onPick}/>
+      </div>;
+    }
+    render(<Editor/>);
+    if (expanded) fireEvent.click(screen.getByRole('button', { name: '展开编辑' }));
+    const input = screen.getByPlaceholderText('提示词');
+    input.focus();
+    mention();
+    for (const options of [{isComposing:true}, {keyCode:229}]) {
+      expect(fireEvent.keyDown(input, { key: 'Escape', ...options })).toBe(true);
+      expect(fireEvent.keyDown(input, { key: 'Enter', ...options })).toBe(true);
+      expect(screen.getByRole('listbox')).toBeTruthy();
+    }
+    fireEvent.compositionStart(input);
+    expect(fireEvent.keyDown(input, { key: 'Escape' })).toBe(true);
+    expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(true);
+    expect(onPick).not.toHaveBeenCalled();
+    expect(canvasShortcut).not.toHaveBeenCalled();
+    expect(screen.getByRole('listbox')).toBeTruthy();
+    fireEvent.compositionEnd(input);
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.queryByRole('listbox')).toBeNull();
+    if (expanded) {
+      expect(screen.getByRole('dialog', { name: '长文提示词编辑器' })).toBeTruthy();
+      fireEvent.keyDown(input, { key: 'Escape' });
+      expect(screen.queryByRole('dialog')).toBeNull();
+    }
+  });
+
   it('resolves previously saved full-width mentions to the submitted media order', () => {
     expect(resolveReferenceMentions('＠图片1 和 @视频1，配合＠音频1', { 图片1: image.id, 视频1: video.id, 音频1: audio.id }, [image, video, audio], { kind: 'video', videoMode: 'multimodal' }))
       .toEqual({ prompt: '@Image1 和 @Video1，配合@Audio1', error: '' });

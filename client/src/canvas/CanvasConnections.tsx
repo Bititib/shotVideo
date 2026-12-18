@@ -1,6 +1,26 @@
 import { memo, useMemo, useLayoutEffect, useRef, useState } from 'react';
 import type { CanvasDocument, CanvasNode, Point, View } from './model';
 
+// Infer the dominant direction when a board opens. Never move nodes or store a
+// layout flag. A new or ambiguous phone canvas starts with top/bottom ports.
+export function prefersVerticalPorts(board: Pick<CanvasDocument, 'nodes' | 'edges'>): boolean {
+  if (!board.edges.length) return true;
+  const byId = new Map(board.nodes.map(node => [node.id, node]));
+  let balance = 0;
+  for (const edge of board.edges) {
+    const a = byId.get(edge.from), b = byId.get(edge.to);
+    if (!a || !b || a === b) continue;
+    const dx = Math.abs((a.x + a.width / 2) - (b.x + b.width / 2));
+    const dy = Math.abs((a.y + a.height / 2) - (b.y + b.height / 2));
+    const sameRow = dy < (a.height + b.height) / 2;
+    const sameColumn = dx < (a.width + b.width) / 2;
+    if (sameRow && sameColumn) continue;
+    if (sameRow || (!sameColumn && dx > dy)) balance--;
+    else if (sameColumn || dy > dx) balance++;
+  }
+  return balance >= 0;
+}
+
 // The preview, pointer hit test and both renderers share the same world coordinates.
 export function connectionPort(node: CanvasNode, side: 'in' | 'out', vertical = false): Point {
   const offset = side === 'out' ? 1 : 0;

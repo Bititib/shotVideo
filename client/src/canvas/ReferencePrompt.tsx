@@ -59,6 +59,9 @@ export default function ReferencePrompt(props: Props) {
     promptMentions(props.value, props.bindings, props.references),
     [expanded, props.kind, props.value, props.bindings, props.references]);
   const composing = useRef(false);
+  // Some browser/IME pairs dispatch key 229 around compositionend without
+  // isComposing. Leave those keystrokes to the native candidate window.
+  const composingKey = (key: KeyboardEvent) => composing.current || key.isComposing || key.keyCode === 229;
   const syncMirror = () => {
     const area = input.current, layer = mirror.current;
     if (!area || !layer) return;
@@ -172,7 +175,7 @@ export default function ReferencePrompt(props: Props) {
       if (target !== input.current && !target.closest('.studio-mention-menu')) setQuery(null);
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || composingKey(event)) return;
       event.preventDefault(); event.stopPropagation(); setQuery(null); input.current?.focus();
     };
     document.addEventListener('pointerdown', dismiss);
@@ -230,9 +233,10 @@ export default function ReferencePrompt(props: Props) {
   return <div ref={editor} className={`studio-prompt-editor${expanded ? ' is-expanded' : ''}`} role={expanded ? 'dialog' : undefined} aria-modal={expanded ? true : undefined} aria-label={expanded ? '长文提示词编辑器' : undefined}
     style={{'--prompt-font-size':`${fontSize}px`} as CSSProperties}
     onKeyDown={event=>{
+      if (composingKey(event.nativeEvent)) { event.stopPropagation(); return; }
       if (!expanded || (event.target as HTMLElement).closest('.smart-ref-overlay')) return;
       event.stopPropagation();
-      if(event.key==='Escape' && !event.nativeEvent.isComposing) {event.preventDefault();collapse();}
+      if(event.key==='Escape') {event.preventDefault();collapse();}
       if(event.key==='Tab') {
         const elements: HTMLElement[]=Array.from(editor.current?.querySelectorAll<HTMLElement>('button:not(:disabled),input,select,textarea')||[]);
         const first=elements[0],last=elements[elements.length-1];
@@ -244,7 +248,7 @@ export default function ReferencePrompt(props: Props) {
       {expanded ? <><strong>编辑提示词</strong><label>字号<select aria-label="提示词字号" value={fontSize} onChange={event=>{const size=Number(event.target.value);setFontSize(size);try{localStorage.setItem('canvas-prompt-font-size',String(size));}catch{}}}>{[16,18,20].map(size=><option key={size} value={size}>{size}px</option>)}</select></label></> : <div className="studio-prompt-mode-strip">{props.toolbar}</div>}
       {expanded ? <button type="button" onClick={collapse}>完成编辑</button> : <><button type="button" className="studio-prompt-expand" aria-label="展开编辑" title="展开长文编辑" ref={expandButton} onClick={()=>{setQuery(null);setExpanded(true);}}><Maximize2 size={17}/></button>{props.panelActions}</>}
     </div>
-    {expanded && <div className="studio-prompt-find"><input aria-label="查找提示词内容" placeholder="查找文字或镜头编号" value={findText} onChange={event=>{setFindText(event.target.value);setFindMessage('');}} onKeyDown={event=>{if(event.key==='Enter'&&!event.nativeEvent.isComposing){event.preventDefault();findNext();}}}/><button type="button" disabled={!findText} onClick={findNext}>查找下一处</button><span role="status">{findMessage}</span></div>}
+    {expanded && <div className="studio-prompt-find"><input aria-label="查找提示词内容" placeholder="查找文字或镜头编号" value={findText} onChange={event=>{setFindText(event.target.value);setFindMessage('');}} onKeyDown={event=>{if(event.key==='Enter'&&!composingKey(event.nativeEvent)){event.preventDefault();findNext();}}}/><button type="button" disabled={!findText} onClick={findNext}>查找下一处</button><span role="status">{findMessage}</span></div>}
     <div className="studio-prompt-field">
     <textarea ref={input} id="canvas-prompt" className="studio-prompt" value={props.value}
       onScroll={syncMirror} onSelect={syncMirror} onFocus={syncMirror}
@@ -256,7 +260,7 @@ export default function ReferencePrompt(props: Props) {
       onClick={e => inspect(e.currentTarget.value,e.currentTarget.selectionStart)}
       onBlur={e => {composing.current = false; if (mirror.current) mirror.current.hidden = false; if (!menuPointer.current && !(e.relatedTarget as HTMLElement | null)?.closest('.studio-mention-menu')) setQuery(null);}}
       onKeyDown={e => {
-        if (!query || e.nativeEvent.isComposing) return;
+        if (!query || composingKey(e.nativeEvent)) return;
         if (['ArrowDown','ArrowUp','Enter','Escape'].includes(e.key)) {e.preventDefault();e.stopPropagation();}
         if (e.key === 'Escape') setQuery(null);
         if (e.key === 'ArrowDown') setIndex((activeIndex+1) % Math.max(1,nodes.length));

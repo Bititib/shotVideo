@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { composerPosition, focusForComposer, nextNode, referencePosition, studioNode } from '../client/src/canvas/studioLayout';
+import { composerPosition, focusForComposer, nextNode, referencePosition, selectionToolbarTop, studioNode } from '../client/src/canvas/studioLayout';
 import type { CanvasNode, View } from '../client/src/canvas/model';
 
 const oldVideo: CanvasNode = {
@@ -10,6 +10,21 @@ const oldVideo: CanvasNode = {
   settings: { resolution: '720p', seconds: 5 },
 };
 const offscreen = { x: -1800, y: 750, zoom: 2.5 };
+
+describe('desktop node and section toolbars', () => {
+  it.each([.15, .5, 1, 1.15, 2.5])('does not cover the name when the top row is selected at %sx', zoom => {
+    const view = { x: 0, y: 118, zoom };
+    const top = selectionToolbarTop({ y: 0, height: 228 }, view, 850);
+    expect(top).toBeGreaterThan(view.y);
+    expect(top + 50).toBeLessThan(850 - 80);
+  });
+  it('leaves enough space for the title and candidate picker when there is room above', () => {
+    const view = { x: 0, y: 0, zoom: 1 };
+    const top = selectionToolbarTop({ y: 360, height: 270 }, view, 850, 136);
+    expect(top).toBeGreaterThanOrEqual(84);
+    expect(top + 50).toBeLessThan(360 - 34 - 136);
+  });
+});
 
 function screenBounds(node: CanvasNode, view: View) {
   const top = node.y * view.zoom + view.y;

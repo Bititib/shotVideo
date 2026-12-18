@@ -1857,3 +1857,114 @@ describe('responsive studio navigation and history', () => {
     expect(streamGeneration).not.toHaveBeenCalled();
   });
 });
+
+describe.each([false, true])('reference and section workflows on phone=%s', phone => {
+  beforeEach(() => {
+    vi.stubGlobal('matchMedia', (q: string) => ({
+      matches: phone && q === '(max-width: 767px)', addEventListener() {}, removeEventListener() {},
+    }));
+  });
+  const click = (name: string) => fireEvent.click(screen.getByRole('button', {name, exact: true}));
+  async function openSource() {
+    const source = {...newNode('image', {x: 0, y: 0}), id:'A', title:'原图 A', src:'/A.png',
+      versions:[{id:'v0', src:'/old.png', contentId:12, prompt:'原始记录', createdAt:1}]};
+    const second = {...newNode('image', {x: 0, y: 0}), id:'B', title:'他图 B', src:'/B.png'};
+    const doc = {...newDocument(), nodes:[source]}, other = {...newDocument('其他画布'), nodes:[second]};
+    const board = mount(doc, [doc, other]);
+    fireEvent.pointerDown(screen.getByRole('article',{name:source.title}),{button:0,pointerId:1});
+    fireEvent.pointerUp(screen.getByLabelText('无限画布编辑区'),{pointerId:1});
+    openSelectedComposer();
+    await waitFor(() => expect(screen.getByLabelText('生成模型').getAttribute('disabled')).toBeNull());
+    return {board, source, other};
+  }
+
+  it.each(['library','upload','mention'])('keeps the original in the submitted request when adding by %s', async how => {
+    const {board, source, other} = await openSource();
+    if (how === 'upload') fireEvent.change(screen.getByLabelText('创作类型'), {target:{value:'video'}});
+    const prompt = how === 'mention' ? '从 @Image1 到 @' : '把原图与参考素材合并';
+    fireEvent.change(screen.getByLabelText('你想创作什么？'), {target:{value:prompt,selectionStart:prompt.length}});
+    if (how === 'mention') {
+      click('跨项目');
+      fireEvent.click(screen.getByRole('option',{name:/他图 B/}));
+    } else if (how === 'library') {
+      click('从素材库引用');
+      click('跨项目素材');
+      click('引用为参考');
+    } else {
+      click('上传参考图片 / 视频 / 音频');
+      fireEvent.change(screen.getByLabelText('上传节点参考素材'), {target:{files:[new File(['voice'],'voice.wav',{type:'audio/wav'})]}});
+    }
+    await waitFor(() => expect(board.current().edges).toHaveLength(2));
+    const [first, second] = board.current().edges;
+    expect(first.from).toBe(source.id);
+    expect(first.to).toBe(second.to);
+    expect(first.from).not.toBe(second.from);
+    expect(board.current().nodes[0]).toMatchObject(source);
+    expect(other.nodes).toHaveLength(1);
+    expect(streamGeneration).not.toHaveBeenCalled();
+    vi.mocked(referenceDataUrl).mockResolvedValueOnce('bytes:A');
+    if (how !== 'upload') vi.mocked(referenceDataUrl).mockResolvedValueOnce('bytes:B');
+    vi.mocked(streamGeneration).mockImplementationOnce(async (kind, _params, _signal, cb) => {
+      cb(kind === 'video' ? {type:'complete', videoUrl:'/result.mp4'} : {type:'complete', imageUrl:'/result.png'});
+    });
+    const submit = screen.getByRole('button', {name: how === 'upload' ? '生成视频' : '生成图像', exact:true});
+    await waitFor(() => expect(submit.hasAttribute('disabled')).toBe(false));
+    fireEvent.click(submit);
+    await waitFor(() => expect(streamGeneration).toHaveBeenCalledTimes(1));
+    const params = vi.mocked(streamGeneration).mock.calls[0][1];
+    expect(params.reference_images).toEqual(how === 'upload' ? ['bytes:A'] : ['bytes:A','bytes:B']);
+    expect(vi.mocked(referenceDataUrl).mock.calls.map(args => args[0])).toEqual(how === 'upload' ? ['/A.png'] : ['/A.png','/B.png']);
+    if (how === 'upload') expect(params.audio_urls).toHaveLength(1);
+    if (how === 'mention') expect(params.prompt).toBe('从 @Image1 到 @Image2');
+    expect(board.current().nodes[0].versions?.[0].contentId).toBe(12);
+  });
+
+  it('creates no target or history on cancelled upload, closed picker or invalid input', async () => {
+    const {board, source} = await openSource();
+    click('上传参考图片 / 视频 / 音频');
+    fireEvent.change(screen.getByLabelText('上传节点参考素材'), {target:{files:[]}});
+    click('从素材库引用');
+    fireEvent.keyDown(window, {key:'Escape'});
+    expect(screen.getByRole('button',{name:/参考素材 原图 A/})).toBeTruthy();
+    click('上传参考图片 / 视频 / 音频');
+    fireEvent.change(screen.getByLabelText('上传节点参考素材'), {target:{files:[new File(['bad'],'bad.txt',{type:'text/plain'})]}});
+    expect(screen.getByText(/bad.txt/)).toBeTruthy();
+    expect(screen.getByRole('button',{name:/参考素材 原图 A/})).toBeTruthy();
+    expect(board.current().nodes.map(n => n.id)).toEqual([source.id]);
+    expect(board.current().edges).toHaveLength(0);
+    expect(streamGeneration).not.toHaveBeenCalled();
+  });
+
+  it('removes a disconnected badge but prevents the old token from being rebound', async () => {
+    const a = {...newNode('image', {x:0,y:0}), id:'A', src:'/a.png',title:'角色 A'};
+    const b = {...newNode('image', {x:0,y:300}), id:'B', src:'/b.png',title:'角色 B'};
+    const target = {...newNode('image', {x:390,y:0}), id:'T', title:'画面', generator:true};
+    const board = mount({...newDocument(), nodes:[a,b,target], edges:[a,b].map(n=>({id:n.id,from:n.id,to:target.id}))});
+    fireEvent.doubleClick(screen.getByRole('article',{name:target.title}));
+    const badge = (name: string) => screen.getByRole('article',{name}).querySelector('.studio-node-reference')?.textContent;
+    expect(badge(a.title)).toBe('@Image1');
+    fireEvent.change(screen.getByLabelText('你想创作什么？'),{target:{value:'让 @Image1 走向 @Image2'}});
+    if (phone) click('参考素材 角色 A @Image1');
+    click('移除参考 角色 A');
+    expect(board.current().edges.map(e=>e.from)).toEqual(['B']);
+    expect(badge(a.title)).toBeUndefined();
+    expect(badge(b.title)).toBe('@Image2');
+    expect(board.current().drafts?.T.referenceBindings?.图片1).toBe(a.id);
+    await waitFor(() => expect(screen.getByText(/@Image1 的素材已断开/)).toBeTruthy());
+    expect(screen.getByRole('button',{name:'生成图像',exact:true}).hasAttribute('disabled')).toBe(true);
+    expect(streamGeneration).not.toHaveBeenCalled();
+  });
+
+  it('lets a section gesture reach the empty stage instead of choosing a welcome template', () => {
+    const board = mount();
+    if (phone) click('更多画布操作');
+    click('划定分区');
+    expect(screen.queryByLabelText('开始创作')).toBeNull();
+    const stage = screen.getByLabelText('无限画布编辑区');
+    fireEvent.pointerDown(stage, {button:0,pointerId:1,clientX:160,clientY:300});
+    fireEvent.pointerUp(stage, {pointerId:1,clientX:160,clientY:300});
+    expect(board.current().sections).toHaveLength(1);
+    expect(board.current().nodes).toHaveLength(0);
+    expect(streamGeneration).not.toHaveBeenCalled();
+  });
+});

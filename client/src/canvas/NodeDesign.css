@@ -258,12 +258,13 @@
 .studio-shell.studio-node-first.studio-redesign .studio-connections[data-vertical] :is(.is-dashed,.is-reference) {stroke-width: 1.4}
 
 /* A central channel above and below the card keeps phone links off its title and history. */
-.studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical] {border-radius: 12px}
-.studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical] > header {gap: 6px; bottom: calc(100% + 4px)}
-.studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical] > header input:not(:focus) {max-width: calc(50% - 40px); font-size: 14px}
-.studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical] > header input:focus {z-index: 3}
-.studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical] > header input:focus ~ * {display: none}
-.studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical] > header > :last-child {margin-left: auto}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-phone] {border-radius: 12px}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-phone] > header {gap: 6px; bottom: calc(100% + 4px)}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-phone] > header input:not(:focus) {font-size: 14px}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical] > header input:not(:focus) {max-width: calc(50% - 40px);}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-phone] > header input:focus {z-index: 3}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-phone] > header input:focus ~ * {display: none}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-phone] > header > :last-child {margin-left: auto}
 .studio-shell.studio-node-first.studio-redesign .studio-node-resolution {
   padding: 3px 8px;
   font-size: 12px;
@@ -272,7 +273,7 @@
   border: 1px solid var(--s-border);
   background: var(--s-surface);
 }
-.studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical] .studio-node-summary {gap: 8px; font-size: 12px}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-phone] .studio-node-summary {gap: 8px; font-size: 12px}
 .studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical] .studio-node-format {max-width: calc(50% - 80px)}
 .studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical] .studio-port {
   left: calc(50% - 6px);
@@ -282,21 +283,21 @@
 }
 .studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical] .port-in {top: -6px}
 .studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical] .port-out {top: calc(100% - 6px)}
-.studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical] :is(.studio-resize,.studio-port)::after {content: ''; position: absolute; inset: -13px}
-.studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical] .studio-node-media-actions button {width: 40px; height: 40px}
-.studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical]:not(:is(.is-selected,:focus-within)) .studio-node-media-actions {opacity: 0; pointer-events: none}
-.studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical]:not(:is(.is-selected,:focus-within)) .studio-node-media-actions button {pointer-events: none}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-phone] :is(.studio-resize,.studio-port)::after {content: ''; position: absolute; inset: -13px}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-phone] .studio-node-media-actions button {width: 40px; height: 40px}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-phone]:not(:is(.is-selected,:focus-within)) .studio-node-media-actions {opacity: 0; pointer-events: none}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-phone]:not(:is(.is-selected,:focus-within)) .studio-node-media-actions button {pointer-events: none}
 
 /* Change density at one phone zoom threshold rather than scaling every card on each pinch frame. */
 .studio-shell.studio-node-first.studio-redesign .studio-world[data-small-nodes] .studio-node > header input:not(:focus) {font-size:20px}
 .studio-shell.studio-node-first.studio-redesign .studio-world[data-small-nodes] .studio-node-icon svg {width:20px; height:20px}
 .studio-shell.studio-node-first.studio-redesign .studio-world[data-small-nodes] :is(.studio-node-reference,.studio-node-resolution) {font-size:18px}
-.studio-shell.studio-node-first.studio-redesign .studio-world[data-small-nodes] .studio-node[data-vertical] .studio-node-summary {font-size:18px}
+.studio-shell.studio-node-first.studio-redesign .studio-world[data-small-nodes] .studio-node[data-phone] .studio-node-summary {font-size:18px}
 .studio-shell.studio-node-first.studio-redesign .studio-world[data-small-nodes] .studio-node[data-vertical] .studio-node-format {max-width:calc(50% - 96px)}
 .studio-shell.studio-node-first.studio-redesign .studio-world[data-small-nodes] .studio-node[data-vertical] .studio-port {border-width:3px; width:16px; height:16px; left:calc(50% - 8px)}
 .studio-shell.studio-node-first.studio-redesign .studio-world[data-small-nodes] .studio-node[data-vertical] .port-in {top:-8px}
 .studio-shell.studio-node-first.studio-redesign .studio-world[data-small-nodes] .studio-node[data-vertical] .port-out {top:calc(100% - 8px)}
-.studio-shell.studio-node-first.studio-redesign .studio-world[data-small-nodes] .studio-node[data-vertical] :is(.studio-resize,.studio-port)::after {inset:-16px}
+.studio-shell.studio-node-first.studio-redesign .studio-world[data-small-nodes] .studio-node[data-phone] :is(.studio-resize,.studio-port)::after {inset:-16px}
 .studio-shell.studio-node-first.studio-redesign .studio-world[data-small-nodes] .studio-node-job {font-size:16px}
 .studio-shell.studio-node-first.studio-redesign .studio-world[data-small-nodes] .studio-node-empty strong {font-size:18px}
 .studio-shell.studio-node-first.studio-redesign .studio-world[data-small-nodes] .studio-node-empty span:not(.studio-empty-badge) {font-size:16px}

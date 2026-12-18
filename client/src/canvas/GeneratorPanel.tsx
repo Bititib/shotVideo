@@ -25,7 +25,7 @@ import { useCanvasModels, type CanvasModel } from './useCanvasModels';
 import { snumomSdMiniSecondsForResolution } from '../utils/videoModelCapabilities';
 import { useAuthStore } from '../stores/authStore';
 import { canvasVideoReferenceLimits } from '../../../shared/canvasVideoReferences';
-import { VIDEO_EDIT_MODEL, videoInputError } from './videoInputs';
+import { frameSelection, VIDEO_EDIT_MODEL, videoInputError } from './videoInputs';
 import type { CanvasDocument, CanvasNode, GenerationDraft } from './model';
 
 export type GenerateOptions = GenerationDraft & { inputPrompt?: string; expectedCost?: number; routingLimits?: ModelInputLimits };
@@ -79,7 +79,7 @@ export default function GeneratorPanel({ onSmartReferences, onPreviewReference, 
       if (composer) observer?.observe(composer);
     }
     const dismiss = (e: PointerEvent) => { const target=e.target as Node; if (!popup.current?.contains(target) && !modelTrigger.current?.contains(target) && !paramsTrigger.current?.contains(target)) setMenu(null); };
-    const escape = (e: KeyboardEvent) => { if(e.key === 'Escape') {e.preventDefault();e.stopPropagation();setMenu(null);(menu === 'models' ? modelTrigger : paramsTrigger).current?.focus();} };
+    const escape = (e: KeyboardEvent) => { if(e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) {e.preventDefault();e.stopPropagation();setMenu(null);(menu === 'models' ? modelTrigger : paramsTrigger).current?.focus();} };
     document.addEventListener('pointerdown',dismiss); document.addEventListener('keydown',escape,true);
     return () => { cancelAnimationFrame(frame); observer?.disconnect();window.removeEventListener('resize',position);window.removeEventListener('scroll',position,true);document.removeEventListener('pointerdown',dismiss);document.removeEventListener('keydown',escape,true); };
   }, [menu]);
@@ -111,8 +111,16 @@ export default function GeneratorPanel({ onSmartReferences, onPreviewReference, 
       if (videoMode !== 'edit' || references.some(n => n.kind === 'audio')) setVideoMode('multimodal');
     } else if (references.some(n => n.kind === 'image') && videoMode === 'text') setVideoMode('reference');
   }, [kind, referenceSignature, videoMode]);
-  const [firstFrameId, setFirstFrame] = useState(draft?.firstFrameId || '');
-  const [lastFrameId, setLastFrame] = useState(draft?.lastFrameId || '');
+  const [savedFrames, setFrames] = useState(() => ({
+    firstFrameId: draft?.firstFrameId || '', lastFrameId: draft?.lastFrameId || '',
+  }));
+  const imageNodes = useMemo(() => references.filter(n => n.kind === 'image'), [references]);
+  const inFrames = kind === 'video' && videoMode === 'frames';
+  const { firstFrameId, lastFrameId } = inFrames ? frameSelection(imageNodes, savedFrames) : savedFrames;
+  useEffect(() => {
+    if (firstFrameId !== savedFrames.firstFrameId || lastFrameId !== savedFrames.lastFrameId)
+      setFrames({ firstFrameId, lastFrameId });
+  }, [firstFrameId, lastFrameId, savedFrames]);
   const [voice, setVoice] = useState(draft?.voice || '');
   const voices = ttsVoices(audios.find(m => m.id === model)?.voices);
   useEffect(() => {
@@ -149,20 +157,38 @@ export default function GeneratorPanel({ onSmartReferences, onPreviewReference, 
   }, [video?.id, model, resolution, durations.join(','), loading]);
   const ratios = managedLimits ? managedLimits.ratios : kind === 'video' && videoMode === 'edit' ? ['16:9', '9:16'] : ['16:9', '9:16', '1:1', '4:3', '3:4'];
   useEffect(() => { if (!ratios.includes(ratio)) setRatio(ratios[0]); }, [kind, videoMode, ratio, ratios.join(',')]);
-  const imageRefs = references.filter(n => n.kind === 'image' && n.src);
-  const inputError = videoInputError({ kind, videoMode, model, ratio, seconds, resolution, count: outputCount, firstFrameId: firstFrameId || imageRefs[0]?.id, lastFrameId }, references, managedLimits);
+  const imageRefs = imageNodes.filter(n => n.src);
+  const inputError = videoInputError({ kind, videoMode, model, ratio, seconds, resolution, count: outputCount, firstFrameId, lastFrameId }, references, managedLimits);
   const referenceLimits = kind === 'video' && videoMode === 'multimodal' ? managedLimits ? { images: managedLimits.maxImages, videos: managedLimits.maxVideos, audios: managedLimits.maxAudios, wavOnly: false } : canvasVideoReferenceLimits(model) : undefined;
   const textRefs = references.filter(n => n.kind === 'text' && n.text.trim());
   const combined = [...textRefs.map(n => n.text), prompt.trim()].filter(Boolean).join('\n\n');
   const mentionResult = useMemo(() => resolveReferenceMentions(combined, bindings, references,
-    {kind, videoMode, firstFrameId:firstFrameId || imageRefs[0]?.id, lastFrameId}),
+    {kind, videoMode, firstFrameId, lastFrameId}),
     [combined, bindings, references, kind, videoMode, firstFrameId, lastFrameId]);
   const hasPrompt = Boolean(combined);
   const missingRef = Boolean(video?.requireRef && !imageRefs.length);
   const supportsFrames = managedLimits ? managedLimits.firstFrame : /^(veo|wan3\.0)/i.test(model);
-  const frameInvalid = kind === 'video' && videoMode === 'frames' && (!supportsFrames || !imageRefs.some(n => n.id === (firstFrameId || imageRefs[0]?.id)) || Boolean(lastFrameId && !imageRefs.some(n => n.id === lastFrameId)));
+  const frameInvalid = inFrames && !supportsFrames;
+  const readyFrames = imageRefs.filter(n => n.job?.status !== 'running');
+  const canSetLast = supportsFrames && readyFrames.length > 1 && (!managedLimits ||
+    (managedLimits.lastFrame && managedLimits.maxImages > 1 && (managedLimits.maxReferences ?? 2) > 1));
+  const chooseFrame = (role: 'first' | 'last', id: string) => {
+    const current = frameSelection(imageNodes, savedFrames);
+    if (role === 'first') {
+      if (!id) return;
+      setFrames({ firstFrameId: id, lastFrameId: current.lastFrameId === id ? current.firstFrameId : current.lastFrameId });
+    } else {
+      if (id && !canSetLast) return;
+      const first = current.firstFrameId === id
+        ? current.lastFrameId || readyFrames.find(n => n.id !== id)?.id : current.firstFrameId;
+      if (!first || first === id) return;
+      setFrames({ firstFrameId: first, lastFrameId: id });
+    }
+    setVideoMode('frames');
+  };
   const imagePrice = kind === 'image' ? (activeModel as ImageModel | undefined)?.resolutionPrices?.[resolution] ?? (activeModel as ImageModel | undefined)?.rate : undefined;
-  const quoteReferences = useMemo(()=>references.filter(n=>n.kind==='video'&&n.src).map(n=>n.src!),[references]);
+  const quoteReferences = useMemo(() => kind === 'video' && (videoMode === 'edit' || videoMode === 'multimodal')
+    ? references.filter(n => n.kind === 'video' && n.src).map(n => n.src!) : [], [kind, videoMode, references]);
   const videoQuote = useVideoQuote(model, resolution, seconds, Boolean(user && kind === 'video' && video), quoteReferences);
   const videoPrice = videoQuote.quote?.cost;
   const estimatedCost = kind === 'image' && imagePrice != null ? imagePrice * (isMj || managedLimits?.outputsPerTask ? 1 : outputCount) : kind === 'audio' && activeModel?.rate != null ? activeModel.rate * combined.length : videoPrice;
@@ -203,7 +229,7 @@ export default function GeneratorPanel({ onSmartReferences, onPreviewReference, 
       if (!files.current?.contains(event.target as Node)) setOpenReference('');
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
       event.preventDefault(); event.stopPropagation();
       files.current?.querySelector<HTMLButtonElement>('[aria-expanded="true"]')?.focus();
       setOpenReference('');
@@ -244,7 +270,7 @@ export default function GeneratorPanel({ onSmartReferences, onPreviewReference, 
       const label = referenceLabel(bindings, node.id);
       const title = node.title + ((node.kind === 'text' ? !node.text.trim() : !node.src) ? ' · 待添加内容' : node.job?.status === 'running' ? ' · 生成中' : '');
       const open = openReference === node.id;
-      const role = videoMode === 'frames' ? (firstFrameId || imageRefs[0]?.id) === node.id ? 'first'
+      const role = inFrames ? firstFrameId === node.id ? 'first'
         : lastFrameId === node.id ? 'last' : 'unused' : 'reference';
       return <div className="studio-attachment" key={node.id} data-open={open || undefined}>
         <button type="button" className="studio-asset-chip" title={(label ? '@' + label + ' · ' : '') + title}
@@ -274,16 +300,11 @@ export default function GeneratorPanel({ onSmartReferences, onPreviewReference, 
               <button type="button" disabled={busy || index === references.length - 1} aria-label={'后移参考 ' + node.title} onClick={() => onReorderReference(node.id, 1)}>后移<ChevronRight size={14}/></button>
             </>}
             {kind === 'video' && node.kind === 'image' && node.src && supportsFrames &&
-              <select aria-label={'参考用途 ' + node.title} value={role} disabled={busy} onChange={e => {
+              <select aria-label={'参考用途 ' + node.title} value={role} disabled={busy || node.job?.status === 'running'} onChange={e => {
                 const next = e.target.value;
                 if (next === 'reference') { setVideoMode('reference'); return; }
-                setVideoMode('frames');
-                if (next === 'first') { setFirstFrame(node.id); if (lastFrameId === node.id) setLastFrame(''); }
-                if (next === 'last') {
-                  setLastFrame(node.id);
-                  if ((firstFrameId || imageRefs[0]?.id) === node.id) setFirstFrame(imageRefs.find(r => r.id !== node.id)?.id || node.id);
-                }
-              }}><option value="reference">普通参考</option><option value="first">首帧</option><option value="last">尾帧</option><option value="unused" disabled>本次不使用</option></select>}
+                if (next === 'first' || next === 'last') chooseFrame(next, node.id);
+              }}><option value="reference">普通参考</option><option value="first">首帧</option><option value="last" disabled={!canSetLast}>尾帧</option><option value="unused" disabled>本次不使用</option></select>}
             {phone && onRemoveReference && <button type="button" disabled={busy} aria-label={'移除参考 ' + node.title}
               onClick={() => { setOpenReference(''); onRemoveReference(node.id); }}>移除</button>}
           </div>
@@ -303,7 +324,18 @@ export default function GeneratorPanel({ onSmartReferences, onPreviewReference, 
       {selected?.origin && <p className="studio-hint">来源：{selected.origin.title} · 原始素材已保留</p>}
       {kind === 'video' && videoMode === 'edit' && <p className="studio-hint">连接一个不超过 15 秒的原视频，可附加图片。输出固定 10 秒，原片保留。{!loading && !models.length && ' 视频编辑模型暂不可用，请检查登录状态或重试加载。'}</p>}
       {inputError && (model || !inputError.includes('请选择可用')) && <p className="studio-inline-error" role="alert">{inputError}</p>}
-      {kind === 'video' && videoMode === 'frames' && <div className="studio-frame-slots"><label>首帧<select value={firstFrameId || imageRefs[0]?.id || ''} onChange={e => setFirstFrame(e.target.value)}><option value="">选择参考图</option>{imageRefs.map(n => <option key={n.id} value={n.id}>{n.title}</option>)}</select></label><label>尾帧（选填）<select value={lastFrameId} onChange={e => setLastFrame(e.target.value)}><option value="">不指定</option>{imageRefs.map(n => <option key={n.id} value={n.id}>{n.title}</option>)}</select></label>{!supportsFrames && <small>首尾帧模式请选择 Veo 或 Wan 3.0 模型。</small>}</div>}
+      {inFrames && <div className="studio-frame-slots">
+        <label>首帧<select value={firstFrameId} disabled={busy} onChange={e => chooseFrame('first', e.target.value)}>
+          <option value="" disabled>选择参考图</option>
+          {imageNodes.map(n => <option key={n.id} value={n.id} disabled={!n.src || n.job?.status === 'running'}>{n.title}</option>)}
+        </select></label>
+        <label>尾帧（选填）<select value={lastFrameId} disabled={busy || (!canSetLast && !lastFrameId)} onChange={e => chooseFrame('last', e.target.value)}>
+          <option value="">不指定</option>
+          {imageNodes.map(n => <option key={n.id} value={n.id} disabled={!n.src || n.job?.status === 'running' || !canSetLast}>{n.title}</option>)}
+        </select></label>
+        {!supportsFrames && <small>当前模型不支持首尾帧，请切换模型。</small>}
+      </div>}
+      {importing && <p className="studio-hint" role="status">正在导入素材，请等待完成后再生成。</p>}
       {kind === 'image' && activeModel && !activeModel.available && <p className="studio-inline-error" role="status">{modelAvailabilityMessage(activeModel)}</p>}
       {error && <div className="studio-inline-error" role="alert">{error}<button disabled={refreshing} onClick={refresh}><RefreshCw size={13} /> 重试</button></div>}
       {mentionResult.error && <p className="studio-inline-error" role="alert">{mentionResult.error}</p>}
@@ -325,8 +357,7 @@ export default function GeneratorPanel({ onSmartReferences, onPreviewReference, 
             setPrompt(next.prompt);
             setBindings(next.referenceBindings ?? {});
             setVideoMode(next.videoMode ?? 'reference');
-            setFirstFrame(next.firstFrameId ?? '');
-            setLastFrame(next.lastFrameId ?? '');
+            setFrames({ firstFrameId: next.firstFrameId ?? '', lastFrameId: next.lastFrameId ?? '' });
           }} />}
         toolbar={toolbar} attachments={addReferences} notices={notices}
         counter={<div className="studio-prompt-count" aria-label="提示词字数">{activeModel?.promptMax ?
@@ -355,7 +386,14 @@ export default function GeneratorPanel({ onSmartReferences, onPreviewReference, 
       {kind === 'image' && <label className="studio-field">生成数量<select disabled={isMj || Boolean(managedLimits?.outputsPerTask)} value={outputCount} onChange={e => setCount(Number(e.target.value))}>{[1, 2, 4].filter(n => isMj ? n === 1 : managedLimits?.outputsPerTask ? n === managedLimits.outputsPerTask : !managedLimits || n <= managedLimits.maxOutputs).map(n => <option key={n} value={n}>{isMj ? '4 张候选图 · 按次计费' : managedLimits?.outputsPerTask ? '按实际结果 · 按次计费' : n + ' 张'}</option>)}</select></label>}
       {kind === 'video' && <label className="studio-field">视频时长<select value={seconds} onChange={e => setSeconds(Number(e.target.value))}>{durations.map(s => <option key={s} value={s}>{s} 秒</option>)}</select></label>}
 {kind === 'video' && videoMode === 'reference' && <small>参考上限：{managedLimits?.maxImages ?? canvasVideoReferenceLimits(model)?.images ?? 10} 张图片</small>}{referenceLimits && <small>参考上限：{referenceLimits.images} 图 / {referenceLimits.videos} 视频 / {referenceLimits.audios} 音频{referenceLimits.wavOnly ? '（仅 WAV）' : ''}</small>}<small>图片 ≤20 MB · 视频 / 音频 ≤40 MB</small></div>, popupHost)}</div>
-    <footer className="studio-generate-footer"><button aria-label={busy ? '节点正在生成' : user ? `生成${kind === 'image' ? '图像' : kind === 'audio' ? '音频' : '视频'}` : '登录后生成'} title={user ? '生成' : '登录后生成'} className="studio-generate" disabled={busy || (Boolean(user) && (!activeModel || (activeModel as any).available === false || loading || (kind === 'video' && (!videoQuote.quote || videoQuote.loading)) || (kind === 'audio' && !voices.includes(voice)) || !hasPrompt || Boolean(mjError) || Boolean(mentionResult.error) || Boolean(inputError) || missingRef || frameInvalid || kind === 'video' && videoMode === 'text' && video?.requireRef))} onClick={() => onGenerate({ ...(isMj ? {mjOptions:hussMjOptions(mjOptions)} : {}), expectedCost: kind === 'video' ? videoQuote.quote?.cost : undefined, routingLimits: managedLimits, kind, prompt: mentionResult.prompt, inputPrompt: prompt, referenceBindings: bindings, model, ratio, resolution: kind === 'image' && managedLimits?.resolutions.length === 1 ? managedLimits.resolutions[0] : resolution, seconds, count: outputCount, videoMode, firstFrameId: firstFrameId || imageRefs[0]?.id, lastFrameId, voice })}><Sparkles size={17} />{busy ? '节点正在生成' : user ? `生成${kind === 'image' ? '图像' : kind === 'audio' ? '音频' : '视频'}` : '登录后生成'}{price && <span className="studio-button-price">{price}</span>}</button>
+    <footer className="studio-generate-footer"><button aria-label={busy ? '节点正在生成' : user ? `生成${kind === 'image' ? '图像' : kind === 'audio' ? '音频' : '视频'}` : '登录后生成'} title={user ? '生成' : '登录后生成'} className="studio-generate"
+      disabled={busy || importing || (Boolean(user) && (!activeModel || (activeModel as any).available === false || loading || (kind === 'video' && (!videoQuote.quote || videoQuote.loading)) || (kind === 'audio' && !voices.includes(voice)) || !hasPrompt || Boolean(mjError) || Boolean(mentionResult.error) || Boolean(inputError) || missingRef || frameInvalid || kind === 'video' && videoMode === 'text' && video?.requireRef))}
+      onClick={() => onGenerate({ ...(isMj ? {mjOptions:hussMjOptions(mjOptions)} : {}),
+        expectedCost: kind === 'video' ? videoQuote.quote?.cost : undefined,
+        routingLimits: managedLimits, kind, prompt: mentionResult.prompt, inputPrompt: prompt, referenceBindings: bindings, model, ratio,
+        resolution: kind === 'image' && managedLimits?.resolutions.length === 1 ? managedLimits.resolutions[0] : resolution,
+        seconds, count: outputCount, videoMode, firstFrameId, lastFrameId, voice })}>
+      <Sparkles size={17} />{busy ? '节点正在生成' : user ? `生成${kind === 'image' ? '图像' : kind === 'audio' ? '音频' : '视频'}` : '登录后生成'}{price && <span className="studio-button-price">{price}</span>}</button>
       <div className="studio-billing-message">
         <small aria-label="本次生成费用" role="status" aria-live="polite">{quoteLoading ? '正在预估费用…' : quoteError || (price ?
           <><span className="studio-sr-note">将预扣 ¥{kind === 'video' ? price.slice(1) : Number(estimatedCost!.toFixed(kind === 'audio' ? 6 : 2))} · 失败退回</span>

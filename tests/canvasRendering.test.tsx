@@ -2,7 +2,7 @@
 import React from 'react';
 import {afterEach, expect, it, vi} from 'vitest';
 import {cleanup, fireEvent, render} from '@testing-library/react';
-import CanvasConnections, {connectionPath, connectionPort} from '../client/src/canvas/CanvasConnections';
+import CanvasConnections, {connectionPath, connectionPort, prefersVerticalPorts} from '../client/src/canvas/CanvasConnections';
 import CanvasNodeCard, {type CanvasNodeActions} from '../client/src/canvas/CanvasNodeCard';
 import {newNode, type CanvasNode} from '../client/src/canvas/model';
 afterEach(() => {cleanup();vi.restoreAllMocks();vi.unstubAllGlobals();});
@@ -76,6 +76,22 @@ it('uses the same ports for mobile drag previews, normal connections and dense r
   expect(a).toMatchObject({x:20,y:90,width:288,height:192});
 });
 
+it('infers the prevailing direction from existing edges without moving cards, with vertical ports for new phone boards', () => {
+  const a = {...newNode('image',{x:130,y:150}),id:'a',src:'/api/media/ref'};
+  const b = {...newNode('video',{x:460,y:150}),id:'b'};
+  const c = {...newNode('video',{x:860,y:160}),id:'c'};
+  const d = {...newNode('video',{x:860,y:620}),id:'d'};
+  const edges = [{id:'ab',from:'a',to:'b'},{id:'bc',from:'b',to:'c'},{id:'cd',from:'c',to:'d'}];
+  const nodes = [a,b,c,d];
+  const snapshot = JSON.stringify({nodes,edges});
+  expect(prefersVerticalPorts({nodes,edges})).toBe(false);
+  expect(prefersVerticalPorts({nodes,edges:[edges[2]]})).toBe(true);
+  expect(prefersVerticalPorts({nodes,edges:[edges[0],edges[2]]})).toBe(true);
+  expect(prefersVerticalPorts({nodes:[],edges})).toBe(true);
+  expect(prefersVerticalPorts({nodes,edges:[]})).toBe(true);
+  expect(JSON.stringify({nodes,edges})).toBe(snapshot);
+});
+
 function cardProps(node: CanvasNode) {
   const current: CanvasNodeActions = {
     begin:vi.fn(), beginLink:vi.fn(), select:vi.fn(), context:vi.fn(), connectClick:vi.fn(), startEdit:vi.fn(), finishEdit:vi.fn(),
@@ -93,7 +109,7 @@ it('keeps reference identity and node actions separate from drag, rename and res
   expect(card.getByText('@Image2')).toBeTruthy();
   expect(card.getByRole('article').style.left).toBe('33px');
   for (const name of ['放大查看 海岸远景','下载图片 海岸远景','从素材库选择 / 替换','更多操作 海岸远景']) {
-    if (name === '更多操作 海岸远景') card.rerender(<CanvasNodeCard {...props} vertical/>);
+    if (name === '更多操作 海岸远景') card.rerender(<CanvasNodeCard {...props} phone vertical/>);
     const button = card.getByRole('button',{name});
     fireEvent.pointerDown(button);
     fireEvent.click(button);
@@ -132,7 +148,9 @@ it('uses one cover play button then keeps native controls across pauses and sele
   expect(video.controls).toBe(true);
   expect(card.queryByRole('button',{name:'播放视频 海风'})).toBeNull();
   fireEvent.play(video);
-  card.rerender(<CanvasNodeCard {...props} isSelected={false} vertical/>);
+  card.rerender(<CanvasNodeCard {...props} isSelected={false} phone vertical={false}/>);
+  expect(card.getByRole('article').hasAttribute('data-phone')).toBe(true);
+  expect(card.getByRole('article').hasAttribute('data-vertical')).toBe(false);
   expect(card.container.querySelector('video')).toBe(video);
   expect(card.queryByRole('button',{name:'历史版本 1'})).toBeNull();
   expect(card.queryByRole('button',{name:'播放视频 海风'})).toBeNull();
@@ -180,7 +198,7 @@ it('retries rejected playback only on demand and never overlays the native playe
 it('keeps audio playback and text input available on small legacy cards', () => {
   const audio = {...newNode('audio',{x:0,y:0}),height:160,src:'/api/media/voice'};
   const props = cardProps(audio);
-  const card = render(<CanvasNodeCard {...props} isSelected={false} vertical/>);
+  const card = render(<CanvasNodeCard {...props} isSelected={false} phone vertical/>);
   const player = card.container.querySelector('audio')!;
   expect(player.controls).toBe(true);
   expect(player.preload).toBe('none');
@@ -190,7 +208,7 @@ it('keeps audio playback and text input available on small legacy cards', () => 
   fireEvent.click(card.getByRole('button',{name:`下载音频 ${audio.title}`}));
   expect(props.actions.current.downloadNode).toHaveBeenCalledWith(audio);
   const text = {...newNode('text',{x:0,y:0},'镜头 A'),height:160};
-  card.rerender(<CanvasNodeCard {...props} node={text} vertical/>);
+  card.rerender(<CanvasNodeCard {...props} node={text} phone vertical/>);
   const input = card.getByLabelText('卡片文字');
   fireEvent.focus(input);
   fireEvent.change(input,{target:{value:'镜头 B'}});

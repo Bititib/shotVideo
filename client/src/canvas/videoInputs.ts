@@ -5,8 +5,39 @@ import { canvasVideoReferenceLimits } from '../../../shared/canvasVideoReference
 
 export const VIDEO_EDIT_MODEL = 'veo-omni-flash-video-edit';
 
+type FrameIds = { firstFrameId: string; lastFrameId: string };
+type FrameOptions = Pick<GenerationDraft, 'kind' | 'videoMode' | 'firstFrameId' | 'lastFrameId'>;
+
+/** Pin the initial frame by ID. Moving an edge must not change its role. Keep
+ * temporarily unavailable nodes selected so validation can explain the issue. */
+export function frameSelection(images: CanvasNode[], saved: FrameIds): FrameIds {
+  const present = (id: string) => images.some(n => n.id === id);
+  let firstFrameId = present(saved.firstFrameId) ? saved.firstFrameId : '';
+  let lastFrameId = present(saved.lastFrameId) ? saved.lastFrameId : '';
+  if (!firstFrameId) {
+    firstFrameId = images.find(n => n.src && n.job?.status !== 'running' && n.id !== lastFrameId)?.id
+      || lastFrameId || '';
+  }
+  if (lastFrameId === firstFrameId) lastFrameId = '';
+  return { firstFrameId, lastFrameId };
+}
+
+/** Keep the full graph intact. Only images explicitly assigned to a frame are
+ * inputs in frame mode. Unsupported media and linked text still need validation. */
+export function frameReferences(options: FrameOptions, references: CanvasNode[]) {
+  if (options.kind !== 'video' || options.videoMode !== 'frames') return references;
+  return references.filter(n => n.kind !== 'image' || n.id === options.firstFrameId || n.id === options.lastFrameId);
+}
+
 /** Validate the same constraints before both enabling Generate and submitting. */
 export function videoInputError(options: Pick<GenerationDraft, 'kind' | 'videoMode' | 'model' | 'ratio' | 'seconds'> & Partial<Pick<GenerationDraft, 'resolution' | 'count' | 'firstFrameId' | 'lastFrameId'>>, references: CanvasNode[], managedLimits?: ModelInputLimits): string {
+  if (options.kind === 'video' && options.videoMode === 'frames') {
+    references = frameReferences(options, references);
+    const connected = (id: string) => references.some(n => n.kind === 'image' && n.id === id);
+    if (!options.firstFrameId || !connected(options.firstFrameId)) return '请先连接并选择首帧图片。';
+    if (options.lastFrameId && !connected(options.lastFrameId)) return '尾帧图片已断开，请重新选择或取消尾帧。';
+    if (options.firstFrameId === options.lastFrameId) return '首帧和尾帧不能使用同一张参考图，请重新选择。';
+  }
   const pending = references.find(n => n.job?.status === 'running' || (n.kind === 'text' ? !n.text.trim() : !n.src));
   if (pending) return `参考节点「${pending.title}」${pending.job?.status === 'running' ? '正在生成，请等待完成' : '还没有内容，请先上传或生成素材'}。`;
   if (options.kind === 'audio' && references.some(n => n.kind !== 'text')) return '语音合成只使用文字参考，不支持媒体参考或音色克隆。';
