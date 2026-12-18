@@ -1,5 +1,5 @@
 import type { CanvasDocument, CanvasNode } from '../canvas/model';
-import { MEDIA_REFERENCE_NAMES as names, MEDIA_REFERENCE_LABELS as labels, parseMediaReferences, type MediaReferenceKind as Kind } from '../../../shared/mediaReferences';
+import { MEDIA_REFERENCE_NAMES as names, MEDIA_REFERENCE_LABELS as labels, mediaExtension, mediaFilenameSuffix, mediaLiteralRanges, parseMediaReferences, type MediaReferenceKind as Kind } from '../../../shared/mediaReferences';
 
 export type SmartAsset = {
   id: string;
@@ -8,6 +8,7 @@ export type SmartAsset = {
   src: string;
   label?: string;
   node?: CanvasNode;
+  canvasId?: string;
   projectId?: string;
   projectTitle?: string;
 };
@@ -22,9 +23,9 @@ export type SmartReferenceResult = {
 export type MatchGroup = { title: string; kind: Kind; candidates: SmartAsset[]; at: number };
 export type SmartPlan = { prompt: string; current: SmartAsset[]; groups: MatchGroup[]; reserved: Set<string>; already: number; unsupported: Set<Kind> };
 const kinds = ['image','video','audio'] as const;
-const ext = /\.(?:jpe?g|png|webp|gif|avif|bmp|heic|heif|tiff?|mp4|mov|m4v|mkv|webm|avi|wav|mp3|m4a|aac|ogg|flac|opus)$/i;
-const suffix = new RegExp('^' + ext.source.slice(0,-1) + '(?![a-z0-9])','i');
-const clean = (title: string) => title.trim().replace(ext, '').trim().replace(/^[@＠]/,'');
+const clean = (title: string) => title.trim().replace(mediaExtension, '').trim().replace(/^[@＠]/,'');
+const extensionKind = (suffix: string): Kind => /\.(mp4|mov|m4v|mkv|webm|avi)$/i.test(suffix) ? 'video'
+  : /\.(wav|mp3|m4a|aac|ogg|flac|opus)$/i.test(suffix) ? 'audio' : 'image';
 const fold = (text: string) => text.replace(/[A-Z]/g, ch => ch.toLowerCase());
 
 export function projectAssets(projects: CanvasDocument[], active?: CanvasDocument, exclude?: string): SmartAsset[] {
@@ -33,7 +34,8 @@ export function projectAssets(projects: CanvasDocument[], active?: CanvasDocumen
     for (const node of p.nodes) {
       if (!node.src || node.kind === 'text' || node.job?.status === 'running' || (p.id === active?.id && node.id === exclude)) continue;
       assets.push({ id: p.id === active?.id ? node.id : JSON.stringify([p.id,node.id]),
-        title: node.title, src: node.src, kind: node.kind, projectTitle: p.title, projectId: p.id, node });
+        title: node.title, src: node.src, kind: node.kind, projectTitle: p.title, projectId: p.id, node,
+        ...(active ? { canvasId: active.id } : {}) });
     }
   }
   return assets;
@@ -56,12 +58,41 @@ function branch(): Branch { return {next:new Map()}; }
 // as the prompt matches. No regular expression is built from user filenames.
 export function matchAssets(prompt: string, current: SmartAsset[], library: SmartAsset[], limits: SmartLimits): SmartPlan {
   const root = branch();
-  const sources = {image:new Map<string,SmartAsset>(),video:new Map<string,SmartAsset>(),audio:new Map<string,SmartAsset>()};
-  for (const item of [...current, ...library]) {
+  const filenames = new Map<string,Map<Kind,SmartAsset[]>>();
+  // Local nodes can later be edited independently even when their bytes match.
+  // A remote asset can reuse a local copy only through its recorded origin.
+  const nodeSlots = new Map<string, SmartAsset>();
+  const importedSlots = new Map<string, SmartAsset[]>();
+  const nodeKey = (project: string, id: string) => JSON.stringify([project, id]);
+  const sources = {image:new Map<string,SmartAsset[]>(),video:new Map<string,SmartAsset[]>(),audio:new Map<string,SmartAsset[]>()};
+  for (let index=0;index<current.length+library.length;index++) {
+    const attached = index<current.length;
+    const item = attached ? current[index] : library[index-current.length];
     if (!item.src) continue;
-    const original = sources[item.kind].get(item.src) || item;
-    sources[item.kind].set(item.src,original);
-    const title = fold(clean(item.title));
+    const filename = fold(item.title.trim().replace(/^[@＠]/,''));
+    const title = clean(filename);
+    let original = item;
+    if (item.canvasId && item.projectId && item.node) {
+      const key = nodeKey(item.projectId, item.node.id);
+      const local = item.projectId === item.canvasId;
+      const exact = nodeSlots.get(key);
+      if (exact) original = exact;
+      else if (local && item.node.origin) {
+        const origin = nodeKey(item.node.origin.projectId, item.node.origin.nodeId);
+        const copies = importedSlots.get(origin) ?? [];
+        copies.push(item);
+        importedSlots.set(origin, copies);
+      } else if (!local) {
+        original = importedSlots.get(key)?.find(copy => copy.kind === item.kind && copy.src === item.src) ?? item;
+      }
+      nodeSlots.set(key, original);
+    } else {
+      // Standalone editors reuse library URLs but preserve distinct submitted slots.
+      const slots = sources[item.kind].get(item.src);
+      if (!slots) sources[item.kind].set(item.src,[item]);
+      else if (attached) slots.push(item);
+      else original = slots.find(slot=>slot.id===item.id) || slots.find(slot=>fold(clean(slot.title))===title) || slots[0];
+    }
     if (!title || title.length > prompt.length) continue;
     let cursor = root;
     for (let i=0;i<title.length;i++) {
@@ -73,6 +104,13 @@ export function matchAssets(prompt: string, current: SmartAsset[], library: Smar
     const list = media.get(item.kind) ?? [];
     if (!list.includes(original)) list.push(original);
     media.set(item.kind,list);
+    if (filename!==title) {
+      const byKind = filenames.get(filename) ?? new Map<Kind,SmartAsset[]>();
+      const matches = byKind.get(item.kind) ?? [];
+      if (!matches.includes(original)) matches.push(original);
+      byKind.set(item.kind,matches);
+      filenames.set(filename,byKind);
+    }
   }
 
   const reserved = new Set<string>();
@@ -82,9 +120,7 @@ export function matchAssets(prompt: string, current: SmartAsset[], library: Smar
     reserved.add(names[ref.kind] + ref.index);
     protectedText.fill(1,ref.start,ref.start+ref.text.length);
   }
-  for (const m of prompt.matchAll(/https?:\/\/[^\s，。；！？]+|[\w.+-]+@[\w.-]+\.\w+|[@＠](?:image|video|audio|图片|图|视频|音频)\d+/gi)) {
-    protectedText.fill(1,m.index!,m.index!+m[0].length);
-  }
+  for (const literal of mediaLiteralRanges(prompt)) protectedText.fill(1,literal.start,literal.end);
   const linked = orderedLabels(current);
   const lower = fold(prompt);
   const used = new Set<SmartAsset>();
@@ -106,8 +142,8 @@ export function matchAssets(prompt: string, current: SmartAsset[], library: Smar
     }
     if (!media) { i++; continue; }
     const title = prompt.slice(i,end);
-    // If the user wrote the full filename, insert after its extension.
-    if (prompt[end] === '.') end += suffix.exec(prompt.slice(end,end+8))?.[0].length || 0;
+    const suffix = mediaFilenameSuffix(prompt,end);
+    end += suffix.length;
     const after = prompt.slice(end,end+96).replace(/^(?:\s*[@＠](?:Image|Video|Audio|图片|视频|音频|图)\d+)+/i,'').slice(0,16);
     const before = prompt.slice(Math.max(0,i-8),i);
     const audioCue = /^(?:\s*的)?\s*(?:声音|音色|配音|声线|音频|台词|对白|说话|开口|说[道：:“「]|[：:]\s*[“「"]|(?:用|使用|以|采用|参考)(?:自己|本人|原来)?的?(?:音色|声音|声线))/.test(after)
@@ -115,18 +151,27 @@ export function matchAssets(prompt: string, current: SmartAsset[], library: Smar
     const videoCue = /^(?:\s*的)?\s*(动作|运镜|视频|镜头|表演)/.test(after) || /(?:视频|动作|运镜)\s*(?:参考|来自|使用|为|[:：])?\s*[@＠]?$/.test(before);
     const wanted: Kind[] = [];
     const add = (kind:Kind) => { if (media?.has(kind) && !wanted.includes(kind)) wanted.push(kind); };
-    if (audioCue) add('audio');
-    if (videoCue) add('video');
-    // A named speaker may need both a portrait and voice. Repeated names
-    // contribute one binding of each type, in their first matching positions.
-    if (!wanted.length || (audioCue && !/^\s*的/.test(after))) add('image');
-    if (!wanted.length) add('video');
-    if (!wanted.length) add('audio');
+    const exact = suffix ? filenames.get(fold(title+suffix)) : undefined;
+    if (suffix) {
+      if (exact) {
+        media = exact;
+        for (const kind of exact.keys()) add(kind);
+      } else add(extensionKind(suffix));
+    } else {
+      if (audioCue) add('audio');
+      if (videoCue) add('video');
+      // A named speaker may need both a portrait and voice.
+      if (!wanted.length || (audioCue && !/^\s*的/.test(after))) add('image');
+      if (!wanted.length) add('video');
+      if (!wanted.length) add('audio');
+    }
     for (const kind of wanted) {
-      const key = kind + ':' + fold(title);
+      const all = media.get(kind)!;
+      const candidates = suffix && !exact ? all.filter(a=>!mediaExtension.test(a.title.trim())) : all;
+      if (!candidates.length) continue;
+      const key = kind + ':' + fold(title + (exact ? suffix : ''));
       if (found.has(key)) continue;
       found.add(key);
-      const candidates = media.get(kind)!;
       if (candidates.some(asset => reserved.has(linked.get(asset) || '') || used.has(asset))) { already++; continue; }
       if (!(Number(limits[kind]) > 0)) { unsupported.add(kind); continue; }
       if (candidates.length === 1) used.add(candidates[0]);
@@ -137,8 +182,14 @@ export function matchAssets(prompt: string, current: SmartAsset[], library: Smar
   return { prompt,current,groups,reserved,already,unsupported };
 }
 
-export function selectionError(current: SmartAsset[], additions: SmartAsset[], limits: SmartLimits) {
+export function selectionError(current: SmartAsset[], additions: SmartAsset[], limits: SmartLimits,
+  modelId?: string, matched: SmartAsset[] = additions) {
   const total = [...current,...additions];
+  if (/^(?:funai-)?kling-o3$/i.test(modelId || '')) {
+    const styles = total.filter(asset=>asset.kind==='image').slice(3);
+    if (matched.some(asset=>styles.includes(asset)))
+      return 'Kling O3 只能引用前三张元素图，第四张起仅供风格参考，请调整图片顺序或取消勾选';
+  }
   for (const kind of kinds) {
     const count = total.filter(asset => asset.kind===kind).length;
     if (count > (limits[kind] ?? 0)) return '当前模式最多参考 ' + (limits[kind] ?? 0) + ' 个' + labels[kind] + '，已选 ' + count + ' 个';

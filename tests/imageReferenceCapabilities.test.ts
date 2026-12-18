@@ -31,6 +31,17 @@ describe('image reference capabilities and authenticated reuse', () => {
     expect(fetchMock.mock.calls[0][0]).toBe('/api/media/42');
   });
 
+  it('reuses owned history inputs through authenticated uploads without treating them as results', async () => {
+    localStorage.setItem('token','local-only');
+    const fetchMock = vi.fn().mockResolvedValue({ok:true,blob:async()=>new Blob(['img'],{type:'image/png'})});
+    vi.stubGlobal('fetch',fetchMock);
+    const path='/uploads/history-assets/'+'a'.repeat(64)+'.png';
+    await generatedImageReference(path);
+    expect(fetchMock).toHaveBeenCalledWith('/api'+path,{headers:{Authorization:'Bearer local-only'}});
+    await generatedImageReference('https://other.example'+path);
+    expect(fetchMock.mock.calls[1][0]).toContain('/api/image-gen/download?url=');
+  });
+
   it('does not fetch images already stored as data URLs', async () => {
     const fetchMock = vi.fn(); vi.stubGlobal('fetch', fetchMock);
     expect(await generatedImageReference('data:image/png;base64,aA==')).toBe('data:image/png;base64,aA==');

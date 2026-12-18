@@ -3,6 +3,7 @@ import { isIP } from 'node:net';
 import { request as httpsRequest } from 'node:https';
 import { funAiModelKind, funAiModelLimits, isFunAiGeminiImage, isFunAiOmniFlash } from '../../shared/funAi.js';
 import { routingMismatches } from '../../shared/modelRouting.js';
+import { parseMediaReferences, renderMediaReferences } from '../../shared/mediaReferences.js';
 import { detectedMediaMime } from './privateMediaStore.js';
 import type { SpecificationRequest } from './specificationAdapters.js';
 
@@ -46,6 +47,10 @@ function reference(value: string) {
   return value;
 }
 export function validateFunAiReferenceMode(model: string, request: SpecificationRequest) {
+  if (model === 'kling-o3' && parseMediaReferences(request.prompt,'adapter').some(ref =>
+    ref.syntax === 'mention' && ref.kind === 'image' && (ref.index < 1 || ref.index > Math.min(3, request.images.length)))) {
+    throw new Error('FunAI Kling O3 的 @Image 标记只能引用已上传的前三张元素图，第四张起为风格参考，请调整引用。');
+  }
   const mode = request.body.reference_mode;
   if (mode === undefined) return;
   if (!isFunAiOmniFlash(model) || !['frame', 'style', 'element'].includes(mode)) throw new Error('此模型的参考图用途不支持');
@@ -64,15 +69,11 @@ export function buildFunAiVideoPayload(model: string, request: SpecificationRequ
   if ((request.firstFrame || request.lastFrame) && request.images.length) throw new Error('FunAI 首尾帧不能与普通参考图同时使用');
   const images = request.images.map(reference), videos = request.videos.map(reference), audios = request.audios.map(reference);
   const first = request.firstFrame ? reference(request.firstFrame) : '', last = request.lastFrame ? reference(request.lastFrame) : '';
-  if (model === 'kling-o3' && Array.from(request.prompt.matchAll(/@Image(\d+)(?!\d)/g)).some(m => Number(m[1]) < 1 || Number(m[1]) > Math.min(3, images.length))) {
-    throw new Error('FunAI Kling O3 的 @Image 标记只能引用已上传的前三张元素图，第四张起为风格参考，请调整引用。');
-  }
   // FunAI's Kling O3 names only the first three element images. Further
   // ordinary images are style references, not @Image4..6. Other models have
   // distinct role fields and must not inherit Kling's mention syntax.
-  const prompt = model === 'kling-o3' ? request.prompt.replace(/参考图片(\d+)(?!\d)/g, (marker, rawIndex) => {
-    const index = Number(rawIndex);
-    return index >= 1 && index <= Math.min(3, images.length) ? `@Image${index}` : marker;
+  const prompt = model === 'kling-o3' ? renderMediaReferences(request.prompt, {
+    include: ref=>ref.syntax==='canvas' && ref.kind==='image' && ref.index<=Math.min(3,images.length),
   }) : request.prompt;
   const payload: Record<string, any> = { model, prompt, seconds: i.seconds, aspect_ratio: i.ratio,
     resolution: model === 'minimax-h3' ? '1440P' : i.resolution, n: 1 };

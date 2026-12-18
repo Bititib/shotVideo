@@ -24,7 +24,8 @@ import { PricingService } from '../services/pricingService.js';
 import { imageResponseEvidence } from '../services/imageTaskMetadataService.js';
 import { ChannelService } from '../services/channelService.js';
 import { BalanceService } from '../services/balanceService.js';
-import { ContentService } from '../services/contentService.js';
+import { ContentService, materializeContentMetadataAssets } from '../services/contentService.js';
+import { prepareMediaSubmission } from '../../shared/mediaReferences.js';
 import { env } from '../config/env.js';
 import { db, sqlite } from '../db/index.js';
 import { contents, models } from '../db/schema.js';
@@ -368,7 +369,7 @@ router.post('/generate', authMiddleware, canvasRequestMiddleware, tierMiddleware
   if (await handleSpecificationGeneration(req, res, 'image')) return;
   if (typeof req.body?.model === 'string') req.body.model = canonicalZonghengModelId(req.body.model);
   const {
-    prompt,
+    prompt: rawPrompt,
     model = 'gpt-image-2',
     aspect_ratio = '1:1',
     resolution = '2K',
@@ -380,7 +381,7 @@ router.post('/generate', authMiddleware, canvasRequestMiddleware, tierMiddleware
     output_compression,
   } = req.body;
 
-  if (!prompt?.trim()) {
+  if (typeof rawPrompt !== 'string' || !rawPrompt.trim()) {
     return res.status(400).json({ error: '请输入图片描述' });
   }
 
@@ -394,6 +395,12 @@ router.post('/generate', authMiddleware, canvasRequestMiddleware, tierMiddleware
 
   if (!Array.isArray(reference_images) || !reference_images.every(image => typeof image === 'string' && image.trim())) {
     return res.status(400).json({ error: '参考图必须是有效的图片数组' });
+  }
+  let prompt: string;
+  try {
+    prompt = prepareMediaSubmission(rawPrompt, { images: reference_images, videos: [], audios: [] }, 0, true).prompt;
+  } catch (error: any) {
+    return res.status(400).json({ error: error.message });
   }
   const maxReferenceImages = isZonghengChannel(channel) ? 0 : legacyImageReferenceLimit(model);
   if (reference_images.length > maxReferenceImages) {
@@ -462,6 +469,9 @@ router.post('/generate', authMiddleware, canvasRequestMiddleware, tierMiddleware
   }
 
   const persistedMetadata: Record<string, any> = {
+    // Keep the original inputs in submission order for history. Only the
+    // history copy is materialized; the channel still receives original bytes.
+    ...materializeContentMetadataAssets({ reference_images }, { ownerId: req.userId }).metadata,
     pricingSnapshot: pricingQuote.pricingSnapshot,
     aspect_ratio,
     aspectRatio: aspect_ratio,
@@ -503,7 +513,7 @@ router.post('/generate', authMiddleware, canvasRequestMiddleware, tierMiddleware
         orgId: req.orgId || null,
         type: 'image',
         title: (prompt as string).slice(0, 200),
-        inputText: (prompt as string).slice(0, 500),
+        inputText: rawPrompt,
         modelId: model,
         metadata: persistedMetadata,
         status: 'processing',

@@ -51,6 +51,7 @@ import {
 } from './maxforaiAdapter.js';
 import {
   isXdealChannel,
+  validateXdealWebReferences,
   buildXdealVideoPayload,
   submitXdealTask,
   normalizeXdealTask,
@@ -97,7 +98,7 @@ import { submitSiYueTianMinimax, pollSiYueTianMinimax, SiYueTianMinimaxError } f
 
 import { buildWanfengVideoPayload, createWanfengVideo, pollWanfengVideo, wanfengCredential, WanfengSubmissionError } from './wanfengVideoAdapter.js';
 
-export type SpecificationRequest = { prompt: string; input: RoutingInput; images: string[]; videos: string[]; audios: string[]; firstFrame: string; lastFrame: string; body: Record<string, any>; publicBaseUrl: string; submissionKey?: string; ownerId?: number; v6kConfigured?: boolean };
+export type SpecificationRequest = { prompt: string; input: RoutingInput; images: string[]; videos: string[]; audios: string[]; firstFrame: string; lastFrame: string; body: Record<string, any>; publicBaseUrl: string; submissionKey?: string; ownerId?: number; v6kConfigured?: boolean; editorReferences?: boolean };
 /** Validate extra-parameter/media combinations before reserving money or creating a task. */
 export function validateSpecificationVideoParameters(request: SpecificationRequest, candidates: RouteCandidate[]) {
   if (isZhiyingVideoModel(request.body.model)) {
@@ -105,6 +106,16 @@ export function validateSpecificationVideoParameters(request: SpecificationReque
     if (problems.length) throw new Error(problems.join('；'));
   }
   for (const target of candidates) {
+    if (request.editorReferences) {
+      if (isXdealChannel(target.channel))
+        validateXdealWebReferences({ ...request, model: target.route.upstreamModel });
+      if (target.channel.type === 'hmstudio' && (request.firstFrame || request.lastFrame)
+        && (request.images.length || request.videos.length || request.audios.length))
+        throw new Error('此 HM 规格的独立首尾帧不能与普通参考素材混用');
+      if (/^sora-v4-/.test(target.route.executionModel) && (request.audios.length || request.videos.length > 1 ||
+          (request.lastFrame && !request.firstFrame) || (request.images.length && (request.firstFrame || request.lastFrame))))
+        throw new Error('Sora V4 素材组合不受支持，请检查参考视频、普通图和首尾帧');
+    }
     if (target.channel.type === 'muye') muyePayload('video',target,request,false);
     if(target.route.snumom) {
       if(target.channel.type!=='snumom')throw new Error('snumom 原渠道配置已变化');
@@ -317,6 +328,7 @@ export async function submitSpecificationVideo(target: RouteCandidate, request: 
     const c = target.channel;
     const publish = (sources: string[]) => sources.map(source => publishSpecificationAsset(source, request.publicBaseUrl));
     try {
+      if (request.editorReferences) validateXdealWebReferences({ ...request, model: target.route.upstreamModel });
       const prompt = renderMediaReferences(request.prompt, { names: MEDIA_REFERENCE_LABELS, include: ref => ref.syntax !== 'bare' });
       const payload = buildXdealVideoPayload({
         model: target.route.upstreamModel,

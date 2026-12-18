@@ -2,24 +2,30 @@ import { siYueTianManagedVideoSpec } from './siYueTianManagedVideo';
 import { getZonghengVideoReferenceLimits } from './zonghengVideo';
 import { isSnumomWanVideoModel } from './snumomWanNsfw';
 import { SNUMOM_MUSE_MODEL } from './snumomMuse';
-import { getHayaVideoSpec, HAYA_XG_SEEDANCE_20_MODEL } from './hayaVideo';
+import { getHayaVideoSpec } from './hayaVideo';
 import { getSiYueTianC2Model } from './siYueTianVideoC2';
-import { getHmStudioAdditionalVideoModel, isHmStudioNovaVideoModel, isHmStudioDefaultV20Model } from './hmStudioVideo';
+import { getHmStudioAdditionalVideoModel } from './hmStudioVideo';
 
 // Explicitly supported by the existing video route/adapters. Unknown models
 // remain usable in other modes; never infer multimodal support from a name.
 export type VideoReferenceLimits = { images: number; videos: number; audios: number; wavOnly?: boolean };
+// Only legacy models without a managed routing profile use these defaults.
+const legacyMultimodal = new Set([
+  'nd-seedance-2.0-480p','nd-seedance-2.0-720p','cd-seedance-2.0-720p',
+  'ld-sdas-cvk-pro-933-720p','sdas-mj-minimax-h3-2k','sdas-bl-sd2.0-933-pro-720p','sdas-bl-sd2.0-933-pro-noface-720p',
+]);
+export function directVideoReferenceLimits(model: string): VideoReferenceLimits | undefined {
+  if (legacyMultimodal.has(model)) return {images:9,videos:3,audios:3};
+  if (['sd2-mini','seedance2.0-933','seedance2.0 933'].includes(model)) return {images:9,videos:0,audios:3};
+  if (model==='sora-v4-fast'||model==='sora-v4-pro') return {images:4,videos:1,audios:0};
+}
 export function canvasVideoReferenceLimits(model: string): VideoReferenceLimits | undefined {
   const managed = siYueTianManagedVideoSpec(model);
   if (managed) return { images: managed.limits.maxImages, videos: managed.limits.maxVideos, audios: managed.limits.maxAudios };
-  if (model === HAYA_XG_SEEDANCE_20_MODEL) {
-    const spec = getHayaVideoSpec(model)!;
-    return { images: spec.maxImages, videos: spec.maxVideos, audios: spec.maxAudios };
-  }
-  if (isHmStudioNovaVideoModel(model) || isHmStudioDefaultV20Model(model)) {
-    const spec = getHmStudioAdditionalVideoModel(model)!;
-    return { images: spec.maxImages, videos: spec.maxVideos, audios: spec.maxAudios };
-  }
+  const spec = getHayaVideoSpec(model) ?? getHmStudioAdditionalVideoModel(model);
+  if (spec) return { images: spec.maxImages, videos: spec.maxVideos, audios: spec.maxAudios };
+  const direct = directVideoReferenceLimits(model);
+  if (direct) return direct;
   const zongheng = getZonghengVideoReferenceLimits(model);
   if (zongheng) return zongheng;
   const c2 = getSiYueTianC2Model(model);

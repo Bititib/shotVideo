@@ -70,3 +70,24 @@ describe('smart reference matching',()=>{
     expect(reads).toBeLessThanOrEqual(assets.length*2);
   });
 });
+
+describe('stable slot identity and complete filenames', () => {
+  it('honors explicit media names before context and refuses a different file extension', () => {
+    const wav=media('张三.webm','audio'), mp4=media('张三.mp4','video');
+    const list=[actor,voice,wav,mp4];
+    const found=select('张三.wav、张三.mp4、张三.jpg、张三.webm。',list);
+    expect(found.additions).toEqual([voice,mp4,actor,wav]);
+    expect(found.prompt).toBe('张三.wav @Audio1、张三.mp4 @Video1、张三.jpg @Image1、张三.webm @Audio2。');
+    expect(select('张三.png、张三.ogg。',list).matched).toEqual([]);
+    expect(select('张三.mp3',[actor]).matched).toEqual([]);
+  });
+  it('reserves case variants and existing adjacent mentions', () => {
+    expect(()=>select('图A@IMAGE1，张三。').prompt).toThrow('手写编号');
+    expect(select('图A@IMAGE1，张三。',library,[actor]).prompt).toBe('图A@IMAGE1，张三。');
+  });
+  it('checks element positions, not stable canvas label numbers', () => {
+    const entries=[4,2,3,1].map(n=>({...media('asset'+n),label:'Image'+n}));
+    expect(selectionError(entries,[],{image:6},'kling-o3',[entries[0]])).toBe('');
+    expect(selectionError(entries,[],{image:6},'funai-kling-o3',[entries[3]])).toContain('前三张');
+  });
+});

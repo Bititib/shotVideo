@@ -14,6 +14,18 @@ const props = { value: '', onChange: vi.fn(), placeholder: '提示词', referenc
 function mention() { fireEvent.change(screen.getByPlaceholderText('提示词'), { target: { value: '@', selectionStart: 1 } }); }
 
 describe('canvas reference candidate selection', () => {
+  it('leaves email and URL text alone, and closes stale ranges after an external edit', () => {
+    const view = render(<ReferencePrompt {...props} document={{...newDocument(),nodes:[image]}}/>);
+    const input = screen.getByPlaceholderText('提示词');
+    for (const value of ['联系 a@image1.example','链接 https://example.test/@Video1']) {
+      fireEvent.change(input, { target: { value, selectionStart:value.length } });
+      expect(screen.queryByRole('listbox')).toBeNull();
+    }
+    mention();
+    expect(screen.getByRole('listbox')).toBeTruthy();
+    view.rerender(<ReferencePrompt {...props} value="已经更新 @Image1" document={{...newDocument(),nodes:[image]}}/>);
+    expect(screen.queryByRole('listbox')).toBeNull();
+  });
   it('does not inspect media for ordinary typing and reuses eligibility while filtering an open menu', () => {
     let reads = 0;
     const counted = {...image, get src() { reads++; return image.src; }};

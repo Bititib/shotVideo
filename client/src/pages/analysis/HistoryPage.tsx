@@ -1,3 +1,4 @@
+import { restoredImageSources } from './generationDraftReferences';
 import { generationProblemSummary } from '../../../../shared/generationMessages';
 import { zhiyingVideoDisplayName } from '../../../../shared/zhiyingVideo';
 import { useAdminFilters } from '../../hooks/useAdminView';
@@ -73,6 +74,7 @@ const statusOptions = [
 ];
 
 function parseMetadata(value: string | null | undefined): Record<string, any> {
+  if (value && typeof value === 'object') return value;
   try { return JSON.parse(value || '{}'); } catch { return {}; }
 }
 
@@ -140,6 +142,7 @@ export default function HistoryPage({works=false}:{works?:boolean} = {}) {
   const [error, setError] = useState('');
   const [selected, setSelected] = useState<ContentItem | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [restoreError, setRestoreError] = useState('');
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [copied, setCopied] = useState(false);
   const [downloadingId,setDownloadingId]=useState<number|null>(null);
@@ -199,6 +202,7 @@ export default function HistoryPage({works=false}:{works?:boolean} = {}) {
 
   const openDetail = async (item: ContentItem) => {
     setSelected(item);
+    setRestoreError('');
     setCopied(false);
     setDetailLoading(true);
     try {
@@ -460,10 +464,21 @@ export default function HistoryPage({works=false}:{works?:boolean} = {}) {
                   </dl>
                 </section>
               </div>
+              {restoreError && <p role="alert" className="history-error">{restoreError}</p>}
               <footer>
                 {selected.type === 'copywriting' && <button className="history-secondary-action" onClick={() => navigate(`/app/copywriting?contentId=${selected.id}`)}><Copy />查看 / 编辑文案</button>}
                 {selected.type === 'video' && <button className="history-secondary-action" onClick={() => navigate(`/app/video?replicate=${selected.id}&from=${works?'works':'api-history'}`)}><Copy />再次创作</button>}
-                {works && selected.type==='image' && selected.inputText && <button className="history-secondary-action" onClick={()=>navigate('/app/image-gen',{state:{workPrompt:selected.inputText,workImages:metadata.cancelledBeforeSubmission?metadata.reference_images:undefined,workModel:metadata.cancelledBeforeSubmission?selected.modelId:undefined}})}><Copy />{metadata.cancelledBeforeSubmission?'恢复原稿':'使用此提示词'}</button>}
+                {works && selected.type === 'image' && (metadata.prompt || selected.inputText) &&
+                  <button className="history-secondary-action" disabled={detailLoading} onClick={() => {
+                    try {
+                      const images = restoredImageSources(metadata);
+                      navigate('/app/image-gen', { state: {
+                        workPrompt: metadata.prompt || selected.inputText,
+                        workImages: images,
+                        workModel: metadata.cancelledBeforeSubmission || images?.length ? selected.modelId : undefined,
+                      } });
+                    } catch (error: any) { setRestoreError(error.message); }
+                  }}><Copy />{metadata.cancelledBeforeSubmission ? '恢复原稿' : metadata.reference_images?.length || metadata.referenceImages?.length ? '使用提示词和参考图' : '使用此提示词'}</button>}
                 <button className="history-delete-action" disabled={deletingId === selected.id} onClick={() => handleDelete(selected)}><Trash2 />删除记录</button>
               </footer>
             </aside>

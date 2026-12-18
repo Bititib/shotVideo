@@ -71,4 +71,55 @@ describe('canvas smart reference planning', () => {
     expect(repeated.next.edges).toEqual(planned.next.edges);
     expect(repeated.draft.prompt).toBe('春天 @Image1。');
   });
+  it('keeps a named connected node distinct when two imported copies still have identical media bytes', () => {
+    const copy = {...last, src:first.src};
+    const refs = [first, copy];
+    const local = {...doc,nodes:[target,...refs],edges:refs.map(n => ({id:'edge-'+n.id,from:n.id,to:target.id}))};
+    const d: GenerationDraft = {...draft,prompt:'冬天雪景',videoMode:'reference',referenceBindings:{图片1:first.id,图片2:copy.id}};
+    const current = currentAssets(refs,d.referenceBindings!,local.id);
+    const m = matchAssets(d.prompt,current,projectAssets([],local,target.id),limits);
+    const selection = prepareSelection(m,m.groups.map(g => g.candidates[0]));
+    const result = planSmartReferences(local,[],target,refs,d,selection,limits,at);
+    expect(result.draft.prompt).toBe('冬天 @Image2 雪景');
+    expect(result.next.edges).toEqual(local.edges);
+    const replaced = {...copy,src:'/changed.png'};
+    expect(resolveReferenceMentions(result.draft.prompt, result.draft.referenceBindings!, [replaced,first], d))
+      .toEqual({prompt:'冬天 @Image1 雪景',error:''});
+  });
+  it.each([false,true])('connects the named local node even when its URL is shared with another node, linked=%s', linked => {
+    const copy = {...last,src:first.src};
+    const refs = linked ? [first] : [];
+    const local = {...doc,nodes:[target,first,copy],edges:refs.map(n=>({id:'in',from:n.id,to:target.id}))};
+    const d: GenerationDraft = {...draft,prompt:'冬天。',videoMode:'reference',referenceBindings:linked ? {图片1:first.id} : {}};
+    const current = currentAssets(refs,d.referenceBindings!,local.id);
+    const m = matchAssets(d.prompt,current,projectAssets([],local,target.id),limits);
+    const selected = prepareSelection(m,m.groups.map(g=>g.candidates[0]));
+    expect(selected.additions.map(asset=>asset.id)).toEqual([copy.id]);
+    const planned = planSmartReferences(local,[],target,refs,d,selected,limits,at);
+    expect(planned.next.edges.map(edge=>edge.from)).toEqual(linked ? [first.id,copy.id] : [copy.id]);
+    expect(planned.draft.prompt).toBe(linked ? '冬天 @Image2。' : '冬天 @Image1。');
+    expect(planned.draft.referenceBindings?.[linked ? '图片2' : '图片1']).toBe(copy.id);
+  });
+  it('keeps identically named remote nodes independent on an empty canvas, but still deduplicates plain library copies', () => {
+    const a = {...newDocument('甲项目'),nodes:[first]};
+    const b = {...newDocument('乙项目'),nodes:[{...first}]};
+    const local = {...newDocument(),nodes:[target]};
+    const d: GenerationDraft = {...draft,prompt:'春天。',videoMode:'reference'};
+    const m = matchAssets(d.prompt,[],projectAssets([a,b],local,target.id),limits);
+    expect(m.groups[0].candidates.map(asset=>asset.projectId)).toEqual([a.id,b.id]);
+    const selected = prepareSelection(m,[m.groups[0].candidates[1]]);
+    const planned = planSmartReferences(local,[a,b],target,[],d,selected,limits,at);
+    const attached = planned.next.nodes.find(n=>n.id===planned.next.edges[0].from);
+    expect(attached?.origin).toMatchObject({projectId:b.id,nodeId:first.id});
+    const ordinary = matchAssets(d.prompt,[],projectAssets([a,b]),limits);
+    expect(ordinary.groups[0].candidates).toHaveLength(1);
+  });
+  it.each(['@Image1','参考图片1','@1'])('protects unseen %s in connected text from an accidental new binding', token => {
+    const text = {...newNode('text',at),text:'继续使用 '+token+' 的人物'};
+    const local = {...doc,nodes:[target,text,first],edges:[{id:'in',from:text.id,to:target.id}]};
+    const d: GenerationDraft = {...draft,prompt:'春天。',videoMode:'reference'};
+    expect(() => planSmartReferences(local,[],target,[text],d,match(local,d),limits,at)).toThrow('上级文字节点');
+    expect(local.edges).toHaveLength(1);
+    expect(text.text).toBe('继续使用 '+token+' 的人物');
+  });
 });

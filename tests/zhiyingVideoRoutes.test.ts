@@ -25,6 +25,8 @@ import { privateMediaStore } from '../server/routes/media.js';
 import { downloadAndLocalizeVideo } from '../server/services/videoLocalizationService.js';
 import { ZHIYING_BASE_URL, ZHIYING_VIDEO_MODELS } from '../shared/zhiyingVideo.js';
 import { bindReferences, resolveReferenceMentions } from '../client/src/canvas/referenceMentions';
+import { matchAssets, prepareSelection } from '../client/src/utils/smartReferences';
+import { resumeSpecificationTasks } from '../server/services/specificationGenerationService.js';
 import { newNode } from '../client/src/canvas/model';
 vi.mock('../server/services/videoDurationProbe.js', () => ({ probeVideoBufferDuration: vi.fn(async () => 1) }));
 
@@ -297,6 +299,95 @@ it('dispatches every inline batch reference in its original order', async () => 
   });
   expect(uploaded).toEqual(images);
   expect(created[0].payload).toMatchObject({duration:7,reference_images:['file_1','file_2']});
+  expect(accountBalance()).toBe(98);
+});
+
+function smartMedia(numberedNames = false) {
+  const bytes = { image: Buffer.from([137,80,78,71,13,10,26,10,0]), video: Buffer.from([0,0,0,24,102,116,121,112,105,115,111,109]), audio: Buffer.from('ID3voice') };
+  const mime = { image: 'image/png', video: 'video/mp4', audio: 'audio/mpeg' };
+  const titles = numberedNames
+    ? { image: ['图片1.png', '图片2.png'], video: ['视频1.mp4', '视频2.mp4'], audio: ['音频1.mp3', '音频2.mp3'] }
+    : { image: ['张三', '小红'], video: ['跑步', '跳跃'], audio: ['张三', '小红'] };
+  const library = (['image', 'video', 'audio'] as const).flatMap(kind => titles[kind].map((title, i) => ({
+    id: kind + i, kind, title, src: 'data:' + mime[kind] + ';base64,' + Buffer.concat([bytes[kind], Buffer.from([i + 1])]).toString('base64'),
+  })));
+  const plan = matchAssets(numberedNames ? '图片2.png、图片1.png、视频2.mp4、视频1.mp4、音频2.mp3、音频1.mp3。'
+    : '小红和张三跳跃，再跑步，张三说：“好”。小红说：“行”。', [], library, { image: 9, video: 3, audio: 3 });
+  const result = prepareSelection(plan, plan.groups.map(g => g.candidates[0]));
+  const list = (kind: string) => result.additions.filter(a => a.kind === kind).map(a => a.src);
+  return { prompt: result.prompt, reference_images: list('image'), reference_videos: list('video'), audio_urls: list('audio') };
+}
+
+it.each([line1, line2])('keeps numbered filenames literal next to actual smart references on %s', async model => {
+  const media = smartMedia(true);
+  expect(media.prompt).toBe('图片2.png @Image1、图片1.png @Image2、视频2.mp4 @Video1、视频1.mp4 @Video2、音频2.mp3 @Audio1、音频1.mp3 @Audio2。');
+  const response = await call('/api/video/generate', { model, ...media });
+  expect(response.ok).toBe(true);
+  await response.text();
+  await vi.waitFor(() => expect(db.select().from(contents).get()?.status).toBe('completed'));
+  expect(created[0].payload).toMatchObject({ prompt: media.prompt, reference_images: ['file_1','file_2'],
+    reference_videos: ['file_3','file_4'], reference_audios: ['file_5','file_6'] });
+  expect(uploaded.map(bytes => bytes.at(-1))).toEqual([2,1,2,1,2,1]);
+});
+
+async function startSmartBatch(model: string) {
+  const media = smartMedia();
+  expect(media.prompt).toBe('小红 @Image1 和张三 @Image2 跳跃 @Video1，再跑步 @Video2，张三 @Audio1 说：“好”。小红 @Audio2 说：“行”。');
+  const batch = { name: '混合引用', model, aspect_ratio: '16:9', resolution: '720p', video_length: 7, autoRetry: false, maxRetries: 0,
+    creatives: [{ ...media, count: 1, reference_videos: ['', ...media.reference_videos], audio_urls: [media.audio_urls[0], ' ', media.audio_urls[1]] }] };
+  expect(await (await call('/api/video-batches/quote', batch)).json()).toMatchObject({ unitCost: 2, total: 1 });
+  expect(uploaded).toHaveLength(0);
+  const result = await (await call('/api/video-batches', { ...batch, requestKey: 'smart-batch-0001', expectedUnitCost: 2 })).json() as any;
+  expect(result.items).toHaveLength(1);
+  expireBatchUndoWindow(result);
+  return { batchId: result.id, itemId: result.items[0].id, prompt: media.prompt };
+}
+
+it.each([line1, line2])('keeps independent image, video and audio order through batch submission and retry on %s', async model => {
+  reject = true;
+  const { batchId, itemId, prompt } = await startSmartBatch(model);
+  await vi.waitFor(() => { tickVideoBatches(); expect(batchStore.item(itemId).status).toBe('failed'); });
+  expect(created[0].payload).toMatchObject({ prompt, reference_images: ['file_1','file_2'],
+    reference_videos: ['file_3','file_4'], reference_audios: ['file_5','file_6'] });
+  expect(uploaded.map(bytes => bytes.at(-1))).toEqual([2,1,2,1,1,2]);
+  expect(accountBalance()).toBe(100);
+  reject = false;
+  const retry = await call('/api/video-batches/' + batchId + '/retry-failed', {
+    requestKey: 'smart-batch-retry-0002', expectedRetry: { items: [{ id: itemId, attempts: 1 }], amount: 2 },
+  });
+  expect(retry.ok).toBe(true);
+  expect(batchStore.item(itemId)).toMatchObject({ status: 'queued', billing_state: 'reserved' });
+  sqlite.prepare('UPDATE video_batch_items SET next_run=0 WHERE id=?').run(itemId);
+  await vi.waitFor(() => { tickVideoBatches(); expect(batchStore.item(itemId).status).toBe('completed'); });
+  expect(created).toHaveLength(2);
+  expect(created[1].payload).toMatchObject({ prompt, reference_images: ['file_7','file_8'],
+    reference_videos: ['file_9','file_10'], reference_audios: ['file_11','file_12'] });
+  expect(uploaded.slice(6).map(bytes => bytes.at(-1))).toEqual([2,1,2,1,1,2]);
+  expect(accountBalance()).toBe(98);
+});
+
+it('recovers a lost batch receipt with the original file IDs, body and key and no additional uploads', async () => {
+  const mockTransport = globalThis.fetch;
+  let lost = false;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+    const response = await mockTransport(url, init);
+    if (new URL(url).pathname === '/v1/generations' && !lost) {
+      lost = true;
+      throw new Error('simulated disconnect after submission');
+    }
+    return response;
+  }));
+  const { itemId } = await startSmartBatch(line1);
+  await vi.waitFor(() => { tickVideoBatches(); expect(batchStore.item(itemId).status).toBe('review'); });
+  expect(created).toHaveLength(1);
+  expect(created[0].key).toBeTruthy();
+  expect(uploaded.map(bytes => bytes.at(-1))).toEqual([2,1,2,1,1,2]);
+  sqlite.prepare("UPDATE contents SET metadata=json_set(metadata,'$.zhiyingResumeAt',0) WHERE id=?").run(batchStore.item(itemId).content_id);
+  resumeSpecificationTasks();
+  resumeSpecificationTasks();
+  await vi.waitFor(() => { tickVideoBatches(); expect(batchStore.item(itemId).status).toBe('completed'); });
+  expect(created).toEqual([created[0], created[0]]);
+  expect(uploaded).toHaveLength(6);
   expect(accountBalance()).toBe(98);
 });
 

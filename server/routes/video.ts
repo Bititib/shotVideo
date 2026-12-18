@@ -1,4 +1,5 @@
 import { prepareMediaSubmission, renderMediaReferences } from '../../shared/mediaReferences.js';
+import { directVideoReferenceLimits } from '../../shared/canvasVideoReferences.js';
 import { isHussChannel } from '../services/hussVideoAdapter.js';
 import { zonghengProtocol, zonghengProtocolSnapshot, zonghengTaskChannel, v6kQueryRetryDelay, isRetiredZonghengTask, RETIRED_ZONGHENG_MESSAGE } from '../services/zonghengProtocol.js';
 import { normalizeSnumomNsfwRequestBody } from '../services/snumomWanAdapter.js';
@@ -58,6 +59,7 @@ import { calculateSuccessRate, isWithinRecentDays } from '../services/successRat
 import { calculateVideoModelStatus } from '../services/videoModelStatusService.js';
 import {
   buildHmStudioVideoPayload,
+  hmEditorMode,
   hmStudioCreateUrl,
   hmStudioTaskUrl,
   isHmStudioChannel,
@@ -829,9 +831,14 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
   }
 
   const meta = MODEL_META[model];
+  if (![rawReferenceImages, reference_videos, audio_urls].every(list =>
+      list == null || (Array.isArray(list) && list.every(item => typeof item === 'string' && item.trim()))) ||
+      ![first_frame,last_frame,reference_video,audio_url].every(value => !value || (typeof value === 'string' && value.trim()))) {
+    return res.status(400).json({ error: '参考素材包含空项或无效地址，请检查图片、视频和音频的顺序' });
+  }
   try {
     prompt = prepareMediaSubmission(prompt, { images: reference_images, videos: finalVideos, audios: finalAudios },
-      Number(Boolean(first_frame)) + Number(Boolean(last_frame))).prompt;
+      Number(Boolean(first_frame)) + Number(Boolean(last_frame)), true).prompt;
   } catch (error: any) {
     return res.status(400).json({ error: error.message });
   }
@@ -1052,7 +1059,9 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
   if (model === SNUMOM_MUSE_MODEL && channel?.modelMapping?.[model] && channel.modelMapping[model] !== SNUMOM_MUSE_MODEL) return res.status(400).json({error:'Muse Video 上游型号映射不一致，本次未扣费'});
   let failoverReason = siYueTianSelection?.reason || '';
   let failoverFrom = siYueTianSelection?.kind === 'julun' ? 'siyuetian' : '';
-  if (!channel && model === HM_STUDIO_PRIMARY_VIDEO_MODEL) {
+  // Overflow adapters only accept ordinary media. Never drop dedicated frames.
+  const allowHmOverflow = !first_frame && !last_frame;
+  if (!channel && model === HM_STUDIO_PRIMARY_VIDEO_MODEL && allowHmOverflow) {
     const overflowPlan = findHmStudioOverflowPlan(overflowInput);
     if (overflowPlan) {
       channel = overflowPlan.channel;
@@ -1066,7 +1075,7 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
   }
   if (isHmStudioChannel(channel)) {
     const poolLoad = hmStudioQueue.getPoolLoad(hmStudioPoolKey(channel));
-    const overflowPlan = poolLoad.limit > 0 && poolLoad.load >= poolLoad.limit
+    const overflowPlan = allowHmOverflow && poolLoad.limit > 0 && poolLoad.load >= poolLoad.limit
       ? findHmStudioOverflowPlan(overflowInput)
       : null;
     if (overflowPlan) {
@@ -1087,6 +1096,78 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
     } catch { /* skip */ }
   }
 
+  const isSeedanceFast = model === 'seedance-2.0-fast';
+  const isSoraV4 = model === 'sora-v4-fast' || model === 'sora-v4-pro';
+  const isSudaShui = meta?.series === 'sudashui';
+  const isVeoOmni = model === 'veo-omni-flash';
+  const isVeoOmniEdit = model === 'veo-omni-flash-video-edit';
+  const isVeo31 = model === 'veo-3-1';
+  const isWan30 = model === 'wan3.0th' || isSnumomWan30VideoModel(model);
+  const isSeedanceJsonModel = [
+    ...SI_YUE_TIAN_C2_MODELS.map(spec => spec.id),
+    ...SI_YUE_TIAN_SEEDANCE_25_VIDEO_MODELS,
+    ...(isSiYueTianChannel(channel) ? ['sd2-mini', 'seedance2.0-933', 'seedance2.0 933'] : []),
+    'seedance-2.0',
+    'sd2-c7',
+    'sd2.5',
+    'seedance-2.0-720p',
+    'seedance-2.0-fast-720p',
+    'seedance-720',
+    'cd-seedance-2.0-720p',
+    'nd-seedance-2.0-480p',
+    'nd-seedance-2.0-720p',
+    'vd-seedance-2.5-480p',
+    'vd-seedance-2.5-720p',
+    'td-seedance-2.5-720p',
+    'xd-seedance-2.5-720p'
+  ].includes(model);
+
+  // Use the same protocol and limits for validation, batch reservation and
+  // actual delivery. Channel adapters above the model branches own their limits.
+  const directModelFields = !isZonghengChannel(channel) && !isHayaChannel(channel) && !isHmStudioChannel(channel)
+    && !isWxHaidiYueChannel(channel) && !isMjNewApiChannel(channel) && !isLongxiaChannel(channel) && !isMiaowuChannel(channel);
+  const snumomMedia = isSnumomWanChannel(channel) && (isWan30 || model === SNUMOM_MUSE_MODEL
+    || model === SNUMOM_SD_MINI_MODEL || model === SNUMOM_GROK_IMAGINE_VIDEO_MODEL);
+  const multipart = directModelFields && !isSeedanceJsonModel && !isSeedanceFast && !isSudaShui && !isSoraV4
+    && !isVeo31 && !isVeoOmni && !isVeoOmniEdit && !isWan30 && !snumomMedia && !isJulunMinimaxH3Model(model)
+    && !(model === SI_YUE_TIAN_PRIMARY_VIDEO_MODEL && isJulunChannel(channel));
+  if ((first_frame || last_frame) && !isHmStudioChannel(channel) && !isZonghengChannel(channel)
+    && !snumomMedia && !(directModelFields && (isSoraV4 || isVeo31)))
+    return res.status(400).json({ error: '当前线路没有独立首尾帧字段，请使用普通参考图' });
+  if (directModelFields) {
+    const direct = directVideoReferenceLimits(model);
+    if (isSoraV4) {
+      if ((first_frame || last_frame) && reference_images.length)
+        return res.status(400).json({ error: 'Sora V4 首尾帧不能和普通参考图混用' });
+      if (last_frame && !first_frame) return res.status(400).json({ error: 'Sora V4 使用尾帧时必须同时提供首帧' });
+    }
+    const siYueTianSeedance25Spec = getSiYueTianSeedance25VideoSpec(model);
+    const c2Spec = getSiYueTianC2Model(model);
+    const isVd25 = model === 'vd-seedance-2.5-480p' || model === 'vd-seedance-2.5-720p';
+    const isAd25 = model === 'ad-seedance-2.5-480p';
+    const maxImgCount = c2Spec?.images ?? (siYueTianSeedance25Spec
+      ? SI_YUE_TIAN_SEEDANCE_25_MAX_IMAGES
+      : ((isAd25 || model === 'sd2.5') ? 30 : 9));
+    const isNoVideoModel = Boolean(siYueTianSeedance25Spec) || model === 'sd2.5' || model === 'sd2-mini' || model === 'seedance2.0-933' || model === 'seedance2.0 933' || model.includes('noface');
+    const maxVidCount = c2Spec?.videos ?? (isAd25 ? 10 : (isNoVideoModel ? 0 : 3));
+    const maxAudCount = c2Spec?.audios ?? (siYueTianSeedance25Spec
+      ? SI_YUE_TIAN_SEEDANCE_25_MAX_AUDIOS
+      : (isAd25 ? 10 : (isVd25 ? 0 : (model === 'sd2.5' ? 0 : 3))));
+    const limits = direct && (isSudaShui || isSeedanceJsonModel || isSoraV4) ? [direct.images, direct.videos, direct.audios]
+      : isSudaShui ? [9, 3, 3]
+      : isSeedanceJsonModel ? [maxImgCount, maxVidCount, maxAudCount]
+      : isVeo31 ? [9, 0, 0]
+      : isVeoOmni || isSeedanceFast ? [Infinity, 0, 0]
+      : multipart ? [model === SNUMOM_SD_MINI_MODEL ? SNUMOM_SD_MINI_MAX_IMAGES : meta?.requireRef ? 1 : 5, 0, 0]
+      : undefined;
+    if (limits) {
+      const submitted = [reference_images.length, finalVideos.length, finalAudios.length];
+      const over = submitted.findIndex((count, i) => count > limits[i]);
+      if (over >= 0) return res.status(400).json({ error: model + ' 的' + ['图片','视频','音频'][over] +
+        '参考上限为 ' + limits[over] + '，当前选择 ' + submitted[over] + ' 个，请调整后再提交' });
+    }
+  }
+
   if (isSnumomWanChannel(dbChannel) && (first_frame || last_frame)) {
     if (reference_images.length > 0 || finalVideos.length > 0 || finalAudios.length > 0 || snumomInputMedia.length > 0) {
       return res.status(400).json({ error: 'snumom 首帧/尾帧不能与普通参考图、视频、音频或文档/网页混用' });
@@ -1103,9 +1184,13 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
     const requestOrigin = `${req.headers['x-forwarded-proto'] || req.protocol}://${req.get('host')}`;
     if (isHmStudioChannel(channel)) {
       const count = reference_images.length;
+      hmEditorMode({ model: upstreamModel, imageSources: reference_images, videoSources: finalVideos,
+        audioSources: finalAudios, firstFrame: first_frame, lastFrame: last_frame, functionMode: req.body.function_mode });
       const prepared = await prepareHmReferenceImages([
         ...reference_images, ...(first_frame ? [first_frame] : []), ...(last_frame ? [last_frame] : []),
       ], process.env.BACKEND_URL || requestOrigin, [requestOrigin]);
+      if (prepared.length !== count + Number(!!first_frame) + Number(!!last_frame) || prepared.some(src => !src))
+        throw new Error('参考图处理后与原素材数量不一致，请重新选择素材');
       reference_images = prepared.slice(0, count);
       if (last_frame) last_frame = prepared[count + Number(Boolean(first_frame))];
       if (first_frame) first_frame = prepared[count];
@@ -1118,6 +1203,8 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
   } catch (error: any) {
     return res.status(400).json({ error: error.message });
   }
+  if (multipart && reference_images.some(src => !/^data:image\/[\w.+-]+;base64,.+$/.test(src)))
+    return res.status(400).json({ error: '当前线路只支持图片文件，请重新上传参考图' });
   if (isZonghengChannel(channel)) {
     try {
       buildZonghengVideoPayload({ model: upstreamModel, prompt, seconds: Number(video_length), ratio: aspect_ratio, resolution,
@@ -1586,9 +1673,6 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
   const getPreparedWxVideos = () => finalVideos.map(source => publishReferenceUrl(source, wxMediaBaseUrl));
   const getPreparedWxAudios = () => finalAudios.map(source => publishReferenceUrl(source, wxMediaBaseUrl));
   const size = RATIO_TO_SIZE[aspect_ratio] || '1280x720';
-  const isSeedanceFast = model === 'seedance-2.0-fast';
-  const isSoraV4 = model === 'sora-v4-fast' || model === 'sora-v4-pro';
-  const isSudaShui = meta?.series === 'sudashui';
   let isHmStudio = isHmStudioChannel(channel);
   let isWxHaidiYue = isWxHaidiYueChannel(channel);
   let isJulunSd25 = model === SI_YUE_TIAN_PRIMARY_VIDEO_MODEL && isJulunChannel(channel);
@@ -1603,28 +1687,6 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
   let zonghengInitialTask: any;
   let snumomInitialTask: any;
   let zonghengDelay = 20_000;
-  const isVeoOmni = model === 'veo-omni-flash';
-  const isVeoOmniEdit = model === 'veo-omni-flash-video-edit';
-  const isVeo31 = model === 'veo-3-1';
-  const isWan30 = model === 'wan3.0th' || isSnumomWan30VideoModel(model);
-  const isSeedanceJsonModel = [
-    ...SI_YUE_TIAN_C2_MODELS.map(spec => spec.id),
-    ...SI_YUE_TIAN_SEEDANCE_25_VIDEO_MODELS,
-    'seedance-2.0',
-    'sd2-c7',
-    'sd2.5',
-    'seedance-2.0-720p',
-    'seedance-2.0-fast-720p',
-    'seedance-720',
-    'cd-seedance-2.0-720p',
-    'nd-seedance-2.0-480p',
-    'nd-seedance-2.0-720p',
-    'vd-seedance-2.5-480p',
-    'vd-seedance-2.5-720p',
-    'td-seedance-2.5-720p',
-    'xd-seedance-2.5-720p'
-  ].includes(model);
-
   if (isHmStudio && contentId !== null) {
     try {
       if (!db.update(contents).set({ status: 'queued' }).where(and(eq(contents.id, contentId),
@@ -1865,6 +1927,7 @@ sendEvent({ type: 'status', message: 'Haya 提交结果待核实，费用保留�
     } else if (isHmStudio) {
       sendEvent({ type: 'status', message: '正在整理素材并提交 HM Studio 任务...' });
       const payload = buildHmStudioVideoPayload({
+        editorReferences: true,
         functionMode: req.body.function_mode,
         localMediaBaseUrl: process.env.BACKEND_URL || `${req.protocol}://${req.get('host')}`,
         model: upstreamModel,
@@ -2035,15 +2098,15 @@ sendEvent({ type: 'status', message: 'Haya 提交结果待核实，费用保留�
       sendEvent({ type: 'status', message: '正在上传素材并提交 SudaShui 任务...' });
 
       const imageUrls: string[] = [];
-      for (const img of (reference_images || []).slice(0, 9)) {
+      for (const img of (reference_images || [])) {
         imageUrls.push(await uploadToSudaShui(img, process.env.BACKEND_URL || `${req.protocol}://${req.get('host')}`));
       }
       const videoUrls: string[] = [];
-      for (const v of finalVideos.slice(0, 3)) {
+      for (const v of finalVideos) {
         videoUrls.push(await uploadToSudaShui(v, process.env.BACKEND_URL || `${req.protocol}://${req.get('host')}`));
       }
       const audioUpUrls: string[] = [];
-      for (const a of finalAudios.slice(0, 3)) {
+      for (const a of finalAudios) {
         audioUpUrls.push(await uploadToSudaShui(a, process.env.BACKEND_URL || `${req.protocol}://${req.get('host')}`));
       }
 
@@ -2084,11 +2147,11 @@ sendEvent({ type: 'status', message: 'Haya 提交结果待核实，费用保留�
 
       // 将 base64 素材保存到本地并生成自托管公网 URL
       const imageUrls: string[] = [];
-      for (const img of (reference_images || []).slice(0, 4)) {
+      for (const img of reference_images) {
         const url = convertBase64ToPublicUrl(img, 'sora_ref', req);
         if (url) imageUrls.push(url);
       }
-      const videoUrl = reference_video ? convertBase64ToPublicUrl(reference_video, 'sora_vid', req) : undefined;
+      const videoUrl = finalVideos.length ? convertBase64ToPublicUrl(finalVideos[0], 'sora_vid', req) : undefined;
       const firstFrameUrl = first_frame ? convertBase64ToPublicUrl(first_frame, 'sora_ff', req) : undefined;
       const lastFrameUrl = last_frame ? convertBase64ToPublicUrl(last_frame, 'sora_lf', req) : undefined;
 
@@ -2223,7 +2286,7 @@ sendEvent({ type: 'status', message: 'Haya 提交结果待核实，费用保留�
       sendEvent({ type: 'status', message: '正在处理素材并提交 Veo 3-1 任务...' });
 
       const imageUrls: string[] = [];
-      for (const img of (reference_images || []).slice(0, 9)) {
+      for (const img of (reference_images || [])) {
         const url = convertBase64ToPublicUrl(img, 'veo31_ref', req);
         if (url) imageUrls.push(url);
       }
@@ -2356,7 +2419,7 @@ sendEvent({ type: 'status', message: 'Haya 提交结果待核实，费用保留�
       }
       const job = await createResp.json() as any;
       videoId = job.id || job.task_id;
-    } else if (isSnumomWan && (isWan30 || model === SNUMOM_MUSE_MODEL || model === SNUMOM_SD_MINI_MODEL || model === SNUMOM_GROK_IMAGINE_VIDEO_MODEL)) {
+    } else if (snumomMedia) {
       const snumomModelLabel = model === SNUMOM_MUSE_MODEL ? 'Muse Video' : model === SNUMOM_SD_MINI_MODEL ? 'SD Mini' : model === SNUMOM_GROK_IMAGINE_VIDEO_MODEL ? 'Grok 1.5' : 'WAN3.0';
       sendEvent({ type: 'status', message: `正在整理并提交 snumom ${snumomModelLabel} 任务...` });
 
@@ -2529,29 +2592,17 @@ sendEvent({ type: 'status', message: 'Haya 提交结果待核实，费用保留�
 
       // 将 base64 素材保存到本地并生成自托管公网 URL
       const imageUrls: string[] = [];
-      const siYueTianSeedance25Spec = getSiYueTianSeedance25VideoSpec(model);
-      const c2Spec = getSiYueTianC2Model(model);
-      const isVd25 = model === 'vd-seedance-2.5-480p' || model === 'vd-seedance-2.5-720p';
-      const isAd25 = model === 'ad-seedance-2.5-480p';
-      const maxImgCount = c2Spec?.images ?? (siYueTianSeedance25Spec
-        ? SI_YUE_TIAN_SEEDANCE_25_MAX_IMAGES
-        : ((isAd25 || model === 'sd2.5') ? 30 : 9));
-      for (const img of (reference_images || []).slice(0, maxImgCount)) {
+      for (const img of (reference_images || [])) {
         const url = convertBase64ToPublicUrl(img, 'sd2_ref', req);
         if (url) imageUrls.push(url);
       }
       const videoRefUrls: string[] = [];
-      const isNoVideoModel = Boolean(siYueTianSeedance25Spec) || model === 'sd2.5' || model === 'sd2-mini' || model === 'seedance2.0-933' || model === 'seedance2.0 933' || model.includes('noface');
-      const maxVidCount = c2Spec?.videos ?? (isAd25 ? 10 : (isNoVideoModel ? 0 : 3));
-      for (const v of finalVideos.slice(0, maxVidCount)) {
+      for (const v of finalVideos) {
         const url = convertBase64ToPublicUrl(v, 'sd2_vid', req);
         if (url) videoRefUrls.push(url);
       }
       const audioRefUrls: string[] = [];
-      const maxAudCount = c2Spec?.audios ?? (siYueTianSeedance25Spec
-        ? SI_YUE_TIAN_SEEDANCE_25_MAX_AUDIOS
-        : (isAd25 ? 10 : (isVd25 ? 0 : (model === 'sd2.5' ? 0 : 3))));
-      for (const a of finalAudios.slice(0, maxAudCount)) {
+      for (const a of finalAudios) {
         const url = convertBase64ToPublicUrl(a, 'sd2_aud', req);
         if (url) audioRefUrls.push(url);
       }
@@ -2666,13 +2717,8 @@ sendEvent({ type: 'status', message: 'Haya 提交结果待核实，费用保留�
       formData.append('size', size);
       formData.append('resolution_name', resolution);
 
-      // 参考图：将 base64 dataURL 转为 Blob 文件上传
-      // 1.0-video 和 1.5-fast 支持最多 7 张参考图，其余 1.5-preview/1.5-1080p 仅允许 1 张，其它默认最多 5 张
-      const maxRefs = model === SNUMOM_SD_MINI_MODEL
-        ? SNUMOM_SD_MINI_MAX_IMAGES
-        : meta?.requireRef ? 1 : 5;
       if (hasRef) {
-        for (let i = 0; i < Math.min(reference_images.length, maxRefs); i++) {
+        for (let i = 0; i < reference_images.length; i++) {
           const dataUrl: string = reference_images[i];
           const matches = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
           if (matches) {
@@ -2689,7 +2735,7 @@ sendEvent({ type: 'status', message: 'Haya 提交结果待核实，费用保留�
       const headers: Record<string, string> = {};
       if (channel.apiKey) headers['Authorization'] = `Bearer ${channel.apiKey}`;
 
-      console.log(`[video] Step1 创建任务: model=${model} seconds=${video_length} hasRef=${hasRef} refCount=${hasRef ? Math.min(reference_images.length, 5) : 0}`);
+      console.log(`[video] Step1 创建任务: model=${model} seconds=${video_length} hasRef=${hasRef} refCount=${reference_images.length}`);
 
       const createResp = await submitVideoRequest(`${baseUrl}/v1/videos`, {
         method: 'POST',
@@ -3425,6 +3471,7 @@ export function enqueueHmStudioVideoContent(contentId: number): HmStudioQueueSna
           } catch { }
           selectedHmUpstreamModel = selectedMapping[model] || model;
           const payload = buildHmStudioVideoPayload({
+            editorReferences: latestMeta.billingSource === 'user',
             model: selectedHmUpstreamModel,
             prompt: String(latestMeta.prompt || latest.inputText || '').trim(),
             duration: Number(latestMeta.seconds) || 6,
@@ -3468,7 +3515,8 @@ export function enqueueHmStudioVideoContent(contentId: number): HmStudioQueueSna
           }
 
           const attemptedFallbackIds = new Set<number>();
-          let overflowPlan = findHmStudioOverflowPlan(overflowRequest, attemptedFallbackIds);
+          let overflowPlan = latestMeta.billingSource === 'user' && (firstFrame || lastFrame)
+            ? null : findHmStudioOverflowPlan(overflowRequest, attemptedFallbackIds);
           while (overflowPlan) {
             attemptedFallbackIds.add(overflowPlan.channel.id);
             const fallbackChannel = overflowPlan.channel;

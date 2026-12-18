@@ -1,4 +1,4 @@
-import { renderMediaReferences } from '../../../shared/mediaReferences';
+import { MEDIA_REFERENCE_NAMES, parseMediaReferences, renderMediaReferences } from '../../../shared/mediaReferences';
 export interface VideoReferenceCounts {
   images: number;
   videos: number;
@@ -68,10 +68,38 @@ export function getVideoReferenceCounts(metadata: unknown): VideoReferenceCounts
 
 export function restoreVideoPromptRefs(targetPrompt: string): string {
   if (!targetPrompt) return '';
-  return renderMediaReferences(targetPrompt,{include:ref=>ref.syntax!=='bare'});
+  return renderMediaReferences(targetPrompt,{syntax:'editor',include:ref=>ref.syntax!=='bare'});
 }
 
 export type VideoPromptReferenceLabel = '图' | '视频' | '音频';
+
+const referenceKinds = { 图: 'image', 视频: 'video', 音频: 'audio' } as const;
+
+/** Rewrite from the original offsets once, so swapping 1 and 2 cannot collapse both onto 1. */
+function rewriteReferenceIndices(
+  prompt: string, label: VideoPromptReferenceLabel, resolve: (index: number) => number | null | undefined,
+): string {
+  let result = '', cursor = 0;
+  for (const ref of parseMediaReferences(prompt)) {
+    if (ref.kind !== referenceKinds[label] || ref.syntax === 'bare' || !Number.isSafeInteger(ref.index) || ref.index < 1) continue;
+    const next = resolve(ref.index);
+    // An out-of-range handwritten reference is not an asset to silently discard.
+    if (next === undefined || next !== null && (!Number.isSafeInteger(next) || next < 1)) continue;
+    result += prompt.slice(cursor, ref.start);
+    cursor = ref.start + ref.text.length;
+    if (next !== null) result += '@' + MEDIA_REFERENCE_NAMES[ref.kind] + next;
+    else if (/[ \t]/.test(prompt.charAt(cursor))) cursor++;
+  }
+  return result + prompt.slice(cursor);
+}
+
+/** Entry i describes old slot i+1. Values are one-based new slots, null means deleted. */
+export function remapVideoPromptReferences(
+  prompt: string, label: VideoPromptReferenceLabel, originalToNext: readonly (number | null)[],
+): string {
+  if (!prompt || originalToNext.every((next, i) => next === i + 1)) return prompt;
+  return rewriteReferenceIndices(prompt, label, index => originalToNext[index - 1]);
+}
 
 /** Remove one visible reference mention and keep later numbered mentions aligned with the asset list. */
 export function removeVideoPromptReference(
@@ -79,22 +107,18 @@ export function removeVideoPromptReference(
   label: VideoPromptReferenceLabel,
   removedIndex: number,
 ): string {
-  if (!prompt || removedIndex < 1) return prompt;
-
-  const name = {图:'Image',视频:'Video',音频:'Audio'}[label];
-  return restoreVideoPromptRefs(prompt).replace(new RegExp('@' + name + '(\\d+)([ \\t]?)', 'g'), (match, rawIndex: string, space: string) => {
-    const index = Number(rawIndex);
-    if (index === removedIndex) return '';
-    return index > removedIndex ? '@' + name + (index - 1) + space : match;
-  });
+  if (!prompt || !Number.isSafeInteger(removedIndex) || removedIndex < 1) return prompt;
+  return rewriteReferenceIndices(prompt, label, index => index === removedIndex ? null : index > removedIndex ? index - 1 : index);
 }
 
 export function buildReplicatedVideoPrompt(rawPrompt: string, counts: VideoReferenceCounts): string {
   const restored = restoreVideoPromptRefs(rawPrompt);
+  const present = new Set(parseMediaReferences(restored).filter(ref => ref.syntax !== 'bare')
+    .map(ref => MEDIA_REFERENCE_NAMES[ref.kind] + ref.index));
   const missing: string[] = [];
   for (const [kind, count] of [['Image',counts.images],['Video',counts.videos],['Audio',counts.audios]] as const) {
     for (let index = 1; index <= count; index++) {
-      if (!new RegExp(`@${kind}${index}(?!\\d)`).test(restored)) missing.push(`@${kind}${index}`);
+      if (!present.has(kind + index)) missing.push(`@${kind}${index}`);
     }
   }
   return missing.length ? `${missing.join(' ')}${restored.trim() ? '\n\n' : ''}${restored.trimStart()}` : restored;

@@ -297,7 +297,10 @@ describe('documented async video channel', () => {
       const res = response(); await handleSpecificationGeneration(request({ prompt: '参考图片9 与参考图片1', seconds: undefined, reference_images: images }), res, 'video');
       expect(db.select().from(contents).all().at(-1), JSON.stringify(res.body)).toMatchObject({ status: 'completed', cost: 2 });
       const payload = JSON.parse((upstream.mock.calls[0] as any)[1].body);
-      expect(payload).toEqual({ model: '2.0B', prompt: '参考图片9 与参考图片1', seconds: 15, aspect_ratio: '9:16', reference_images: images });
+      // Legacy canvas labels are normalized at the website submission boundary.
+      expect(payload).toEqual({ model: '2.0B', prompt: '@Image9 与@Image1', seconds: 15, aspect_ratio: '9:16', reference_images: images });
+      expect(payload.reference_images[8]).toBe('https://images.example/ref-8.png');
+      expect(payload.reference_images[0]).toBe('https://images.example/ref-0.png');
       expect(payload.reference_images).toHaveLength(9);
     } finally { validate.mockRestore(); }
   });

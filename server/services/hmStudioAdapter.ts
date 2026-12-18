@@ -26,6 +26,8 @@ export type HmStudioVideoOptions = {
   upstreamChannel?: string;
   face?: unknown;
   localMediaBaseUrl?: string;
+  /** Website positions count ordinary images first, then dedicated frames. */
+  editorReferences?: boolean;
 };
 
 export type NormalizedHmStudioTask = {
@@ -132,7 +134,30 @@ function appendOmniReferences(
   if (materials.length > 0) form.append('materials', JSON.stringify(materials));
 }
 
-type HmPromptOptions = Pick<HmStudioVideoOptions, 'model' | 'prompt' | 'functionMode' | 'imageSources' | 'videoSources' | 'audioSources' | 'firstFrame' | 'lastFrame'>;
+type HmPromptOptions = Pick<HmStudioVideoOptions, 'model' | 'prompt' | 'functionMode' | 'imageSources' | 'videoSources' | 'audioSources' | 'firstFrame' | 'lastFrame' | 'editorReferences'>;
+
+// Validate before reservation and again when a queued website job is rebuilt.
+// Dedicated frame fields cannot encode additional reference images. The
+// multimodal protocol numbers *all* its images in materials order.
+export function hmEditorMode(options: Omit<HmPromptOptions, 'prompt'>) {
+  const images = options.imageSources?.length || 0;
+  const frames = Number(!!options.firstFrame) + Number(!!options.lastFrame);
+  const media = (options.videoSources?.length || 0) + (options.audioSources?.length || 0);
+  const mixed = frames > 0 && images > 0;
+  const mode = options.functionMode;
+  if (mode && !['omni_reference','first_last_frames','multi_frame'].includes(mode))
+    throw new Error('不支持此素材模式');
+  if (mode === 'first_last_frames' && (mixed || images + frames > 2 || media))
+    throw new Error('首尾帧模式不能混用普通参考素材，请切换为多模态参考');
+  if (mode === 'multi_frame' && media)
+    throw new Error('多帧模式不支持视频或音频，请切换为多模态参考');
+  if (!mode && (mixed || media)) {
+    if (!supportsHmStudioOmniReference(options.model) && !isHmStudioDdlongVideoModel(options.model))
+      throw new Error('该型号不支持混合参考素材，请单独使用首尾帧或普通参考图');
+    return 'omni_reference';
+  }
+  return mode;
+}
 
 function hmVideoMode(options: HmPromptOptions): string {
   const isNova = isHmStudioNovaVideoModel(options.model);
@@ -141,7 +166,7 @@ function hmVideoMode(options: HmPromptOptions): string {
   const audios = (options.audioSources || []).filter(Boolean);
   const explicitFrames = [options.firstFrame, options.lastFrame].filter(Boolean) as string[];
 
-  let functionMode = options.functionMode || '';
+  let functionMode = (options.editorReferences ? hmEditorMode(options) : options.functionMode) || '';
   if (!functionMode) {
     if (getHmStudioPublicVideoModel(options.model) === HM_STUDIO_SEEDANCE_V20_933_MODEL || ((isNova || isHmStudioDefaultV20Model(options.model)) && (images.length || videos.length || audios.length))) {
       functionMode = 'omni_reference';
@@ -209,12 +234,12 @@ export function buildHmStudioVideoForm(options: HmStudioVideoOptions): FormData 
       ? 'lumen' : options.upstreamChannel;
   if (upstreamChannel) form.append('channel', upstreamChannel);
 
+  const orderedImages = options.editorReferences ? [...images, ...explicitFrames] : [...explicitFrames, ...images];
   if (functionMode === 'omni_reference') {
-    appendOmniReferences(form, [...explicitFrames, ...images], videos, audios, options.localMediaBaseUrl);
+    appendOmniReferences(form, orderedImages, videos, audios, options.localMediaBaseUrl);
   } else if (functionMode === 'multi_frame') {
-    const frames = [...explicitFrames, ...images];
     const frameUrls: string[] = [];
-    frames.forEach((source, index) => {
+    orderedImages.forEach(source => {
       if (source) frameUrls.push(publishReferenceUrl(source, options.localMediaBaseUrl));
     });
     if (frameUrls.length > 0) form.append('multi_frames', JSON.stringify(frameUrls));

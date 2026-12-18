@@ -24,7 +24,11 @@ export function imageReferenceLimit(model: ImageModel | undefined): number {
 export async function generatedImageReference(url: string): Promise<string> {
   if (url.startsWith('data:image/')) return url;
   const token = localStorage.getItem('token');
-  const response = await fetch(url.startsWith('/api/media/') ? url : `/api/image-gen/download?url=${encodeURIComponent(url)}`, {
+  // A saved input belongs to the protected upload store, not the result proxy.
+  const history = url.match(/^\/(?:api\/)?uploads\/history-assets\/([a-f0-9]{64}\.[a-z0-9]+(?:\?[^#]*)?)$/i);
+  const source = history ? '/api/uploads/history-assets/' + history[1] :
+    url.startsWith('/api/media/') ? url : '/api/image-gen/download?url=' + encodeURIComponent(url);
+  const response = await fetch(source, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
   if (!response.ok) throw new Error('原图读取失败，请重新上传图片后再试');

@@ -7,7 +7,9 @@ import GeneratorPanel from '../client/src/canvas/GeneratorPanel';
 import CanvasStudio from '../client/src/canvas/CanvasStudio';
 import { newDocument, newNode, type CanvasDocument } from '../client/src/canvas/model';
 import { useAuthStore } from '../client/src/stores/authStore';
-import { streamGeneration } from '../client/src/canvas/generation';
+import { referenceDataUrl, streamGeneration } from '../client/src/canvas/generation';
+import { prepareMediaSubmission } from '../shared/mediaReferences';
+import { bindReferences } from '../client/src/canvas/referenceMentions';
 import { analysisApi } from '../client/src/api/analysis';
 import { cropBounds } from '../client/src/canvas/ImageTools';
 import { readVideoDuration } from '../client/src/canvas/videoInputs';
@@ -1065,6 +1067,107 @@ describe('project library folders', () => {
 
 
 describe('smart canvas references', () => {
+  it('sends interleaved, reordered references with matching ordinals even when the first image finishes last', async () => {
+    const media = (kind:'image'|'video'|'audio', title:string, src:string) => ({...newNode(kind,{x:0,y:0}),title,src});
+    const a=media('image','甲','/a.png'), b=media('image','乙','/b.png');
+    const walk=media('video','慢走','/walk.mp4'), run=media('video','快跑','/run.mp4');
+    const high=media('audio','高音','/high.wav'), low=media('audio','低音','/low.wav');
+    const target = {...newNode('video',{x:400,y:0}),title:'目标',generator:true};
+    const original = [a,walk,high,b,run,low], reordered = [low,run,b,high,walk,a];
+    const draft = { kind:'video' as const, videoMode:'multimodal' as const, prompt:'甲，乙，慢走，快跑，高音，低音。',
+      ratio:'16:9', model:'ad-seedance-2.5-480p', seconds:5, resolution:'480p', referenceBindings:bindReferences({},original) };
+    const board = mount({...newDocument(),nodes:[...original,target],drafts:{[target.id]:draft},
+      edges:reordered.map(node=>({id:'edge-'+node.id,from:node.id,to:target.id}))});
+    fireEvent.doubleClick(screen.getByRole('article',{name:target.title}));
+    const smart=screen.getByRole('button',{name:'智能引用'});
+    await waitFor(()=>expect(smart.hasAttribute('disabled')).toBe(false));
+    fireEvent.click(smart);
+    await waitFor(()=>expect(board.current().drafts?.[target.id].prompt).toBe('甲 @Image1，乙 @Image2，慢走 @Video1，快跑 @Video2，高音 @Audio1，低音 @Audio2。'));
+    const input = screen.getByLabelText('你想创作什么？') as HTMLTextAreaElement;
+    fireEvent.change(input,{target:{value:input.value+' 参考图片1 @1 参考视频1 参考音频1'}});
+    const submit = screen.getByRole('button',{name:'生成视频',exact:true});
+    await waitFor(()=>expect(submit.hasAttribute('disabled')).toBe(false));
+    vi.mocked(referenceDataUrl).mockImplementationOnce(async src=>{await new Promise(r=>setTimeout(r,15));return 'bytes:'+src;})
+      .mockImplementationOnce(async src=>'bytes:'+src);
+    vi.mocked(streamGeneration).mockImplementation(async (_kind,_params,_signal,cb)=>cb({type:'complete',videoUrl:'/result.mp4'}));
+    fireEvent.click(submit);
+    await waitFor(()=>expect(streamGeneration).toHaveBeenCalledOnce());
+    const params = vi.mocked(streamGeneration).mock.calls[0][1] as any;
+    expect(prepareMediaSubmission(params.prompt,{images:params.reference_images,videos:params.reference_videos,audios:params.audio_urls}))
+      .toEqual({ prompt:'甲 @Image2，乙 @Image1，慢走 @Video2，快跑 @Video1，高音 @Audio2，低音 @Audio1。 @Image2 @Image2 @Video2 @Audio2',
+        images:['bytes:/b.png','bytes:/a.png'], videos:['/run.mp4','/walk.mp4'], audios:['/low.wav','/high.wav'] });
+  });
+
+  it('pauses automatic insertion until a manual choice finishes and does not repeat the result', async () => {
+    const first = {...newNode('image',{x:0,y:0}),title:'甲',src:'/a.png'};
+    const second = {...newNode('image',{x:0,y:300}),title:'乙',src:'/b.png'};
+    const target = {...newNode('video',{x:400,y:0}),title:'目标',generator:true};
+    const board = mount({...newDocument(),nodes:[first,second,target]});
+    fireEvent.doubleClick(screen.getByRole('article',{name:target.title}));
+    const auto=screen.getByRole('switch',{name:'自动匹配素材'});
+    await waitFor(()=>expect(auto.hasAttribute('disabled')).toBe(false));
+    fireEvent.click(auto);
+    const input=screen.getByLabelText('你想创作什么？') as HTMLTextAreaElement;
+    input.focus();
+    fireEvent.change(input,{target:{value:'甲经过@',selectionStart:4}});
+    await act(async()=>{await new Promise(r=>setTimeout(r,1050));});
+    expect(input.value).toBe('甲经过@');
+    expect(board.current().edges).toHaveLength(0);
+    fireEvent.click(screen.getByRole('option',{name:/乙/}));
+    expect(input.value).toBe('甲经过@Image1 ');
+    await waitFor(()=>expect(input.value).toBe('甲 @Image2 经过@Image1 '),{timeout:3000});
+    const edits = board.onChange.mock.calls.length;
+    await act(async()=>{await new Promise(r=>setTimeout(r,1050));});
+    expect(board.onChange.mock.calls.length).toBe(edits);
+    expect(board.current().edges.map(e=>e.from)).toEqual([second.id,first.id]);
+    expect(streamGeneration).not.toHaveBeenCalled();
+  });
+
+  it('copies the submitted reference edges when switching from a video generator to image generation', async () => {
+    const a = {...newNode('image',{x:0,y:0}),title:'甲',src:'/a.png'};
+    const b = {...newNode('image',{x:0,y:300}),title:'乙',src:'/b.png'};
+    const target = {...newNode('video',{x:400,y:0}),title:'视频草稿',generator:true};
+    const draft = { kind:'video' as const, prompt:'甲 @Image1，乙 @Image2。', ratio:'16:9', model:'ad-seedance-2.5-480p',
+      seconds:5, resolution:'480p', referenceBindings:bindReferences({},[a,b]) };
+    const board=mount({...newDocument(),nodes:[a,b,target],drafts:{[target.id]:draft},
+      edges:[b,a].map(n=>({id:'edge-'+n.id,from:n.id,to:target.id}))});
+    fireEvent.doubleClick(screen.getByRole('article',{name:target.title}));
+    fireEvent.change(screen.getByLabelText('创作类型'),{target:{value:'image'}});
+    const submit=screen.getByRole('button',{name:'生成图像',exact:true});
+    await waitFor(()=>expect(submit.hasAttribute('disabled')).toBe(false));
+    vi.mocked(streamGeneration).mockImplementation(async (_kind,_params,_signal,cb)=>cb({type:'complete',imageUrl:'/result.png'}));
+    fireEvent.click(submit);
+    await waitFor(()=>expect(streamGeneration).toHaveBeenCalledOnce());
+    const fresh=board.current().nodes.at(-1)!;
+    expect(fresh.id).not.toBe(target.id);
+    expect(board.current().edges.filter(edge=>edge.to===fresh.id).map(edge=>edge.from)).toEqual([b.id,a.id]);
+    expect(board.current().drafts?.[fresh.id]).toMatchObject({prompt:draft.prompt,referenceBindings:draft.referenceBindings});
+    expect(vi.mocked(streamGeneration).mock.calls[0][1].prompt).toBe('甲 @Image2，乙 @Image1。');
+  });
+
+  it('sends explicit frame slots for mixed handwritten labels, independent of the edge order', async () => {
+    vi.mocked(fetchVideoModels).mockResolvedValueOnce([{id:'wan3.0th',name:'Wan',description:'',available:true,rates:{'720p':1},allowedSeconds:[5]}]);
+    const first = {...newNode('image',{x:0,y:0}),title:'春天',src:'/spring.png'};
+    const last = {...newNode('image',{x:0,y:300}),title:'冬天',src:'/winter.png'};
+    const target = {...newNode('video',{x:400,y:0}),title:'首尾帧成片',generator:true};
+    const draft = { kind:'video' as const, videoMode:'frames' as const, prompt:'参考图片1 渐变到 @Image2。@1 从春天到 参考图片2。',
+      ratio:'16:9', model:'wan3.0th', seconds:5, resolution:'720p', firstFrameId:first.id, lastFrameId:last.id,
+      referenceBindings:bindReferences({},[first,last]) };
+    mount({...newDocument(),nodes:[first,last,target],drafts:{[target.id]:draft},
+      edges:[last,first].map(n=>({id:'edge-'+n.id,from:n.id,to:target.id}))});
+    fireEvent.doubleClick(screen.getByRole('article',{name:target.title}));
+    const submit=screen.getByRole('button',{name:'生成视频',exact:true});
+    await waitFor(()=>expect(submit.hasAttribute('disabled')).toBe(false));
+    vi.mocked(referenceDataUrl).mockImplementationOnce(async src=>'bytes:'+src).mockImplementationOnce(async src=>'bytes:'+src);
+    vi.mocked(streamGeneration).mockImplementation(async (_kind,_params,_signal,cb)=>cb({type:'complete',videoUrl:'/result.mp4'}));
+    fireEvent.click(submit);
+    await waitFor(()=>expect(streamGeneration).toHaveBeenCalledOnce());
+    const params=vi.mocked(streamGeneration).mock.calls[0][1];
+    expect(params).toMatchObject({ prompt:'首帧参考图片 渐变到 尾帧参考图片。首帧参考图片 从春天到 尾帧参考图片。',
+      first_frame:'bytes:/spring.png',last_frame:'bytes:/winter.png' });
+    expect(params.reference_images).toBeUndefined();
+  });
+
   it.each([false, true])('links image, video and audio by identity and sends the actual per-media ordinals, phone=%s', async phone => {
     vi.stubGlobal('matchMedia', () => ({ matches: phone, addEventListener() {}, removeEventListener() {} }));
     const background = { ...newNode('image', {x:0,y:0}), title:'街景', src:'/scene.png' };

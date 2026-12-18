@@ -99,7 +99,7 @@ function list(body: any, keys: string[]): string[] {
   if (!Array.isArray(value) || !value.every(item => typeof item === 'string' && item.trim())) throw fail('素材必须为有效 URL 或 Base64 数组');
   return value;
 }
-export function specificationRequest(body: any, kind: MediaKind, publicBaseUrl: string, v6kConfigured = false, image2proConfigured = false, sunburstUpstream?: string): SpecificationRequest {
+export function specificationRequest(body: any, kind: MediaKind, publicBaseUrl: string, v6kConfigured = false, image2proConfigured = false, sunburstUpstream?: string, editorReferences = true): SpecificationRequest {
   if (v6kConfigured && body.aspect_ratio && body.ratio && body.aspect_ratio !== body.ratio)
     throw fail('aspect_ratio 与 ratio 不一致');
   if (kind === 'video' && isZhiyingVideoModel(body.model)) {
@@ -143,14 +143,14 @@ export function specificationRequest(body: any, kind: MediaKind, publicBaseUrl: 
     catch (error: any) { throw fail(error.message); }
   }
   let media = { prompt: body.prompt.trim(), images, videos, audios };
-  if (kind === 'video') {
+  if (kind === 'video' || editorReferences) {
     try {
-      media = prepareMediaSubmission(media.prompt, media, Number(Boolean(firstFrame)) + Number(Boolean(lastFrame)));
+      media = prepareMediaSubmission(media.prompt, media, Number(Boolean(firstFrame)) + Number(Boolean(lastFrame)), editorReferences);
     } catch (error: any) {
       throw fail(error.message);
     }
   }
-  return { ...media, firstFrame, lastFrame, body, publicBaseUrl, v6kConfigured,
+  return { ...media, firstFrame, lastFrame, body, publicBaseUrl, v6kConfigured, editorReferences,
     input: { images: images.length, videos: videos.length, audios: audios.length, outputs, seconds,
       resolution, ratio,
       firstFrame: Boolean(firstFrame), lastFrame: Boolean(lastFrame), quality: body.quality } };
@@ -173,6 +173,8 @@ export async function prepareSpecificationReferenceImages(request: Specification
     ? await prepareHmReferenceImages(sources, request.publicBaseUrl, trustedOrigins)
     : await validateAndNormalizeImageReferences(sources, { trustedOrigins,
       trustedRemoteOrigins: (process.env.REFERENCE_IMAGE_REMOTE_ORIGINS || 'https://filer2.fdai.xyz').split(/[\s,]+/).filter(Boolean) });
+  if (normalized.length !== count + Number(!!request.firstFrame) + Number(!!request.lastFrame) || normalized.some(src=>!src))
+    throw fail('参考图处理后与原素材数量不一致，请重新选择素材');
   request.images = normalized.slice(0, count);
   if (request.lastFrame) request.lastFrame = normalized[count + Number(Boolean(request.firstFrame))];
   if (request.firstFrame) request.firstFrame = normalized[count];
@@ -1129,7 +1131,7 @@ export async function handleSpecificationGeneration(req: Request, res: Response,
     const defaultSeconds = (model.provider === 'yinhe' || model.provider === 'muye' || v6kConfigured || configuredSiYueTian || spec.routes.some(r=>r.snumom || r.huss) ? spec.limits.defaultSeconds : undefined)
       ?? (model.provider === 'megaby' && !spec.routes.some(route => route.id.startsWith(MEGABY_MODEL_ROUTE_PREFIX)) ? 5
         : spec.limits.duration.mode === 'options' ? spec.limits.duration.values[0] : spec.limits.duration.min);
-    const request = specificationRequest({ ...body, ...(nativeImageOutputs ? { n: nativeImageOutputs } : {}), resolution: body.resolution || body.output_resolution || spec.limits.resolutions[0], video_length: body.video_length ?? body.seconds ?? body.duration ?? (modelId === SNUMOM_WAN_NSFW_MODEL ? body.parameters?.duration ?? body.duration_seconds : undefined) ?? defaultSeconds }, kind, process.env.BACKEND_URL || req.protocol + '://' + req.get('host'), v6kConfigured, image2proConfigured, model.provider === 'apipath' ? spec.routes[0]?.upstreamModel : undefined);
+    const request = specificationRequest({ ...body, ...(nativeImageOutputs ? { n: nativeImageOutputs } : {}), resolution: body.resolution || body.output_resolution || spec.limits.resolutions[0], video_length: body.video_length ?? body.seconds ?? body.duration ?? (modelId === SNUMOM_WAN_NSFW_MODEL ? body.parameters?.duration ?? body.duration_seconds : undefined) ?? defaultSeconds }, kind, process.env.BACKEND_URL || req.protocol + '://' + req.get('host'), v6kConfigured, image2proConfigured, model.provider === 'apipath' ? spec.routes[0]?.upstreamModel : undefined, !apiContext);
     let snumomBilling: Awaited<ReturnType<typeof prepareSnumomNsfwReferences>> | undefined;
     if (isZhiyingVideoModel(modelId)) request.ownerId = userId;
     try { snumomBilling = kind === 'video' && isSnumomWanVideoModel(modelId) ? await prepareSnumomNsfwReferences(request) : undefined; }

@@ -16,6 +16,8 @@ type Props = {
   prompt: string;
   current: SmartAsset[];
   limits: SmartLimits;
+  modelId?: string;
+  paused?: boolean;
   document?: CanvasDocument;
   projects?: CanvasDocument[];
   excludeNodeId?: string;
@@ -33,7 +35,7 @@ type Preview = {
 };
 
 function sameDraft(a: Props,b: Props) {
-  return a.prompt===b.prompt && a.excludeNodeId===b.excludeNodeId && a.document?.id===b.document?.id
+  return a.prompt===b.prompt && a.modelId===b.modelId && a.excludeNodeId===b.excludeNodeId && a.document?.id===b.document?.id
     && a.current.length===b.current.length && a.current.every((item,i)=>{
       const other = b.current[i];
       return item.id===other.id && item.src===other.src && item.kind===other.kind && item.title===other.title && item.label===other.label;
@@ -152,7 +154,7 @@ export default function SmartReference(props:Props) {
         input.scrollTop=scrollTop;
       };
     });
-    const error=selectionError(selection.plan.current,result.additions,latest.current.limits);
+    const error=selectionError(selection.plan.current,result.additions,latest.current.limits,latest.current.modelId,result.matched);
     if (error) throw new Error(error);
     await latest.current.onApply(result);
     if (live.current) {
@@ -163,14 +165,14 @@ export default function SmartReference(props:Props) {
 
   const run = async (automatic=false, selection?:Preview) => {
     const snapshot=latest.current;
-    if (working.current || snapshot.disabled) return;
+    if (working.current || snapshot.disabled || (automatic && snapshot.paused)) return;
     if (!snapshot.prompt.trim()) { if(!automatic)setNotice('先输入提示词，使用素材名称即可匹配'); return; }
     working.current=true;
     setBusy(true); setNotice(''); setPending(false);
     try {
       if (selection) { await apply(selection);return; }
       const session=getAuthSession();
-      const isCurrent=()=>live.current && owner===ownerRef.current && (!automatic || autoRef.current)
+      const isCurrent=()=>live.current && owner===ownerRef.current && (!automatic || (autoRef.current && !latest.current.paused && !composing.current))
         && isCurrentAuthSession(session) && sameDraft(snapshot,latest.current);
       const source=await assets(snapshot,automatic,session);
       if (!isCurrent() || latest.current.disabled) return;
@@ -183,7 +185,8 @@ export default function SmartReference(props:Props) {
       }
       const choices=plan.groups.map(group=>group.candidates.length===1?group.candidates[0]:undefined);
       const next={plan,choices,isCurrent,warning};
-      const overflow=selectionError(plan.current,prepareSelection(plan,choices).additions,snapshot.limits);
+      const selected=prepareSelection(plan,choices);
+      const overflow=selectionError(plan.current,selected.additions,snapshot.limits,snapshot.modelId,selected.matched);
       if (choices.includes(undefined) || overflow || warning) {
         if (automatic) setPending(true); else setPreview(next);
         return;
@@ -211,7 +214,7 @@ export default function SmartReference(props:Props) {
     const applied=appliedPrompt.current===props.prompt;
     appliedPrompt.current=undefined;
     setPending(false);
-    if(!auto||removed||applied||!props.prompt.trim()||preview) return;
+    if(!auto||removed||applied||props.paused||!props.prompt.trim()||preview) return;
     let timer:ReturnType<typeof setTimeout>;
     function scan(){
       if (working.current||composing.current) timer=setTimeout(scan,250);
@@ -219,9 +222,10 @@ export default function SmartReference(props:Props) {
     }
     timer=setTimeout(scan,900);
     return ()=>clearTimeout(timer);
-  },[props.prompt,props.current.length,auto,owner]);
+  },[props.prompt,props.current.length,props.paused,auto,owner]);
   const disabled=props.disabled || busy;
-  const limitError=preview && selectionError(preview.plan.current,prepareSelection(preview.plan,preview.choices).additions,props.limits);
+  const chosen=preview && prepareSelection(preview.plan,preview.choices);
+  const limitError=preview && chosen && selectionError(preview.plan.current,chosen.additions,props.limits,props.modelId,chosen.matched);
   const dark=!!(preview || notice) && !!root.current?.closest('.studio-dark');
   return <span ref={root} className={['smart-ref',props.compact?'is-compact':'',props.className].filter(Boolean).join(' ')} data-canvas-ui>
     <button type="button" className="smart-ref-trigger" onClick={()=>void run()} disabled={disabled}

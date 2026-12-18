@@ -1,4 +1,4 @@
-import { removeVideoPromptReference, restoreVideoPromptRefs } from '../../utils/videoPromptRefs';
+import { remapVideoPromptReferences, removeVideoPromptReference, restoreVideoPromptRefs } from '../../utils/videoPromptRefs';
 import SmartReference, { type SmartAsset, type SmartLimits, type SmartReferenceResult } from '../../components/SmartReference';
 import { generatedImageReference } from '../../api/imageGen';
 import { uid } from '../../canvas/model';
@@ -28,6 +28,25 @@ type LinkField = 'reference_videos' | 'audio_urls';
 const emptyCreative = (): Creative => ({ key: uid(), prompt: '', count: 10, images: [], links: [], reference_videos: [], audio_urls: [] });
 const cleanLinks = (lines: string[]) => lines.map(url => url.trim()).filter(Boolean);
 
+/** Preserve each surviving URL by occurrence, even when equal URLs appear twice.
+ * A direct replacement in the same slot keeps its label. Explicit removal via
+ * the per-link button identifies exactly which occurrence was removed. */
+function linkPositions(before: string[], after: string[], removedIndex?: number) {
+  if (removedIndex != null) return before.map((_, i) => i === removedIndex ? null : i < removedIndex ? i + 1 : i);
+  if (before.length === after.length && before.filter((url, i) => url !== after[i]).length <= 1) {
+    return before.map((_, i) => i + 1);
+  }
+  const slots = new Map<string, number[]>();
+  for (let i = after.length - 1; i >= 0; i--) {
+    const indices = slots.get(after[i]) || [];
+    indices.push(i + 1);
+    slots.set(after[i], indices);
+  }
+  const mapped = before.map(url => slots.get(url)?.pop() ?? null);
+  const taken = new Set(mapped);
+  return mapped.map((position, i) => position ?? (i < after.length && !taken.has(i + 1) ? i + 1 : null));
+}
+
 function referenceLimits(model?: VideoModel) {
   const id = model?.id || '';
   const limits = model?.routingLimits;
@@ -44,14 +63,16 @@ function referenceLimits(model?: VideoModel) {
 
 function linkAsset(c: Creative, kind: 'audio' | 'video', src: string, index: number): SmartAsset {
   const saved = c.links.find(link => link.value === src && link.asset.kind === kind);
-  if (saved) return saved.asset;
+  const id = c.key + '-' + kind + '-' + index;
+  // A single library entry can occupy multiple submitted slots.
+  if (saved) return { ...saved.asset, id };
   let title = '';
   try {
     if (/^(?:https?:\/\/|\/(?:api\/)?uploads\/)/i.test(src)) {
       title = decodeURIComponent(new URL(src, window.location.origin).pathname.split('/').pop() || '');
     }
   } catch { /* An incomplete URL can still be edited in the original text area. */ }
-  return { id: c.key + '-' + kind + '-' + index, kind, src, title };
+  return { id, kind, src, title };
 }
 
 async function batchAsset(asset: SmartAsset, maxMB: number): Promise<BatchAsset> {
@@ -74,15 +95,15 @@ async function batchAsset(asset: SmartAsset, maxMB: number): Promise<BatchAsset>
   return { value, asset: { id, kind, title, src } };
 }
 
-function CreativeReferences({ creative: c, limits, disabled, onApply }: {
-  creative: Creative; limits: SmartLimits; disabled: boolean; onApply: (result: SmartReferenceResult) => Promise<void>;
+function CreativeReferences({ creative: c, modelId, limits, disabled, onApply }: {
+  creative: Creative; modelId: string; limits: SmartLimits; disabled: boolean; onApply: (result: SmartReferenceResult) => Promise<void>;
 }) {
   const current = useMemo(() => [
     ...c.images.map(image => image.asset),
     ...cleanLinks(c.reference_videos).map((url, i) => linkAsset(c, 'video', url, i)),
     ...cleanLinks(c.audio_urls).map((url, i) => linkAsset(c, 'audio', url, i)),
   ], [c.key, c.images, c.links, c.reference_videos, c.audio_urls]);
-  return <SmartReference compact prompt={c.prompt} current={current} limits={limits} disabled={disabled} onApply={onApply} />;
+  return <SmartReference compact modelId={modelId} prompt={c.prompt} current={current} limits={limits} disabled={disabled} onApply={onApply} />;
 }
 function BatchCountdown({detail,undo,busy}:{detail:VideoBatchDetail;undo:()=>void;busy:boolean}){
   const [clock,setClock]=useState(()=>Date.now());
@@ -119,6 +140,7 @@ export default function VideoBatchPage() {
   const [models, setModels] = useState<VideoModel[]>([]);
   const [input, setInput] = useState<Draft>(() => ({ name: '', model: '', aspect_ratio: '9:16', video_length: 6, resolution: '720p', autoRetry: false, maxRetries: 2, creatives: [emptyCreative()] }));
   const applying = useRef(new Set<string>());
+  const editingLinks = useRef<{ original: Creative; field: LinkField; lastLines: string[]; lastPrompt: string }>();
   const [matchingCount, setMatchingCount] = useState(0);
   const currentInput = useRef(input);
   currentInput.current = input;
@@ -208,24 +230,18 @@ export default function VideoBatchPage() {
     edit(old => ({ creatives: old.creatives.map(item => item.key === c.key ? { ...item, ...patch } : item) }));
   }
   function editLinks(c: Creative, field: LinkField, lines: string[], removedIndex?: number) {
-    const before = cleanLinks(c[field]), after = cleanLinks(lines);
+    // Cut and paste are separate input events. Use the original bindings
+    // throughout this edit, unless another action has changed the draft.
+    const session = editingLinks.current;
+    const original = removedIndex == null && session?.original.key === c.key && session.field === field
+      && session.lastLines === c[field] && session.lastPrompt === c.prompt ? session.original : c;
+    const before = cleanLinks(original[field]), after = cleanLinks(lines);
     const kind = field === 'audio_urls' ? 'audio' : 'video';
-    // Renumber only a definite deletion, never a link still being typed or replaced.
-    let prompt = c.prompt;
-    if (before.length > after.length) {
-      const removed: number[] = [];
-      let next = 0;
-      before.forEach((url, i) => {
-        if (i !== removedIndex && url === after[next]) next++;
-        else removed.push(i + 1);
-      });
-      if (next === after.length) {
-        for (const index of removed.reverse()) prompt = removeVideoPromptReference(prompt, kind === 'audio' ? '音频' : '视频', index);
-      }
-    }
+    const prompt = remapVideoPromptReferences(original.prompt, kind === 'audio' ? '音频' : '视频', linkPositions(before, after, removedIndex));
+    if (session) editingLinks.current = { original, field, lastLines: lines, lastPrompt: prompt };
     creativeEdit(c, {
       [field]: lines, prompt,
-      links: c.links.filter(link => link.asset.kind !== kind || after.includes(link.value)),
+      links: original.links.filter(link => link.asset.kind !== kind || after.includes(link.value)),
     });
   }
   async function applyReferences(c: Creative, { prompt, additions, isCurrent }: SmartReferenceResult) {
@@ -358,7 +374,7 @@ export default function VideoBatchPage() {
             <div className="vb-row"><h3>创意 {String(index + 1).padStart(2, '0')}</h3><button className="vb-icon" aria-label={`删除创意 ${index + 1}`} disabled={input.creatives.length === 1} onClick={() => edit(old => ({ creatives: old.creatives.filter(item => item.key !== c.key) }))}><Trash2 size={16} /></button></div>
             <div className="vb-prompt-bar">
               <label htmlFor={'vb-prompt-' + c.key}>原始提示词</label>
-              <CreativeReferences creative={c} limits={limits} disabled={busy || !model?.available}
+              <CreativeReferences creative={c} modelId={input.model} limits={limits} disabled={busy || !model?.available}
                 onApply={result => applyReferences(c, result)} />
             </div>
             <textarea id={'vb-prompt-' + c.key} rows={5} value={c.prompt} placeholder="粘贴你的完整提示词。该组每一条视频均使用此提示词与参考素材。" onChange={e => creativeEdit(c, { prompt: e.target.value })} />
@@ -382,7 +398,16 @@ export default function VideoBatchPage() {
                 </span>;
               });
             })}</div>
-            <details><summary>参考视频 / 音频链接（可选）</summary><label>参考视频链接，每行一个<textarea rows={2} value={c.reference_videos.join('\n')} onChange={e => editLinks(c, 'reference_videos', e.target.value.split('\n'))} /></label><label>参考音频链接，每行一个<textarea rows={2} value={c.audio_urls.join('\n')} onChange={e => editLinks(c, 'audio_urls', e.target.value.split('\n'))} /></label><p className="vb-help">仅支持模型允许的素材类型；提交前会校验。</p></details>
+            <details><summary>参考视频 / 音频链接（可选）</summary>
+              {(['reference_videos', 'audio_urls'] as const).map(field => <label key={field}>
+                {field === 'reference_videos' ? '参考视频' : '参考音频'}链接，每行一个
+                <textarea rows={2} value={c[field].join('\n')}
+                  onFocus={() => { editingLinks.current = { original: c, field, lastLines: c[field], lastPrompt: c.prompt }; }}
+                  onBlur={() => { editingLinks.current = undefined; }}
+                  onChange={e => editLinks(c, field, e.target.value.split('\n'))} />
+              </label>)}
+              <p className="vb-help">仅支持模型允许的素材类型；提交前会校验。</p>
+            </details>
           </article>)}
           <button className="vb-secondary" disabled={input.creatives.length >= 20} onClick={() => { const added = emptyCreative(); edit(old => ({ creatives: [...old.creatives, added] })); }}><Plus size={16} /> 添加一组创意</button>
           <div className="vb-retry"><label className="vb-check"><input type="checkbox" checked={input.autoRetry} onChange={e => edit({ autoRetry: e.target.checked })} /> 确认失败后自动重新生成</label><p className="vb-help">同提示词、同素材、同参数，不重复扣费。审核或参数错误不重试；查询异常只查原任务。</p>{input.autoRetry && <label>每条最多重试<select value={input.maxRetries} onChange={e => edit({ maxRetries: Number(e.target.value) })}>{[1, 2, 3].map(n => <option value={n} key={n}>{n} 次</option>)}</select></label>}</div>

@@ -120,3 +120,11 @@ describe('connection compatibility', () => {
     expect(connectionError(image,{...video,job:{status:'running',message:'生成中'}})).toContain('正在生成');
   });
 });
+
+it.each([
+  ['seedance_v2.5-101010',10,10,10], ['seedance_v2.5-301010',30,10,10],
+  ['nd-seedance-2.0-720p',9,3,3], ['sdas-bl-sd2.0-933-pro-720p',9,3,3],
+  ['sd2-mini',9,0,3], ['sora-v4-fast',4,1,0],
+] as const)('uses the same per-type reference counts as the %s delivery branch',(model,images,videos,audios)=>{
+  expect(canvasVideoReferenceLimits(model)).toMatchObject({images,videos,audios});
+});

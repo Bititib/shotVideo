@@ -3,6 +3,7 @@ import {
   XDEAL_CHANNEL_TYPE,
   XDEAL_DOUBAO_MODELS,
   XDEAL_GOOGLE_VIDEO_MODELS,
+  xdealKnownModelLimits,
   xdealModelKind,
 } from '../../shared/xdeal.js';
 import { diagnosticJson, transportDiagnostic, upstreamDiagnostic } from './upstreamDiagnostic.js';
@@ -143,6 +144,32 @@ function gptImageSizeForRatio(ratio?: string): string {
     case '1:1': return '1024x1024';
     default: return 'auto';
   }
+}
+
+/** The website must reject incompatible input before reserving funds. Check
+ * the mapped upstream model even if the saved route advertises wider limits. */
+export function validateXdealWebReferences(input: {
+  model: string;
+  images?: readonly string[];
+  videos?: readonly string[];
+  audios?: readonly string[];
+  firstFrame?: string;
+  lastFrame?: string;
+}): void {
+  const { model, images = [], videos = [], audios = [], firstFrame, lastFrame } = input;
+  if (lastFrame && !firstFrame) throw new XdealError('使用尾帧时必须同时提供首帧', 400, true);
+  if (firstFrame && (images.length || videos.length || audios.length)) {
+    throw new XdealError('独立首尾帧不能与普通参考图、视频或音频混用', 400, true);
+  }
+  if (!XDEAL_GOOGLE_VIDEO_MODELS.has(model)) return;
+  if (lastFrame && model === 'veo3.1-lite') {
+    throw new XdealError('veo3.1-lite 的帧模式仅支持首帧，请移除尾帧', 400, true);
+  }
+  if (videos.length || audios.length) {
+    throw new XdealError(`${model} 不支持参考视频或音频`, 400, true);
+  }
+  const { maxImages } = xdealKnownModelLimits(model);
+  if (images.length > maxImages) throw new XdealError(`${model} 最多支持 ${maxImages} 张参考图`, 400, true);
 }
 
 export function buildXdealVideoPayload(input: {

@@ -11,37 +11,70 @@ export type MediaReference = {
     syntax: 'legacy' | 'canvas' | 'mention' | 'bare';
     numbered: boolean;
 };
+// Start an email match only at the start of a word. Retrying a greedy local
+// part at every letter makes long, unbroken prompts quadratic.
+export function mediaLiteralRanges(prompt: string) {
+    return Array.from(prompt.matchAll(/(?:https?:\/\/|www\.)[^\s，。；！？]+|(?<![\w.+-])[\w.+-]+@[\w.-]+\.\w+/gi),
+        m => ({ start: m.index!, end: m.index! + m[0].length }));
+}
+export const mediaExtension = /\.(?:jpe?g|png|webp|gif|avif|bmp|heic|heif|tiff?|mp4|mov|m4v|mkv|webm|avi|wav|mp3|m4a|aac|ogg|flac|opus)$/i;
+const fileSuffix = new RegExp('^' + mediaExtension.source.slice(0,-1) + '(?![a-z0-9])','i');
+export function mediaFilenameSuffix(prompt: string, end: number) {
+    return prompt[end] === '.' ? fileSuffix.exec(prompt.slice(end,end+8))?.[0] || '' : '';
+}
+// The website accepts case variants and a name immediately followed by @ImageN.
+// Keep the narrower public API syntax for old clients.
+function mediaPattern(editor: boolean) {
+    const prefix = editor ? '(?<!@)' : '(?<![\\w@])';
+    const canvas = editor ? '(?<!@)[@＠]?参考' : '参考';
+    const shorthand = editor ? '(?<!@)[@＠]' : '(?<![\\w@])@';
+    return new RegExp(String.raw`\[ref_(?:(video|audio)(?:_(\d+))?|(\d+)(?:\.[a-zA-Z0-9]+)?)\]|${canvas}(图片|视频|音频)(\d+)(?!\d)|${prefix}[@＠](Image|Video|Audio|image|video|audio|图片|图|视频|音频)(\d*)(?![A-Za-z0-9_])|${shorthand}(\d+)(?![\w])|(图片|视频|音频)[ \t]*(\d+)(?!\d)`, editor ? 'gi' : 'g');
+}
+const editorPattern = mediaPattern(true), apiPattern = mediaPattern(false);
 /** Only token parsing lives here. Channel-specific transports/states never do. */
-export function parseMediaReferences(prompt: string): MediaReference[] {
+export function parseMediaReferences(prompt: string, syntax: 'editor' | 'adapter' | 'api' = 'editor'): MediaReference[] {
     const aliases: Record<string, MediaReferenceKind> = { Image: 'image', image: 'image', Video: 'video', video: 'video', Audio: 'audio', audio: 'audio', 图: 'image', 图片: 'image', 视频: 'video', 音频: 'audio' };
-    const pattern = /\[ref_(?:(video|audio)(?:_(\d+))?|(\d+)(?:\.[a-zA-Z0-9]+)?)\]|参考(图片|视频|音频)(\d+)(?!\d)|(?<![\w@])[@＠](Image|Video|Audio|image|video|audio|图片|图|视频|音频)(\d*)(?![A-Za-z0-9_])|(?<![\w@])@(\d+)(?![\w])|(图片|视频|音频)[ \t]*(\d+)(?!\d)/g;
-    return Array.from(prompt.matchAll(pattern)).filter(m => !m[6] || Boolean(m[7]) || !/^[A-Za-z]+$/.test(m[6])).map(m => {
+    const tokens = syntax === 'editor' ? editorPattern : apiPattern;
+    const ranges = syntax !== 'api' ? mediaLiteralRanges(prompt) : [];
+    let literal = 0;
+    return Array.from(prompt.matchAll(tokens)).filter(m => {
+        while (ranges[literal]?.end <= m.index!) literal++;
+        if (ranges[literal]?.start <= m.index!) return false;
+        const end = m.index! + m[0].length;
+        if (syntax !== 'api' && (m[4] || m[9]) && mediaFilenameSuffix(prompt, end)) return false;
+        // A numbered asset title immediately preceding its explicit reference
+        // is literal text, even on channels accepting bare Chinese aliases.
+        if (syntax !== 'api' && m[9] && /^[ \t]+[@＠](?:image|video|audio|图|图片|视频|音频)\d/i.test(prompt.slice(end,end+40))) return false;
+        return !m[6] || Boolean(m[7]) || !/^[A-Za-z]+$/.test(m[6]);
+    }).map(m => {
         if (m[1] || m[3] !== undefined)
-            return { start: m.index!, text: m[0], kind: (m[1] || 'image') as MediaReferenceKind,
+            return { start: m.index!, text: m[0], kind: (m[1] || 'image').toLowerCase() as MediaReferenceKind,
                 index: m[3] !== undefined ? Number(m[3]) + 1 : Number(m[2] ?? 1), rawIndex: m[3] ?? m[2] ?? '1', syntax: 'legacy' as const, numbered: m[3] !== undefined || m[2] !== undefined };
-        const kind = aliases[m[4] || m[6] || m[9]] || 'image', raw = m[5] ?? m[7] ?? m[8] ?? m[10];
+        const kind = aliases[(m[4] || m[6] || m[9] || '').toLowerCase()] || 'image', raw = m[5] ?? m[7] ?? m[8] ?? m[10];
         return { start: m.index!, text: m[0], kind, index: Number(raw || 1), rawIndex: raw || '1',
             syntax: m[4] ? 'canvas' as const : m[9] ? 'bare' as const : 'mention' as const, numbered: Boolean(raw) };
     });
 }
 export function renderMediaReferences(prompt: string, options: {
+    syntax?: 'editor' | 'adapter' | 'api';
     names?: Record<MediaReferenceKind, string>;
     include?: (ref: MediaReference) => boolean;
     index?: (ref: MediaReference) => number;
 } = {}): string {
-    let result = prompt;
-    for (const ref of parseMediaReferences(prompt).reverse()) {
+    let result = '', offset = 0;
+    for (const ref of parseMediaReferences(prompt,options.syntax ?? 'adapter')) {
         if (options.include && !options.include(ref))
             continue;
         const index = options.index ? options.index(ref) : ref.index;
         if (!Number.isSafeInteger(index) || index < 1)
             continue;
-        result = result.slice(0, ref.start) + '@' + (options.names || MEDIA_REFERENCE_NAMES)[ref.kind] + index + result.slice(ref.start + ref.text.length);
+        result += prompt.slice(offset, ref.start) + '@' + (options.names || MEDIA_REFERENCE_NAMES)[ref.kind] + index;
+        offset = ref.start + ref.text.length;
     }
-    return result;
+    return result + prompt.slice(offset);
 }
-export function missingMediaReferences(prompt: string, counts: MediaReferenceCounts, include: (ref: MediaReference) => boolean = () => true): MediaReference[] {
-    return parseMediaReferences(prompt).filter(ref => include(ref) && (!Number.isSafeInteger(ref.index) || ref.index < 1 || ref.index > counts[ref.kind]));
+export function missingMediaReferences(prompt: string, counts: MediaReferenceCounts, include: (ref: MediaReference) => boolean = () => true, syntax: 'editor' | 'api' = 'editor'): MediaReference[] {
+    return parseMediaReferences(prompt, syntax).filter(ref => include(ref) && (!Number.isSafeInteger(ref.index) || ref.index < 1 || ref.index > counts[ref.kind]));
 }
 /** Shared new-submission boundary. Keep legacy placeholders for their channel's
  * historical numbering; do not mutate arrays, reorder, deduplicate or drop media.
@@ -50,11 +83,12 @@ export function prepareMediaSubmission<T>(prompt: string, assets: {
     images: T[];
     videos: T[];
     audios: T[];
-}, frameCount = 0) {
+}, frameCount = 0, editor = false) {
     const counts = { image: assets.images.length + frameCount, video: assets.videos.length, audio: assets.audios.length };
     const current = (ref: MediaReference) => ref.syntax === 'canvas' || ref.syntax === 'mention';
-    const missing = missingMediaReferences(prompt, counts, current);
+    const syntax = editor ? 'editor' : 'api';
+    const missing = missingMediaReferences(prompt, counts, current, syntax);
     if (missing.length)
         throw new Error(`素材引用 ${missing[0].text} 没有对应素材，本次实际提交${counts[missing[0].kind]}个${MEDIA_REFERENCE_LABELS[missing[0].kind]}参考。请补齐素材或修正编号。`);
-    return { prompt: renderMediaReferences(prompt, { include: current }), images: [...assets.images], videos: [...assets.videos], audios: [...assets.audios] };
+    return { prompt: renderMediaReferences(prompt, { include: current, syntax }), images: [...assets.images], videos: [...assets.videos], audios: [...assets.audios] };
 }

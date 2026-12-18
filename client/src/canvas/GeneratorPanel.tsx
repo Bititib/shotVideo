@@ -164,7 +164,8 @@ export default function GeneratorPanel({ onSmartReferences, onPreviewReference, 
     <div className="studio-inspector-scroll">
       <div className="studio-prompt-label"><label htmlFor="canvas-prompt">你想创作什么？</label></div>
       <ReferencePrompt value={prompt} onChange={setPrompt} references={references} bindings={bindings} document={canvasDocument} projects={projects} target={selected} kind={kind}
-        smartAction={kind !== 'audio' && onSmartReferences && <SmartReference compact prompt={prompt} current={current} limits={limits}
+        smartAction={choosingManually => kind !== 'audio' && onSmartReferences && <SmartReference compact prompt={prompt} current={current} limits={limits}
+          modelId={model} paused={choosingManually}
           document={canvasDocument} projects={projects} excludeNodeId={targetId} accept={accept}
           disabled={busy || importing || loading || !activeModel || activeModel.available === false}
           onApply={result => {
@@ -181,6 +182,7 @@ export default function GeneratorPanel({ onSmartReferences, onPreviewReference, 
         toolbar={kind === 'video' ? <div className="studio-video-modes">{([['multimodal', '多模态参考'], ['reference', '图片参考'], ['frames', '首尾帧'], ['edit', '视频编辑'], ['text', '文生视频']] as const).map(([id, label]) => <button key={id} aria-pressed={videoMode === id} className={videoMode === id ? 'active' : ''} onClick={() => setVideoMode(id)}>{label}</button>)}</div> : <span>{kind === 'image' ? '图像创作' : '音频创作'}</span>}
         panelActions={<>{onFocus && <button type="button" className="studio-prompt-panel-action" onClick={onFocus} aria-label="聚焦节点" title="聚焦节点"><Crosshair size={15}/></button>}<button type="button" className="studio-prompt-panel-action" onClick={onClose} aria-label="收起创作面板" title="收起创作面板"><X size={16}/></button></>}
         onPick={(source,start,end) => {
+          if (!/^[@＠][^@＠\s]{0,60}$/.test(prompt.slice(start, end))) return { error: '提示词已变化，请重新选择引用位置。' };
           let result;
           if (references.some(n => n === source || (n.id === source.id && (!source.origin || source.origin.projectId === canvasDocument?.id)))) {
             const next = bindReferences(bindings,[source]);

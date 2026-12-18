@@ -950,11 +950,12 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
     gesture.current = null; setActiveGesture(null); setMarquee(null);
   };
 
+  const usesIncoming = active && active.kind !== 'text' && (!active.src || active.generator);
   const references = useMemo(() => {
-    if (!active || active.src && !active.generator || active.kind === 'text') return selection.filter(n => n.src);
+    if (!usesIncoming) return selection.filter(n => n.src);
     const byId = new Map(doc.nodes.map(n => [n.id, n]));
     return doc.edges.filter(e => e.to === active.id).map(e => byId.get(e.from)).filter((n): n is CanvasNode => Boolean(n));
-  }, [active, doc.nodes, doc.edges, selection]);
+  }, [usesIncoming, active, doc.nodes, doc.edges, selection]);
   const generate = async (options: GenerateOptions) => {
     if (!guard()) return;
     if (!options.model || !options.prompt.trim()) { setNotice('请先填写提示词并选择模型。'); return; }
@@ -977,8 +978,11 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
     const result: CanvasNode = { ...target, versions, src: undefined, generator: true, text: options.prompt, model: options.model, ratio: options.ratio, settings: { resolution: options.resolution, seconds: options.seconds, mjOptions:options.model === HUSS_MJ_MODEL ? options.mjOptions : undefined },
       title: source?.id === target.id ? target.title : options.kind === 'image' ? 'AI 图像' : options.kind === 'audio' ? 'AI 配音' : 'AI 视频', job: { status: 'running', requestId: options.kind === 'audio' ? undefined : uid(), expectedCount: options.kind === 'image' ? options.count || 1 : 1, message: '正在准备参考素材…' } };
     const exists = docRef.current.nodes.some(n => n.id === result.id);
+    // Switching generation types creates a new output. Keep the exact sources
+    // and order used by this request rather than linking the old generator.
+    const sources = usesIncoming ? capturedRefs : selection;
     commit(d => ({ ...d, drafts: { ...d.drafts, [result.id]: { ...options, prompt: options.inputPrompt ?? options.prompt } }, nodes: exists ? d.nodes.map(n => n.id === result.id ? result : n) : [...d.nodes, result],
-      edges: exists ? d.edges : [...d.edges, ...selection.filter(n => n.id !== result.id).map(n => ({ id: uid(), from: n.id, to: result.id }))] }));
+      edges: exists ? d.edges : [...d.edges, ...sources.filter(n => n.id !== result.id).map(n => ({ id: uid(), from: n.id, to: result.id }))] }));
     setSelected([result.id]);
     const controller = new AbortController(); controllers.current.set(result.id, controller);
     const patch = (fn: (n: CanvasNode) => CanvasNode) => { if (mounted.current) update({ ...docRef.current, nodes: docRef.current.nodes.map(n => n.id === result.id && n.job?.requestId === result.job?.requestId ? fn(n) : n) }); };

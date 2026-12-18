@@ -1,9 +1,9 @@
 import type { CanvasNode, Edge, GenerationDraft } from './model';
+import { MEDIA_REFERENCE_LABELS, MEDIA_REFERENCE_NAMES, parseMediaReferences } from '../../../shared/mediaReferences';
 
 export type ReferenceBindings = Record<string, string>;
-export const referenceKinds = { image: '图片', video: '视频', audio: '音频' } as const;
+export const referenceKinds = MEDIA_REFERENCE_LABELS;
 const nativeNames = { 图片: 'Image', 视频: 'Video', 音频: 'Audio' } as const;
-const chineseNames: Record<string, keyof typeof nativeNames> = { image: '图片', video: '视频', audio: '音频', 图: '图片' };
 export function bindReferences(previous: ReferenceBindings = {}, nodes: CanvasNode[]): ReferenceBindings {
   const next = { ...previous };
   const bound = new Set(Object.values(previous));
@@ -47,27 +47,33 @@ export function insertReference(prompt: string, start: number, end: number, labe
 /** Match the per-media order actually submitted by CanvasStudio, not visual position. */
 export function resolveReferenceMentions(prompt: string, bindings: ReferenceBindings, nodes: CanvasNode[], options: Pick<GenerationDraft, 'kind' | 'videoMode' | 'firstFrameId' | 'lastFrameId'>) {
   let error = '';
-  if (!/[@＠]/.test(prompt)) return { prompt, error };
+  if (!/[@＠]|参考(?:图片|视频|音频)\d/.test(prompt)) return { prompt, error };
+  // Use the same aliases and token boundaries as the submission endpoint.
+  // Historical [ref_*] placeholders keep the numbering of their own adapter.
+  const mentions = parseMediaReferences(prompt).filter(ref => ref.syntax === 'mention' || ref.syntax === 'canvas');
+  if (!mentions.length) return { prompt, error };
   const positions = new Map<string, { node: CanvasNode; ordinal: number }>();
   const counts = { image: 0, video: 0, audio: 0 };
   for (const node of nodes) {
     if (node.kind !== 'text' && node.src) positions.set(node.id, { node, ordinal: ++counts[node.kind] });
   }
-  const resolved = prompt.replace(/[@＠](图片|图|视频|音频|Image|Video|Audio)(\d+)(?![A-Za-z0-9_])/gi, (token, kind, number) => {
-    const bindingKind = chineseNames[kind.toLowerCase()] || kind;
-    const position = positions.get(bindings[bindingKind + number] || bindings[kind + number]);
+  let cursor = 0, resolved = '';
+  for (const { kind, index, text, start } of mentions) {
+    const id = bindings[referenceKinds[kind] + index] || bindings[MEDIA_REFERENCE_NAMES[kind] + index];
+    const position = positions.get(id);
     const node = position?.node;
-    if (!node || node.kind === 'text' || referenceKinds[node.kind] !== bindingKind || node.job?.status === 'running') {
-      error ||= `${token} 的素材已断开或不可用，请重新引用或删除提示词中的标记。`;
-      return token;
+    let token = text;
+    if (!node || node.kind !== kind || node.job?.status === 'running') {
+      error ||= `${text} 的素材已断开或不可用，请重新引用或删除提示词中的标记。`;
+    } else if (options.kind === 'video' && options.videoMode === 'frames' && kind === 'image') {
+      if (node.id === options.firstFrameId) token = '首帧参考图片';
+      else if (node.id === options.lastFrameId) token = '尾帧参考图片';
+      else error ||= `${text} 未设为首帧或尾帧，本次不会使用，请重新选择。`;
+    } else {
+      token = '@' + MEDIA_REFERENCE_NAMES[kind] + position.ordinal;
     }
-    if (options.kind === 'video' && options.videoMode === 'frames' && node.kind === 'image') {
-      if (node.id === options.firstFrameId) return '首帧参考图片';
-      if (node.id === options.lastFrameId) return '尾帧参考图片';
-      error ||= `${token} 未设为首帧或尾帧，本次不会使用，请重新选择。`;
-      return token;
-    }
-    return `@${nativeNames[referenceKinds[node.kind]]}${position.ordinal}`;
-  });
-  return { prompt: resolved, error };
+    resolved += prompt.slice(cursor, start) + token;
+    cursor = start + text.length;
+  }
+  return { prompt: resolved + prompt.slice(cursor), error };
 }

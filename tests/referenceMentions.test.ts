@@ -48,4 +48,21 @@ describe('canvas reference identity',()=>{
       referenceBindings:{'图片1':first.id,'invalid':second.id}}};
     expect(parseDocument(JSON.parse(JSON.stringify(doc))).drafts?.target.referenceBindings).toEqual({'图片1':first.id});
   });
+  it('handles shorthand, adjacent and historical canvas labels while leaving emails, URLs and provider placeholders alone', () => {
+    const bindings = bindReferences({}, [first, second]);
+    const text = '参考图片1 @1 ＠图1 @图片 ＠IMAGE1 @Image1@Image2 user@image1.com https://example.org/@Image1 [ref_0] 图片1';
+    expect(resolveReferenceMentions(text, bindings, [second, first], options)).toEqual({
+      prompt:'@Image2 @Image2 @Image2 @Image2 @Image2 @Image2@Image1 user@image1.com https://example.org/@Image1 [ref_0] 图片1',
+      error:'',
+    });
+  });
+  it.each(['@1', '参考图片1', '@图片', '＠图1', '@IMAGE1'])('does not silently reuse disconnected %s for the next remaining asset', token => {
+    const bindings = bindReferences({}, [first,second]);
+    expect(resolveReferenceMentions(token, bindings, [second], options).error).toContain('已断开');
+  });
+  it('keeps all frame aliases tied to their selected roles when incoming edges move', () => {
+    const frames = {kind:'video' as const,videoMode:'frames' as const,firstFrameId:first.id,lastFrameId:second.id};
+    const result = resolveReferenceMentions('从参考图片1 到 @Image2，再从 @1 到参考图片2', bindReferences({}, [first,second]), [second,first], frames);
+    expect(result).toEqual({prompt:'从首帧参考图片 到 尾帧参考图片，再从 首帧参考图片 到尾帧参考图片', error:''});
+  });
 });

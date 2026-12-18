@@ -3,7 +3,8 @@ import React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom';
+import HistoryPage from '../client/src/pages/analysis/HistoryPage';
 import { V6K_FULL_720_MODEL, v6kFull720Limits } from '../shared/v6kFullReferenceVideo';
 import { clearPhoneDrafts } from '../client/src/hooks/usePhoneDraft';
 import { useAuthStore } from '../client/src/stores/authStore';
@@ -12,7 +13,7 @@ import VideoPage from '../client/src/pages/analysis/VideoPage';
 
 const mocks = vi.hoisted(() => ({
   images: vi.fn(), videos: vi.fn(), reference: vi.fn(), library: vi.fn(), save: vi.fn(), assets: vi.fn(),
-  videoModels: vi.fn(), phone: false,
+  videoModels: vi.fn(), phone: false, works: vi.fn(), detail: vi.fn(),
 }));
 vi.mock('../client/src/api/imageGen', async original => ({
   ...await original<any>(),
@@ -23,12 +24,15 @@ vi.mock('../client/src/api/imageGen', async original => ({
 vi.mock('../client/src/api/video', () => ({
   getCachedVideoModels: () => [], fetchVideoModels: mocks.videoModels, generateVideo: mocks.videos,
 }));
-vi.mock('../client/src/api/content', () => ({ contentApi: { getMyContents: async () => ({ items: [], total: 0 }) } }));
+vi.mock('../client/src/api/content', () => ({ contentApi: { getMyContents: mocks.works, getById: mocks.detail } }));
 vi.mock('../client/src/hooks/usePhoneLayout', () => ({ usePhoneLayout: () => mocks.phone }));
 vi.mock('../client/src/hooks/useAuthGuard', () => ({ useAuthGuard: () => () => true }));
 vi.mock('../client/src/hooks/useVideoQuote', () => ({ useVideoQuote: () => ({ quote: { cost: 1 }, loading: false, refresh: vi.fn() }) }));
 vi.mock('../client/src/components/FaceProcessingModal', () => ({ default: () => null }));
-vi.mock('../client/src/components/ImageSlicerModal', () => ({ default: () => null }));
+vi.mock('../client/src/components/ImageSlicerModal', () => ({
+  default: ({ onConfirm }: { onConfirm: (items: string[]) => void }) =>
+    <button onClick={() => onConfirm(['slice1', 'slice2'])}>确认切分测试</button>,
+}));
 vi.mock('../client/src/utils/idb', () => ({ getAssets: mocks.assets, saveAsset: mocks.save, deleteAsset: vi.fn() }));
 vi.mock('../client/src/utils/smartAssetLibrary', () => ({ loadSmartLibrary: mocks.library }));
 vi.mock('../client/src/utils/imageNormalization', async original => ({
@@ -44,6 +48,7 @@ const sound = { id: 'a', title: '小红.mp3', kind: 'audio', src: '/api/media/vo
 const video = { id: 'v', title: '舞蹈.mp4', kind: 'video', src: '/api/media/dance' };
 beforeEach(() => {
   mocks.phone = false;
+  mocks.works.mockResolvedValue({ items: [], total: 0 });
   mocks.library.mockResolvedValue({ entries: [scene, portrait, sound, video], warning: '' });
   mocks.reference.mockImplementation(async (src: string) => 'data:image/png;base64,' + src.split('/').at(-1));
   mocks.images.mockReturnValue(new AbortController());
@@ -218,4 +223,149 @@ it('allows manual selection of unlabelled legacy assets but never lists another 
   await match();
   await waitFor(() => expect(prompt).toHaveValue('老图 @Image1'));
   expect(mocks.reference).not.toHaveBeenCalled();
+});
+
+const sceneData = 'data:image/png;base64,scene';
+const portraitData = 'data:image/png;base64,portrait';
+async function openVideo(id?: string) {
+  if (id) mocks.videoModels.mockResolvedValue([{
+    id, name: id, available: true, description: '', allowedSeconds: [6,10], rates: { '720p': 1 },
+  }]);
+  render(<MemoryRouter><VideoPage /></MemoryRouter>);
+  await screen.findByRole('button', { name: /上传参考图片/ });
+  return screen.getByPlaceholderText(/描述你想生成的视频/);
+}
+async function sendVideo() {
+  fireEvent.click(screen.getByRole('button', { name: '开始生成视频' }));
+  await waitFor(() => expect(mocks.videos).toHaveBeenCalledOnce());
+  return mocks.videos.mock.calls[0][0];
+}
+async function addFrame(name: '首帧' | '尾帧') {
+  const button = await screen.findByRole('button', { name });
+  const input = button.nextElementSibling!;
+  fireEvent.change(input, { target: { files: [new File(['img'], name + '.png', { type: 'image/png' })] } });
+  return screen.findByRole('button', { name: '移除' + name });
+}
+async function selectTwoImages(prompt: HTMLElement) {
+  fireEvent.change(prompt, { target: { value: '院子里的小红' } });
+  await match();
+  await waitFor(() => expect(prompt).toHaveValue('院子 @Image1 里的小红 @Image2'));
+}
+
+it.each([false, true])('does not send dangling references or unhide unrelated images in text mode (phone=%s)', async phone => {
+  mocks.phone = phone;
+  render(<MemoryRouter><ImageGenPage /></MemoryRouter>);
+  const prompt = screen.getByRole('textbox', { name: '图片描述' });
+  fireEvent.change(prompt, { target: { value: '院子' } });
+  await match();
+  await waitFor(() => expect(prompt).toHaveValue('院子 @Image1'));
+  fireEvent.click(screen.getByRole('button', { name: '文生图' }));
+  fireEvent.click(screen.getByRole('button', { name: '开始生成图片' }));
+  await screen.findByText(/@Image1 没有对应素材/);
+  expect(mocks.images).not.toHaveBeenCalled();
+  fireEvent.change(prompt, { target: { value: '小红' } });
+  await match();
+  await screen.findByText(/仍有暂存参考图/);
+  expect(prompt).toHaveValue('小红');
+  fireEvent.click(screen.getByRole('button', { name: '图生图 / 改图' }));
+  expect(screen.getByRole('img', { name: '参考图 1' })).toHaveAttribute('src', sceneData);
+  expect(screen.queryByRole('img', { name: '参考图 2' })).not.toBeInTheDocument();
+});
+
+it('numbers by final bytes after resolving a library alias for an existing inline image', async () => {
+  render(<MemoryRouter><ImageGenPage initialPrompt="院子" initialImages={[sceneData]} initialModel="gpt-image-2" /></MemoryRouter>);
+  const prompt = screen.getByRole('textbox', { name: '修改要求' });
+  await match();
+  await waitFor(() => expect(prompt).toHaveValue('院子 @Image1'));
+  fireEvent.click(screen.getByRole('button', { name: '开始改图' }));
+  expect(mocks.images.mock.calls[0][0]).toMatchObject({ prompt: '院子 @Image1', reference_images: [sceneData] });
+});
+
+it('does not overwrite a reserved label when a library alias resolves to the same image', async () => {
+  render(<MemoryRouter><ImageGenPage initialPrompt="院子 @Image1" initialImages={[sceneData]} initialModel="gpt-image-2" /></MemoryRouter>);
+  await match();
+  await screen.findByText(/已有手写编号与新素材冲突/);
+  expect(screen.getByRole('textbox', { name: '修改要求' })).toHaveValue('院子 @Image1');
+  expect(screen.queryByRole('img', { name: '参考图 2' })).not.toBeInTheDocument();
+  expect(mocks.images).not.toHaveBeenCalled();
+});
+
+it('restores complete prompt and original private reference images from the works detail before resubmitting', async () => {
+  const item = { id: 14, type: 'image', title: '原作', modelId: 'gpt-image-2', status: 'completed', inputText: '截断内容' };
+  const prompt = '小红 @Image2 来到院子 @Image1';
+  mocks.works.mockResolvedValueOnce({ items: [{ ...item, metadata: '{"listAssetsCompacted":true}' }], total: 1 });
+  mocks.detail.mockResolvedValueOnce({ ...item, metadata: { prompt, reference_images: ['/uploads/history-assets/scene', portrait.src] } });
+  function Editor() {
+    const { workModel, workImages, workPrompt } = useLocation().state;
+    return <ImageGenPage initialPrompt={workPrompt} initialImages={workImages} initialModel={workModel} />;
+  }
+  render(<MemoryRouter initialEntries={['/app/works?open=14&type=image']}><Routes>
+    <Route path="/app/works" element={<HistoryPage works />} />
+    <Route path="/app/image-gen" element={<Editor />} />
+  </Routes></MemoryRouter>);
+  fireEvent.click(await screen.findByRole('button', { name: '使用提示词和参考图' }));
+  expect(await screen.findByRole('textbox', { name: '修改要求' })).toHaveValue(prompt);
+  expect(mocks.images).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '开始改图' }));
+  await waitFor(() => expect(mocks.images).toHaveBeenCalledOnce());
+  expect(mocks.images.mock.calls[0][0]).toMatchObject({ prompt, reference_images: [sceneData, portraitData] });
+});
+
+it('renumbers later mentions after slicing an earlier image without losing intervening assets', async () => {
+  const prompt = await openVideo();
+  await selectTwoImages(prompt);
+  fireEvent.click(screen.getAllByTitle('智能切分拼图')[0]);
+  fireEvent.click(screen.getByRole('button', { name: '确认切分测试' }));
+  expect(await sendVideo()).toMatchObject({
+    prompt: '院子 @Image1 里的小红 @Image3', reference_images: ['slice1', 'slice2', portraitData],
+  });
+});
+
+it('keeps the original model and input slots when switching or slicing would exceed model limits', async () => {
+  const model = { id: V6K_FULL_720_MODEL, name: '全参考', description: '', available: true, allowedSeconds: [6],
+    rates: { '720p': 1 }, routingLimits: { ...v6kFull720Limits(), maxImages: 2 } };
+  mocks.videoModels.mockResolvedValue([model, { ...model, id: 'other-model', name: '小模型', routingLimits: { ...model.routingLimits, maxImages: 1 } }]);
+  const prompt = await openVideo();
+  await selectTwoImages(prompt);
+  fireEvent.click(screen.getByText('小模型').closest('button')!);
+  await screen.findByText(/小模型 支持 1 张图片/);
+  fireEvent.click(screen.getAllByTitle('智能切分拼图')[0]);
+  fireEvent.click(screen.getByRole('button', { name: '确认切分测试' }));
+  await screen.findByText(/全参考 支持 2 张图片/);
+  expect(await sendVideo()).toMatchObject({
+    model: model.id, prompt: '院子 @Image1 里的小红 @Image2', reference_images: [sceneData, portraitData],
+  });
+});
+
+it('keeps Sora V4 independent frame mode exclusive and allows switching modes after removing the frame', async () => {
+  const prompt = await openVideo('sora-v4-fast');
+  const remove = await addFrame('首帧');
+  fireEvent.change(prompt, { target: { value: '院子' } });
+  await match();
+  await screen.findByText(/独立首尾帧不能和普通参考素材混用/);
+  expect(prompt).toHaveValue('院子');
+  expect(mocks.reference).not.toHaveBeenCalled();
+  fireEvent.click(remove);
+  await match();
+  await waitFor(() => expect(prompt).toHaveValue('院子 @Image1'));
+  expect(await sendVideo()).toMatchObject({ reference_images: [sceneData], first_frame: undefined });
+});
+
+it.each(['seedance_v2.5', 'seedance_v2.5-101010', 'seedance_v2.5-301010'])('preserves HM mixed references and all frames on reuse for %s', async id => {
+  HTMLElement.prototype.scrollIntoView = vi.fn();
+  useAuthStore.setState({ fetchProfile: vi.fn().mockResolvedValue(undefined) });
+  const prompt = await openVideo(id);
+  await addFrame('首帧');
+  await addFrame('尾帧');
+  await selectTwoImages(prompt);
+  const expected = {
+    prompt: '院子 @Image1 里的小红 @Image2', reference_images: [sceneData, portraitData],
+    first_frame: 'data:image/jpeg;base64,首帧.png', last_frame: 'data:image/jpeg;base64,尾帧.png',
+  };
+  expect(await sendVideo()).toMatchObject(expected);
+  await act(async () => mocks.videos.mock.calls[0][1]({ type: 'complete', videoUrl: '/uploads/ok.mp4' }));
+  fireEvent.click(await screen.findByRole('button', { name: '套用当前任务配置' }));
+  await waitFor(() => expect(prompt).toHaveValue(expected.prompt));
+  mocks.videos.mockClear();
+  expect(await sendVideo()).toMatchObject(expected);
 });

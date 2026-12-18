@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import { type CanvasDocument, type CanvasNode } from './model';
 import { cyclicReferenceIds, referenceKinds, referenceLabel, type ReferenceBindings } from './referenceMentions';
 import { connectionError } from './videoInputs';
+import { mediaLiteralRanges } from '../../../shared/mediaReferences';
 import type { CSSProperties, ReactNode } from 'react';
 import { Maximize2 } from 'lucide-react';
 
@@ -14,7 +15,7 @@ type Props = {
   onPick: (node: CanvasNode, start: number, end: number) => number | {error: string} | undefined;
   toolbar?: ReactNode;
   panelActions?: ReactNode;
-  smartAction?: ReactNode;
+  smartAction?: (choosingManually: boolean) => ReactNode;
 };
 export default function ReferencePrompt(props: Props) {
   const input = useRef<HTMLTextAreaElement>(null);
@@ -28,7 +29,7 @@ export default function ReferencePrompt(props: Props) {
   const [findText, setFindText] = useState('');
   const [findMessage, setFindMessage] = useState('');
   const menuPointer = useRef(false);
-  const [query, setQuery] = useState<{start: number; end: number; text: string} | null>(null);
+  const [query, setQuery] = useState<{start: number; end: number; text: string; value: string} | null>(null);
   const [scope, setScope] = useState('canvas');
   const [pickError, setPickError] = useState('');
   const [index, setIndex] = useState(0);
@@ -131,10 +132,16 @@ export default function ReferencePrompt(props: Props) {
   }, [Boolean(query)]);
   const inspect = (value: string, caret: number) => {
     setPickError('');
-    const match = /[@＠]([^@＠\s]{0,60})$/.exec(value.slice(0, caret));
+    const match = /[@＠]([^@＠\s]{0,60})$/.exec(value.slice(Math.max(0, caret - 61), caret));
     if (!match || props.kind === 'audio') {setQuery(null); return;}
-    setQuery({start: caret - match[0].length, end: caret, text: match[1]}); setIndex(0);
+    const start = caret - match[0].length;
+    if (mediaLiteralRanges(value).some(range => start >= range.start && start < range.end)) { setQuery(null); return; }
+    setQuery({start, end: caret, text: match[1], value}); setIndex(0);
   };
+  // A programmatic edit can move the caret range captured by the open menu.
+  useLayoutEffect(() => {
+    if (query && props.value !== query.value) setQuery(null);
+  }, [props.value]);
   const candidates = useMemo(() => {
     // Normal typing must not scan all projects or traverse the connection graph.
     if (!query) return [];
@@ -209,7 +216,7 @@ export default function ReferencePrompt(props: Props) {
       const value=props.value.slice(0,caret)+'@'+props.value.slice(caret);
       props.onChange(value);input.current?.focus();inspect(value,caret+1);
       requestAnimationFrame(()=>input.current?.setSelectionRange(caret+1,caret+1));
-    }}>@ 引用素材</button>{props.smartAction}</div>}{expanded && <span className="studio-prompt-editor-count">{props.value.length.toLocaleString('zh-CN')} 字符 · 编辑同步到画布草稿</span>}</div>
+    }}>@ 引用素材</button>{props.smartAction?.(Boolean(query))}</div>}{expanded && <span className="studio-prompt-editor-count">{props.value.length.toLocaleString('zh-CN')} 字符 · 编辑同步到画布草稿</span>}</div>
     {query && createPortal(<div className="studio-mention-menu" data-canvas-ui data-theme={input.current?.closest('[data-theme]')?.getAttribute('data-theme') || 'mood'} style={{position:'fixed',...position}}
       onPointerDown={e => {menuPointer.current=true; e.stopPropagation();}}
       onPointerUp={e => {menuPointer.current=false; e.stopPropagation();}}

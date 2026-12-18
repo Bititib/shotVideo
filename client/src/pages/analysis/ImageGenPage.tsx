@@ -1,3 +1,4 @@
+import { mergeDraftMedia, missingReferenceError, restoredImageSources, type ReferenceInput } from './generationDraftReferences';
 import SmartReference, { type SmartAsset } from '../../components/SmartReference';
 import { removeVideoPromptReference } from '../../utils/videoPromptRefs';
 import { usePhoneDraft } from '../../hooks/usePhoneDraft';
@@ -310,7 +311,7 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
   const [historyTotal, setHistoryTotal] = useState(0);
   const [historyLoading, setHistoryLoading] = useState(false);
   // Keep the filename and the original library URL next to the value sent to the API.
-  const [imageInputs, setImageInputs] = usePhoneDraft<{ value: string; src?: string; title?: string }[]>(
+  const [imageInputs, setImageInputs] = usePhoneDraft<ReferenceInput[]>(
     draftKey('referenceImages'), () => initialImages.map(value => ({ value })), freshDraft);
   const referenceImages = React.useMemo(() => imageInputs.map(item => item.value), [imageInputs]);
   const currentAssets = React.useMemo<SmartAsset[]>(() => imageInputs.map((item, i) => ({
@@ -321,10 +322,13 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
     [prompt, selectedModel, currentAssets, generationMode, smartLimit, pricingUserId]);
   const latestDraft = useRef(draft);
   latestDraft.current = draft;
-  const smartReference = <SmartReference compact={phone} prompt={prompt} current={currentAssets}
+  const smartReference = <SmartReference compact={phone} modelId={selectedModel} prompt={prompt} current={generationMode === 'image' ? currentAssets : []}
     disabled={referenceImporting || !selectedImageModel?.available || smartLimit < 1}
     limits={{ image: smartLimit }}
-    onApply={async ({ prompt: next, additions, isCurrent }) => {
+    onApply={async result => {
+      const { additions, isCurrent } = result;
+      if (generationMode === 'text' && imageInputs.length)
+        throw new Error('图生图中仍有暂存参考图，请先切换到图生图并确认素材');
       if (referenceImportingRef.current) throw new Error('正在读取参考图，请稍候');
       if (additions.some(asset => asset.kind !== 'image') || imageInputs.length + additions.length > smartLimit)
         throw new Error(`当前模型最多支持 ${smartLimit} 张参考图`);
@@ -335,12 +339,13 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
           const value = await generatedImageReference(asset.src);
           if (!value.startsWith('data:image/') || value.length - value.indexOf(',') - 1 > Math.ceil(20 * 1024 * 1024 / 3) * 4)
             throw new Error('参考图无效或超过 20 MB，请更换图片');
-          return { value, title: asset.title, src: asset.src };
+          return value;
         }));
         if (!isCurrent() || latestDraft.current !== draft) throw new Error('提示词、素材或模型已变化，请重新匹配');
-        if (inputs.length) setImageInputs([...imageInputs, ...inputs]);
+        const merged = mergeDraftMedia(result, { image: imageInputs, video: [], audio: [] }, inputs);
+        if (inputs.length) setImageInputs(merged.image);
         if (imageInputs.length || inputs.length) setGenerationMode('image');
-        setPrompt(next);
+        setPrompt(merged.prompt);
         setError(null);
         setReferenceNotice('');
       } finally {
@@ -541,10 +546,12 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
     else if (imageCount > managedLimits.maxOutputs) setImageCount(managedLimits.maxOutputs);
   }, [selectedModel, managedLimits, mingFeiResolution, aspectRatio, imageCount, managedQuality]);
   const lastSubmission = useRef<{ id: string; at: number; key: string; refs: string[] } | null>(null);
-  const handleGenerate = useCallback(() => {
+  const handleGenerate = useCallback(async () => {
     if (!prompt.trim()) return;
-    if (referenceImporting) return;
-    const batchReferences = generationMode === 'image' ? [...referenceImages] : [];
+    if (referenceImportingRef.current || referenceImporting) return;
+    let batchReferences = generationMode === 'image' ? [...referenceImages] : [];
+    const missing = missingReferenceError(prompt, batchReferences.length);
+    if (missing) { setError(missing); return; }
     if (generationMode === 'image' && maxReferenceImages === 0) { setError('当前模型不支持图生图，请选择支持参考图的模型'); return; }
     if (generationMode === 'image' && !batchReferences.length) { setError('请先上传需要修改的原图'); return; }
     if (batchReferences.length > maxReferenceImages) { setError(`当前模型最多支持 ${maxReferenceImages} 张参考图，请减少图片后重试`); return; }
@@ -554,6 +561,19 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
       return;
     }
     if (!guard()) return;
+
+    // Persisted references may be private paths. Reuse the authenticated image
+    // reader, preserving slot order and aborting if the user has since edited.
+    const local = (source: string) => /^(?:https?:\/\/[^/]+)?\/(?:api\/)?(?:uploads|media)\//i.test(source);
+    if (batchReferences.some(local)) {
+      referenceImportingRef.current = true;
+      setReferenceImporting(true);
+      try {
+        batchReferences = await Promise.all(batchReferences.map(value => local(value) ? generatedImageReference(value) : value));
+        if (draft !== latestDraft.current) throw new Error('提示词、素材或模型已变化，请重新确认后提交');
+      } catch (error: any) { setError(error?.message || '参考图片读取失败'); return; }
+      finally { referenceImportingRef.current = false; setReferenceImporting(false); }
+    }
 
     const batchId = typeof crypto !== 'undefined' && 'randomUUID' in crypto
       ? crypto.randomUUID()
@@ -698,7 +718,7 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
       },
     );
     batchControllersRef.current.set(batchId, ctrl);
-  }, [prompt, selectedModel, aspectRatio, pidoiQuality, mingFeiQuality, mingFeiResolution, imageCount, activeBatchCount, referenceImages, guard, managedLimits, managedQuality, generationMode, maxReferenceImages, referenceImporting, mjOptions]);
+  }, [prompt, selectedModel, aspectRatio, pidoiQuality, mingFeiQuality, mingFeiResolution, imageCount, activeBatchCount, referenceImages, guard, managedLimits, managedQuality, generationMode, maxReferenceImages, referenceImporting, mjOptions, draft]);
 
   const recoverHistoryImage = useCallback(async (historyItem: GeneratedImage) => {
     const contentId = Number.parseInt(String(historyItem.id).split('_')[0], 10);
@@ -745,15 +765,15 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
       if (!params) {
         const detail = contentId ? await contentApi.getById(contentId) : undefined;
         const meta = typeof detail?.metadata === 'string' ? JSON.parse(detail.metadata || '{}') : detail?.metadata || {};
-        const references = meta.reference_images || meta.referenceImages;
+        const references = restoredImageSources(meta);
         unknownReferences = !Array.isArray(references);
         params = {
-          prompt: detail?.inputText || detail?.title || record.prompt,
+          prompt: meta.prompt || detail?.inputText || detail?.title || record.prompt,
           model: detail?.modelId || detail?.model || record.model,
           aspect_ratio: meta.aspectRatio || meta.aspect_ratio || record.aspectRatio || '1:1',
           n: Number(meta.count) || ('count' in record ? record.count : 1),
           resolution: meta.resolution, quality: meta.quality, ...meta.hussImageOptions,
-          reference_images: Array.isArray(references) ? references.filter((source: unknown): source is string => typeof source === 'string' && Boolean(source)) : [],
+          reference_images: references || [],
         };
       }
       const nextModels = await fetchImageModels(true);

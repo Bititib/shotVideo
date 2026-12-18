@@ -1,3 +1,6 @@
+import { mergeDraftMedia, missingReferenceError, type ReferenceInput as VideoReferenceInput } from './generationDraftReferences';
+import { parseMediaReferences } from '../../../../shared/mediaReferences';
+import { directVideoReferenceLimits } from '../../../../shared/canvasVideoReferences';
 import SmartReference, { type SmartAsset } from '../../components/SmartReference';
 import { generatedImageReference } from '../../api/imageGen';
 import { selectionError } from '../../utils/smartReferences';
@@ -15,7 +18,7 @@ import { startPolling } from '../../utils/polling';
 import { videoTaskNeedsReview, shouldPollVideoTask, videoTaskDatabaseId } from '../../utils/videoTaskSync';
 import { getZonghengVideoSpec, getZonghengVideoReferenceLimits } from '../../../../shared/zonghengVideo';
 import { getHayaVideoSpec, HAYA_XG_SEEDANCE_20_MODEL } from '../../../../shared/hayaVideo';
-import { getHmStudioAdditionalVideoModel, HM_STUDIO_ADDITIONAL_VIDEO_MODEL_IDS } from '../../../../shared/hmStudioVideo';
+import { getHmStudioAdditionalVideoModel, HM_STUDIO_ADDITIONAL_VIDEO_MODEL_IDS, HM_STUDIO_MINIMAX_H3_MODEL, isHmStudioDefaultV20Model } from '../../../../shared/hmStudioVideo';
 import { isZhiyingVideoModel, zhiyingVideoDisplayName } from '../../../../shared/zhiyingVideo';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
@@ -35,7 +38,7 @@ import { saveAsset, getAssets, deleteAsset, type Asset } from '../../utils/idb';
 import { useAuthStore } from '../../stores/authStore';
 import { feedbackApi } from '../../api/feedback';
 import { getBillingUnit } from '../../utils/billing';
-import { buildReplicatedVideoPrompt, getVideoReferenceAssets, getVideoReferenceFrames, getVideoReferenceCounts, removeVideoPromptReference, restoreVideoPromptRefs as restorePrompt } from '../../utils/videoPromptRefs';
+import { buildReplicatedVideoPrompt, getVideoReferenceAssets, getVideoReferenceFrames, getVideoReferenceCounts, remapVideoPromptReferences, removeVideoPromptReference, restoreVideoPromptRefs as restorePrompt } from '../../utils/videoPromptRefs';
 import { isLongxiaModel, LONGXIA_RATIOS } from '../../../../shared/longxiaVideo';
 import { getSiYueTianC2Model } from '../../../../shared/siYueTianVideoC2';
 import { formatBeijingTime } from '../../../../shared/time';
@@ -65,6 +68,10 @@ interface VideoTask {
     audio_url?: string | null;
     audio_urls?: string[];
     audio_names?: string[];
+    image_names?: string[];
+    video_names?: string[];
+    first_frame?: string;
+    last_frame?: string;
   };
   createdAt: string;
   dbId?: number;
@@ -201,7 +208,20 @@ const GROUP_ORDER = [
   '其他模型'
 ];
 
-type VideoReferenceInput = { value: string; src?: string; title?: string };
+function hasIncompleteVideoReferences(meta: Record<string, unknown>, assets: ReturnType<typeof getVideoReferenceAssets>) {
+  const expected = getVideoReferenceCounts(meta);
+  if (meta.listAssetsCompacted || (['images', 'videos', 'audios'] as const).some(key => expected[key] > assets[key].length))
+    return true;
+  // Older records can be missing a single source in an otherwise full array.
+  // Filtering this hole would silently retarget every subsequent mention.
+  return ['reference_images', 'image_urls', 'image_refs', 'referenceImages',
+    'reference_videos', 'video_urls', 'video_refs', 'referenceVideos',
+    'audio_urls', 'reference_audios', 'audio_refs', 'referenceAudios'].some(key => {
+    const list = meta[key];
+    return Array.isArray(list) && list.some(value => typeof value !== 'string' || !value.trim());
+  });
+}
+
 const restoreReferenceInputs = (values: string[], names?: string[]): VideoReferenceInput[] =>
   values.map((value, index) => ({ value, title: names?.[index] }));
 
@@ -401,6 +421,8 @@ const isWan30Model = (modelId: string) => {
 const getMaxReferenceImages = (modelId: string, models: VideoModel[]) => {
   const managed = models.find(m => m.id === modelId)?.routingLimits;
   if (managed) return managed.maxImages;
+  const direct = directVideoReferenceLimits(modelId);
+  if (direct) return direct.images;
   const zongheng = getZonghengVideoReferenceLimits(modelId);
   if (zongheng) return zongheng.images;
   const hmSpec = getHmStudioAdditionalVideoModel(modelId);
@@ -521,13 +543,6 @@ export default function VideoPage() {
     });
   };
 
-  useEffect(() => {
-    if (searchParams.get('replicate') || replicatedModelRef.current === selectedModel) return;
-    if (referenceImages.length > maxRefs) {
-      setImageInputs(prev => prev.slice(0, maxRefs));
-    }
-  }, [selectedModel, maxRefs]);
-
   const [videoInputs, setVideoInputs] = usePhoneDraft<VideoReferenceInput[]>(draftKey('referenceVideos'), [], freshDraft);
   const referenceVideos = React.useMemo(() => videoInputs.map(item => item.value), [videoInputs]);
   const [audioInputs, setAudioInputs] = usePhoneDraft<VideoReferenceInput[]>(draftKey('referenceAudios'), [], freshDraft);
@@ -542,6 +557,9 @@ export default function VideoPage() {
   // 各模型的参考视频/音频上限
   const getMaxRefVideos = (m: string) => {
     const managed = models.find(model => model.id === m)?.routingLimits; if (managed) return managed.maxVideos;
+    const direct = directVideoReferenceLimits(m);
+    if (direct) return direct.videos;
+    if (m === 'seedance-2.0-fast') return 0;
     const zongheng = getZonghengVideoReferenceLimits(m); if (zongheng) return zongheng.videos;
     const hmSpec = getHmStudioAdditionalVideoModel(m);
     if (hmSpec) return hmSpec.maxVideos;
@@ -570,6 +588,9 @@ export default function VideoPage() {
   };
   const getMaxRefAudios = (m: string) => {
     const managed = models.find(model => model.id === m)?.routingLimits; if (managed) return managed.maxAudios;
+    const direct = directVideoReferenceLimits(m);
+    if (direct) return direct.audios;
+    if (m === 'seedance-2.0-fast') return 0;
     const zongheng = getZonghengVideoReferenceLimits(m); if (zongheng) return zongheng.audios;
     const hmSpec = getHmStudioAdditionalVideoModel(m);
     if (hmSpec) return hmSpec.maxAudios;
@@ -597,11 +618,41 @@ export default function VideoPage() {
   };
   const maxRefVideos = getMaxRefVideos(selectedModel);
   const maxRefAudios = getMaxRefAudios(selectedModel);
-  useEffect(() => {
-    if (searchParams.get('replicate') || replicatedModelRef.current === selectedModel) return;
-    setVideoInputs(previous => previous.length > maxRefVideos ? previous.slice(0, maxRefVideos) : previous);
-    setAudioInputs(previous => previous.length > maxRefAudios ? previous.slice(0, maxRefAudios) : previous);
-  }, [selectedModel, maxRefVideos, maxRefAudios]);
+  const exclusiveFrames = (id: string) => id.startsWith('sora-v4-') || isWan30Model(id)
+    || isSiYueTianManagedVideoModel(id) || id === HM_STUDIO_MINIMAX_H3_MODEL || isHmStudioDefaultV20Model(id);
+  const supportsFrames = (id: string) => id.startsWith('sora-v4-') || id === 'veo-3-1' || supportsHmDedicatedFrames(id) || id === 'wan3.0-video-nsfw';
+  const frameCount = Number(Boolean(firstFrame)) + Number(Boolean(lastFrame));
+  const ordinaryCount = referenceImages.length + referenceVideos.length + referenceAudios.length;
+  const hmMixed = frameCount > 0 && ordinaryCount > 0 && supportsHmDedicatedFrames(selectedModel)
+    && !exclusiveFrames(selectedModel) && !models.find(m => m.id === selectedModel)?.routingLimits;
+  const mixedFrameError = '该模型的独立首尾帧不能和普通参考素材混用，请移除其中一种';
+  const referenceError = (id: string, images = referenceImages.length, videos = referenceVideos.length,
+    audios = referenceAudios.length, first = !!firstFrame, last = !!lastFrame) => {
+    const model = models.find(item => item.id === id);
+    const limits = model?.routingLimits;
+    const count = Number(first) + Number(last);
+    const name = model?.name || id;
+    if (count && exclusiveFrames(id) && (images || videos || audios)) return mixedFrameError;
+    if (first && !(limits ? limits.firstFrame : supportsFrames(id)) || last && !(limits ? limits.lastFrame : supportsFrames(id)))
+      return name + ' 不支持已选择的独立首尾帧，请先移除';
+    const maxImages = getMaxReferenceImages(id, models);
+    const maxVideos = getMaxRefVideos(id), maxAudios = getMaxRefAudios(id);
+    if (images + count > maxImages || videos > maxVideos || audios > maxAudios)
+      return `${name} 支持 ${maxImages} 张图片、${maxVideos} 段视频和 ${maxAudios} 段音频。请先移除超限素材`;
+    if (limits?.maxReferences != null && images + count + videos + audios > limits.maxReferences)
+      return `${name} 参考素材合计最多 ${limits.maxReferences} 项，请先移除超限素材`;
+    return '';
+  };
+  const selectModel = (id: string) => {
+    const issue = referenceError(id);
+    if (issue) { setError(issue); return false; }
+    setError(null);
+    setSelectedModel(id);
+    return true;
+  };
+  const hasExplicitFrameMention = frameCount > 0 && parseMediaReferences(prompt)
+    .some(ref => ref.kind === 'image' && ref.syntax !== 'bare' && ref.index > referenceImages.length && ref.index <= referenceImages.length + frameCount);
+  const frameShiftError = '新参考图片会改变已标注的首尾帧序号，请先移除对应的图片标记';
   const firstFrameInputRef = useRef<HTMLInputElement>(null);
   const lastFrameInputRef = useRef<HTMLInputElement>(null);
   const draftEmpty = useRef(false);
@@ -808,15 +859,20 @@ export default function VideoPage() {
 
   const handleConfirmSlice = (sliced: string[]) => {
     if (slicingImageIndex !== null) {
-      if ((isZhiyingVideoModel(selectedModel) || models.find(m => m.id === selectedModel)?.strictReferences) && referenceImages.length - 1 + sliced.length > maxRefs) {
-        setError(`切分后的参考图超过 ${maxRefs} 张，请减少选择`); return;
+      if (!sliced.length || referenceImages[slicingImageIndex] !== slicingImageUrl) {
+        setError('待切分的参考图已变化，请重新选择'); return;
       }
+      const issue = referenceError(selectedModel, referenceImages.length - 1 + sliced.length);
+      if (issue) { setError(issue); return; }
       const sourceWasProcessed = Boolean(slicingImageUrl && locallyProcessedImages.has(slicingImageUrl));
-      setImageInputs(prev => {
-        const next = [...prev];
-        next.splice(slicingImageIndex, 1, ...sliced.map(value => ({ value, title: prev[slicingImageIndex]?.title })));
-        return next.slice(0, maxRefs);
-      });
+      const next = [...imageInputs];
+      next.splice(slicingImageIndex, 1, ...sliced.map(value => ({ value, title: imageInputs[slicingImageIndex].title })));
+      // The first slice inherits the source slot. All following images and frames move together.
+      const slots = Array.from({ length: referenceImages.length + frameCount }, (_, i) =>
+        i + 1 + (i > slicingImageIndex ? sliced.length - 1 : 0));
+      setImageInputs(next);
+      setPrompt(previous => remapVideoPromptReferences(previous, '图', slots));
+      setError(null);
       if (sourceWasProcessed) {
         setLocallyProcessedImages(prev => {
           const next = new Set(prev);
@@ -1019,8 +1075,7 @@ export default function VideoPage() {
       if (String(item.id) !== replicateId) throw new Error('复刻数据与所选任务不一致，请返回原记录重新复刻');
       const meta = typeof item.metadata === 'string' ? JSON.parse(item.metadata || '{}') : (item.metadata || {});
       const restoredAssets = getVideoReferenceAssets(meta);
-      const expected = getVideoReferenceCounts(meta);
-      if (meta.listAssetsCompacted || (['images', 'videos', 'audios'] as const).some(key => expected[key] > restoredAssets[key].length)) {
+      if (hasIncompleteVideoReferences(meta, restoredAssets)) {
         throw new Error('任务详情中的参考素材不完整，无法完整复刻，请重新读取或补传缺失素材');
       }
       const restoredModel = meta.model || item.modelId;
@@ -1193,7 +1248,7 @@ export default function VideoPage() {
 
   // 当选中模型变化时，动态调整可选时长与分辨率
   const currentModel = models.find(m => m.id === selectedModel);
-  const hasFrameInputs = currentModel?.routingLimits ? currentModel.routingLimits.firstFrame || currentModel.routingLimits.lastFrame : isSoraV4Model(selectedModel) || selectedModel === 'veo-3-1' || supportsHmDedicatedFrames(selectedModel) || selectedModel === 'wan3.0-video-nsfw';
+  const hasFrameInputs = currentModel?.routingLimits ? currentModel.routingLimits.firstFrame || currentModel.routingLimits.lastFrame : supportsFrames(selectedModel);
   const [refTab,setRefTab] = useState('all');
   const mobileTab = (refTab==='frames' && !hasFrameInputs) || (refTab==='image' && !maxRefs)
     || (refTab==='text' && (referenceImages.length || referenceVideos.length || referenceAudios.length || firstFrame || lastFrame)) ? 'all' : refTab;
@@ -1268,8 +1323,6 @@ export default function VideoPage() {
 
     if (currentModel?.routingLimits) {
       if (!currentModel.routingLimits.ratios.includes(aspectRatio)) setAspectRatio(currentModel.routingLimits.ratios[0] || '16:9');
-      if (!currentModel.routingLimits.firstFrame) setFirstFrame(null);
-      if (!currentModel.routingLimits.lastFrame) setLastFrame(null);
       return;
     }
     if (isLongxiaModel(selectedModel) && !LONGXIA_RATIOS.includes(aspectRatio)) setAspectRatio('16:9');
@@ -1283,28 +1336,6 @@ export default function VideoPage() {
       if (!haidiYueRatios.includes(aspectRatio)) setAspectRatio('16:9');
     }
 
-    const isSudashui = selectedModel.startsWith('sd-')
-      || isHmStudioVideoModel(selectedModel)
-      || selectedModel.startsWith('seedance-')
-      || selectedModel === HM_STUDIO_SEEDANCE_V20_933_MODEL
-      || selectedModel === HM_STUDIO_SEEDANCE_V25_101010_MODEL
-      || selectedModel === HM_STUDIO_SEEDANCE_V25_301010_MODEL
-      || selectedModel.includes('sdas-')
-      || selectedModel.startsWith('lg-');
-    const isSoraV3Pro = selectedModel === 'seedance-2.0-fast';
-    const isWan30 = isWan30Model(selectedModel);
-    if (!getZonghengVideoReferenceLimits(selectedModel)?.videos && !isOmniVideoEditModel(selectedModel) && !isSudashui && !isSoraV3Pro && !isWan30 && !getHayaVideoSpec(selectedModel)) {
-      setVideoInputs([]);
-    }
-    if (!getZonghengVideoReferenceLimits(selectedModel)?.audios && !isLongxiaModel(selectedModel) && !isSudashui && !isSoraV3Pro && !isWan30 && !getHayaVideoSpec(selectedModel)) {
-      setAudioInputs([]);
-    }
-    const supportsFirstLast = isSoraV4Model(selectedModel) || selectedModel === 'veo-3-1'
-      || isWan30Model(selectedModel) || supportsHmDedicatedFrames(selectedModel);
-    if (!supportsFirstLast) {
-      setFirstFrame(null);
-      setLastFrame(null);
-    }
   }, [selectedModel, resolution, currentModel?.id]);
 
   /** 标准化手机参考图：HEIC/HEIF 按需解码，其余格式统一缩放为 JPEG。 */
@@ -1327,12 +1358,40 @@ export default function VideoPage() {
     finally { loadingReferences.current--; }
   };
 
+  const uploadFrame = (which: 'first' | 'last') => readFiles(async files => {
+    const file = files?.[0];
+    if (!file) return;
+    const first = which === 'first';
+    const issue = referenceError(selectedModel, referenceImages.length, referenceVideos.length, referenceAudios.length,
+      first || !!firstFrame, !first || !!lastFrame);
+    if (issue) { setError(issue); return; }
+    try {
+      const value = await compressImage(file);
+      if (first && !firstFrame && lastFrame) {
+        const oldSlots = [...referenceImages.map((_, i) => i + 1), referenceImages.length + 2];
+        setPrompt(previous => remapVideoPromptReferences(previous, '图', oldSlots));
+      }
+      if (first) setFirstFrame(value); else setLastFrame(value);
+      setError(null);
+    } catch (error: any) { setError(error?.message || '首尾帧图片读取失败'); }
+  });
+  const removeFrame = (first: boolean) => {
+    const index = referenceImages.length + 1 + Number(!first && Boolean(firstFrame));
+    setPrompt(previous => removeVideoPromptReference(previous, '图', index));
+    if (first) setFirstFrame(null); else setLastFrame(null);
+    setError(null);
+  };
+
   const handleFileSelect = readFiles(async (files) => {
+    if (hasExplicitFrameMention) { setError(frameShiftError); return; }
+    if (frameCount && exclusiveFrames(selectedModel)) { setError(mixedFrameError); return; }
     if (!files) return;
-    const remaining = maxRefs - referenceImages.length;
+    const remaining = maxRefs - frameCount - referenceImages.length;
     if (remaining <= 0) { setError(`当前模型最多支持 ${maxRefs} 张参考图`); return; }
-    if ((isZhiyingVideoModel(selectedModel) || models.find(m => m.id === selectedModel)?.strictReferences) && files.length > remaining) { setError(`当前还可添加 ${remaining} 张参考图，请重新选择`); return; }
-    const valid = Array.from(files).filter(isSupportedImageFile).slice(0, remaining);
+    if (files.length > remaining) { setError(`当前还可添加 ${remaining} 张参考图，请重新选择`); return; }
+    const valid = Array.from(files).filter(isSupportedImageFile);
+    const issue = referenceError(selectedModel, referenceImages.length + valid.length);
+    if (issue) { setError(issue); return; }
     if (valid.length === 0) return;
     if (valid.find(f => f.size > 20 * 1024 * 1024)) { setError('参考图超过 20MB'); return; }
     try {
@@ -1371,8 +1430,10 @@ export default function VideoPage() {
       setError('参考视频不能超过 ' + maxVideoMB + 'MB');
       return;
     }
+    const issue = referenceError(selectedModel, referenceImages.length, referenceVideos.length + files.length);
+    if (issue) { setError(issue); return; }
     const remaining = maxRefVideos - referenceVideos.length;
-    if ((isZhiyingVideoModel(selectedModel) || models.find(m => m.id === selectedModel)?.strictReferences) && files.length > remaining) { setError(`当前还可添加 ${remaining} 段参考视频，请重新选择`); return; }
+    if (files.length > remaining) { setError(`当前还可添加 ${remaining} 段参考视频，请重新选择`); return; }
     const filesToRead = Array.from(files).filter(f => f.type.startsWith('video/')).slice(0, remaining > 0 ? remaining : 0);
     if (filesToRead.length === 0 && remaining <= 0) {
       setError(`最多只能上传 ${maxRefVideos} 个参考视频`);
@@ -1412,8 +1473,10 @@ export default function VideoPage() {
 
   const handleAudioSelect = readFiles(async (files) => {
     if (!files || files.length === 0) return;
+    const issue = referenceError(selectedModel, referenceImages.length, referenceVideos.length, referenceAudios.length + files.length);
+    if (issue) { setError(issue); return; }
     const remaining = maxRefAudios - referenceAudios.length;
-    if ((isZhiyingVideoModel(selectedModel) || models.find(m => m.id === selectedModel)?.strictReferences) && files.length > remaining) { setError(`当前还可添加 ${remaining} 段参考音频，请重新选择`); return; }
+    if (files.length > remaining) { setError(`当前还可添加 ${remaining} 段参考音频，请重新选择`); return; }
     const selectedFiles = Array.from(files);
     if (isLongxiaModel(selectedModel) && selectedFiles.some(file => !['audio/mpeg', 'audio/mp3'].includes(file.type) || file.size > 15 * 1024 * 1024)) {
       setError('LongXia 参考音频仅支持 MP3，单段不超过 15 MiB');
@@ -1508,8 +1571,13 @@ export default function VideoPage() {
       }
     }
 
+    const restoredAssets = getVideoReferenceAssets(sourceMetadata);
     if (sourceMetadata) {
       const meta = sourceMetadata;
+      if (hasIncompleteVideoReferences(meta, restoredAssets)) {
+        setError('历史记录中的参考素材不完整，请重新读取详情或补齐原素材');
+        return;
+      }
       if (meta.model || sourceItem.modelId) {
         durationModel.current = meta.model || sourceItem.modelId;
         setSelectedModel(durationModel.current!);
@@ -1518,16 +1586,15 @@ export default function VideoPage() {
       if (meta.seconds) setDuration(meta.seconds);
       if (meta.aspect_ratio || meta.ratio) setAspectRatio(meta.aspect_ratio || meta.ratio || '16:9');
 
-      // 使用统一解析器兼容网页、API 和旧记录的素材字段别名。
-      const restoredAssets = getVideoReferenceAssets(meta);
       const restoredImages = restoredAssets.images;
       const restoredVideos = restoredAssets.videos;
       const restoredAudios = restoredAssets.audios;
       setImageInputs(restoreReferenceInputs(restoredImages, meta.image_names));
       setVideoInputs(restoreReferenceInputs(restoredVideos, meta.video_names));
       setAudioInputs(restoreReferenceInputs(restoredAudios, meta.audio_names));
-      setFirstFrame(meta.first_frame || meta.first_frame_url || null);
-      setLastFrame(meta.last_frame || meta.last_frame_url || meta.end_frame_url || null);
+      const frames = getVideoReferenceFrames(meta);
+      setFirstFrame(frames.first);
+      setLastFrame(frames.last);
 
       const targetPrompt = meta.prompt || sourceItem.inputText || sourceItem.title || sourceItem.prompt || '';
       setPrompt(buildReplicatedVideoPrompt(targetPrompt, {
@@ -1547,7 +1614,6 @@ export default function VideoPage() {
 
     setError(null);
     setShowAssetPicker(false);
-    const restoredAssets = sourceMetadata ? getVideoReferenceAssets(sourceMetadata) : { images: [], videos: [], audios: [] };
     const assetCount = restoredAssets.images.length + restoredAssets.videos.length + restoredAssets.audios.length;
     setApplyFeedback({
       itemId: String(item.id ?? ''),
@@ -1573,7 +1639,6 @@ export default function VideoPage() {
   }, [imageInputs, videoInputs, audioInputs]);
   // Dedicated first/last frames keep their own fields. They consume model capacity
   // but must never become ordinary image references as a side effect of matching.
-  const frameCount = Number(Boolean(firstFrame)) + Number(Boolean(lastFrame));
   const total = currentModel?.routingLimits?.maxReferences;
   const limits = React.useMemo(() => ({
     image: Math.max(0, maxRefs - frameCount), video: maxRefVideos, audio: maxRefAudios,
@@ -1583,12 +1648,13 @@ export default function VideoPage() {
     [prompt, currentAssets, selectedModel, limits, firstFrame, lastFrame, quoteUser?.id]);
   const latestDraft = useRef(draft);
   latestDraft.current = draft;
-  const smartReference = <SmartReference prompt={prompt} current={currentAssets} limits={limits} compact={phone}
+  const smartReference = <SmartReference modelId={selectedModel} prompt={prompt} current={currentAssets} limits={limits} compact={phone}
     disabled={replicationLoading || optimizingPrompt || !currentModel?.available || matchingAssets}
-    onApply={async ({ prompt: next, additions, isCurrent }) => {
+    onApply={async result => {
+      const { additions, isCurrent } = result;
       if (matchingRef.current || checkingSubmission.current || loadingReferences.current) throw new Error('正在处理上一次操作，请稍候');
-      if (currentModel?.promptMax && next.length > currentModel.promptMax)
-        throw new Error(`添加引用后超过模型的 ${currentModel.promptMax} 字符上限，请缩短提示词`);
+      if (frameCount && exclusiveFrames(selectedModel) && additions.length) throw new Error(mixedFrameError);
+      if (hasExplicitFrameMention && additions.some(asset => asset.kind === 'image')) throw new Error(frameShiftError);
       const error = selectionError(currentAssets, additions, limits);
       if (error) throw new Error(error);
       matchingRef.current = true;
@@ -1608,18 +1674,19 @@ export default function VideoPage() {
             if (asset.kind === 'audio' && selectedModel === 'wan3.0th' && !/^data:audio\/(x-)?wav;/i.test(value))
               throw new Error('当前模型的参考音频仅支持 WAV');
           }
-          return { ...asset, value };
+          return value;
         }));
         if (!isCurrent() || latestDraft.current !== draft) throw new Error('提示词、素材或模型已变化，请重新匹配');
-        const added = (kind: SmartAsset['kind']) => inputs.filter(item => item.kind === kind)
-          .map(({ value, title, src }) => ({ value, title, src }));
+        const merged = mergeDraftMedia(result, { image: imageInputs, video: videoInputs, audio: audioInputs }, inputs);
+        if (currentModel?.promptMax && merged.prompt.length > currentModel.promptMax)
+          throw new Error(`添加引用后超过模型的 ${currentModel.promptMax} 字符上限，请缩短提示词`);
         if (inputs.length) {
-          setImageInputs([...imageInputs, ...added('image')]);
-          setVideoInputs([...videoInputs, ...added('video')]);
-          setAudioInputs([...audioInputs, ...added('audio')]);
+          setImageInputs(merged.image);
+          setVideoInputs(merged.video);
+          setAudioInputs(merged.audio);
           setRefTab('all');
         }
-        setPrompt(next);
+        setPrompt(merged.prompt);
         setError(null);
         setShowAssetPicker(false);
       } finally {
@@ -1631,6 +1698,13 @@ export default function VideoPage() {
     if (replicationLoading || matchingRef.current) return;
     if (!prompt.trim()) return;
     if (!guard()) return;
+    if (loadingReferences.current) { setError('正在读取参考素材，请稍候'); return; }
+    const issue = referenceError(selectedModel)
+      || missingReferenceError(prompt, referenceImages.length + frameCount, referenceVideos.length, referenceAudios.length);
+    if (issue) { setError(issue); return; }
+    if (lastFrame && !firstFrame && (selectedModel.startsWith('sora-v4-') || isWan30Model(selectedModel))) {
+      setError('使用尾帧时必须同时提供首帧'); return;
+    }
     if (!videoQuote.quote || videoQuote.loading) { setError(videoQuote.error || '正在预估费用，请稍候'); return; }
     if (isSiYueTianManagedVideoModel(selectedModel)) {
       const errors = siYueTianManagedVideoInputErrors(selectedModel, { images: referenceImages.length, videos: referenceVideos.length, audios: referenceAudios.length,
@@ -1647,6 +1721,9 @@ export default function VideoPage() {
     let unreadableImageIndexes: number[];
     try { unreadableImageIndexes = await findUnreadableImageIndexes(referenceImages); }
     finally { checkingSubmission.current = false; }
+    if (latestDraft.current !== draft || loadingReferences.current) {
+      setError('提示词、素材或模型已变化，请核对后重新提交'); return;
+    }
     if (unreadableImageIndexes.length > 0) {
       setError(`参考图 ${unreadableImageIndexes.map(index => index + 1).join('、')} 已失效或格式损坏，请删除后重新上传`);
       return;
@@ -1685,7 +1762,12 @@ export default function VideoPage() {
         model: selectedModel,
         reference_images: referenceImages,
         reference_videos: referenceVideos,
-        audio_urls: referenceAudios
+        audio_urls: referenceAudios,
+        image_names: imageInputs.map(item => item.title || ''),
+        video_names: videoInputs.map(item => item.title || ''),
+        audio_names: referenceAudioNames,
+        first_frame: firstFrame || undefined,
+        last_frame: lastFrame || undefined,
       },
       createdAt: new Date().toISOString(),
     };
@@ -1774,7 +1856,7 @@ export default function VideoPage() {
     setAudioInputs([]);
     setFirstFrame(null);
     setLastFrame(null);
-  }, [replicationLoading, prompt, selectedModel, aspectRatio, duration, resolution, referenceImages, referenceVideos, referenceAudios, imageInputs, videoInputs, audioInputs, firstFrame, lastFrame, locallyProcessedImages, complianceEnabled, complianceMode, currentModel, videoQuote.quote, videoQuote.loading, videoQuote.error, videoQuote.refresh]);
+  }, [draft, replicationLoading, prompt, selectedModel, aspectRatio, duration, resolution, referenceImages, referenceVideos, referenceAudios, imageInputs, videoInputs, audioInputs, firstFrame, lastFrame, locallyProcessedImages, complianceEnabled, complianceMode, currentModel, videoQuote.quote, videoQuote.loading, videoQuote.error, videoQuote.refresh]);
 
   const handleRemove = (taskId: string) => {
     if (taskId.startsWith('db_')) {
@@ -1900,14 +1982,7 @@ export default function VideoPage() {
                             const variant = m.resolutionModels?.[resolution]?.available ? m.resolutionModels[resolution]
                               : Object.values<VideoModel>(m.resolutionModels || {}).find(model => model.available);
                             const next = variant || m;
-                            if ((isZhiyingVideoModel(next.id) || next.strictReferences) && next.routingLimits) {
-                              const limits = next.routingLimits;
-                              if (referenceImages.length > limits.maxImages || referenceVideos.length > limits.maxVideos || referenceAudios.length > limits.maxAudios || firstFrame || lastFrame) {
-                                setError(`${next.name} 支持 ${limits.maxImages} 张图片、${limits.maxVideos} 段视频和 ${limits.maxAudios} 段音频。请先移除超限素材和独立首尾帧。`);
-                                return;
-                              }
-                            }
-                            setSelectedModel(next.id);
+                            if (!selectModel(next.id)) return;
                             if(phone) (document.getElementById('phone-video-models') as HTMLDialogElement)?.close();
                             if (variant) setResolution(tt25Resolution(variant.id)!);
                           }}
@@ -2235,7 +2310,7 @@ export default function VideoPage() {
                   <CustomSelect value={resolution} onChange={(value: string) => {
                     const variant = resolutionFamily?.resolutionModels?.[value];
                     if (variant && !variant.available) return;
-                    if (variant) setSelectedModel(variant.id);
+                    if (variant && !selectModel(variant.id)) return;
                     setResolution(value);
                   }} options={RESOLUTIONS} />
                   <button aria-label={`上传参考图片，最多 ${maxRefs} 张`} onClick={() => fileInputRef.current?.click()} className="flex items-center gap-1.5 bg-white/[0.04] hover:bg-white/[0.08] rounded-lg px-2.5 py-1.5 text-[11px] text-zinc-300 transition-colors border border-white/5 hover:border-white/10">
@@ -2278,11 +2353,11 @@ export default function VideoPage() {
                       <button data-frame onClick={() => firstFrameInputRef.current?.click()} className="flex items-center gap-1.5 bg-white/[0.04] hover:bg-white/[0.08] rounded-lg px-2.5 py-1.5 text-[11px] text-zinc-300 transition-colors border border-white/5 hover:border-white/10">
                         <Upload className="w-3 h-3 text-emerald-400" /> 首帧 {firstFrame ? '(已上传)' : ''}
                       </button>
-                      <input ref={firstFrameInputRef} type="file" accept={MOBILE_IMAGE_ACCEPT} className="hidden" onChange={async (e) => { try { if (e.target.files?.[0]) { const url = await compressImage(e.target.files[0]); setFirstFrame(url); } } catch (error: any) { setError(error?.message || '首帧图片读取失败'); } e.target.value = ''; }} />
+                      <input ref={firstFrameInputRef} type="file" accept={MOBILE_IMAGE_ACCEPT} className="hidden" onChange={e => { void uploadFrame('first')(e.target.files); e.target.value = ''; }} />
                       <button data-frame onClick={() => lastFrameInputRef.current?.click()} className="flex items-center gap-1.5 bg-white/[0.04] hover:bg-white/[0.08] rounded-lg px-2.5 py-1.5 text-[11px] text-zinc-300 transition-colors border border-white/5 hover:border-white/10">
                         <Upload className="w-3 h-3 text-amber-400" /> 尾帧 {lastFrame ? '(已上传)' : ''}
                       </button>
-                      <input ref={lastFrameInputRef} type="file" accept={MOBILE_IMAGE_ACCEPT} className="hidden" onChange={async (e) => { try { if (e.target.files?.[0]) { const url = await compressImage(e.target.files[0]); setLastFrame(url); } } catch (error: any) { setError(error?.message || '尾帧图片读取失败'); } e.target.value = ''; }} />
+                      <input ref={lastFrameInputRef} type="file" accept={MOBILE_IMAGE_ACCEPT} className="hidden" onChange={e => { void uploadFrame('last')(e.target.files); e.target.value = ''; }} />
                     </>
                   )}
                   {['sd2-c7', 'seedance-2.0-720p', 'seedance-2.0-fast-720p'].includes(selectedModel) && (
@@ -2461,22 +2536,16 @@ export default function VideoPage() {
                                       insertTextAtCursor(`@Video${existingVideo + 1} `);
                                       return;
                                     }
-                                    if (referenceVideos.length >= maxRefVideos) {
-                                      setError(`当前模型最多支持 ${maxRefVideos} 个参考视频`);
-                                      setShowAssetPicker(false);
-                                      return;
-                                    }
+                                    const issue = referenceError(selectedModel, referenceImages.length, referenceVideos.length + 1);
+                                    if (issue) { setError(issue); setShowAssetPicker(false); return; }
                                     const vidIdx = referenceVideos.length;
                                     setVideoInputs(prev => [...prev, { value: asset.dataUrl, title: asset.name }]);
                                     insertTextAtCursor(`@Video${vidIdx + 1} `);
                                   } else {
                                     let idx = referenceImages.indexOf(asset.dataUrl);
                                     if (idx === -1) {
-                                      if (referenceImages.length >= maxRefs) {
-                                        setError(`当前模型最多支持 ${maxRefs} 张参考图`);
-                                        setShowAssetPicker(false);
-                                        return;
-                                      }
+                                      const issue = hasExplicitFrameMention ? frameShiftError : referenceError(selectedModel, referenceImages.length + 1);
+                                      if (issue) { setError(issue); setShowAssetPicker(false); return; }
                                       idx = referenceImages.length;
                                       setImageInputs(prev => [...prev, { value: asset.dataUrl, title: asset.name }]);
                                     }
@@ -2518,7 +2587,7 @@ export default function VideoPage() {
                   </div>
                 )}
 
-                {(referenceImages.length > 0 || referenceVideos.length > 0 || referenceAudios.length > 0) && (
+                {(ordinaryCount > 0 || frameCount > 0) && (
                   <div className="ph-video-assets flex items-center gap-2.5 px-4 pt-3 pb-2 flex-wrap">
                     {referenceVideos.map((v, idx) => (
                       <div key={`pv_${idx}`} className="relative w-14 h-14 rounded-xl overflow-hidden border border-[#d1b796] bg-[#eadbc9] group shrink-0 shadow-sm hover:border-[#b77b58] transition-colors">
@@ -2586,6 +2655,16 @@ export default function VideoPage() {
                         </div>
                       </div>
                     ))}
+                    {[firstFrame, lastFrame].map((src, index) => src && (
+                      <button key={'frame-' + index} type="button" className="relative h-14 w-14 rounded-xl border overflow-hidden"
+                        title={index ? '移除尾帧' : '移除首帧'} aria-label={index ? '移除尾帧' : '移除首帧'} onClick={() => removeFrame(!index)}>
+                        <img src={src} className="w-full h-full object-cover" alt="" />
+                        <span className="absolute left-0 bottom-0 text-[10px] bg-black/60 text-white px-1">{index ? '尾帧' : '首帧'}</span>
+                        {hmMixed && <span className="absolute top-0 left-0 bg-[#8f4a31]/90 text-white text-[9px] px-1 py-1 rounded-br-lg font-mono leading-none">@Image{referenceImages.length + 1 + Number(index === 1 && !!firstFrame)}</span>}
+                        <X className="absolute top-1 right-1 rounded bg-black/60 text-white" size={16}/>
+                      </button>
+                    ))}
+                    {hmMixed && <small className="text-xs opacity-80">混合参考时，首尾帧排在普通图片之后。需要固定首尾帧时，请单独使用首尾帧。</small>}
                   </div>
                 )}
 

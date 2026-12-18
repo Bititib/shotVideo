@@ -4,6 +4,7 @@ import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { matchAssets, prepareSelection } from '../client/src/utils/smartReferences';
 
 vi.mock('../server/db/index.js', async () => (await import('./helpers/memoryDatabase.js')).createMemoryDatabase());
 vi.mock('../server/config/env.js', () => ({ env: { NODE_ENV: 'test', JWT_SECRET: 'test' } }));
@@ -215,4 +216,43 @@ it.each([false,true])('explicit failure of the same task refunds once, immediate
   expect(refunds()).toBe(1);
   expect((await action('undo')).status).toBe(409);
   expect(f.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
+});
+
+it('stores the complete editor input and preserves its actual multipart reference order', async () => {
+  configure();
+  const library = ['张三','客栈'].map((title,i)=>({kind:'image' as const,title,id:String(i),
+    src:'data:image/png;base64,'+Buffer.from([137,80,78,71,13,10,26,10,i+1]).toString('base64')}));
+  const plan=matchAssets('客栈门口的张三'+'。'.repeat(1000),[],library,{image:5});
+  const result=prepareSelection(plan,plan.groups.map(g=>g.candidates[0]));
+  const bytes:number[]=[];
+  let prompt='';
+  vi.stubGlobal('fetch',vi.fn(async (_url,options)=>{
+    const form=options.body as FormData;
+    prompt=String(form.get('prompt'));
+    for (const f of form.getAll('image[]')) bytes.push(Buffer.from(await (f as File).arrayBuffer()).at(-1)!);
+    return Response.json({data:[{url:'/uploads/ready.png'}]});
+  }));
+  await generate({prompt:result.prompt,reference_images:result.additions.map(a=>a.src)});
+  expect(bytes).toEqual([2,1]);
+  expect(prompt).toBe(result.prompt);
+  expect(row().inputText).toBe(result.prompt);
+  expect(meta().reference_images).toHaveLength(2);
+  for (const [i,url] of meta().reference_images.entries()) {
+    expect(url).toMatch(/^\/uploads\/history-assets\/[\da-f]{64}\.png$/);
+    expect(fs.readFileSync('data'+url).at(-1)).toBe(bytes[i]);
+  }
+});
+
+it('rejects unbound image editor mentions before reserving or creating any tasks', async () => {
+  configure();
+  const upstream=vi.fn();
+  vi.stubGlobal('fetch',upstream);
+  const response=await http(origin+'/api/image-gen/generate',{method:'POST',
+    headers:{'Content-Type':'application/json','X-Generation-Request-Id':randomUUID()},
+    body:JSON.stringify({model:'gpt-image-2',prompt:'原图 @IMAGE2',reference_images:['https://example.test/one.png']})});
+  expect(response.status).toBe(400);
+  expect(await response.text()).toContain('没有对应素材');
+  expect(upstream).not.toHaveBeenCalled();
+  expect(wallet()).toBe(100);
+  expect(row()).toBeUndefined();
 });

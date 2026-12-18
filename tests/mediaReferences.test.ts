@@ -36,3 +36,22 @@ describe('shared media submission references', () => {
     expect(renderMediaReferences('[ref_1]')).toBe('@Image2');
   });
 });
+
+describe('editor submission vs channel rendering', () => {
+  const media = {images:['portrait','background'],videos:['move'],audios:['voice']};
+  it('protects URLs, email and filenames during both passes', () => {
+    const text = 'https://example.org/@Image99?x=参考音频2 user@Audio2.org 图片2.png 视频3.mp4 音频1.wav';
+    const result = prepareMediaSubmission(text+' 图A@IMAGE2 ＠1 @参考音频1 @vIdEo1',media,0,true);
+    expect(result.prompt).toBe(text+' 图A@Image2 @Image1 @Audio1 @Video1');
+    expect(renderMediaReferences(result.prompt)).toBe(result.prompt);
+  });
+  it('does not introduce unvalidated aliases on a second pass for API clients', () => {
+    const prompt = 'A@IMAGE99 B@图片9 @VIDEO77';
+    expect(renderMediaReferences(prepareMediaSubmission(prompt,media).prompt)).toBe(prompt);
+    expect(()=>prepareMediaSubmission(prompt,media,0,true)).toThrow('没有对应素材');
+  });
+  it('does not turn an explicitly labelled numbered title into another reference', () => {
+    expect(renderMediaReferences('图片2 @Image1 与音频2 @Audio1')).toBe('图片2 @Image1 与音频2 @Audio1');
+    expect(renderMediaReferences('音频2的音色')).toBe('@Audio2的音色');
+  });
+});

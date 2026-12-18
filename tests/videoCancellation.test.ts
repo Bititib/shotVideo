@@ -3,6 +3,10 @@ import express from 'express';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { eq } from 'drizzle-orm';
+import sharp from 'sharp';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
 
 vi.mock('../server/db/index.js', async () => {
   const { default: Database } = await import('better-sqlite3');
@@ -490,4 +494,80 @@ it.each(['legacy','linked'])('comic worker recovers %s running tasks without sta
   expect(db.select().from(contents).all()).toHaveLength(1);
   expect((await request(id,'POST','/undo')).status).toBe(200);
   await stream.text(); expect(wallet()).toBe(100);expect(refundCount()).toBe(1);
+});
+
+// Exercise the real browser routes and queue with distinguishable media, not
+// just the array constructed by the editor. No generation leaves this process.
+function configureReferenceRoute(id: string, type='openai') {
+  db.update(channels).set({type,supportedModels:JSON.stringify([id])}).run();
+  db.update(models).set({modelId:id,displayName:id,provider:type}).run();
+  db.update(modelPricing).set({modelPattern:id}).run();
+}
+it.each(['seedance_v2.5','seedance_v2.5-301010'])('keeps editor image positions in the final queued HM %s JSON',async id=>{
+  configureReferenceRoute(id,'hmstudio');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'hm-editor-'));
+  vi.stubEnv('PUBLIC_REFERENCE_DIR',dir);
+  vi.stubEnv('BACKEND_URL','https://app.example.test');
+  try {
+    const images=await Promise.all([11,22,33].map(async r=>'data:image/png;base64,'+
+      (await sharp({create:{width:18,height:18,channels:3,background:{r,g:0,b:0}}}).png().toBuffer()).toString('base64')));
+    const multimedia=id.endsWith('301010');
+    const sources=multimedia?[images[2],images[1]]:[images[1]];
+    const videos=multimedia?['https://example.test/b.mp4','https://example.test/a.mp4']:[];
+    const audios=multimedia?['https://example.test/a.wav','https://example.test/b.wav']:[];
+    const prompt=multimedia?'甲 @Image2 @Audio1，乙 @Image1 @Audio2，动作 @Video2 @Video1':'张三 @Image1';
+    const posts:any[]=[];
+    vi.stubGlobal('fetch',vi.fn(async (_url,opt)=>{
+      if(opt?.method==='POST'){posts.push(JSON.parse(opt.body));return Response.json({id:'hm-ordered'})}
+      return Response.json({id:'hm-ordered',status:'completed',video_url:'https://media.invalid/result.mp4'});
+    }));
+    const response=await generate('video',{...input,model:id,prompt,reference_images:sources,
+      reference_videos:videos,audio_urls:audios,first_frame:images[0]});
+    expect(response.status,await response.text()).toBe(200);
+    await vi.waitFor(()=>expect(posts).toHaveLength(1));
+    expect(posts[0]).toMatchObject({prompt,function_mode:'omni_reference'});
+    const materials=posts[0].materials;
+    const imageEntries=materials.filter((m:any)=>m.type==='image');
+    expect(imageEntries.map((m:any)=>m.name)).toEqual([...sources,images[0]].map((_,i)=>'Image'+(i+1)));
+    expect(imageEntries.map((m:any)=>'data:image/png;base64,'+fs.readFileSync(path.join(dir,path.basename(m.url))).toString('base64')))
+      .toEqual([...sources,images[0]]);
+    for(const [kind,list] of [['Video',videos],['Audio',audios]] as const) {
+      expect(materials.filter((m:any)=>m.type===kind.toLowerCase())).toEqual(
+        list.map((url,i)=>({type:kind.toLowerCase(),url,name:kind+(i+1)})));
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    fs.rmSync(dir,{recursive:true,force:true});
+  }
+});
+
+it('sends Sora V4 a single video supplied in the modern editor array',async()=>{
+  configureReferenceRoute('sora-v4-fast');
+  const upstream=vi.fn(async (_url:string,_opts:RequestInit)=>Response.json({error:'declined after capture'},{status:400}));
+  vi.stubGlobal('fetch',upstream);
+  const res=await generate('video',{...input,model:'sora-v4-fast',video_length:10,prompt:'动作 @Video1',
+    reference_videos:['https://example.test/run.mp4']});
+  await res.text();
+  expect(upstream).toHaveBeenCalledOnce();
+  expect(JSON.parse(String(upstream.mock.calls[0][1].body))).toMatchObject({prompt:'动作 @Video1',reference_video:'https://example.test/run.mp4'});
+});
+
+it.each([
+  ['sora-v4-fast',10,{first_frame:'first',reference_images:['image']}],
+  ['sora-v4-fast',10,{reference_videos:['a','b']}],
+  ['nd-seedance-2.0-720p',6,{prompt:'@Audio4',audio_urls:['a','b','c','d']}],
+  ['nd-seedance-2.0-720p',6,{prompt:'@Video2',reference_videos:['','video']}],
+  ['sdas-bl-sd2.0-933-pro-720p',6,{prompt:'@Video4',reference_videos:['a','b','c','d']}],
+  ['veo-3-1',8,{prompt:'@Audio1',audio_urls:['voice']}],
+  ['veo-omni-flash',10,{prompt:'@Video1',reference_videos:['video']}],
+  ['seedance_v2.5',6,{function_mode:'first_last_frames',first_frame:'frame',reference_images:['image']}],
+] as const)('does not reserve or submit a combination that %s would drop (%j, %j)',async (id,seconds,refs)=>{
+  configureReferenceRoute(id,id===model?'hmstudio':'openai');
+  const upstream=vi.fn();
+  vi.stubGlobal('fetch',upstream);
+  const response=await generate('video',{...input,model:id,video_length:seconds,...refs});
+  expect(response.status,await response.text()).toBe(400);
+  expect(row()).toBeUndefined();
+  expect(wallet()).toBe(100);
+  expect(upstream).not.toHaveBeenCalled();
 });

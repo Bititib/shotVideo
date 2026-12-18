@@ -2,7 +2,7 @@ import type { SmartAsset, SmartReferenceResult } from '../components/SmartRefere
 import { canvasVideoReferenceLimits } from '../../../shared/canvasVideoReferences';
 import { imageReferenceLimit } from '../api/imageGen';
 import { newNode, uid, type CanvasDocument, type CanvasNode, type GenerationDraft, type Point } from './model';
-import { bindReferences, cyclicReferenceIds, referenceLabel, type ReferenceBindings } from './referenceMentions';
+import { bindReferences, cyclicReferenceIds, referenceLabel, resolveReferenceMentions, type ReferenceBindings } from './referenceMentions';
 import { connectionError } from './videoInputs';
 import type { CanvasModel } from './useCanvasModels';
 
@@ -34,7 +34,7 @@ export function currentAssets(nodes: CanvasNode[], bindings: ReferenceBindings, 
   const assets: SmartAsset[] = [];
   for (const node of nodes) {
     if (node.kind === 'text' || !node.src || node.job?.status === 'running') continue;
-    assets.push({ id: node.id, node, kind: node.kind, title: node.title, src: node.src, projectId,
+    assets.push({ id: node.id, node, kind: node.kind, title: node.title, src: node.src, projectId, canvasId: projectId,
       label: referenceLabel(bindings, node.id) });
   }
   return assets;
@@ -82,6 +82,15 @@ export function planSmartReferences(doc: CanvasDocument, projects: CanvasDocumen
     if (!node || node.src !== ref.src || node.job?.status === 'running') throw new Error('已连接的素材已变化，请重新匹配。');
     attached.set(node.id, node);
     localIds.set(node.id, node.id);
+  }
+  // Text nodes are prepended at submission. A new edge must not silently fill
+  // an unbound hand-written number in a different editor.
+  const priorInputs = [...attached.values()];
+  const linkedText = priorInputs.filter(n => n.kind === 'text').map(n => n.text).join('\n\n');
+  if (linkedText) {
+    const { error } = resolveReferenceMentions(linkedText, bindReferences(draft.referenceBindings, priorInputs),
+      priorInputs, { ...draft, firstFrameId: draft.firstFrameId || priorInputs.find(n => n.kind === 'image' && n.src)?.id });
+    if (error) throw new Error('上级文字节点中的 ' + error);
   }
   for (const asset of result.additions) {
     const id = asset.node?.id ?? asset.id;

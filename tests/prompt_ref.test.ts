@@ -1,9 +1,23 @@
 import { describe, it, expect } from 'vitest';
-import { buildReplicatedVideoPrompt, getVideoReferenceAssets, getVideoReferenceFrames, getVideoReferenceCounts, removeVideoPromptReference, restoreVideoPromptRefs } from '../client/src/utils/videoPromptRefs';
+import { buildReplicatedVideoPrompt, getVideoReferenceAssets, getVideoReferenceFrames, getVideoReferenceCounts, remapVideoPromptReferences, removeVideoPromptReference, restoreVideoPromptRefs } from '../client/src/utils/videoPromptRefs';
 
 import { normalizeSudaShuiPrompt } from '../server/services/sudaShuiAdapter';
 
 describe('Prompt Reference @ Syntax Test Suite', () => {
+  it('remaps swaps once and never changes unrelated media, bare text or dangling slots', () => {
+    const prompt = '甲 [ref_audio_1]，乙 ＠音频2，丙 参考音频3 离开。@Audio4 @视频1 @Image2 音频1';
+    expect(remapVideoPromptReferences(prompt, '音频', [2, 1, null]))
+      .toBe('甲 @Audio2，乙 @Audio1，丙 离开。@Audio4 @视频1 @Image2 音频1');
+    expect(remapVideoPromptReferences('[ref_0.jpg] @图2 @Image10', '图', [1, 3]))
+      .toBe('@Image1 @Image3 @Image10');
+    expect(remapVideoPromptReferences(prompt, '音频', [1, 2, 3])).toBe(prompt);
+  });
+  it('does not treat markers in URLs, email addresses or longer identifiers as media bindings', () => {
+    const literal = 'user@Image2.example.com https://example.test/@Image1?a=@Image2 @Image2foo';
+    expect(removeVideoPromptReference(literal + ' @Image1 @Image2', '图', 1)).toBe(literal + ' @Image1');
+    expect(remapVideoPromptReferences(literal + ' @Image1 @Image2', '图', [2, 1])).toBe(literal + ' @Image2 @Image1');
+    expect(buildReplicatedVideoPrompt(literal, { images: 2, videos: 0, audios: 0 })).toBe('@Image1 @Image2\n\n' + literal);
+  });
   it('keeps image 1 separate from image 10 and preserves native tags on repeat normalization', () => {
     const prompt = restoreVideoPromptRefs('@图10 @图1 @视频2 @音频2');
     expect(prompt).toBe('@Image10 @Image1 @Video2 @Audio2');
