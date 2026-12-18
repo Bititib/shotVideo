@@ -1049,6 +1049,8 @@ function scheduleHussImage(id: number) {
 }
 
 type ApiContext = { token: any; reserve: (amount: number, model: string, pricingSnapshot?: PricingSnapshot) => any };
+// Express accepts case variations and an optional trailing slash on this route.
+export function isVideoValidationPath(path: string) { return /^\/validate\/?$/i.test(path); }
 export async function handleSpecificationGeneration(req: Request, res: Response, kind: MediaKind, apiContext?: ApiContext): Promise<boolean> {
   let suppliedId: string;
   try { suppliedId = typeof req.body?.model === 'string' ? resolvePublicModelId(req.body.model, req.body) : ''; }
@@ -1186,7 +1188,11 @@ export async function handleSpecificationGeneration(req: Request, res: Response,
       if (!batch) assertExpectedVideoCost(body, quote.cost);
     }
     if (snumomBilling && quote.billingType !== 'per_second') throw fail('Wan 3.0 NSFW 需配置按秒售价，本次未扣费');
-    if (req.path === '/validate' && snumomBilling) return res.json({unitCost:quote.cost,resolution:request.input.resolution,reference_images:request.images,first_frame:request.firstFrame,last_frame:request.lastFrame,pricingSnapshot:quote.pricingSnapshot}), true;
+    if (!apiContext && kind === 'video' && isVideoValidationPath(req.path)) {
+      res.json({ unitCost: quote.cost, resolution: request.input.resolution, reference_images: request.images,
+        first_frame: request.firstFrame, last_frame: request.lastFrame, pricingSnapshot: quote.pricingSnapshot });
+      return true;
+    }
     if (snumomBilling && batch && Math.abs(quote.cost-batch.item.unit_cost)>0.000001) throw fail('参考视频或计费用量已变化，请重新预估批次，本次未提交上游');
     const create = () => ContentService.save({ userId, orgId: (req as any).orgId || null, type: kind, modelId,
       title: request.prompt.slice(0, 200), inputText: request.prompt, status: 'queued', cost: batch ? 0 : quote.cost,
@@ -1675,6 +1681,7 @@ import { matchesWanfengCredential } from './wanfengVideoAdapter.js';
 export function recoverSpecificationVideo(id: number) {
   const row = db.select().from(contents).where(eq(contents.id, id)).get();
   if (!row || row.type !== 'video') throw fail('视频任务不存在', 404);
+  if (row.status === 'undo_wait') throw fail('任务仍在撤销等待期，不能恢复提交', 409);
   const meta = metadata(id);
   if (!meta.managedSpecification || meta.batchItemId && !meta.zhiyingOrder && !meta.yinheCredential) throw fail('该记录不属于单条规格视频任务', 409);
   if (row.status === 'completed') return { status: 'completed', message: '任务已完成，未重复扣费', item: row, chargedAmount: 0 };

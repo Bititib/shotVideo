@@ -28,6 +28,7 @@ vi.mock('../server/services/videoBatchService.js', async () => {
 });
 
 import routes, { validateBatchInput } from '../server/routes/videoBatches';
+import { batchStore } from '../server/services/videoBatchService';
 import { sqlite } from '../server/db/index.js';
 const nativeFetch = globalThis.fetch;
 let server: Server; let origin: string;
@@ -127,6 +128,45 @@ describe('batch HTTP endpoints', () => {
   });
   it('does not accept a client-specified free price or hidden prepaid flag', async () => {
     expect((await request('', { ...input, expectedUnitCost: 0, prepaid: true, batchItemId: 100 })).status).toBe(400);
+    expect(balance()).toBe(100);
+  });
+  it('refuses to enlarge the confirmed retry, even when another task fails during confirmation', async () => {
+    const { body } = await request('', { ...input, creatives: [{ ...input.creatives[0], count: 2 }] });
+    sqlite.prepare('UPDATE video_batch_items SET next_run=0 WHERE batch_id=?').run(body.id);
+    const [a,b] = body.items.map((i: any) => batchStore.claim(i.id));
+    const path = '/' + body.id + '/retry-failed';
+    const key = crypto.randomUUID();
+    batchStore.rejectDispatch(a, 'A 已失败');
+    const shown = { items: [{ id: a.id, attempts: a.attempts }], amount: 1.5 };
+    batchStore.rejectDispatch(b, 'B 也失败');
+    const changed = await request(path, { requestKey: key, expectedRetry: shown });
+    expect(changed.status).toBe(400);
+    expect(changed.body.error).toContain('费用已变化');
+    expect(balance()).toBe(100);
+    const expectedRetry = { items: [...shown.items, { id: b.id, attempts: b.attempts }], amount: 3 };
+    const retries = await Promise.all([1,2].map(() => request(path, { requestKey: key, expectedRetry })));
+    expect(retries.map(r => r.status)).toEqual([200,200]);
+    expect(balance()).toBe(97);
+  });
+  it('does not charge a later failed item on replay of a no-op retry or cancel the new attempt on replay of a bulk undo', async () => {
+    const { body } = await request('', { ...input, creatives: [{ ...input.creatives[0], count: 1 }] });
+    const path = '/' + body.id;
+    const retry = { requestKey: crypto.randomUUID() }, undo = { requestKey: crypto.randomUUID() };
+    sqlite.prepare('UPDATE video_batch_items SET next_run=0 WHERE batch_id=?').run(body.id);
+    const claim = batchStore.claim(body.items[0].id);
+    expect((await request(path + '/retry-failed', retry)).status).toBe(200);
+    expect((await request(path + '/cancel-pending', undo)).status).toBe(200);
+    batchStore.rejectDispatch(claim, '校验失败');
+    expect((await request(path + '/retry-failed', retry)).status).toBe(200);
+    expect(balance()).toBe(100);
+    await request(path + '/retry-failed', { requestKey: crypto.randomUUID() });
+    expect(balance()).toBe(98.5);
+    expect((await request(path + '/cancel-pending', undo)).body.items[0].status).toBe('queued');
+    const oldCancel = await request(path + '/items/' + claim.id + '/cancel', { requestKey: crypto.randomUUID(),
+      expectedItem: { id: claim.id, attempts: 0, status: 'queued' } });
+    expect(oldCancel.status).toBe(400);
+    expect(balance()).toBe(98.5);
+    await request(path + '/cancel-pending', { requestKey: crypto.randomUUID() });
     expect(balance()).toBe(100);
   });
   it('preflight provider validation failure prevents deduction', async () => {

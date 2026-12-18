@@ -1,4 +1,4 @@
-import { notifyUndo } from './generationUndo';
+import { generationRequestId, notifyUndo } from './generationUndo';
 import { publicGenerationEvent } from '../../../shared/generationMessages';
 import { requestModelList, isGenerationModel } from './modelListRequest';
 import type { ModelInputLimits } from '../../../shared/modelRouting';
@@ -127,6 +127,7 @@ export function generateVideo(
   fetch('/api/video/generate', {
     method: 'POST',
     headers: {
+      'X-Generation-Request-Id': generationRequestId(),
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
     },

@@ -42,6 +42,7 @@ import { claimVideoSubmission, videoSubmissionPreparation } from '../server/serv
 import { resumeSpecificationTasks } from '../server/services/specificationGenerationService';
 import { persistVideoSubmissionReceipt, findVideoSubmissionReceipt } from '../server/services/videoSubmissionReceiptService';
 import { hmStudioQueue, hmStudioPoolKey } from '../server/services/hmStudioQueueService';
+import { batchStore, tickVideoBatches } from '../server/services/videoBatchService';
 import { saveModelSpecification } from '../server/services/modelRoutingService';
 import { initGenerationUndo, webUndoMiddleware, holdGeneration, recoveryRow, recoveryTicket, cancelHeld } from '../server/services/generationUndo';
 import { defaultRoutingLimits } from '../shared/modelRouting';
@@ -73,7 +74,8 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   vi.spyOn(console, 'log').mockImplementation(() => {});
-  for (const table of ['fund_ledger_content_links', 'fund_ledger', 'contents', 'channel_api_keys', 'channels', 'users', 'models', 'model_pricing', 'settings', 'video_submission_receipts']) {
+  for (const table of ['comic_generation_runs', 'comic_drama_tasks', 'comic_drama_episodes', 'comic_drama_projects',
+    'canvas_requests','web_generation_bursts','video_batch_commands', 'video_batch_attempts', 'video_batch_items', 'video_batches', 'fund_ledger_content_links', 'fund_ledger', 'contents', 'channel_api_keys', 'channels', 'users', 'models', 'model_pricing', 'settings', 'video_submission_receipts']) {
     if (sqlite.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)) sqlite.exec('DELETE FROM ' + table);
   }
   initGenerationUndo();
@@ -90,14 +92,16 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 afterAll(async () => { server.closeAllConnections(); await new Promise<void>(r => server.close(() => r())); sqlite.close(); });
 
+function configureManagedHm() {
+  const limits = { ...defaultRoutingLimits(), maxImages: 9, resolutions: ['720p'], ratios: ['16:9'],
+    duration: { mode: 'options' as const, min: 6, max: 6, step: 1, values: [6] } };
+  saveModelSpecification({ modelId: model, enabled: true, aliases: [], kind: 'video', limits,
+    routes: [{ id: 'cancel-route', channelId: 1, executionModel: model, upstreamModel: model, enabled: true,
+      limits, cost: 1, costUnit: 'per_call', resolutionCosts: {}, priority: 0 }] });
+}
+
 it.each([false, true])('actual website queue managed=%s: cancellation frees the queue, refunds once and never sends generation', async managed => {
-  if (managed) {
-    const limits = { ...defaultRoutingLimits(), maxImages: 9, resolutions: ['720p'], ratios: ['16:9'],
-      duration: { mode: 'options' as const, min: 6, max: 6, step: 1, values: [6] } };
-    saveModelSpecification({ modelId: model, enabled: true, aliases: [], kind: 'video', limits,
-      routes: [{ id: 'cancel-route', channelId: 1, executionModel: model, upstreamModel: model, enabled: true,
-        limits, cost: 1, costUnit: 'per_call', resolutionCosts: {}, priority: 0 }] });
-  }
+  if (managed) configureManagedHm();
   const poolKey = hmStudioPoolKey(db.select().from(channels).get()!);
   hmStudioQueue.syncPools([{ poolKey, concurrencyLimit: 1 }]);
   let release!: () => void;
@@ -182,14 +186,117 @@ const generate = (kind:string, body:object,extra={})=>nativeFetch(origin+'/api/'
   method:'POST',headers:{'Content-Type':'application/json',...extra},body:JSON.stringify(body)
 });
 const input={model,prompt:'撤销原稿',resolution:'720p',video_length:6,aspect_ratio:'16:9'};
-it.each([false,true])('holds the real web video order before dispatch and restores the original debit, managed=%s',async managed=>{
-  if (managed) {
-    const limits = { ...defaultRoutingLimits(), maxImages: 9, resolutions: ['720p'], ratios: ['16:9'],
-      duration: { mode: 'options' as const, min: 6, max: 6, step: 1, values: [6] } };
-    saveModelSpecification({ modelId: model, enabled: true, aliases: [], kind: 'video', limits,
-      routes: [{ id: 'cancel-route', channelId: 1, executionModel: model, upstreamModel: model, enabled: true,
-        limits, cost: 1, costUnit: 'per_call', resolutionCosts: {}, priority: 0 }] });
+it.each([false, true])('validation path variants never reserve or dispatch, managed=%s', async managed => {
+  if (managed) configureManagedHm();
+  sqlite.exec("UPDATE settings SET value='10' WHERE key='generation_undo_seconds'");
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: 'unexpected POST' }, { status: 400 })));
+  for (const path of ['validate', 'validate/', 'VALIDATE', 'Validate/']) {
+    const response = await nativeFetch(origin + '/api/video/' + path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+    });
+    expect(response.status).toBe(200);
+    expect((await response.json()).unitCost).toBe(2);
   }
+  expect(fetch).not.toHaveBeenCalled();
+  expect(wallet()).toBe(100);
+  expect(db.select().from(contents).all()).toHaveLength(0);
+});
+
+it('reading a queued HM specification order cannot create a second job when the first attempt rejects', async () => {
+  configureManagedHm();
+  const poolKey = hmStudioPoolKey(db.select().from(channels).get()!);
+  hmStudioQueue.syncPools([{ poolKey, concurrencyLimit: 1 }]);
+  let release!: () => void;
+  const blocker = hmStudioQueue.adoptRunning({ id: 'block-read', userKey: 'block', poolKey, task: () => new Promise<void>(r => { release = r; }) });
+  const upstream = vi.fn().mockResolvedValueOnce(Response.json({ error: '参数被拒绝' }, { status: 400 }))
+    .mockResolvedValueOnce(Response.json({ id: 'unwanted-second-task' }))
+    .mockImplementation(async () => Response.json({ id: 'unwanted-second-task', status: 'completed', video_url: 'https://media.invalid/result.mp4' }));
+  vi.stubGlobal('fetch', upstream);
+  let stream: Response | undefined;
+  try {
+    stream = await generate('video', input);
+    await vi.waitFor(() => expect(row()?.status).toBe('queued'));
+    const id = row().id;
+    for (let i = 0; i < 2; ++i) expect((await request(id, 'GET', '')).status).toBe(200);
+    expect(hmStudioQueue.has('spec-' + id)).toBe(true);
+    expect(hmStudioQueue.has('video:' + id)).toBe(false);
+    expect(() => video.enqueueHmStudioVideoContent(id)).toThrow('禁止重复入队');
+  } finally {
+    release(); await blocker.completion; if (stream) await stream.text();
+  }
+  video.resumeAllPendingVideoTasks();
+  expect(upstream).toHaveBeenCalledOnce();
+  expect(row().status).toBe('failed'); expect(row().resultUrl).toBeFalsy();
+  expect(wallet()).toBe(100); expect(refundCount()).toBe(1);
+});
+
+it.each(['accepted', 'unknown'])('HM key switch keeps the submission lock throughout a second POST and %s result', async result => {
+  db.insert(channelApiKeys).values({ id: 2, channelId: 1, apiKey: 'second', concurrencyLimit: 1, status: 1 }).run();
+  let release!: (r: Response) => void, posts = 0;
+  const upstream = vi.fn(async (_url: any, options: any) => {
+    if (options?.method !== 'POST') return Response.json({ id: 'second-task', status: 'completed', video_url: 'https://media.invalid/result.mp4' });
+    if (++posts === 1) return Response.json({ code: 'GENERATING_LIMIT', error: '当前并发已满，请稍后' }, { status: 429 });
+    return new Promise<Response>(r => { release = r; });
+  });
+  vi.stubGlobal('fetch', upstream);
+  const id = prepare({ channelApiKeyId: 1 });
+  video.enqueueHmStudioVideoContent(id);
+  await vi.waitFor(() => expect(posts).toBe(2));
+  try {
+    expect(meta()).toMatchObject({ channelApiKeyId: 2, videoSubmissionState: 'submitting',
+      billingSubmissionStarted: expect.any(String), videoSubmissionStartedAt: expect.any(String), videoSubmissionAttempt: expect.any(String) });
+    expect((await request(id)).status).toBe(409);
+    expect((await request(id, 'POST', '/undo')).status).toBe(409);
+    expect((await request(id, 'GET', '')).status).toBe(200);
+    video.resumeAllPendingVideoTasks();
+    expect(wallet()).toBe(98); expect(refundCount()).toBe(0);
+  } finally {
+    release(result === 'accepted' ? Response.json({ id: 'second-task' }) : new Response('interrupted', { status: 502 }));
+  }
+  await vi.waitFor(() => expect(row().status).toBe(result === 'accepted' ? 'completed' : 'review'));
+  if (result === 'accepted') expect(findVideoSubmissionReceipt(id)).toMatchObject({ channelApiKeyId: 2, upstreamTaskId: 'second-task' });
+  expect((await request(id)).status).toBe(409);
+  video.resumeAllPendingVideoTasks();
+  expect(posts).toBe(2); expect(wallet()).toBe(98); expect(refundCount()).toBe(0);
+});
+
+it('does not redispatch a pre-upgrade running HM order that lost its key-switch markers on restart', async () => {
+  vi.stubGlobal('fetch', vi.fn());
+  const id = prepare({ queueStatus: 'running', channelApiKeyId: 1, videoSubmissionDeadline: Date.now() - 1 });
+  db.update(contents).set({ status: 'processing' }).where(eq(contents.id, id)).run();
+  expect((await request(id)).status).toBe(409);
+  expect(() => video.enqueueHmStudioVideoContent(id)).toThrow('禁止重复入队');
+  video.resumeAllPendingVideoTasks();
+  video.resumeAllPendingVideoTasks();
+  expect(row().status).toBe('review');
+  expect((await request(id)).status).toBe(409);
+  expect(fetch).not.toHaveBeenCalled(); expect(wallet()).toBe(98); expect(refundCount()).toBe(0);
+});
+
+it.each([400, 502])('HM batch HTTP %s records rejection evidence only for a definitive refusal', async status => {
+  const batchId = batchStore.create(1, 'batch-queue-rejection', {
+    name: 'test', model, resolution: '720p', aspect_ratio: '16:9', video_length: 6, autoRetry: false, maxRetries: 0,
+    creatives: [{ prompt: input.prompt, count: 1, reference_images: [] }],
+  }, 2, 'https://local.invalid');
+  const item = batchStore.claim(batchStore.detail(batchId, 1).items[0].id);
+  const id = batchStore.attach(item.id, item.attempts, 1, () => ContentService.save({
+    userId: 1, type: 'video', modelId: model, status: 'queued', cost: 0,
+    metadata: { ...videoSubmissionPreparation(), ...input, seconds: 6, channelId: 1, batchId,
+      batchItemId: item.id, batchAttempt: item.attempts, billingStatus: 'batch_reserved' },
+  }));
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: '提交失败 (400)' }, { status })));
+  video.enqueueHmStudioVideoContent(id);
+  const rejected = status === 400;
+  await vi.waitFor(() => expect(row().status).toBe(rejected ? 'failed' : 'review'));
+  expect(meta().batchConfirmedFailure).toBe(rejected);
+  tickVideoBatches(); tickVideoBatches();
+  expect(batchStore.item(item.id).billing_state).toBe(rejected ? 'refunded' : 'reserved');
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(wallet()).toBe(rejected ? 100 : 98); expect(refundCount()).toBe(rejected ? 1 : 0);
+});
+
+it.each([false,true])('holds the real web video order before dispatch and restores the original debit, managed=%s',async managed=>{
+  if (managed) configureManagedHm();
 
   sqlite.exec("UPDATE settings SET value='10' WHERE key='generation_undo_seconds'");
   const upstream=vi.fn();vi.stubGlobal('fetch',upstream);
@@ -198,12 +305,17 @@ it.each([false,true])('holds the real web video order before dispatch and restor
   expect(wallet()).toBe(98);
   const id=row().id;
   const pending=await (await nativeFetch(origin+'/api/contents/undo-window')).json();
+  expect(() => claimVideoSubmission(id)).toThrow('禁止重复提交');
+  expect(() => video.enqueueHmStudioVideoContent(id)).toThrow('禁止重复入队');
+  expect((await request(id, 'GET', '')).status).toBe(200);
+  video.resumeAllPendingVideoTasks();
+  expect(row().status).toBe('undo_wait'); expect(upstream).not.toHaveBeenCalled();
   expect(pending.items[0].id).toBe(id);
   expect(pending.items[0].due-pending.serverNow).toBeGreaterThan(8000);
   expect(cancelHeld(id,2)).toBe(false);
   resumeSpecificationTasks();
   expect((await request(id,'DELETE','')).status).toBe(409);
-  for(const r of await Promise.all([request(id,'POST','/undo'),request(id,'POST','/undo')]))expect(r.status).toBe(200);
+  for(const r of await Promise.all(Array.from({length:25},()=>request(id,'POST','/undo'))))expect(r.status).toBe(200);
   expect(await stream.text()).toContain('undone');
   expect(row().inputText).toBe(input.prompt);
   expect(meta().cancelledBeforeSubmission).toBe(true);
@@ -256,17 +368,19 @@ it('recovers the held ID and reservation through the real web route without anot
   holdGeneration(req,id,'video');
   sqlite.prepare('UPDATE generation_undo SET due=? WHERE content_id=?').run(Date.now()-1,id);
   expect((await request(id,'POST','/undo')).status).toBe(409);
-  const ticket=recoveryTicket(recoveryRow(id)!);
+  // Two workers may have enumerated the same held order before either claims it.
+  const original = recoveryRow(id)!;
+  const tickets = [recoveryTicket(original), recoveryTicket(original)];
   const upstream=vi.fn(async (_url:any,options:any)=>options?.method==='POST'
     ? Response.json({id:'restart-send'}) : Response.json({id:'restart-send',status:'completed',video_url:'https://media.invalid/result.mp4'}));
   vi.stubGlobal('fetch',upstream);
-  const header={'x-undo-recovery':ticket.key};
-  const res=await generate('video',{},header);
-  expect(res.ok).toBe(true);
-  await res.text();
-  expect((await generate('video',{},header)).status).toBe(403);
+  const responses = await Promise.all(tickets.map(t=>generate('video',{}, {'x-undo-recovery':t.key})));
+  const streams = await Promise.all(responses.map(r=>r.text()));
+  expect(streams.filter(s=>s.includes('"type":"content_id"'))).toHaveLength(1);
+  for (const ticket of tickets) expect((await generate('video',{}, {'x-undo-recovery':ticket.key})).status).toBe(403);
   await vi.waitFor(()=>expect(row().status).toBe('completed'),{timeout:3000});
   expect(recoveryRow(id)).toBeUndefined();
+  expect(refundCount()).toBe(0);
   expect(row().id).toBe(id);
   expect(db.select().from(contents).all()).toHaveLength(1);
   expect(upstream.mock.calls.filter(([,options])=>options?.method==='POST')).toHaveLength(1);
@@ -288,4 +402,92 @@ it('keeps the original organization refund destination even after membership cha
   await stream.text();
   expect(orgBalance()).toBe(20);expect(wallet()).toBe(100);
   expect(upstream).not.toHaveBeenCalled();
+});
+
+it.each(['receipt','started','imageJob','ledger'])('never refunds or redispatches a stale hold with %s evidence',async evidence=>{
+  sqlite.exec("UPDATE settings SET value='10' WHERE key='generation_undo_seconds'");
+  const upstream=vi.fn();vi.stubGlobal('fetch',upstream);
+  const stream=await generate('video',input);
+  await vi.waitFor(()=>expect(row()?.status).toBe('undo_wait'));
+  const id=row().id;
+  if(evidence==='receipt')persistVideoSubmissionReceipt({contentId:id,upstreamTaskId:'original-task',channelId:1,channelApiKeyId:1,provider:'hmstudio'});
+  else if(evidence==='ledger')sqlite.prepare("UPDATE billing_reservations SET state='review' WHERE id=?").run(meta().billingReservationId);
+  else sqlite.prepare('UPDATE contents SET metadata=? WHERE id=?').run(JSON.stringify({...meta(),...(evidence==='started'
+    ? {billingSubmissionStarted:new Date().toISOString()} : {imageJobs:[{taskId:'existing-image'}]})}),id);
+  if(evidence==='started')expect(recoveryRow(id)).toBeUndefined();
+  expect((await request(id,'POST','/undo')).status).toBe(409);
+  expect((await request(id)).status).toBe(409);
+  expect(row().status).toBe('review');
+  expect(()=>claimVideoSubmission(id)).toThrow();
+  expect(recoveryRow(id)).toBeUndefined();
+  await stream.text();
+  expect(wallet()).toBe(98);expect(refundCount()).toBe(0);
+  expect(upstream).not.toHaveBeenCalled();
+});
+
+it.each(['web','canvas','legacy','image'])('deduplicates %s HTTP replays, including alternate route spellings, before billing',async kind=>{
+  sqlite.exec("UPDATE settings SET value='10' WHERE key='generation_undo_seconds'");
+  if(kind==='image'){
+    db.update(channels).set({type:'openai',supportedModels:'["gpt-image-2"]'}).run();
+    db.update(models).set({modelId:'gpt-image-2',provider:'openai',capabilities:'["image"]'}).run();
+    db.update(modelPricing).set({modelPattern:'gpt-image-2'}).run();
+  }
+  const upstream=vi.fn();vi.stubGlobal('fetch',upstream);
+  const body=kind==='image'?{model:'gpt-image-2',prompt:'原稿',n:1}:kind==='canvas'?{...input,canvasRequestId:'canvas-repeat-1234567890'}:input;
+  const headers=kind==='web'||kind==='image'?{'X-Generation-Request-Id':'website-action-1234567890'}:{};
+  const endpoint=kind==='image'?'image-gen':'video';
+  const first=await generate(endpoint,body,headers);
+  await vi.waitFor(()=>expect(row()?.status).toBe('undo_wait'));
+  const original=row().id;
+  for(const path of ['generate/','GENERATE']){
+    const replay=await nativeFetch(origin+'/api/'+endpoint+'/'+path,{method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
+    expect(await replay.text()).toContain('"contentId":'+original);
+  }
+  expect(db.select().from(contents).all()).toHaveLength(1);
+  expect(wallet()).toBe(98);
+  if(kind==='web'){
+    expect((await generate(endpoint,{...input,prompt:'不同参数'},headers)).status).toBe(409);
+    const second=await generate(endpoint,body,{'X-Generation-Request-Id':'website-action-2222222222'});
+    await vi.waitFor(()=>expect(wallet()).toBe(96));
+    expect(row().id).not.toBe(original);
+    await request(row().id,'POST','/undo');await second.text();
+  }
+  await request(original,'POST','/undo');await first.text();
+  expect(wallet()).toBe(100); expect(refundCount()).toBe(kind==='web'?2:1);
+  expect(upstream).not.toHaveBeenCalled();
+});
+
+it.each(['legacy','linked'])('comic worker recovers %s running tasks without starting another paid order', async mode=>{
+  const {ComicDramaQueueService} = await import('../server/services/comicDramaQueueService');
+  const {canvasRequestStore} = await import('../server/middleware/canvasRequest');
+  sqlite.exec(`
+    INSERT INTO comic_drama_projects (id,user_id,status,state) VALUES (1,1,'producing','{"activeEpisodeId":1}');
+    INSERT INTO comic_drama_episodes (id,project_id,status,state) VALUES (1,1,'producing','{"imageModel":"gpt-image-2","qualityEnabled":false}');
+    INSERT INTO comic_drama_tasks (id,project_id,episode_id,user_id,kind,status,attempts,payload) VALUES (1,1,1,1,'asset','running',1,'{"assetPrompt":"example"}');
+  `);
+  sqlite.exec("UPDATE settings SET value='10' WHERE key='generation_undo_seconds'");
+  db.update(channels).set({type:'openai',supportedModels:'["gpt-image-2"]'}).run();
+  db.update(models).set({modelId:'gpt-image-2',provider:'openai',capabilities:'["image"]'}).run();
+  db.update(modelPricing).set({modelPattern:'gpt-image-2'}).run();
+  const stream = await generate('image-gen',{prompt:'。example',model:'gpt-image-2',aspect_ratio:'9:16',n:1},
+    {'X-Generation-Request-Id':'comic-original-123456'});
+  await vi.waitFor(()=>expect(row()?.status).toBe('undo_wait'));
+  const id=row().id;
+  if (mode==='linked'){
+    sqlite.exec("CREATE TABLE IF NOT EXISTS comic_generation_runs (task_id INTEGER PRIMARY KEY, request_id TEXT, quality_step INTEGER,prompt TEXT); INSERT INTO comic_generation_runs VALUES(1,'comic-original-123456',0,'。example')");
+    expect(canvasRequestStore().get(1,'web:comic-original-123456')?.contentId).toBe(id);
+  }
+  const requests=vi.fn(async (url:string,options?: RequestInit)=>{
+    if (options?.method==='POST'||!url.endsWith('/api/contents/'+id)) throw Error('unexpected dispatch');
+    return Response.json({status:'failed',error:'原任务已撤销'});
+  });
+  vi.stubGlobal('fetch', requests);
+  ComicDramaQueueService.resumePending();
+  await vi.waitFor(()=>expect(sqlite.prepare('SELECT status FROM comic_drama_projects WHERE id=1').get()).toMatchObject({status:'needs_attention'}));
+  expect(requests).toHaveBeenCalledTimes(mode==='linked'?1:0);
+  expect(requests.mock.calls.some(([,opts])=>opts?.method==='POST')).toBe(false);
+  expect(wallet()).toBe(98);
+  expect(db.select().from(contents).all()).toHaveLength(1);
+  expect((await request(id,'POST','/undo')).status).toBe(200);
+  await stream.text(); expect(wallet()).toBe(100);expect(refundCount()).toBe(1);
 });

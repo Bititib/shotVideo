@@ -427,6 +427,8 @@ describe('HM new catalog integration (in-memory database, no upstream generation
     expect(db.select().from(users).where(eq(users.id, userId)).get()!.balance).toBe(before - 140);
     vi.mocked(downloadPublicReferenceImage).mockRejectedValue(new Error('expired'));
     try {
+      // The scheduler may claim the item only after the website undo window.
+      sqlite.prepare('UPDATE video_batch_items SET next_run=0 WHERE id=?').run(batch.items[0].id);
       const item = batchStore.claim(batch.items[0].id)!;
       const context = batchStore.context(item.id, item.attempts, userId);
       expect(context.body.reference_images).toEqual(images);

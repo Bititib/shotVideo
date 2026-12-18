@@ -42,6 +42,19 @@ function history() {
 }
 
 describe('图片生成与继续改图', () => {
+  it('suppresses accidental double-clicks and key repeat but permits a different image batch', () => {
+    render(<ImageGenPage />);
+    const prompt = screen.getByRole('textbox');
+    const send = screen.getByRole('button', { name: '开始生成图片' });
+    fireEvent.change(prompt, { target: { value: 'first' } });
+    fireEvent.keyDown(prompt, { key: 'Enter', repeat: true });
+    expect(generateImage).not.toHaveBeenCalled();
+    fireEvent.click(send); fireEvent.click(send);
+    expect(generateImage).toHaveBeenCalledTimes(1);
+    fireEvent.change(prompt, { target: { value: 'next' } });
+    fireEvent.click(send);
+    expect(generateImage).toHaveBeenCalledTimes(2);
+  });
   it.each([['1K', 1], ['2K', 2], ['4K', 4]] as const)('selects Sunburst %s inside one entry and submits its matching price tier', async (resolution, price) => {
     const spec = APIPATH_MODELS.find(m => m.id === 'gpt-image-2-5-sunburst')!;
     const catalog = [{ id: spec.id, name: spec.name, description: spec.description!, available: true,

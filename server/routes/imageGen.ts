@@ -1,3 +1,4 @@
+import { activeWebImages, finishWebImages, openAiImageReceipt, webImageCredential, type WebImageSlot } from '../services/webImageResults.js';
 import { publicGenerationError, publicGenerationEvent } from '../../shared/generationMessages.js';
 import { generationErrorResponse } from '../middleware/generationErrorResponse.js';
 import { startSseHeartbeat } from '../services/sseHeartbeat.js';
@@ -471,6 +472,7 @@ router.post('/generate', authMiddleware, canvasRequestMiddleware, tierMiddleware
     progresses: new Array(count).fill(0),
     channelId: channel.id,
     channelName: channel.name,
+    upstreamImageCredential: webImageCredential(channel),
     actualChannel: isMingFeiImageChannel(channel)
       ? 'mingfei'
       : isSiYueTianImageChannel(channel, model) ? 'siyuetian' : channel.type,
@@ -489,6 +491,9 @@ router.post('/generate', authMiddleware, canvasRequestMiddleware, tierMiddleware
     reservation=sqlite.transaction(()=>{
       const resumed=resumeHeld(req,'image',req.userId!,model,estimatedCost);
       if(resumed){
+        if (resumed.metadata.channelId !== channel.id || resumed.metadata.upstreamImageCredential &&
+          resumed.metadata.upstreamImageCredential !== persistedMetadata.upstreamImageCredential)
+          throw new Error('原图片渠道已变化，未向其他渠道重发');
         contentId=resumed.id;
         Object.assign(persistedMetadata,resumed.metadata);
         return resumed.charge;
@@ -517,6 +522,15 @@ router.post('/generate', authMiddleware, canvasRequestMiddleware, tierMiddleware
 
   const persistJob = (patch: Record<string, any>, status = 'processing') => {
     Object.assign(persistedMetadata, patch);
+    if (persistedMetadata.upstreamWebImages) {
+      // A manual resolution or another process finishing recovery wins over a late callback.
+      const written = sqlite.prepare(`UPDATE contents SET status=?, metadata=?
+        WHERE id=? AND status='processing' AND json_extract(metadata,'$.billingReservationId')=?
+        AND EXISTS (SELECT 1 FROM billing_reservations WHERE id=? AND state IN ('reserved','review'))`)
+        .run(status, JSON.stringify(persistedMetadata), contentId, reservation.id, reservation.id);
+      if (!written.changes) throw new Error('原图片任务或预扣状态已改变，已阻止覆盖');
+      return;
+    }
     db.update(contents).set({
       status,
       metadata: JSON.stringify(persistedMetadata),
@@ -534,11 +548,14 @@ router.post('/generate', authMiddleware, canvasRequestMiddleware, tierMiddleware
     persistJob({ upstreamResponses: entries, upstreamTaskIds: ids, upstreamTaskId: ids[0] || '', taskId: ids[0] || '' });
     return evidence.id || '';
   };
-  const persistFailure = (message: string) => { reservation.cancel(); db.update(contents).set({cost:0}).where(eq(contents.id,contentId)).run(); persistJob({
-    progressText: message,
-    failureReason: message,
-    failedAt: new Date().toISOString(), billingStatus: 'refunded', refundAmount: estimatedCost, requiresReview: false,
-  }, 'failed'); };
+  const persistFailure = sqlite.transaction((message: string) => {
+    reservation.cancel();
+    db.update(contents).set({cost:0}).where(eq(contents.id, contentId)).run();
+    persistJob({
+      progressText: message, failureReason: message, failedAt: new Date().toISOString(),
+      billingStatus: 'refunded', refundAmount: estimatedCost, requiresReview: false,
+    }, 'failed');
+  });
 
   /** 生成完成后统一计费 + 保存内容 */
   const billUsage = (actualCount: number, imageUrls?: string[], extraMetadata: Record<string, any> = {}) => {
@@ -661,559 +678,208 @@ router.post('/generate', authMiddleware, canvasRequestMiddleware, tierMiddleware
       }
       finishStream(); return;
     }
-    if (isMingFeiImageChannel(channel) && isMingFeiImageModel(model)) {
-      const referenceUrls = hasRef
-        ? reference_images.map((image: string, index: number) => convertBase64ToPublicUrl(image, `mingfei_ref_${index}`, req))
-        : [];
-      const completedImages: string[] = new Array(count).fill('');
-      const upstreamTaskIds: string[] = new Array(count).fill('');
-      const upstreamImageUrls: string[] = new Array(count).fill('');
-      sendEvent({ type: 'status', message: `正在提交 ${count} 个 MingFei 图片任务...`, total: count });
-
-      await Promise.all(Array.from({ length: count }, async (_, index) => {
-        try {
-          const result = await generateMingFeiImage({
-            baseUrl,
-            apiKey: channel.apiKey,
-            prompt: prompt.trim(),
-            aspectRatio: aspect_ratio,
-            resolution,
-            referenceImages: referenceUrls,
-            quality,
-            onSubmitted: (taskId) => {
-              upstreamTaskIds[index] = taskId;
-              persistJob({
-                upstreamTaskId: upstreamTaskIds.find(Boolean) || '',
-                taskId: upstreamTaskIds.find(Boolean) || '',
-                upstreamTaskIds: upstreamTaskIds.filter(Boolean),
-                progressText: 'MingFei 图片任务生成中',
-              });
-            },
-            onProgress: (progress, status) => {
-              const progresses = [...persistedMetadata.progresses];
-              progresses[index] = progress;
-              persistJob({ progresses, progressText: `图片生成中 ${Math.max(...progresses)}%` });
-              sendEvent({ type: 'progress', progress, status, index, total: count, contentId });
-            },
-          });
-          const localizedUrl = await localizeGeneratedImage(result.imageUrl, `mingfei_image_${index}`, req, channel, { relative: true });
-          completedImages[index] = localizedUrl;
-          upstreamTaskIds[index] = result.taskId;
-          upstreamImageUrls[index] = result.reportedImageUrl || result.imageUrl;
-          const progresses = [...persistedMetadata.progresses];
-          progresses[index] = 100;
-          persistJob({
-            imageUrls: [...completedImages],
-            upstreamImageUrls: [...upstreamImageUrls],
-            progresses,
-            upstreamTaskId: upstreamTaskIds.find(Boolean) || '',
-            taskId: upstreamTaskIds.find(Boolean) || '',
-            upstreamTaskIds: upstreamTaskIds.filter(Boolean),
-          });
-          sendEvent({ type: 'image_ready', imageUrl: localizedUrl, index, total: count });
-        } catch (error: any) {
-          const message = error?.name === 'AbortError' ? '生成超时或已取消' : (error?.message || '生成失败');
-          const failedIndexes = Array.isArray(persistedMetadata.failedIndexes) ? [...persistedMetadata.failedIndexes] : [];
-          if (!failedIndexes.includes(index)) failedIndexes.push(index);
-          persistJob({ failedIndexes, progressText: message });
-          sendEvent({ type: 'image_error', index, message: `图片 #${index + 1}: ${message}` });
-        }
-      }));
-
-      const imageUrls = completedImages.filter(Boolean);
-      const taskIds = upstreamTaskIds.filter(Boolean);
-      sendEvent({ type: 'complete', imageUrls, total: count });
-      billUsage(imageUrls.length, imageUrls, {
-        upstreamImageUrls: upstreamImageUrls.filter(Boolean),
-        upstreamTaskId: taskIds[0] || '',
-        taskId: taskIds[0] || '',
-        upstreamTaskIds: taskIds,
-      });
-      finishStream();
-      return;
-    }
-
-    if (isSiYueTianImageChannel(channel, model)) {
-      const referenceUrls = hasRef
-        ? reference_images.map((image: string, index: number) => convertBase64ToPublicUrl(image, `image_ref_${index}`, req))
-        : [];
-      const completedImages: string[] = new Array(count).fill('');
-      const upstreamTaskIds: string[] = new Array(count).fill('');
-      const upstreamImageUrls: string[] = new Array(count).fill('');
-      sendEvent({
-        type: 'status',
-        message: hasRef ? '正在提交参考图并等待四月天生成...' : `正在提交 ${count} 个四月天图片任务...`,
-        total: count,
-      });
-
-      await Promise.all(Array.from({ length: count }, async (_, index) => {
-        try {
-          const result = await generateSiYueTianImage({
-            baseUrl,
-            apiKey: channel.apiKey,
-            model,
-            prompt: prompt.trim(),
-            aspectRatio: aspect_ratio,
-            resolution,
-            referenceImages: referenceUrls,
-            quality,
-            maxAttempts: 3,
-            onSubmitted: (taskId) => {
-              upstreamTaskIds[index] = taskId;
-              persistJob({
-                upstreamTaskId: upstreamTaskIds.find(Boolean) || '',
-                taskId: upstreamTaskIds.find(Boolean) || '',
-                upstreamTaskIds: upstreamTaskIds.filter(Boolean),
-                progressText: '四月天图片任务生成中',
-              });
-            },
-            onProgress: (progress, status) => {
-              const progresses = [...persistedMetadata.progresses];
-              progresses[index] = progress;
-              persistJob({ progresses, progressText: `图片生成中 ${Math.max(...progresses)}%` });
-              sendEvent({ type: 'progress', progress, status, index, total: count, contentId });
-            },
-            onRetry: (attempt, maxAttempts, delayMs, message) => {
-              const retryMessage = maxAttempts > 0
-                ? `上游繁忙，${Math.ceil(delayMs / 1000)} 秒后自动重试（${attempt}/${maxAttempts}）`
-                : `上游查询暂时繁忙，${Math.ceil(delayMs / 1000)} 秒后继续查询`;
-              persistJob({ progressText: retryMessage, lastRetryReason: message });
-              sendEvent({ type: 'status', message: retryMessage, index, total: count, contentId });
-            },
-          });
-          const localizedUrl = await localizeGeneratedImage(result.imageUrl, `siyuetian_image_${index}`, req, channel, { relative: true });
-          completedImages[index] = localizedUrl;
-          upstreamTaskIds[index] = result.taskId;
-          upstreamImageUrls[index] = result.reportedImageUrl || result.imageUrl;
-          const progresses = [...persistedMetadata.progresses];
-          progresses[index] = 100;
-          persistJob({
-            imageUrls: [...completedImages],
-            upstreamImageUrls: [...upstreamImageUrls],
-            progresses,
-            upstreamTaskId: upstreamTaskIds.find(Boolean) || '',
-            taskId: upstreamTaskIds.find(Boolean) || '',
-            upstreamTaskIds: upstreamTaskIds.filter(Boolean),
-          });
-          sendEvent({ type: 'image_ready', imageUrl: localizedUrl, index, total: count });
-        } catch (error: any) {
-          const message = error?.name === 'AbortError' ? '生成超时或已取消' : (error?.message || '生成失败');
-          console.error(`[imageGen/siyuetian] #${index} 失败:`, message);
-          const failedIndexes = Array.isArray(persistedMetadata.failedIndexes)
-            ? [...persistedMetadata.failedIndexes]
-            : [];
-          if (!failedIndexes.includes(index)) failedIndexes.push(index);
-          persistJob({ failedIndexes, progressText: message });
-          sendEvent({ type: 'image_error', index, message: `图片 #${index + 1}: ${message}` });
-        }
-      }));
-
-      const imageUrls = completedImages.filter(Boolean);
-      const taskIds = upstreamTaskIds.filter(Boolean);
-      sendEvent({ type: 'complete', imageUrls, total: count });
-      billUsage(imageUrls.length, imageUrls, {
-        upstreamImageUrls: upstreamImageUrls.filter(Boolean),
-        upstreamTaskId: taskIds[0] || '',
-        taskId: taskIds[0] || '',
-        upstreamTaskIds: taskIds,
-      });
-      finishStream();
-      return;
-    }
-
-    const isEditModel = model === 'gpt-image-2';
-    let editModel = model;
-    if (hasRef && !isEditModel) {
-      editModel = 'gpt-image-2';
-      sendEvent({ type: 'status', message: `检测到参考图，已自动切换为 GPT Image 2 模式生成...`, total: count });
-    } else {
-      sendEvent({ type: 'status', message: hasRef ? '正在上传参考图并生成...' : `正在生成 ${count} 张图片...`, total: count });
-    }
-
-    if (hasRef) {
-      // ===== 有参考图：走 POST /v1/images/edits (multipart/form-data) =====
-      const upstreamUrl = baseUrl + '/v1/images/edits';
-      const completedImages: string[] = new Array(count).fill('');
-      const upstreamImageUrls: string[] = new Array(count).fill('');
-      const upstreamTaskIds: string[] = new Array(count).fill('');
-      let completedCount = 0;
-
-      // 将 base64 data URI 转为 Blob
-      const refBlobs: Blob[] = [];
+    const mingFei = isMingFeiImageChannel(channel) && isMingFeiImageModel(model);
+    const siYueTian = isSiYueTianImageChannel(channel, model);
+    const direct = !mingFei && !siYueTian;
+    const stream = direct && !hasRef && !model.startsWith('gpt-image');
+    const referenceUrls = !direct && hasRef
+      ? reference_images.map((image: string, i: number) => convertBase64ToPublicUrl(image, 'image_ref_' + i, req))
+      : [];
+    const refBlobs: Blob[] = [];
+    if (direct && hasRef) {
       for (const refImg of reference_images) {
         try {
-          if (typeof refImg === 'string' && refImg.startsWith('data:')) {
+          if (refImg.startsWith('data:')) {
             const match = refImg.match(/^data:(image\/[\w.+-]+);base64,([a-zA-Z0-9+/=\s]+)$/);
             if (!match) throw new Error('图片数据格式无效');
-            const mime = match[1];
             const buf = Buffer.from(match[2], 'base64');
             if (!buf.length) throw new Error('图片内容为空');
-            refBlobs.push(new Blob([buf], { type: mime }));
-          } else if (typeof refImg === 'string' && refImg.startsWith('http')) {
-            // URL 类型：下载后转 Blob
+            refBlobs.push(new Blob([buf], { type: match[1] }));
+          } else if (refImg.startsWith('http')) {
             const dl = await fetch(refImg);
             if (!dl.ok) throw new Error('图片下载失败');
             refBlobs.push(await dl.blob());
-          } else {
-            throw new Error('图片地址格式无效');
-          }
-        } catch (e) {
-          console.error('[imageGen/edit] 参考图处理失败:', e);
+          } else throw new Error('图片地址格式无效');
+        } catch {
           const message = `参考图 ${refBlobs.length + 1} 读取失败，请重新上传`;
-          sendEvent({ type: 'error', message });
           persistFailure(message);
+          sendEvent({ type: 'error', message });
           finishStream();
           return;
         }
       }
+      if (model !== 'gpt-image-2') sendEvent({ type: 'status', message: '检测到参考图，已自动切换为 GPT Image 2 模式生成...', total: count });
+    }
 
-      if (refBlobs.length === 0) {
-        sendEvent({ type: 'error', message: '参考图解析失败，请重新上传' });
-        persistFailure('参考图解析失败，请重新上传');
-        finishStream();
-        return;
-      }
+    // One slot per paid POST. Write the original receipt before polling and the
+    // actual download source before localization, independently of SSE delivery.
+    const slots: WebImageSlot[] = Array.from({ length: count }, () => ({}));
+    activeWebImages.add(contentId);
+    persistJob({ upstreamWebImages: slots, imageSubmissionStarted: new Date().toISOString(),
+      publicBaseUrl: publicBaseUrl(req), upstreamImageRetryAt: Date.now() + 30_000 });
+    const saveSlots = () => {
+      const ids = slots.map(slot => slot.taskId).filter(Boolean);
+      persistJob({
+        ...(ids.length ? { upstreamTaskId: ids[0], taskId: ids[0], upstreamTaskIds: ids } : {}),
+        imageUrls: slots.map(s => s.localUrl || ''),
+      });
+    };
 
-      console.log(`[imageGen/edit] 参考图 ${refBlobs.length} 张, 并发 ${count} 个请求, model=${editModel}`);
-
-      const runSingle = async (index: number) => {
-        const diagnostic: ImageRequestContext = { stage: 'submit', contentId, channelId: channel.id, index };
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), imageGenerationTimeout(channel));
-
-        try {
-          // 发送生成中进度
-          sendEvent({ type: 'progress', progress: 10, index });
-
-          const formData = new FormData();
-          formData.append('model', editModel);
-          formData.append('prompt', prompt.trim());
-          formData.append('n', '1');
-          formData.append('size', size);
-          formData.append('response_format', 'url');
-          if (effectiveQuality) formData.append('quality', effectiveQuality);
-          if (output_format) formData.append('output_format', output_format);
-          // 添加所有参考图
-          for (let ri = 0; ri < refBlobs.length; ri++) {
-            formData.append('image[]', refBlobs[ri], `ref_${ri}.png`);
-          }
-
-          sendEvent({ type: 'progress', progress: 30, index });
-
-          const upstream = await fetch(upstreamUrl, {
-            method: 'POST',
-            headers: { 'Authorization': `Bearer ${channel.apiKey}` },
-            body: formData,
-            signal: controller.signal,
-          });
-          upstreamTaskIds[index] = captureResponse(index, upstream);
-          sendEvent({ type: 'progress', progress: 70, index });
-
-          if (!upstream.ok) {
-            const errText = await upstream.text();
-            let errorPayload: unknown; try { errorPayload = JSON.parse(errText); } catch {}
-            upstreamTaskIds[index] = captureResponse(index, upstream, errorPayload, 'response_without_id');
-            logImageRequestFailure({ ...diagnostic, taskId: upstreamTaskIds[index] }, { status: upstream.status });
-            sendEvent({ type: 'image_error', index, message: upstreamDiagnostic(channel.type, '图片编辑请求 #' + (index + 1), errorPayload || errText, channel.apiKey, upstream.status, upstream.headers.get('x-request-id') || undefined) });
-            return;
-          }
-
-          const result = await diagnosticJson(channel.type, '图片生成响应', upstream, channel.apiKey);
-          const taskId = captureResponse(index, upstream, result, 'response_without_id');
-          diagnostic.taskId = taskId;
-          diagnostic.stage = 'persist';
-          if (taskId) {
-            upstreamTaskIds[index] = taskId;
-            persistJob({
-              upstreamTaskId: upstreamTaskIds.find(Boolean) || '',
-              taskId: upstreamTaskIds.find(Boolean) || '',
-              upstreamTaskIds: upstreamTaskIds.filter(Boolean),
-            });
-          }
-          const imageUrl = result?.data?.[0]?.url || '';
-          console.log(`[imageGen/edit] #${index} 完成, url=${imageUrl ? '有' : '无'}`);
-
-          sendEvent({ type: 'progress', progress: 100, index });
-
-          if (imageUrl) {
-            diagnostic.stage = 'download';
-            const localizedUrl = await localizeGeneratedImage(imageUrl, `edited_image_${index}`, req, channel, { relative: true });
-            diagnostic.stage = 'persist';
-            completedImages[index] = localizedUrl;
-            upstreamImageUrls[index] = imageUrl;
-            sendEvent({ type: 'image_ready', imageUrl: localizedUrl, index, total: count });
-          } else {
-            sendEvent({ type: 'image_error', index, message: upstreamDiagnostic(channel.type, '图片编辑未返回结果 #' + (index + 1), result, channel.apiKey, upstream.status, upstream.headers.get('x-request-id') || undefined) });
-          }
-        } catch (err: any) {
-          clearTimeout(timer);
-          const msg = transportDiagnostic(channel.type, '图片请求', err, channel.apiKey);
-          upstreamTaskIds[index] = captureResponse(index);
-          logImageRequestFailure({ ...diagnostic, taskId: upstreamTaskIds[index] }, err);
-          sendEvent({ type: 'image_error', index, message: `图片 #${index + 1}: ${msg}` });
-        } finally {
-          clearTimeout(timer);
-          completedCount++;
-          if (completedCount === count) {
-            const allUrls = completedImages.filter(Boolean);
-            sendEvent({ type: 'complete', imageUrls: allUrls, total: count });
-            const taskIds = upstreamTaskIds.filter(Boolean);
-            billUsage(allUrls.length, allUrls, {
-              upstreamImageUrls: upstreamImageUrls.filter(Boolean),
-              upstreamTaskId: taskIds[0] || '',
-              taskId: taskIds[0] || '',
-              upstreamTaskIds: taskIds,
-            });
-            finishStream();
-          }
-        }
+    const runSingle = async (slot: WebImageSlot, index: number) => {
+      const diagnostic: ImageRequestContext = { stage: 'submit', contentId, channelId: channel.id, index };
+      const progress = (value: number, status?: string) => {
+        if (status === 'failed' && !direct) slot.rejected = true;
+        persistedMetadata.progresses[index] = value;
+        persistJob({ progressText: '图片生成中 ' + Math.max(...persistedMetadata.progresses) + '%' });
+        sendEvent({ type: 'progress', progress: value, status, index, total: count, contentId });
       };
-
-      // 并发启动
-      for (let i = 0; i < count; i++) {
-        runSingle(i);
-      }
-    } else {
-      const isGptImageModel = model.startsWith('gpt-image');
-      if (isGptImageModel) {
-        // ===== GPT Image 2 无参考图：并发 n 个独立的 v1/images/generations 请求 =====
-        const upstreamUrl = baseUrl + '/v1/images/generations';
-        const completedImages: string[] = new Array(count).fill('');
-        const upstreamImageUrls: string[] = new Array(count).fill('');
-        const upstreamTaskIds: string[] = new Array(count).fill('');
-        let completedCount = 0;
-
-        const runSingle = async (index: number) => {
-          const diagnostic: ImageRequestContext = { stage: 'submit', contentId, channelId: channel.id, index };
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), imageGenerationTimeout(channel));
-
-          const requestBody: Record<string, any> = {
-            model,
-            prompt,
-            n: 1,
-            size,
-            response_format: 'url',
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), imageGenerationTimeout(channel));
+      try {
+        if (mingFei || siYueTian) {
+          const input = {
+            baseUrl, apiKey: channel.apiKey, prompt: prompt.trim(), model, signal: controller.signal, aspectRatio: aspect_ratio,
+            resolution, referenceImages: referenceUrls, quality, onProgress: progress,
+            onWebReceipt: (receipt: WebImageSlot) => {
+              Object.assign(slot, receipt);
+              if (slot.taskId) { diagnostic.taskId = slot.taskId; diagnostic.stage = 'poll'; }
+              saveSlots();
+            },
           };
-          if (effectiveQuality) requestBody.quality = effectiveQuality;
-          if (output_format) requestBody.output_format = output_format;
-          if (background) requestBody.background = background;
-          if (typeof output_compression === 'number') {
-            requestBody.output_compression = output_compression;
-          }
-
-          try {
-            sendEvent({ type: 'progress', progress: 15, index });
-
-            const upstream = await fetch(upstreamUrl, {
-              method: 'POST',
-              headers,
-              body: JSON.stringify(requestBody),
-              signal: controller.signal,
-            });
-            upstreamTaskIds[index] = captureResponse(index, upstream);
-            sendEvent({ type: 'progress', progress: 60, index });
-
-            if (!upstream.ok) {
-              const errText = await upstream.text();
-              let errorPayload: unknown; try { errorPayload = JSON.parse(errText); } catch {}
-              upstreamTaskIds[index] = captureResponse(index, upstream, errorPayload, 'response_without_id');
-              logImageRequestFailure({ ...diagnostic, taskId: upstreamTaskIds[index] }, { status: upstream.status });
-              const safeMessage = upstreamDiagnostic(channel.type, '图片生成请求 #' + (index + 1), errorPayload || errText, channel.apiKey, upstream.status, upstream.headers.get('x-request-id') || undefined);
-              sendEvent({
-                type: 'image_error',
-                index,
-                message: safeMessage,
-              });
-              return;
-            }
-
-            const result = await diagnosticJson(channel.type, '图片生成响应', upstream, channel.apiKey);
-            const taskId = captureResponse(index, upstream, result, 'response_without_id');
-            diagnostic.taskId = taskId;
-            diagnostic.stage = 'persist';
-            if (taskId) {
-              upstreamTaskIds[index] = taskId;
-              persistJob({
-                upstreamTaskId: upstreamTaskIds.find(Boolean) || '',
-                taskId: upstreamTaskIds.find(Boolean) || '',
-                upstreamTaskIds: upstreamTaskIds.filter(Boolean),
-              });
-            }
-            let imageUrl = result?.data?.[0]?.url || '';
-
-            // 兼容 b64_json 返回格式
-            if (!imageUrl && result?.data?.[0]?.b64_json) {
-              const b64 = result.data[0].b64_json;
-              const mime = 'image/png';
-              imageUrl = `data:${mime};base64,${b64}`;
-            }
-
-            sendEvent({ type: 'progress', progress: 100, index });
-
-             if (imageUrl) {
-               diagnostic.stage = 'download';
-               const localizedUrl = await localizeGeneratedImage(imageUrl, `gpt_image_${index}`, req, channel, { relative: true });
-               diagnostic.stage = 'persist';
-               completedImages[index] = localizedUrl;
-               upstreamImageUrls[index] = imageUrl;
-               sendEvent({ type: 'image_ready', imageUrl: localizedUrl, index, total: count });
-            } else {
-              sendEvent({ type: 'image_error', index, message: upstreamDiagnostic(channel.type, '图片生成未返回结果 #' + (index + 1), result, channel.apiKey, upstream.status, upstream.headers.get('x-request-id') || undefined) });
-            }
-          } catch (err: any) {
-            clearTimeout(timer);
-            const msg = transportDiagnostic(channel.type, '图片请求', err, channel.apiKey);
-            upstreamTaskIds[index] = captureResponse(index);
-            logImageRequestFailure({ ...diagnostic, taskId: upstreamTaskIds[index] }, err);
-            sendEvent({ type: 'image_error', index, message: `图片 #${index + 1}: ${msg}` });
-          } finally {
-            clearTimeout(timer);
-            completedCount++;
-            if (completedCount === count) {
-              const allUrls = completedImages.filter(Boolean);
-              sendEvent({ type: 'complete', imageUrls: allUrls, total: count });
-              const taskIds = upstreamTaskIds.filter(Boolean);
-              billUsage(allUrls.length, allUrls, {
-                upstreamImageUrls: upstreamImageUrls.filter(Boolean),
-                upstreamTaskId: taskIds[0] || '',
-                taskId: taskIds[0] || '',
-                upstreamTaskIds: taskIds,
-              });
-              finishStream();
-            }
-          }
-        };
-
-        for (let i = 0; i < count; i++) {
-          runSingle(i);
-        }
-      } else {
-        // ===== 无参考图：并发 n 个独立的 chat/completions SSE 请求 =====
-        const upstreamUrl = baseUrl + '/v1/chat/completions';
-        const completedImages: string[] = new Array(count).fill('');
-        const upstreamImageUrls: string[] = new Array(count).fill('');
-        let completedCount = 0;
-
-        const runSingle = async (index: number) => {
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), imageGenerationTimeout(channel));
-
-          const requestBody: Record<string, any> = {
-            model,
-            messages: [{ role: 'user', content: prompt }],
-            stream: true,
-            image_config: { n: 1, size, response_format: 'url' },
+          const result = mingFei ? await generateMingFeiImage(input) : await generateSiYueTianImage({
+            ...input, maxAttempts: 1,
+            onRetry: (_attempt, _maxAttempts, delayMs, message) => {
+              const retryMessage = `上游查询暂时繁忙，${Math.ceil(delayMs / 1000)} 秒后继续查询`;
+              persistJob({ progressText: retryMessage, lastRetryReason: message });
+              sendEvent({ type: 'status', message: retryMessage, index, total: count, contentId });
+            },
+          });
+          slot.sourceUrl = result.imageUrl;
+        } else {
+          const signal = controller.signal;
+          const options = { n: 1, size, response_format: 'url',
+            ...((stream ? quality : effectiveQuality) ? { quality: stream ? quality : effectiveQuality } : {}),
+            ...(output_format ? { output_format } : {}),
+            ...(background ? { background } : {}),
+            ...(typeof output_compression === 'number' ? { output_compression } : {}),
           };
-          if (quality) requestBody.image_config.quality = quality;
-          if (output_format) requestBody.image_config.output_format = output_format;
-          if (background) requestBody.image_config.background = background;
-          if (typeof output_compression === 'number') {
-            requestBody.image_config.output_compression = output_compression;
+          const form = new FormData();
+          if (hasRef) {
+            form.append('model', 'gpt-image-2');
+            form.append('prompt', prompt.trim());
+            form.append('n', '1');
+            form.append('size', size);
+            form.append('response_format', 'url');
+            if (effectiveQuality) form.append('quality', effectiveQuality);
+            if (output_format) form.append('output_format', output_format);
+            refBlobs.forEach((blob, i) => form.append('image[]', blob, 'ref_' + i + '.png'));
           }
-
-          try {
-            const upstream = await fetch(upstreamUrl, {
-              method: 'POST',
-              headers,
-              body: JSON.stringify(requestBody),
-              signal: controller.signal,
-            });
-            if (!upstream.ok) {
-              sendEvent({ type: 'image_error', index, message: await responseDiagnostic(channel.type, '图片流请求 #' + (index + 1), upstream, channel.apiKey) });
-              return;
+          const endpoint = hasRef ? '/v1/images/edits' : stream ? '/v1/chat/completions' : '/v1/images/generations';
+          progress(15);
+          const response = await fetch(baseUrl + endpoint, {
+            method: 'POST', signal, headers: hasRef ? { Authorization: 'Bearer ' + channel.apiKey } : headers,
+            body: hasRef ? form : JSON.stringify(stream
+              ? { model, messages: [{ role: 'user', content: prompt }], stream: true, image_config: options }
+              : { model, prompt, ...options }),
+          });
+          const taskHeader = response.headers.get('x-task-id');
+          if (taskHeader && !stream) slot.taskId = taskHeader;
+          captureResponse(index, response);
+          if (!stream || !response.ok) {
+            const result = await diagnosticJson(channel.type, '图片响应', response, channel.apiKey);
+            Object.assign(slot, openAiImageReceipt(result, response));
+            captureResponse(index, response, result, 'response_without_id');
+            diagnostic.taskId = slot.taskId;
+            if (!response.ok || !slot.sourceUrl) {
+              throw new Error(upstreamDiagnostic(channel.type, (hasRef ? '图片编辑' : '图片生成') + ' #' + (index + 1),
+                result, channel.apiKey, response.status, response.headers.get('x-request-id') || undefined));
             }
-
-            const reader = upstream.body?.getReader();
-            if (!reader) return;
-
+          } else {
+            const reader = response.body?.getReader();
+            if (!reader) throw new Error('图片响应流为空');
             const decoder = new TextDecoder();
             let buffer = '';
-            let imageUrl = '';
-            let lastProgress = -1;
-
             while (true) {
               const { done, value } = await reader.read();
-              if (done) break;
-
-              buffer += decoder.decode(value, { stream: true });
+              buffer += decoder.decode(value, { stream: !done });
               const lines = buffer.split('\n');
-              buffer = lines.pop() || '';
-
+              buffer = done ? '' : lines.pop() || '';
               for (const line of lines) {
-                if (!line.startsWith('data: ') || line === 'data: [DONE]') continue;
-
-                try {
-                  const data = JSON.parse(line.slice(6));
-                  if (data.error) throw new Error(upstreamDiagnostic(channel.type, '图片流事件 #' + (index + 1), data, channel.apiKey, upstream.status));
-                  const delta = data.choices?.[0]?.delta || {};
-                  const msg = data.choices?.[0]?.message || {};
-
-                  // 提取进度
-                  const reasoning = delta.reasoning_content || '';
-                  if (reasoning) {
-                    const m = reasoning.match(/(\d+)%/);
-                    if (m) {
-                      const p = parseInt(m[1]);
-                      if (p !== lastProgress) {
-                        lastProgress = p;
-                        sendEvent({ type: 'progress', progress: p, index });
-                      }
-                    }
-                  }
-
-                  // 提取图片 URL
-                  const content = delta.content || msg.content || '';
-                  if (content) {
-                    const urlMatch = content.match(/https?:\/\/[^\s"'<>]+/);
-                    if (urlMatch) imageUrl = urlMatch[0];
-                    const srcMatch = content.match(/src="([^"]+)"/);
-                    if (srcMatch) imageUrl = srcMatch[1];
-                    const localMatch = content.match(/(\/v1\/files\/image[^\s"'<>]*)/);
-                    if (localMatch) imageUrl = baseUrl + localMatch[1];
-                    const mdMatch = content.match(/!\[[^\]]*\]\(([^)]+)\)/);
-                    if (mdMatch) {
-                      imageUrl = mdMatch[1];
-                      if (imageUrl.startsWith('/')) imageUrl = baseUrl + imageUrl;
-                    }
-                  }
-                } catch (error: any) { throw new Error(transportDiagnostic(channel.type, '图片流响应解析', error, channel.apiKey)); }
+                if (!line.startsWith('data: ') || line.trim() === 'data: [DONE]') continue;
+                const data = JSON.parse(line.slice(6));
+                if (data.error) {
+                  if (!slot.sourceUrl) slot.rejected = openAiImageReceipt(data, response).rejected;
+                  throw new Error(upstreamDiagnostic(channel.type, '图片流事件 #' + (index + 1), data, channel.apiKey, response.status));
+                }
+                const delta = data.choices?.[0]?.delta || {};
+                const pct = delta.reasoning_content?.match(/(\d+)%/);
+                if (pct && Number(pct[1]) !== persistedMetadata.progresses[index]) progress(Number(pct[1]));
+                const text = delta.content || data.choices?.[0]?.message?.content || '';
+                const markdown = text.match(/!\[[^\]]*\]\(([^)]+)\)/);
+                const local = text.match(/(\/v1\/files\/image[^\s"'<>]*)/);
+                const url = markdown?.[1] || local?.[1] || text.match(/src="([^"]+)"/)?.[1] || text.match(/https?:\/\/[^\s"'<>]+/)?.[0];
+                if (url) {
+                  slot.sourceUrl = url.startsWith('/') ? baseUrl + url : url;
+                  saveSlots();
+                }
               }
+              if (done) break;
             }
-
-            // 流结束但未通过 [DONE] 发送的情况
-            if (imageUrl) {
-              const localizedUrl = await localizeGeneratedImage(imageUrl, `stream_image_${index}`, req, channel, { relative: true });
-              completedImages[index] = localizedUrl;
-              upstreamImageUrls[index] = imageUrl;
-              sendEvent({ type: 'image_ready', imageUrl: localizedUrl, index, total: count });
-            } else {
-              sendEvent({ type: 'image_error', index, message: `图片 #${index + 1} 未返回结果` });
-            }
-          } catch (err: any) {
-            clearTimeout(timer);
-            const msg = transportDiagnostic(channel.type, '图片请求', err, channel.apiKey);
-            sendEvent({ type: 'image_error', index, message: `图片 #${index + 1}: ${msg}` });
-          } finally {
-            clearTimeout(timer);
-            completedCount++;
-            // 所有任务完成后发送 complete
-            if (completedCount === count) {
-              const allUrls = completedImages.filter(Boolean);
-              sendEvent({ type: 'complete', imageUrls: allUrls, total: count });
-              billUsage(allUrls.length, allUrls, { upstreamImageUrls: upstreamImageUrls.filter(Boolean) });
-              finishStream();
-            }
+            if (!slot.sourceUrl) throw new Error('图片响应流未返回结果');
           }
-        };
-
-        // 并发启动所有请求
-        for (let i = 0; i < count; i++) {
-          runSingle(i);
         }
+
+        diagnostic.stage = 'download';
+        saveSlots();
+        slot.localUrl = await localizeGeneratedImage(slot.sourceUrl!, 'web_image_' + contentId + '_' + index, req, channel, { relative: true });
+        diagnostic.stage = 'persist';
+        saveSlots();
+        progress(100);
+        sendEvent({ type: 'image_ready', imageUrl: slot.localUrl, index, total: count });
+      } catch (err: any) {
+        const stage = diagnostic.stage === 'download' ? '图片保存' : diagnostic.stage === 'poll' ? '图片查询' : '图片请求';
+        slot.error = transportDiagnostic(channel.type, stage, err, channel.apiKey);
+        if (direct) captureResponse(index);
+        logImageRequestFailure(diagnostic, err);
+        if (slot.rejected) sendEvent({ type: 'image_error', index, message: `图片 #${index + 1}: ${slot.error}` });
+        else saveSlots();
+      } finally { clearTimeout(timeout); }
+    };
+
+    // Wait for every slot, including failures in a DB write or event callback.
+    void Promise.allSettled(slots.map(runSingle)).then(() => {
+      const elapsed = Date.now() - startTime;
+      const outcome = finishWebImages(contentId, slots, elapsed);
+      if (outcome.pending) {
+        sendEvent({ type: 'status', background: true, contentId, status: outcome.saving ? 'saving' : 'processing',
+          message: outcome.message + '；原预扣保留，请勿重复提交' });
+      } else {
+        const actualCount = outcome.urls.length;
+        for (let i = 0; i < actualCount; i++) {
+          try { logUsage(req.userId!, 'generate_image', undefined, elapsed); } catch { /* accounting already committed */ }
+        }
+        if (actualCount) {
+          const remaining = reservation.receipt.source === 'org' ? BalanceService.getOrgBalance(reservation.receipt.orgId!) : BalanceService.getBalance(req.userId!);
+          const unitCost = estimatedCost / count;
+          sendEvent({ type: 'billing', cost: Math.round(unitCost * actualCount * 1e6) / 1e6, count: actualCount, unitCost, remainingBalance: remaining ?? 0 });
+        }
+        sendEvent({ type: 'complete', imageUrls: outcome.urls, total: count });
       }
-    }
+    }).catch(err => {
+      // A settlement or stream error must never cancel an accepted job.
+      const msg = transportDiagnostic(channel.type, '图片结算', err, channel.apiKey);
+      const latest = db.select().from(contents).where(eq(contents.id, contentId)).get();
+      if (latest?.status === 'processing') {
+        reservation.review();
+        persistJob({ billingStatus: 'review', requiresReview: true, reviewKind: 'settlement', progressText: msg }, 'review');
+      }
+      sendEvent({ type: 'error', message: msg });
+    }).finally(() => {
+      activeWebImages.delete(contentId);
+      finishStream();
+    }).catch(error => logImageRequestFailure({ stage: 'persist', contentId, channelId: channel.id }, error));
   } catch (err: any) {
+    activeWebImages.delete(contentId);
     const msg = transportDiagnostic(channel.type, '图片请求', err, channel.apiKey);
     persistFailure(msg);
     sendEvent({ type: 'error', message: msg });
@@ -1226,4 +892,4 @@ import { isPidoiImageChannel, submitPidoiImage, pidoiImageRequestMode } from '..
 import { pidoiTaskEvidence } from '../services/pidoiImageEvidence.js';
 import { pidoiImageActive, recoverPidoiImage } from '../services/pidoiImageWorker.js';
 import { logImageRequestFailure, type ImageRequestContext } from '../services/imageRequestDiagnostics.js';
-import { upstreamDiagnostic, responseDiagnostic, transportDiagnostic, diagnosticJson } from '../services/upstreamDiagnostic.js';
+import { upstreamDiagnostic, transportDiagnostic, diagnosticJson } from '../services/upstreamDiagnostic.js';

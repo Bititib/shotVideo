@@ -20,6 +20,7 @@ export type MingFeiImageInput = {
   fetchImpl?: FetchLike;
   sleep?: (ms: number) => Promise<void>;
   onSubmitted?: (taskId: string) => void;
+  onWebReceipt?: (receipt: { taskId: string; pollPath?: string; rejected: boolean }) => void;
   onProgress?: (progress: number, status: string) => void;
 };
 
@@ -91,6 +92,14 @@ export async function generateMingFeiImage(input: MingFeiImageInput): Promise<Mi
     signal: input.signal,
   });
   const submitBody = await readJson(submitted, input.apiKey);
+  if (input.onWebReceipt) {
+    const taskId = String(submitBody?.id || submitBody?.task_id || submitBody?.taskId || '');
+    const failed = submitted.ok && String(submitBody?.status || '').toLowerCase() === 'failed';
+    const rejected = failed || (!taskId && Boolean(submitBody?.error?.message) &&
+      [400, 401, 403, 404, 422, 429].includes(submitted.status));
+    input.onWebReceipt({ taskId, rejected });
+    if (failed) throw upstreamError(submitBody, 'MingFei 图片任务失败', input.apiKey, submitted);
+  }
   if (!submitted.ok || submitBody?.error) {
     throw upstreamError(submitBody, `MingFei 图片任务提交失败 (HTTP ${submitted.status})`, input.apiKey, submitted);
   }
@@ -115,6 +124,8 @@ export async function generateMingFeiImage(input: MingFeiImageInput): Promise<Mi
       throw upstreamError(task, `MingFei 图片任务查询失败 (HTTP ${response.status})`, input.apiKey, response);
     }
 
+    const receiptId = task?.task_id ?? task?.taskId ?? task?.id;
+    if (input.onWebReceipt && receiptId != null && String(receiptId) !== taskId) throw new Error('图片查询回执与原任务不一致');
     const status = String(task.status || '').toLowerCase();
     const progress = Math.max(0, Math.min(100, Number.parseInt(String(task.progress || '0'), 10) || 0));
     input.onProgress?.(progress, status);

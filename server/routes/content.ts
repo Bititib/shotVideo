@@ -1,3 +1,4 @@
+import { recoverWebImageResults } from '../services/webImageResults.js';
 import { Router, Response } from 'express';
 import { activeApiKeyMiddleware, authMiddleware, AuthRequest } from '../middleware/auth.js';
 import { orgAdminMiddleware } from '../middleware/admin.js';
@@ -150,7 +151,10 @@ router.get('/:id', (req: AuthRequest, res: Response) => {
     item = ContentService.materializeAssetsForContent(contentId, item);
 
     if (item.status === 'queued' && item.type === 'video') {
-      try { enqueueHmStudioVideoContent(contentId); } catch { /* periodic recovery will retry */ }
+      // Specification orders already own a separate queue entry and billing lifecycle.
+      try {
+        if (!JSON.parse(item.metadata || '{}').managedSpecification) enqueueHmStudioVideoContent(contentId);
+      } catch { /* periodic recovery will retry */ }
     } else if (item.status === 'processing' && item.type === 'video' && !activePolls.has(contentId)) {
       resumePollForTask(contentId, item);
     }
@@ -190,6 +194,16 @@ router.post('/:id/recover-image', async (req: AuthRequest, res: Response) => {
 
     let metadata: Record<string, any> = {};
     try { metadata = JSON.parse(item.metadata || '{}'); } catch { /* use empty metadata */ }
+    if (item.status === 'undo_wait' || metadata.cancelledBeforeSubmission || metadata.billingStatus === 'refunded') {
+      return res.status(409).json({ error: '图片任务尚未发送、已撤销或已退款，无法恢复成品' });
+    }
+    if (metadata.upstreamWebImages) {
+      const result = await recoverWebImageResults(contentId);
+      if (result.pending || !result.urls.length) return res.status(409).json({
+        error: result.pending ? '正在核验原图片结果，请勿重复提交' : '原图片任务未成功',
+      });
+      return res.json({ id: contentId, resultUrl: result.urls[0], imageUrls: result.urls, recovered: true });
+    }
     const channelId = Number(metadata.channelId || 0);
     let channel = channelId > 0 ? ChannelService.getChannelRaw(channelId) : null;
     if (!channel?.baseUrl || !channel.apiKey) {

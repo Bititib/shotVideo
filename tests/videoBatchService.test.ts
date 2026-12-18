@@ -5,7 +5,7 @@ vi.mock('../server/db/index.js', async () => {
   const sqlite = new Database(':memory:');
   sqlite.exec(`CREATE TABLE users(id INTEGER PRIMARY KEY,role TEXT,org_id INTEGER,is_active INTEGER,balance REAL,username TEXT DEFAULT 'test');
     CREATE TABLE settings(id INTEGER PRIMARY KEY,key TEXT UNIQUE,value TEXT,label TEXT,updated_at TEXT);
-    CREATE TABLE contents(id INTEGER PRIMARY KEY,model_id TEXT,user_id INTEGER,type TEXT DEFAULT 'video',status TEXT,cost REAL DEFAULT 0,result_url TEXT,metadata TEXT);`);
+    CREATE TABLE contents(id INTEGER PRIMARY KEY AUTOINCREMENT,model_id TEXT,user_id INTEGER,type TEXT DEFAULT 'video',status TEXT,cost REAL DEFAULT 0,result_url TEXT,metadata TEXT);`);
   return { sqlite };
 });
 vi.mock('../server/config/env.js', () => ({ env: { PORT: 9876, JWT_SECRET: 'isolated-test-secret' } }));
@@ -25,6 +25,7 @@ import { batchStore, batchContextForRequest, tickVideoBatches, recordBatchFailur
 import type { VideoBatchInput } from '../shared/videoBatch';
 import { recordV6kDeliveryUnavailable } from '../server/services/v6kDeliveryState';
 import { V6kVideoContentError } from '../server/services/v6kVideoContent';
+import { persistVideoSubmissionReceipt } from '../server/services/videoSubmissionReceiptService';
 
 const input: VideoBatchInput = { name: 'test', model: 'test-video', resolution: '720p', aspect_ratio: '9:16', video_length: 6,
   autoRetry: true, maxRetries: 2, creatives: [{ prompt: 'original user prompt', count: 1, reference_images: [] }] };
@@ -38,6 +39,10 @@ function running() {
   batchStore.attach(i.id, c.attempts, 1, () => Number(sqlite.prepare('INSERT INTO contents(user_id,status,metadata) VALUES (1,?,?)')
     .run('processing', JSON.stringify({ batchItemId: i.id, batchId: 1 })).lastInsertRowid));
   return batchStore.item(i.id);
+}
+function saveAccepted(id: number) {
+  sqlite.prepare(`UPDATE contents SET metadata=json_set(metadata,'$.videoSubmissionState','accepted','$.videoId','original-task') WHERE id=?`).run(id);
+  persistVideoSubmissionReceipt({ contentId: id, upstreamTaskId: 'original-task', channelId: 1, channelApiKeyId: null, provider: 'test' });
 }
 beforeEach(() => {
   sqlite.exec('DELETE FROM video_batch_commands; DELETE FROM video_batch_attempts; DELETE FROM video_batch_items; DELETE FROM video_batches; DELETE FROM contents; DELETE FROM users; INSERT INTO users(id,role,org_id,is_active,balance) VALUES(1,\'user\',NULL,1,100)');
@@ -95,7 +100,7 @@ describe('batch worker and prepaid bridge (no real database/upstream)', () => {
     expect(balance()).toBe(98.5); expect(fetch).not.toHaveBeenCalled();
   });
   it('refunds rejected invalid input instead of retrying it', () => {
-    const i = running(); recordBatchFailure(i.content_id, 'HM Studio 提交失败 (400): 提示词超过5000字');
+    const i = running(); recordBatchFailure(i.content_id, 'HM Studio 提交失败 (400): 提示词超过5000字', true);
     tickVideoBatches(); tickVideoBatches();
     expect(batchStore.item(i.id)).toMatchObject({ status: 'failed', billing_state: 'refunded' });
     expect(balance()).toBe(100);
@@ -134,10 +139,105 @@ describe('batch worker and prepaid bridge (no real database/upstream)', () => {
     expect(isBatchChannelAtCapacity({ id: 77, concurrencyLimit: 2 })).toBe(false);
     expect(isBatchChannelAtCapacity({ id: 77, type: 'hmstudio', concurrencyLimit: 1 })).toBe(false);
   });
-  it('restart marks interrupted submission for review, never dispatches a replacement', () => {
-    vi.useFakeTimers(); const i = running(); markBatchSubmitting(i.content_id);
+  it('does not convert quoted diagnostics into a confirmed failure or release an accepted job', () => {
+    const i = running();
+    saveAccepted(i.content_id);
+    recordBatchFailure(i.content_id, '查询异常，原消息含 创建视频任务失败 (400)', false);
+    tickVideoBatches();
+    expect(() => batchStore.cancelItem(i.batch_id, i.id, 1)).toThrow();
+    batchStore.cancelPending(i.batch_id, 1);
+    expect(batchStore.item(i.id)).toMatchObject({ status: 'review', billing_state: 'reserved' });
+    expect(balance()).toBe(98.5);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it('will not reap a live dispatch or release it after a second worker attached and submitted', () => {
+    vi.useFakeTimers();
+    const item = create();
+    const claim = batchStore.claim(item.id);
+    tickVideoBatches();
+    expect(batchStore.item(item.id).status).toBe('dispatching');
+    const cid = batchStore.attach(item.id, claim.attempts, 1, () => Number(sqlite.prepare(
+      "INSERT INTO contents(user_id,status,metadata) VALUES (1,'processing',?)"
+    ).run(JSON.stringify({ batchItemId: item.id, batchAttempt: claim.attempts })).lastInsertRowid));
+    expect(markBatchSubmitting(cid)).toBe(true);
+    saveAccepted(cid);
+    vi.setSystemTime(claim.next_run + 1);
+    batchStore.rejectDispatch(claim, '迟到的内部连接错误');
+    tickVideoBatches();
+    expect(batchStore.item(item.id)).toMatchObject({ status: 'running', billing_state: 'reserved' });
+    expect(balance()).toBe(98.5);
+  });
+  it('expires a truly abandoned dispatch once, rejecting late attachment', () => {
+    vi.useFakeTimers();
+    const item = create(), claim = batchStore.claim(item.id);
+    vi.setSystemTime(claim.next_run + 1);
+    tickVideoBatches(); tickVideoBatches();
+    expect(() => batchStore.attach(item.id, claim.attempts, 1, () => 99)).toThrow();
+    expect(batchStore.item(item.id).billing_state).toBe('refunded');
+    expect(balance()).toBe(100);
+  });
+  it('ignores stale failure, capacity and dispatch callbacks after a later attempt starts', () => {
+    const first = running();
+    recordBatchFailure(first.content_id, '渲染引擎繁忙', true);
+    tickVideoBatches();
+    sqlite.prepare('UPDATE video_batch_items SET next_run=0 WHERE id=?').run(first.id);
+    const next = batchStore.claim(first.id);
+    batchStore.defer(first.id, first.attempts);
+    batchStore.rejectDispatch(first, '旧连接中断');
+    expect(batchStore.item(first.id)).toMatchObject({ status: 'dispatching', attempts: 2 });
+    const cid = batchStore.attach(first.id, next.attempts, 1, () => Number(sqlite.prepare(
+      "INSERT INTO contents(user_id,status,metadata) VALUES (1,'processing',?)"
+    ).run(JSON.stringify({ batchItemId: first.id, batchAttempt: next.attempts })).lastInsertRowid));
+    saveAccepted(cid);
+    expect(markBatchSubmitting(first.content_id)).toBe(false);
+    batchStore.fail(first.id, '过期失败', true, false, first);
+    recordBatchFailure(first.content_id, '旧尝试再次失败', true);
+    tickVideoBatches();
+    batchStore.cancelPending(first.batch_id, 1);
+    expect(batchStore.item(first.id)).toMatchObject({ status: 'running', billing_state: 'reserved', content_id: cid });
+    expect(balance()).toBe(98.5);
+  });
+  it('holds a pending retry when a later receipt contradicts the initial rejection', () => {
+    const i = running();
+    recordBatchFailure(i.content_id, '渲染引擎繁忙', true);
+    tickVideoBatches();
+    expect(batchStore.item(i.id).status).toBe('retry_wait');
+    saveAccepted(i.content_id);
+    batchStore.cancelPending(i.batch_id, 1);
+    expect(batchStore.item(i.id)).toMatchObject({ status: 'review', billing_state: 'reserved' });
+    expect(balance()).toBe(98.5);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it('preserves confirmed terminal failures of the original task as cancellable retries', () => {
+    const i = running();
+    saveAccepted(i.content_id);
+    recordBatchFailure(i.content_id, '渲染引擎繁忙', true);
+    tickVideoBatches();
+    expect(batchStore.item(i.id).status).toBe('retry_wait');
+    batchStore.cancelItem(i.batch_id, i.id, 1);
+    batchStore.cancelPending(i.batch_id, 1);
+    expect(balance()).toBe(100);
+  });
+  it('rechecks startup candidates after the lease, preserves receipts and only releases unsubmitted work', () => {
+    vi.useFakeTimers();
+    const i = running(), accepted = running(), receiptOnly = running(), unsubmitted = running(), oldHm = running();
+    sqlite.prepare("UPDATE contents SET metadata=json_set(metadata,'$.queueStatus','running') WHERE id=?").run(oldHm.content_id);
+    markBatchSubmitting(i.content_id);
     startVideoBatchWorker();
-    expect(batchStore.item(i.id).status).toBe('review'); expect(fetch).not.toHaveBeenCalled(); expect(balance()).toBe(98.5);
+    expect(batchStore.item(i.id).status).toBe('running');
+    expect(markBatchSubmitting(accepted.content_id)).toBe(true);
+    saveAccepted(accepted.content_id);
+    persistVideoSubmissionReceipt({ contentId: receiptOnly.content_id, upstreamTaskId: 'receipt', channelId: 1, channelApiKeyId: null, provider: 'test' });
+    vi.setSystemTime(unsubmitted.next_run + 1);
+    tickVideoBatches(); tickVideoBatches();
+    expect(batchStore.item(i.id).status).toBe('review');
+    expect(batchStore.item(accepted.id)).toMatchObject({ status: 'running', billing_state: 'reserved' });
+    expect(batchStore.item(receiptOnly.id)).toMatchObject({ status: 'review', billing_state: 'reserved' });
+    expect(batchStore.item(oldHm.id)).toMatchObject({ status: 'review', billing_state: 'reserved' });
+    expect(batchStore.item(unsubmitted.id)).toMatchObject({ status: 'failed', billing_state: 'refunded' });
+    expect(markBatchSubmitting(unsubmitted.content_id)).toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(balance()).toBe(94);
     vi.clearAllTimers();
   });
 });

@@ -492,6 +492,7 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
     if (managedLimits.outputsPerTask) setImageCount(managedLimits.outputsPerTask);
     else if (imageCount > managedLimits.maxOutputs) setImageCount(managedLimits.maxOutputs);
   }, [selectedModel, managedLimits, mingFeiResolution, aspectRatio, imageCount, managedQuality]);
+  const lastSubmission = useRef<{ id: string; at: number; key: string; refs: string[] } | null>(null);
   const handleGenerate = useCallback(() => {
     if (!prompt.trim()) return;
     if (referenceImporting) return;
@@ -526,6 +527,11 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
       reference_images: batchReferences.length > 0 ? batchReferences : undefined,
       ...(batchModel === HUSS_MJ_MODEL ? {...mjOptions, quality:(batchQuality || HUSS_MJ_DEFAULT_QUALITY) as ImageGenerateParams['quality']} : {}),
     };
+    const key = JSON.stringify({ ...requestParams, reference_images: undefined });
+    const last = lastSubmission.current;
+    if (last && Date.now() - last.at < 600 && last.key === key && last.refs.length === batchReferences.length
+      && last.refs.every((ref, i) => ref === batchReferences[i])) return;
+    lastSubmission.current = { id: batchId, at: Date.now(), key, refs: batchReferences };
     setActiveBatches(previous => [...previous, {
       id: batchId,
       galleryId: batchId,
@@ -553,6 +559,7 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
     const ctrl = generateImage(
       requestParams,
       (event: ImageSSEEvent) => {
+        if ((event.type === 'complete' || event.type === 'error') && lastSubmission.current?.id === batchId) lastSubmission.current = null;
         if (event.contentId) submittedContentId = event.contentId;
         switch (event.type) {
           case 'queue':
@@ -750,7 +757,7 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
     batchControllersRef.current.clear();
   }, []);
 
-  const handleKeyDown = (e: React.KeyboardEvent) => { if (!phone && !e.nativeEvent.isComposing && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleGenerate(); } };
+  const handleKeyDown = (e: React.KeyboardEvent) => { if (!phone && !e.nativeEvent.isComposing && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!e.repeat) handleGenerate(); } };
 
   const activeContentIds = new Set(activeBatches.map(batch => batch.contentId).filter(Boolean));
   const galleryCards = [

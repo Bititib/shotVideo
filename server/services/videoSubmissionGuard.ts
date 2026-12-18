@@ -15,11 +15,13 @@ export function videoSubmissionPending(id: number, meta: Record<string, any>): b
 }
 
 /** Claim before the first await that can send a paid generation request. */
-export function claimVideoSubmission(id: number, timeoutMs = 120_000): void {
-  sqlite.transaction(() => {
+export function claimVideoSubmission(id: number, timeoutMs = 120_000): string {
+  const attempt = sqlite.transaction(() => {
     const row = sqlite.prepare('SELECT status,metadata FROM contents WHERE id=?').get(id) as any;
     if (!row || ['completed', 'failed'].includes(row.status)) throw new Error('任务已结束，禁止重复提交');
     const meta = JSON.parse(row.metadata || '{}');
+    if (row.status === 'undo_wait' || meta.reviewKind === 'undo_conflict' || meta.cancelledBeforeSubmission || meta.billingStatus === 'refunded')
+      throw new VideoSubmissionConflictError('任务尚未放行或已退款，禁止重复提交');
     if (['videoId', 'upstreamTaskId', 'taskId', 'task_id'].some(key => meta[key]) || findVideoSubmissionReceipt(id)
       || meta.videoSubmissionState && !['preparing', 'rejected'].includes(meta.videoSubmissionState)) {
       throw new VideoSubmissionConflictError('任务已提交或提交结果待核实，禁止重复提交');
@@ -27,8 +29,10 @@ export function claimVideoSubmission(id: number, timeoutMs = 120_000): void {
     Object.assign(meta, { videoSubmissionState: 'submitting', videoSubmissionAttempt: randomUUID(),
       videoSubmissionStartedAt: new Date().toISOString(), videoSubmissionDeadline: Date.now() + Math.max(120_000, timeoutMs) + 30_000 });
     sqlite.prepare('UPDATE contents SET metadata=? WHERE id=?').run(JSON.stringify(meta), id);
+    return meta.videoSubmissionAttempt as string;
   }).immediate();
   submitting.add(id);
+  return attempt;
 }
 
 export function releaseVideoSubmission(id: number): void { submitting.delete(id); }
@@ -54,6 +58,8 @@ export function acceptVideoSubmission(id: number, taskId: string, context: {
     const row = sqlite.prepare('SELECT status,metadata FROM contents WHERE id=?').get(id) as any;
     if (!row || ['failed', 'completed'].includes(row.status)) throw new Error('任务已结束，停止自动恢复和结算');
     const meta = JSON.parse(row.metadata || '{}');
+    if (row.status === 'undo_wait' || meta.cancelledBeforeSubmission || meta.billingStatus === 'refunded')
+      throw new VideoSubmissionConflictError('任务尚未放行或已退款，停止自动恢复和结算');
     const saved = meta.videoId || meta.upstreamTaskId;
     if (saved && String(saved) !== taskId) throw new Error('上游任务编号冲突，请人工核实');
     persistVideoSubmissionReceipt({ contentId: id, upstreamTaskId: taskId, channelId: context.channelId,

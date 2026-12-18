@@ -55,6 +55,19 @@ function call(path: string, body?: object, key?: string) {
 const accountBalance = () => db.select().from(users).get()!.balance;
 const tokenBalance = () => db.select().from(apiTokens).get()!.balance;
 
+function expireBatchUndoWindow(result: { serverNow: number; items: Array<{ id: number; next_run: number }> }) {
+  const [item] = result.items;
+  expect(item.next_run - result.serverNow).toBeGreaterThan(8000);
+  tickVideoBatches();
+  expect(batchStore.item(item.id)).toMatchObject({ status: 'queued', attempts: 0, billing_state: 'reserved' });
+  expect(created).toHaveLength(0);
+  expect(accountBalance()).toBe(98);
+  // Advance only this item's deadline in the isolated DB. Keep the actual
+  // scheduler, internal HTTP bridge and channel settlement running normally.
+  expect(sqlite.prepare("UPDATE video_batch_items SET next_run=? WHERE id=? AND status='queued' AND next_run=?")
+    .run(Date.now(), item.id, item.next_run).changes).toBe(1);
+}
+
 async function enableManual(row: Record<string, any> = manualCatalogRow) {
   const channel = ChannelService.getChannels().find(c => c.type === 'zhiying')!;
   await saveZhiyingModelConfiguration(channel.id, { modelId: manualId, upstreamModel: row.id,
@@ -234,6 +247,7 @@ it('carries a documented rejection through the real batch dispatcher and refunds
   expect(created).toHaveLength(0);
   const result = await (await call('/api/video-batches',{...batch, requestKey:'batch-zhiying-0001',expectedUnitCost:2})).json() as any;
   expect(result.items).toHaveLength(1);
+  expireBatchUndoWindow(result);
   const itemId = result.items[0].id;
   await vi.waitFor(() => {
     tickVideoBatches();
@@ -276,6 +290,7 @@ it('dispatches every inline batch reference in its original order', async () => 
   expect(uploaded).toHaveLength(0);
   const result = await (await call('/api/video-batches',{...batch,requestKey:'batch-reference-order',expectedUnitCost:2})).json() as any;
   expect(result.items).toHaveLength(1);
+  expireBatchUndoWindow(result);
   await vi.waitFor(() => {
     tickVideoBatches();
     expect(db.select().from(contents).get()?.status).toBe('completed');
@@ -342,6 +357,7 @@ it.each([manualCatalogRow, ...documentedZhiyingRows, ...novemberZhiyingRows, ...
     autoRetry: false, maxRetries: 0, creatives: [{ prompt: 'A calm ocean at sunrise.', count: 1 }], requestKey: 'manual-batch-001', expectedUnitCost: 2 };
   const result = await (await call('/api/video-batches', batch)).json() as any;
   expect(result.items).toHaveLength(1);
+  expireBatchUndoWindow(result);
   await vi.waitFor(() => { tickVideoBatches(); expect(batchStore.item(result.items[0].id)).toMatchObject({ status: 'failed', billing_state: 'refunded', attempts: 1 }); });
   tickVideoBatches(); expect(accountBalance()).toBe(100); expect(created).toHaveLength(1);
   expect(created[0].payload.model).toBe(row.id);
@@ -361,6 +377,7 @@ it.each(novemberZhiyingRows.flatMap(row => ['/api/video/generate', '/v1/videos',
     const result = await (await call(endpoint, { ...config, name: 'new model', autoRetry: false, maxRetries: 0,
       creatives: [{ prompt, reference_videos, count: 1 }], requestKey: 'new-model-batch-001', expectedUnitCost: 2 })).json() as any;
     expect(result.items).toHaveLength(1);
+    expireBatchUndoWindow(result);
     await vi.waitFor(() => { tickVideoBatches(); expect(batchStore.item(result.items[0].id)?.status).toBe('completed'); });
   } else {
     const result = await call(endpoint, body);

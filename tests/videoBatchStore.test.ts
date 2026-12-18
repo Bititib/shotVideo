@@ -133,7 +133,7 @@ describe('batch reservation ledger (isolated SQLite)', () => {
     expect(balance()).toBe(97);
   });
   it('channel capacity deferral holds reservation without using an automatic retry', () => {
-    const item = first(create()); store.claim(item.id); store.defer(item.id);
+    const item = first(create()); const claim = store.claim(item.id); store.defer(item.id, claim.attempts);
     expect(store.item(item.id)).toMatchObject({ status: 'queued', retry_count: 0, billing_state: 'reserved' });
     expect(balance()).toBe(95.5); expect(store.claim(item.id)).toBeNull();
   });

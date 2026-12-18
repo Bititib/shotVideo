@@ -160,15 +160,21 @@ router.get('/', handle((req, res) => {
 }));
 router.get('/:id', handle((req, res) => { res.json(batchStore.detail(Number(req.params.id), req.userId!)); }));
 router.post('/:id/items/:item/cancel',handle((req,res)=>{
-  batchStore.cancelItem(Number(req.params.id),Number(req.params.item),req.userId!);
+  const id = Number(req.params.id), item = Number(req.params.item);
+  batchStore.control(id, req.userId!, 'cancel-' + item, req.body?.requestKey, () =>
+    batchStore.cancelItem(id, item, req.userId!, req.body?.expectedItem));
   res.json(batchStore.detail(Number(req.params.id),req.userId!));
 }));
 router.post('/:id/cancel-pending', handle((req, res) => {
-  batchStore.cancelPending(Number(req.params.id), req.userId!);
+  const id = Number(req.params.id);
+  batchStore.control(id, req.userId!, 'cancel-pending', req.body?.requestKey, () =>
+    batchStore.cancelPending(id, req.userId!, req.body?.expectedPending));
   res.json(batchStore.detail(Number(req.params.id), req.userId!));
 }));
 router.post('/:id/stop-retries', handle((req, res) => {
-  batchStore.stopRetries(Number(req.params.id), req.userId!);
+  const id = Number(req.params.id);
+  batchStore.control(id, req.userId!, 'stop-retries', req.body?.requestKey, () =>
+    batchStore.stopRetries(id, req.userId!));
   res.json(batchStore.detail(Number(req.params.id), req.userId!));
 }));
 router.post('/:id/retry-failed', tierMiddleware('video'), quotaMiddleware, handle(async (req, res) => {
@@ -181,6 +187,12 @@ router.post('/:id/retry-failed', tierMiddleware('video'), quotaMiddleware, handl
     if (previous.batch_id !== batchId) throw new Error('操作标识已用于其他批次');
     return res.json(batchStore.detail(batchId, req.userId!));
   }
+  // For older clients, at least pin the list before any asynchronous HM preflight.
+  const initial = batchStore.detail(batchId, req.userId!).items.filter(i => i.status === 'failed' && i.billing_state === 'refunded');
+  const expected = req.body?.expectedRetry ?? {
+    items: initial.map(({ id, attempts }) => ({ id, attempts })),
+    amount: Math.round(initial.reduce((sum, i) => sum + i.unit_cost, 0) * 1e6) / 1e6,
+  };
   const input = JSON.parse(batch.payload) as VideoBatchInput;
   const model = sqlite.prepare('SELECT * FROM models WHERE model_id=?').get(input.model) as any;
   const spec = getModelSpecification(input.model);
@@ -196,7 +208,7 @@ router.post('/:id/retry-failed', tierMiddleware('video'), quotaMiddleware, handl
     }
   }
   const delay=undoSeconds();
-  batchStore.retryFailed(batchId, req.userId!, key, prepared, delay);
+  batchStore.retryFailed(batchId, req.userId!, key, prepared, delay, expected);
   res.json(batchStore.detail(Number(req.params.id), req.userId!));
   if(delay)setTimeout(tickVideoBatches,delay*1000).unref();
   else tickVideoBatches();

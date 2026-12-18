@@ -25,7 +25,7 @@ import { resolvePublicModelId } from '../services/publicModelNameService.js';
 import { normalizeZhiyingRequest } from '../services/zhiyingVideoExecution.js';
 import { isConfiguredZhiyingModel as isZhiyingVideoModel } from '../services/zhiyingModelRegistry.js';
 import { isChannelSyncDescription, publicApiModelMetadata } from '../services/publicModelMetadataService.js';
-import { handleSpecificationGeneration, resumeSpecificationTasks, prepareSpecificationReferenceImages } from '../services/specificationGenerationService.js';
+import { handleSpecificationGeneration, isVideoValidationPath, resumeSpecificationTasks, prepareSpecificationReferenceImages } from '../services/specificationGenerationService.js';
 import { getModelSpecification, specificationAvailable, selectModelRoutes } from '../services/modelRoutingService.js';
 import { specificationRequest } from '../services/specificationGenerationService.js';
 import { protectVideoSource } from '../middleware/uploadAccess.js';
@@ -117,7 +117,7 @@ import { videoRequestNotSent, explicitVideoCreateError } from '../services/video
 import { isSnumomSubmissionRejection } from '../services/snumomSubmissionRejection.js';
 import { readVideoRecoveryState, reviewMissingVideoTaskId, reviewUncertainVideoTask, savedVideoTaskId } from '../services/videoRecoveryState.js';
 import { claimVideoSubmission, acceptVideoSubmission, endVideoSubmission, releaseVideoSubmission, videoSubmissionPending, videoSubmissionPreparation } from '../services/videoSubmissionGuard.js';
-import { canCancelVideoContent } from '../services/videoCancellationEligibility.js';
+import { canCancelVideoContent, hasDispatchEvidence } from '../services/videoCancellationEligibility.js';
 import {
   buildSudaShuiVideoPayload,
   sudaShuiVideoCreateUrl,
@@ -734,7 +734,7 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
     } catch (error:any) { return res.status(error.status || 400).json({error:error.message}); }
   }
   try { req.body=normalizeSnumomNsfwRequestBody(req.body); } catch(error:any) { return res.status(400).json({error:error.message}); }
-  if (req.path === '/validate' && !isSnumomWanVideoModel(req.body?.model) && getModelSpecification(resolvePublicModelId(req.body?.model || ''))) {
+  if (isVideoValidationPath(req.path) && !isSnumomWanVideoModel(req.body?.model) && getModelSpecification(resolvePublicModelId(req.body?.model || ''))) {
     try { const spec = getModelSpecification(resolvePublicModelId(req.body.model))!;
       if(spec.routes.some(r=>r.snumom)) { req.body={...req.body};normalizeConfiguredSnumomBody(req.body); }
       if (isZhiyingVideoModel(spec.modelId)) {
@@ -1180,7 +1180,7 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
   const billableSeconds = snumomWanBillableSeconds(model, billingOutputSeconds, referenceVideoSeconds);
 
   // Reuse exactly the same model/material checks before a batch is charged.
-  if (req.path === '/validate') {
+  if (isVideoValidationPath(req.path)) {
     const quote = PricingService.quote(model, { resolution, seconds: billableSeconds, count: 1 }, false, req.userId);
     if (isSnumomWanVideoModel(model) && quote.billingType !== 'per_second') return res.status(400).json({error:'Wan 3.0 NSFW 需配置按秒售价，本次未扣费'});
     if (model === SNUMOM_MUSE_MODEL && quote.billingType !== 'per_call') return res.status(400).json({error:'Muse Video 需配置按次售价，本次未扣费'});
@@ -1627,7 +1627,8 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
 
   if (isHmStudio && contentId !== null) {
     try {
-      db.update(contents).set({ status: 'queued' }).where(eq(contents.id, contentId)).run();
+      if (!db.update(contents).set({ status: 'queued' }).where(and(eq(contents.id, contentId),
+        inArray(contents.status, ['processing', 'queued']))).run().changes) return res.end();
       const snapshot = enqueueHmStudioVideoContent(contentId);
       sendEvent({ type: 'queue', ...snapshot });
 
@@ -3269,9 +3270,10 @@ router.post('/merge', authMiddleware, async (req: Request, res: Response) => {
 
 function persistHmQueueSnapshot(contentId: number, snapshot: HmStudioQueueSnapshot): void {
   const record = db.select().from(contents).where(eq(contents.id, contentId)).get();
-  if (!record || record.status === 'completed' || record.status === 'failed' || record.status === 'review') return;
+  if (!record || !['queued', 'processing'].includes(record.status)) return;
   let metadata: Record<string, any> = {};
-  try { metadata = JSON.parse(record.metadata || '{}'); } catch { }
+  try { metadata = JSON.parse(record.metadata); } catch { return; }
+  if (metadata.managedSpecification || metadata.cancelledBeforeSubmission) return;
   metadata.queueStatus = snapshot.status;
   metadata.queuePosition = snapshot.position;
   metadata.queueRunning = snapshot.running;
@@ -3288,7 +3290,7 @@ function persistHmQueueSnapshot(contentId: number, snapshot: HmStudioQueueSnapsh
   db.update(contents).set({
     status: snapshot.status === 'queued' ? 'queued' : 'processing',
     metadata: JSON.stringify(metadata),
-  }).where(eq(contents.id, contentId)).run();
+  }).where(and(eq(contents.id, contentId), eq(contents.status, record.status), eq(contents.metadata, record.metadata))).run();
 }
 
 export async function failHmQueuedVideo(contentId: number, error: unknown, confirmedUpstreamFailure = false): Promise<void> {
@@ -3326,12 +3328,21 @@ export async function failHmQueuedVideo(contentId: number, error: unknown, confi
   refundUnreservedVideo(contentId, message);
 }
 
+// A queue notification or a detail read is never authority to start a second dispatch.
+function canStartHmVideo(record: typeof contents.$inferSelect, meta: Record<string, any>) {
+  return record.type === 'video' && ['queued', 'processing'].includes(record.status)
+    && !meta.managedSpecification && !meta.cancelledBeforeSubmission && meta.billingStatus !== 'refunded'
+    && (!meta.videoSubmissionState || meta.videoSubmissionState === 'preparing')
+    && !hasDispatchEvidence(record.id, meta, record.resultUrl);
+}
+
 /** 将已持久化的视频内容记录加入 HM Studio 公平队列。 */
 export function enqueueHmStudioVideoContent(contentId: number): HmStudioQueueSnapshot {
   const record = db.select().from(contents).where(eq(contents.id, contentId)).get();
   if (!record) throw new Error(`Video content ${contentId} not found`);
-  let metadata: Record<string, any> = {};
-  try { metadata = JSON.parse(record.metadata || '{}'); } catch { }
+  const metadata = JSON.parse(record.metadata);
+  if (metadata.queueStatus === 'running' || !canStartHmVideo(record, metadata))
+    throw new Error('非待发送的普通 HM 任务，禁止重复入队');
 
   const channelRow = metadata.channelId
     ? ChannelService.getChannelRaw(Number(metadata.channelId), Number(metadata.channelApiKeyId) || null)
@@ -3353,11 +3364,35 @@ export function enqueueHmStudioVideoContent(contentId: number): HmStudioQueueSna
     poolKey: hmStudioPoolKey(channel),
     onUpdate: snapshot => persistHmQueueSnapshot(contentId, snapshot),
     task: async () => {
+      let claimed = false;
       try {
-        const latest = db.select().from(contents).where(eq(contents.id, contentId)).get();
-        if (!latest || latest.status === 'failed' || latest.status === 'completed') return;
-        let latestMeta: Record<string, any> = {};
-        try { latestMeta = JSON.parse(latest.metadata || '{}'); } catch { }
+        const dispatch = sqlite.transaction(() => {
+          const latest = db.select().from(contents).where(eq(contents.id, contentId)).get();
+          if (!latest) return;
+          const latestMeta = JSON.parse(latest.metadata);
+          if (!canStartHmVideo(latest, latestMeta)) return;
+          if (!markBatchSubmitting(contentId) || !markLegacyVideoSubmitting(contentId)) return;
+          if (latest.status === 'queued') sqlite.prepare("UPDATE contents SET status='processing' WHERE id=?").run(contentId);
+          const attempt = claimVideoSubmission(contentId, channel.timeout || 120_000);
+          return { latest, latestMeta, attempt };
+        }).immediate();
+        if (!dispatch) return;
+        claimed = true;
+        const { latest, latestMeta, attempt } = dispatch;
+
+        // Merge only the route changes. Never write the pre-claim snapshot back over
+        // billingSubmissionStarted, the dispatch lock, or a newer queue update.
+        const updateAttempt = (patch: Record<string, unknown>, taskId?: string) => sqlite.transaction(() => {
+          const row = db.select().from(contents).where(eq(contents.id, contentId)).get();
+          const meta = JSON.parse(row?.metadata || '{}');
+          if (!row || row.status !== 'processing' || meta.managedSpecification || meta.cancelledBeforeSubmission || meta.billingStatus === 'refunded'
+            || meta.videoSubmissionState !== 'submitting' || meta.videoSubmissionAttempt !== attempt)
+            throw new Error('HM 任务提交状态已变化，停止切换线路并核查原任务');
+          Object.assign(meta, { face_processing: false, face: true }, patch);
+          sqlite.prepare('UPDATE contents SET metadata=? WHERE id=?').run(JSON.stringify(meta), contentId);
+          if (taskId) acceptVideoSubmission(contentId, taskId, { provider: String(meta.actualChannel || 'hmstudio'),
+            channelId: Number(meta.channelId) || null, channelApiKeyId: Number(meta.channelApiKeyId) || null });
+        }).immediate();
 
         let referenceImages: string[] = latestMeta.reference_images || latestMeta.image_urls || [];
         const referenceVideos = latestMeta.reference_videos || latestMeta.video_urls || [];
@@ -3367,8 +3402,6 @@ export function enqueueHmStudioVideoContent(contentId: number): HmStudioQueueSna
 
         // HM owns face processing for every HM channel task, including legacy
         // queued tasks resumed after a restart. Never run the local processor.
-        latestMeta.face_processing = false;
-        latestMeta.face = true;
         const overflowRequest = {
           requestedModel: model,
           resolution: latestMeta.resolution || '720p',
@@ -3381,11 +3414,6 @@ export function enqueueHmStudioVideoContent(contentId: number): HmStudioQueueSna
         let selectedHmChannel: any = channel;
         let selectedHmUpstreamModel = upstreamModel;
         let response: Awaited<ReturnType<typeof fetch>>;
-
-        if (!markBatchSubmitting(contentId)) return;
-        if (!markLegacyVideoSubmitting(contentId)) return;
-        claimVideoSubmission(contentId, selectedHmChannel.timeout || 120_000);
-        if (latestMeta.batchItemId) latestMeta.batchSubmissionStarted = new Date().toISOString();
 
         while (true) {
           attemptedHmPools.add(hmStudioPoolKey(selectedHmChannel));
@@ -3434,10 +3462,8 @@ export function enqueueHmStudioVideoContent(contentId: number): HmStudioQueueSna
             .find(candidate => isHmStudioChannel(candidate) && !attemptedHmPools.has(hmStudioPoolKey(candidate)));
           if (nextHmChannel && isHmStudioChannel(nextHmChannel) && !attemptedHmPools.has(hmStudioPoolKey(nextHmChannel))) {
             selectedHmChannel = nextHmChannel;
-            latestMeta.channelId = nextHmChannel.id;
-            latestMeta.channelApiKeyId = nextHmChannel.apiKeyId;
-            latestMeta.progressText = '当前 HM Key 暂时满载，正在尝试下一个 Key';
-            db.update(contents).set({ metadata: JSON.stringify(latestMeta) }).where(eq(contents.id, contentId)).run();
+            updateAttempt({ channelId: nextHmChannel.id, channelApiKeyId: nextHmChannel.apiKeyId,
+              progressText: '当前 HM Key 暂时满载，正在尝试下一个 Key' });
             continue;
           }
 
@@ -3519,24 +3545,12 @@ export function enqueueHmStudioVideoContent(contentId: number): HmStudioQueueSna
             const fallbackResult = await fallbackResponse.json() as any;
             const fallbackVideoId = fallbackResult.request_id || fallbackResult.id || fallbackResult.task_id;
             if (!fallbackVideoId) throw new Error('备用线路未返回任务 ID');
-            latestMeta.videoId = fallbackVideoId;
-            latestMeta.channelId = fallbackChannel.id;
-            latestMeta.channelApiKeyId = fallbackChannel.apiKeyId;
-            latestMeta.upstreamModel = fallbackUpstreamModel;
-            latestMeta.requestedModel = model;
-            latestMeta.actualModel = overflowPlan.executionModel;
-            latestMeta.actualChannel = overflowPlan.kind;
-            latestMeta.fallbackFrom = 'hmstudio';
-            latestMeta.fallbackReason = 'hmstudio_upstream_concurrency';
-            latestMeta.fallbackAt = new Date().toISOString();
-            latestMeta.upstreamStatus = 'submitted';
-            latestMeta.progressText = '视频生成中';
-            latestMeta.progress = 0;
-            latestMeta.queueStatus = 'running';
-            db.update(contents).set({ status: 'processing', metadata: JSON.stringify(latestMeta) })
-              .where(eq(contents.id, contentId)).run();
+            updateAttempt({ channelId: fallbackChannel.id, channelApiKeyId: fallbackChannel.apiKeyId,
+              upstreamModel: fallbackUpstreamModel, requestedModel: model, actualModel: overflowPlan.executionModel,
+              actualChannel: overflowPlan.kind, fallbackFrom: 'hmstudio', fallbackReason: 'hmstudio_upstream_concurrency',
+              fallbackAt: new Date().toISOString(), upstreamStatus: 'submitted', progressText: '视频生成中',
+              progress: 0, queueStatus: 'running' }, String(fallbackVideoId));
             const fallbackRecord = db.select().from(contents).where(eq(contents.id, contentId)).get();
-            acceptVideoSubmission(contentId, String(fallbackVideoId), { provider: fallbackChannel.type || '', channelId: Number(fallbackChannel.id) || null, channelApiKeyId: Number(fallbackChannel.apiKeyId) || null });
             if (fallbackRecord) void resumePollForTask(contentId, fallbackRecord);
             return;
           }
@@ -3545,20 +3559,13 @@ export function enqueueHmStudioVideoContent(contentId: number): HmStudioQueueSna
 
         const { taskId: videoId } = await readHmSubmission(response, selectedHmChannel.apiKey);
 
-        latestMeta.videoId = videoId;
-        latestMeta.channelId = selectedHmChannel.id;
-        latestMeta.channelApiKeyId = selectedHmChannel.apiKeyId;
-        latestMeta.upstreamModel = selectedHmUpstreamModel;
-        latestMeta.upstreamStatus = 'submitted';
-        latestMeta.progress = 0;
-        latestMeta.queueStatus = 'running';
-        db.update(contents).set({ status: 'processing', metadata: JSON.stringify(latestMeta) })
-          .where(eq(contents.id, contentId)).run();
-
+        updateAttempt({ channelId: selectedHmChannel.id, channelApiKeyId: selectedHmChannel.apiKeyId,
+          actualChannel: selectedHmChannel.type || 'hmstudio', upstreamModel: selectedHmUpstreamModel,
+          upstreamStatus: 'submitted', progress: 0, queueStatus: 'running' }, String(videoId));
         const updatedRecord = db.select().from(contents).where(eq(contents.id, contentId)).get();
-        acceptVideoSubmission(contentId, String(videoId), { provider: selectedHmChannel.type || '', channelId: Number(selectedHmChannel.id) || null, channelApiKeyId: Number(selectedHmChannel.apiKeyId) || null });
         if (updatedRecord) await resumePollForTask(contentId, updatedRecord);
       } catch (error) {
+        if (!claimed) throw error;
         const rejected = error instanceof HmSubmissionError && error.outcome === 'rejected'
           || error instanceof SpecificationUpstreamError && error.confirmedFailure;
         // Detached queue jobs persist failures but their rejected completion may
@@ -3570,7 +3577,7 @@ export function enqueueHmStudioVideoContent(contentId: number): HmStudioQueueSna
         endVideoSubmission(contentId, rejected ? 'rejected' : 'unknown');
         await failHmQueuedVideo(contentId, error, rejected);
         throw error;
-      } finally { releaseVideoSubmission(contentId); }
+      } finally { if (claimed) releaseVideoSubmission(contentId); }
     },
   });
   return queued.snapshot;
@@ -4204,6 +4211,11 @@ export function resumeAllPendingVideoTasks() {
       if (originalChannel && isHmStudioChannel(originalChannel)) {
         try {
           if (metadata.videoId) adoptHmStudioProcessingContent(contentId, record);
+          // Old workers could lose their submission flags on a key switch. A job
+          // already taken by a worker cannot be treated as a pristine queue item.
+          else if (metadata.queueStatus === 'running' || hasDispatchEvidence(contentId, metadata, record.resultUrl)) {
+            if (!hmStudioQueue.has(`video:${contentId}`)) reviewUncertainVideoTask(contentId, 'HM 队列曾经开始执行，未保存任务编号，需核实原提交，禁止重发');
+          }
           else enqueueHmStudioVideoContent(contentId);
         } catch (error: any) {
           console.error(`[video-recover] Failed to recover HM Studio task ${contentId}:`, error.message);

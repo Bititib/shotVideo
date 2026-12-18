@@ -101,6 +101,8 @@ beforeEach(() => {
   probes.video.mockReset().mockResolvedValue({ rawDurations: [5.01], durations: [5.1], total: 5.1 });
   probes.audio.mockReset().mockResolvedValue({ rawDurations: [3.01], durations: [3.1], total: 3.1 });
   for (const table of ['contents','channels','users','models','model_pricing','api_tokens','api_logs','settings','video_submission_receipts']) sqlite.exec('DELETE FROM ' + table);
+  // These worker cases drive the queue immediately. The delayed mode is exercised separately.
+  sqlite.exec("INSERT INTO settings(key,value,label) VALUES('generation_undo_seconds','0','test')");
   sqlite.exec('DROP TABLE IF EXISTS billing_reservations');
   db.insert(users).values({ id: 1, email: 'race@test', username: 'test', passwordHash: 'test', balance: 100 }).run();
   db.insert(channels).values({ id: 1, name: 'snumom test', type: 'snumom', baseUrl: 'https://upstream.invalid', apiKey: 'test', status: 1,

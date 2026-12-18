@@ -35,9 +35,7 @@ export function persistVideoSubmissionReceipt(receipt: VideoSubmissionReceipt): 
   if (!receipt.upstreamTaskId || isTaskIdPlaceholder(receipt.upstreamTaskId) || receipt.upstreamTaskId.length > 512 || /[\s\x00-\x1f]/.test(receipt.upstreamTaskId)
     || receipt.provider === 'snumom' && !/^task_[A-Za-z0-9_-]+$/.test(receipt.upstreamTaskId)) throw new Error('上游任务 ID 无效');
   ensureTable();
-  const existing = sqlite.prepare('SELECT upstream_task_id FROM video_submission_receipts WHERE content_id=?').get(receipt.contentId) as any;
-  if (existing && existing.upstream_task_id !== receipt.upstreamTaskId) throw new Error('上游任务编号冲突，请人工核实');
-  sqlite.prepare(`
+  const result = sqlite.prepare(`
     INSERT INTO video_submission_receipts
       (content_id, upstream_task_id, channel_id, channel_api_key_id, provider)
     VALUES (?, ?, ?, ?, ?)
@@ -47,7 +45,9 @@ export function persistVideoSubmissionReceipt(receipt: VideoSubmissionReceipt): 
       channel_api_key_id=excluded.channel_api_key_id,
       provider=excluded.provider,
       updated_at=datetime('now')
+    WHERE video_submission_receipts.upstream_task_id=excluded.upstream_task_id
   `).run(receipt.contentId, receipt.upstreamTaskId, receipt.channelId, receipt.channelApiKeyId, receipt.provider);
+  if (!result.changes) throw new Error('上游任务编号冲突，请人工核实');
 }
 
 export function findVideoSubmissionReceipt(contentId: number): VideoSubmissionReceipt | null {

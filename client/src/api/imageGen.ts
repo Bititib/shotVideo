@@ -1,4 +1,4 @@
-import { notifyUndo } from './generationUndo';
+import { generationRequestId, notifyUndo } from './generationUndo';
 import type { HussMjOptions } from '../../../shared/hussMidjourney';
 import type { ModelAvailability } from '../../../shared/upstreamAvailability';
 import { requestModelList, isGenerationModel } from './modelListRequest';
@@ -181,7 +181,7 @@ export function generateImage(
   };
   fetch('/api/image-gen/generate', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, 'X-Generation-Request-Id': generationRequestId() },
     body: JSON.stringify(params), signal: controller.signal,
   }).then(async response => {
     if (!response.ok) {

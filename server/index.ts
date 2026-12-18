@@ -36,6 +36,9 @@ async function main() {
     startMusicWorker();
     startImageAnalysisWorker();
     startUpstreamPriceMonitorScheduler();
+    const { resumeWebImageResults } = await import('./services/webImageResults.js');
+    void resumeWebImageResults();
+    setInterval(() => { void resumeWebImageResults(); }, 30_000);
     const { resumePidoiImages } = await import('./services/pidoiImageWorker.js');
     void resumePidoiImages().catch(error => console.error('[pidoi-image-recover]', error.message));
     setInterval(() => { void resumePidoiImages().catch(error => console.error('[pidoi-image-recover]', error.message)); }, 10_000);

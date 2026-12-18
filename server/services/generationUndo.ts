@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type { Request, RequestHandler } from 'express';
 import { sqlite } from '../db/index.js';
 import { reopenWebReservation } from './billingReservation.js';
+import { hasDispatchEvidence } from './videoCancellationEligibility.js';
+import { bindGenerationRequest, markWebsiteGeneration } from '../middleware/canvasRequest.js';
 
 type Mode='video'|'image'|'spec';
 type Hold={content_id:number;user_id:number;due:number;mode:Mode;prior:string;origin:string;body:string};
@@ -39,6 +41,7 @@ export const webUndoMiddleware:RequestHandler=(req,res,next)=>{
     delete req.body.canvasRequestId; // already bound to the original content
     web.set(req,{seconds:0,resume:row});
   }else{
+    markWebsiteGeneration(req);
     const seconds=undoSeconds();
     web.set(req,{seconds,body:seconds?JSON.stringify(req.body):undefined});
   }
@@ -53,6 +56,9 @@ export function recoveryTicket(row:Hold){
 // Called in the same transaction as the reservation. Non-runnable status
 // keeps normal pollers, restart scanners and the HM queue out of this window.
 export function holdGeneration(req:Request,id:number,mode:Mode){
+  // Bind the request inside the same transaction as the content and wallet,
+  // including installations where the configurable window is disabled.
+  bindGenerationRequest(req,id);
   const config=web.get(req);
   if(!config?.seconds)return;
   const c=sqlite.prepare('SELECT user_id,status,metadata FROM contents WHERE id=?').get(id) as any;
@@ -67,8 +73,23 @@ export function holdGeneration(req:Request,id:number,mode:Mode){
 function stillWaiting(id:number){
   return !!sqlite.prepare("SELECT 1 FROM contents WHERE id=? AND status='undo_wait'").get(id);
 }
+// Called only inside an immediate transaction. A stale waiting row must never
+// authorize a refund or another POST after a durable upstream receipt.
 function held(id:number){
-  return sqlite.prepare("SELECT * FROM contents WHERE id=? AND status='undo_wait'").get(id) as any;
+  const c=sqlite.prepare("SELECT * FROM contents WHERE id=? AND status='undo_wait'").get(id) as any;
+  if(!c)return;
+  const meta=JSON.parse(c.metadata||'{}');
+  const reservation=sqlite.prepare('SELECT state,amount,context FROM billing_reservations WHERE id=?').get(meta.billingReservationId) as any;
+  const owner=JSON.parse(reservation?.context||'{}');
+  if(!hasDispatchEvidence(id,meta,c.result_url) && meta.queueStatus!=='running' && !meta.cancelledBeforeSubmission
+    && reservation?.state==='reserved' && reservation.amount===meta.reservedCost
+    && owner.userId===c.user_id && owner.contentId===id && owner.tokenId==null
+    && !meta.batchItemId && meta.tokenId==null && meta.source!=='api' && meta.billingStatus==='reserved')return c;
+  const reason='撤销等待记录与提交或计费状态冲突，已停止发送和退款，请核对原任务';
+  const patch={...meta,requiresReview:true,reviewKind:'undo_conflict',progressText:reason};
+  sqlite.prepare("UPDATE contents SET status='review',metadata=? WHERE id=? AND status='undo_wait'").run(JSON.stringify(patch),id);
+  sqlite.prepare('DELETE FROM generation_undo WHERE content_id=?').run(id);
+  return;
 }
 function take(row:Hold){
   if(!sqlite.prepare('DELETE FROM generation_undo WHERE content_id=? AND due=? AND due<=?').run(row.content_id,row.due,Date.now()).changes)
@@ -98,7 +119,7 @@ export function cancelHeld(id:number,userId:number,recoveryError?:string){
     if(!c)return false;
     const meta=JSON.parse(c.metadata||'{}');
     if(meta.cancelledBeforeSubmission && c.status==='failed')return true;
-    if(c.status!=='undo_wait')return false;
+    if(c.status!=='undo_wait'||!held(id))return false;
     const row=sqlite.prepare('SELECT * FROM generation_undo WHERE content_id=? AND user_id=?').get(id,userId) as Hold;
     if(!row||(!recoveryError && row.due<=Date.now()))throw conflict('撤销时间已结束');
     const body=JSON.parse(row.body);
@@ -113,7 +134,7 @@ export function cancelHeld(id:number,userId:number,recoveryError?:string){
     sqlite.prepare('DELETE FROM generation_undo WHERE content_id=?').run(id);
     return true;
   }).immediate();
-  if(result)wake.get(id)?.();
+  if(result || !stillWaiting(id))wake.get(id)?.();
   return result;
 }
 export async function waitForUndo(req:Request,id:number,emit:(event:any)=>void){
@@ -134,7 +155,12 @@ export async function waitForUndo(req:Request,id:number,emit:(event:any)=>void){
       take(row);
       return true;
     }).immediate();
-    if(!ok && (sqlite.prepare("SELECT status FROM contents WHERE id=?").get(id) as any)?.status==='failed')emit({type:'error',contentId:id,undone:true,message:'已撤销，预扣费用已全额退回'});
+    if(!ok){
+      const current=sqlite.prepare('SELECT status,metadata FROM contents WHERE id=?').get(id) as any;
+      const meta=JSON.parse(current?.metadata||'{}');
+      if(current?.status==='failed'&&meta.cancelledBeforeSubmission)emit({type:'error',contentId:id,undone:true,message:'已撤销，预扣费用已全额退回'});
+      else if(meta.reviewKind==='undo_conflict')emit({type:'status',contentId:id,message:meta.progressText});
+    }
     return ok;
   }finally{wake.delete(id)}
 }
@@ -142,6 +168,9 @@ export function pendingAtStartup(){
   return sqlite.prepare('SELECT content_id FROM generation_undo').all() as {content_id:number}[];
 }
 export function recoveryRow(id:number){
-  return sqlite.prepare(`SELECT u.*,c.type FROM generation_undo u JOIN contents c ON c.id=u.content_id
-    WHERE c.status='undo_wait' AND u.content_id=?`).get(id) as (Hold & {type:string})|undefined;
+  return sqlite.transaction(()=>{
+    if(!held(id))return;
+    return sqlite.prepare(`SELECT u.*,c.type FROM generation_undo u JOIN contents c ON c.id=u.content_id AND c.user_id=u.user_id
+      WHERE c.status='undo_wait' AND u.content_id=?`).get(id) as (Hold & {type:string})|undefined;
+  }).immediate();
 }

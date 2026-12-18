@@ -66,6 +66,9 @@ it('live submission updates remove the cancel button and a refused cancellation 
   fireEvent.change(await screen.findByPlaceholderText(/描述你想生成的视频/), { target: { value: 'live original task' } });
   const submit = await screen.findByRole('button', { name: '开始生成视频' });
   await waitFor(() => expect(submit).toBeEnabled());
+  fireEvent.keyDown(screen.getByPlaceholderText(/描述你想生成的视频/), { key: 'Enter', repeat: true });
+  expect(mocks.generate).not.toHaveBeenCalled();
+  fireEvent.click(submit);
   fireEvent.click(submit);
   await waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce());
   const onEvent = mocks.generate.mock.calls[0][1];

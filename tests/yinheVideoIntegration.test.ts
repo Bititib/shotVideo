@@ -180,6 +180,14 @@ it('settles a real batch rejection once with auto retry enabled',async () => {
     creatives:[{prompt:'海面',count:1,reference_images:[],audio_urls:[]}]};
   const res=await call('/api/video-batches',{...body,requestKey:'yinhe-batch-00001',expectedUnitCost:2});
   const result=await res.json(); expect(result.items,JSON.stringify(result)).toHaveLength(1);
+  const [item] = result.items;
+  expect(item.next_run - result.serverNow).toBeGreaterThan(8000);
+  tickVideoBatches();
+  expect(batchStore.item(item.id)).toMatchObject({ status:'queued', attempts:0, billing_state:'reserved' });
+  expect(generated).toHaveLength(0);
+  expect(balance()).toBe(98);
+  expect(sqlite.prepare("UPDATE video_batch_items SET next_run=? WHERE id=? AND status='queued' AND next_run=?")
+    .run(Date.now(), item.id, item.next_run).changes).toBe(1);
   await vi.waitFor(() => { tickVideoBatches(); expect(batchStore.item(result.items[0].id)).toMatchObject({status:'failed',billing_state:'refunded',attempts:1}); });
   expect(record().metadata).toContain('INSUFFICIENT_CREDITS');
   tickVideoBatches(); resumeSpecificationTasks(); expect(generated).toHaveLength(1); expect(balance()).toBe(100);

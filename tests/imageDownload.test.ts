@@ -3,7 +3,6 @@ vi.mock('../server/db/index.js', async () => (await import('./helpers/memoryData
 import fs from 'fs';
 import path from 'path';
 import { localizeGeneratedImage, storedImageUrls } from '../server/routes/imageGen.js';
-import { publicReferenceRoot } from '../server/services/publicReferenceService.js';
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jXioAAAAASUVORK5CYII=';
 afterEach(() => {
   const root = path.resolve('data/uploads');
@@ -38,9 +37,9 @@ describe('image download ownership metadata', () => {
       { protocol: 'http', headers: {}, get: () => 'localhost:3000' } as any,
     );
     const filename = path.basename(new URL(url).pathname);
-    const filePath = path.join(publicReferenceRoot(), filename);
+    const filePath = path.join(process.cwd(), "data/uploads", filename);
     try {
-      expect(new URL(url).pathname).toMatch(/^\/reference-assets\/[\da-f-]+\.png$/);
+      expect(new URL(url).pathname).toMatch(/^\/uploads\/localize_test_[\da-z_]+\.png$/);
       expect(fs.readFileSync(filePath)).toEqual(Buffer.from(png, 'base64'));
     } finally {
       if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
@@ -55,9 +54,9 @@ describe('image download ownership metadata', () => {
       undefined,
       { relative: true },
     );
-    const filePath = path.join(publicReferenceRoot(), path.basename(url));
+    const filePath = path.join(process.cwd(), "data/uploads", path.basename(url));
     try {
-      expect(url).toMatch(/^\/reference-assets\/[\da-f-]+\.png$/);
+      expect(url).toMatch(/^\/api\/uploads\/relative_history_test_[\da-z_]+\.png$/);
       expect(fs.readFileSync(filePath)).toEqual(Buffer.from(png, 'base64'));
     } finally {
       if (fs.existsSync(filePath)) fs.unlinkSync(filePath);

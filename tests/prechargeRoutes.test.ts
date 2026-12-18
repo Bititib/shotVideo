@@ -113,7 +113,7 @@ describe('route precharge order and refunds without paid providers',()=>{
     sqlite.exec('DELETE FROM models');
   });
   it('website image generation precharges and refunds failed asynchronous jobs',async()=>{
-    vi.stubGlobal('fetch',vi.fn(async()=>{expect(userBalance()).toBe(96);return new Response('failed',{status:500});}));
+    vi.stubGlobal('fetch',vi.fn(async()=>{expect(userBalance()).toBe(96);return Response.json({error:{type:'invalid_request_error',message:'bad image parameters'}},{status:400});}));
     const res=await invoke(imageRouter,'/generate',{model:'gpt-image-test',prompt:'test',n:2});
     await vi.waitFor(()=>expect(res.ended).toBe(true));
     expect(userBalance()).toBe(100);expect(records()[0].state).toBe('refunded');
@@ -122,7 +122,7 @@ describe('route precharge order and refunds without paid providers',()=>{
     let calls=0;
     vi.stubGlobal('fetch',vi.fn(async()=>{
       expect(userBalance()).toBe(96);
-      return ++calls===1?Response.json({data:[{url:'http://localhost/uploads/test.png'}]}):new Response('failed',{status:500});
+      return ++calls===1?Response.json({data:[{url:'http://localhost/uploads/test.png'}]}):Response.json({error:{type:'invalid_request_error',message:'bad image parameters'}},{status:400});
     }));
     const res=await invoke(imageRouter,'/generate',{model:'gpt-image-test',prompt:'test',n:2});
     await vi.waitFor(()=>expect(res.ended).toBe(true));

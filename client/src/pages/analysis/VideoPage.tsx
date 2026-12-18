@@ -1543,6 +1543,7 @@ export default function VideoPage() {
     });
   };
 
+  const checkingSubmission = useRef(false);
   const handleGenerate = useCallback(async () => {
     if (replicationLoading) return;
     if (!prompt.trim()) return;
@@ -1558,7 +1559,11 @@ export default function VideoPage() {
       if (reasons.length) { setError(reasons.join('；')); return; }
       if (currentModel.available === false) { setError('该规格暂时没有可用线路'); return; }
     }
-    const unreadableImageIndexes = await findUnreadableImageIndexes(referenceImages);
+    if (checkingSubmission.current) return;
+    checkingSubmission.current = true;
+    let unreadableImageIndexes: number[];
+    try { unreadableImageIndexes = await findUnreadableImageIndexes(referenceImages); }
+    finally { checkingSubmission.current = false; }
     if (unreadableImageIndexes.length > 0) {
       setError(`参考图 ${unreadableImageIndexes.map(index => index + 1).join('、')} 已失效或格式损坏，请删除后重新上传`);
       return;
@@ -2541,7 +2546,7 @@ export default function VideoPage() {
                         backdropRef.current.scrollTop = e.currentTarget.scrollTop;
                       }
                     }}
-                    onKeyDown={(e) => { if (!phone && !e.nativeEvent.isComposing && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleGenerate(); } }}
+                    onKeyDown={(e) => { if (!phone && !e.nativeEvent.isComposing && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!e.repeat) handleGenerate(); } }}
                     placeholder="描述你想生成的视频内容... (输入 @ 可直接上传参考图)"
                     className={`prompt-highlight-textarea w-full bg-transparent px-4 py-3 pr-16 text-sm text-transparent focus:outline-none [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:bg-[#c9aa8d] [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-track]:bg-transparent font-sans leading-relaxed overflow-y-auto whitespace-pre-wrap break-words selection:text-transparent selection:bg-[#c77a50]/25 ${isMaximized ? 'resize-y' : 'resize-none'}`}
                   />

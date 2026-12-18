@@ -97,6 +97,7 @@ export type SiYueTianImageInput = {
   fetchImpl?: FetchLike;
   sleep?: (ms: number) => Promise<void>;
   onSubmitted?: (taskId: string) => void;
+  onWebReceipt?: (receipt: { taskId: string; pollPath?: string; rejected: boolean }) => void;
   onProgress?: (progress: number, status: string) => void;
   onRetry?: (attempt: number, maxAttempts: number, delayMs: number, message: string) => void;
 };
@@ -171,6 +172,14 @@ async function runOnce(input: SiYueTianImageInput): Promise<SiYueTianImageResult
     signal: input.signal,
   });
   const submitBody = await readJson(submitted, input.apiKey);
+  if (input.onWebReceipt) {
+    const taskId = String(submitBody?.task_id || submitBody?.taskId || submitBody?.id || '');
+    const failed = submitted.ok && String(submitBody?.status || '').toLowerCase() === 'failed';
+    const rejected = failed || (!taskId && Boolean(submitBody?.error?.message) &&
+      [400, 401, 403, 404, 422, 429].includes(submitted.status));
+    input.onWebReceipt({ taskId, pollPath: submitBody?.task_url, rejected });
+    if (failed) throw upstreamError(submitBody, '四月天图片任务失败', input.apiKey, submitted);
+  }
   if (!submitted.ok || submitBody?.error) {
     throw upstreamError(submitBody, `四月天图片任务提交失败 (HTTP ${submitted.status})`, input.apiKey, submitted);
   }
@@ -181,6 +190,7 @@ async function runOnce(input: SiYueTianImageInput): Promise<SiYueTianImageResult
   input.onSubmitted?.(taskId);
 
   const taskUrl = new URL(taskPath, `${baseUrl}/`).toString();
+  if (input.onWebReceipt && new URL(taskUrl).origin !== new URL(baseUrl).origin) throw new Error('图片查询地址不属于原渠道');
   const pollIntervalMs = Math.max(1, input.pollIntervalMs ?? 12_000);
   const timeoutMs = Math.max(pollIntervalMs, input.timeoutMs ?? 900_000);
   const deadline = Date.now() + timeoutMs;
@@ -199,6 +209,8 @@ async function runOnce(input: SiYueTianImageInput): Promise<SiYueTianImageResult
       throw error;
     }
 
+    const receiptId = task?.task_id ?? task?.taskId ?? task?.id;
+    if (input.onWebReceipt && receiptId != null && String(receiptId) !== taskId) throw new Error('图片查询回执与原任务不一致');
     const status = String(task.status || '').toLowerCase();
     const progress = Math.max(0, Math.min(100, Number.parseInt(String(task.progress || '0'), 10) || 0));
     input.onProgress?.(progress, status);

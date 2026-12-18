@@ -174,7 +174,14 @@ export default function VideoBatchPage() {
   async function action(kind: string) {
     if (!detail) return;
     const batchId = detail.id;
-    const failedCost = detail.items.filter(i => i.status === 'failed').reduce((n, i) => n + i.unit_cost, 0);
+    const failed = detail.items.filter(i => i.status === 'failed' && i.billing_state === 'refunded');
+    const failedCost = Math.round(failed.reduce((n, i) => n + i.unit_cost, 0) * 1e6) / 1e6;
+    const pending = detail.items.filter(i => ['queued', 'retry_wait'].includes(i.status))
+      .map(({ id, attempts, status }) => ({ id, attempts, status }));
+    const confirmation = kind === 'retry-failed'
+      ? { expectedRetry: { items: failed.map(({ id, attempts }) => ({ id, attempts })), amount: failedCost } }
+      : kind === 'cancel-pending' ? { expectedPending: pending }
+      : kind.startsWith('items/') ? { expectedItem: pending.find(i => kind === 'items/' + i.id + '/cancel') } : {};
     const message = kind.startsWith('items/')?'撤销此任务并退回本条预扣费用？':kind === 'retry-failed' ? `重新生成已确认失败的任务，需重新预扣 ${money(failedCost)}。确定继续？`
       : kind === 'cancel-pending' ? '取消所有尚未开始的任务并退款？正在生成的任务会继续，之后不再自动重试。'
         : '关闭这个批次的自动重试？已经进入重试等待的任务将退款。';
@@ -182,7 +189,7 @@ export default function VideoBatchPage() {
     setBusy(true); setError('');
     try {
       if (actionKey.current?.batchId !== batchId || actionKey.current.kind !== kind) actionKey.current = { batchId, kind, key: crypto.randomUUID() };
-      const result = await api.post<VideoBatchDetail>(`/video-batches/${batchId}/${kind}`, { requestKey: actionKey.current.key });
+      const result = await api.post<VideoBatchDetail>(`/video-batches/${batchId}/${kind}`, { requestKey: actionKey.current.key, ...confirmation });
       actionKey.current = null;
       if (selectedRef.current === batchId) setDetail(result);
       void fetchProfile().catch(() => {});
