@@ -5,6 +5,10 @@ import { uid, type CanvasDocument, type Workspace } from '../canvas/model';
 import CanvasStudio from '../canvas/CanvasStudio';
 import { fetchCloudWorkspace, mergeUploadedMedia, reconcileWorkspace, saveCloudWorkspace } from '../canvas/sync';
 import './CanvasPage.css';
+import '../canvas/StudioDesign.css';
+import '../canvas/WelcomeDesign.css';
+import '../canvas/NodeDesign.css';
+import '../canvas/EditorDesign.css';
 
 export default function CanvasPage() {
   const user = useAuthStore(state => state.user);

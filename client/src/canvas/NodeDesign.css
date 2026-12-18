@@ -1,0 +1,309 @@
+/* Keep the measured rectangle and port hit positions stable in existing projects. */
+.studio-shell.studio-node-first.studio-redesign {
+  --node-accent: #61784f;
+  --node-line: #82936e;
+  --node-complete: #4c6e39;
+  --node-warn: #9e482d;
+}
+.studio-shell.studio-node-first.studio-redesign.studio-dark {
+  --node-accent: #b4c0e6;
+  --node-line: #818baf;
+  --node-complete: #b8cda4;
+  --node-warn: #eeb08d;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node {
+  isolation: isolate;
+  border: 0;
+  border-radius: 15px;
+  box-shadow: 0 0 0 1px #878b941f, 0 4px 14px #0001;
+  color: var(--s-text);
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node.is-selected {
+  z-index: 1;
+  box-shadow: 0 0 0 3px var(--s-bg), 0 0 0 5px var(--node-accent), 0 5px 18px #0002 !important;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node > header {
+  position: absolute;
+  inset: auto 0 calc(100% + 6px);
+  min-height: 0;
+  height: 28px;
+  padding: 0;
+  gap: 8px;
+  border: 0;
+  color: var(--s-text);
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node > header .studio-node-icon {
+  width: 16px;
+  height: 16px;
+  background: none;
+  color: var(--node-accent);
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node.kind-image > header .studio-node-icon {
+  color: var(--node-complete);
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node > header input {
+  flex: 1;
+  min-width: 0;
+  border: 0 !important;
+  padding: 0;
+  border-radius: 5px;
+  background: transparent !important;
+  color: inherit !important;
+  font-size: 15px;
+  font-weight: 550;
+  text-overflow: ellipsis;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node > header input:focus {
+  box-shadow: 0 0 0 1px var(--node-accent);
+  background: var(--s-surface) !important;
+  padding: 0 5px;
+  text-overflow: clip;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node-reference {
+  flex: none;
+  color: var(--node-complete);
+  font-size: 13px;
+  font-weight: 500;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node-more {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--s-muted) !important;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node-more:is(:hover,:focus-visible) {background: var(--s-border)}
+.studio-shell.studio-node-first.studio-redesign .studio-node .studio-media {
+  margin: 0;
+  width: 100%;
+  border-radius: inherit;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node .studio-media :is(img,video) {object-fit: contain}
+.studio-shell.studio-node-first.studio-redesign .kind-audio .studio-media {
+  display: grid;
+  place-items: center;
+  padding: 35px 12px 0;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node .studio-media audio {min-width: 0; height: 54px; padding: 0}
+.studio-shell.studio-node-first.studio-redesign .studio-node > textarea {
+  border-radius: 15px 15px 0 0;
+  font-size: 16px !important;
+  background: transparent !important;
+  color: var(--s-text) !important;
+}
+.studio-shell.studio-node-first.studio-redesign .kind-text footer {
+  height: 32px;
+  color: var(--s-muted) !important;
+  font-size: 12px;
+  opacity: 1;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node .studio-node-empty {
+  min-height: 0;
+  gap: 6px;
+  padding: 10px;
+  color: var(--s-muted) !important;
+  border-radius: inherit;
+  background: transparent !important;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node-empty strong {font-size: 15px}
+.studio-shell.studio-node-first.studio-redesign .studio-node-empty span:not(.studio-empty-badge) {font-size: 13px; opacity: 1}
+.studio-shell.studio-node-first.studio-redesign .studio-node > .studio-node-pick {
+  margin: 0 auto 14px !important;
+  font-size: 13px !important;
+  padding: 6px 14px !important;
+  min-height: 34px;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-job="running"] > .studio-node-pick {display: none}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-job] .studio-empty-badge {height: 34px; width: 34px}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-short] .studio-node-empty {padding: 6px 8px}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-short]:not([data-job="running"]) .studio-empty-badge {display: none}
+.studio-shell.studio-node-first.studio-redesign .studio-node-job {
+  flex: none;
+  text-align: center;
+  color: var(--s-text);
+  font-size: 13px;
+  line-height: 1.5;
+  padding: 6px 14px 12px;
+  gap: 8px;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node-job span {
+  overflow: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-height: 3em;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node:is([data-job="error"],[data-job="interrupted"]) .studio-node-job {color: var(--node-warn)}
+.studio-shell.studio-node-first.studio-redesign .studio-node.has-media .studio-node-job span {white-space: nowrap; overflow: hidden}
+.studio-shell.studio-node-first.studio-redesign .studio-node-job progress {accent-color: var(--node-accent); height: 6px}
+
+/* Always leave audio controls and the bottom of the native video player free. */
+.studio-shell.studio-node-first.studio-redesign .studio-node-media-actions {
+  display: flex;
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  padding: 1px;
+  border: 1px solid #ffffff24;
+  border-radius: 10px;
+  background: #0c0d10ba;
+}
+.studio-shell.studio-node-first.studio-redesign .kind-image .studio-node-media-actions {top: auto; bottom: 10px}
+.studio-shell.studio-node-first.studio-redesign .studio-node .studio-node-media-actions > button {
+  position: static;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 0 !important;
+  border-radius: 8px !important;
+  color: #fafafa !important;
+  background: none !important;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  opacity: 1;
+  pointer-events: auto;
+  transform: none;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node-media-actions button > span {display: none}
+.studio-shell.studio-node-first.studio-redesign .studio-node .studio-node-media-actions > button:is(:focus-visible,:hover) {background: #ffffff24 !important}
+.studio-shell.studio-node-first.studio-redesign .studio-node .studio-node-media-actions > button:disabled {opacity: .45}
+.studio-shell.studio-node-first.studio-redesign .studio-node:not(:is(:hover,.is-selected,:focus-within)) .studio-node-media-actions .studio-node-pick {display: none}
+.studio-shell.studio-node-first.studio-redesign .studio-node-play {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 56px;
+  height: 56px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: #fff !important;
+  padding-left: 3px;
+  border: 1px solid #ffffff80;
+  background: #10131788;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node-play:hover {background: #101317bb}
+.studio-shell.studio-node-first.studio-redesign .studio-node-retry {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 9px;
+  padding: 8px 10px;
+  background: #101317cf;
+  color: #fff !important;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-compact] .studio-node-play {width: 40px; height: 40px}
+.studio-shell.studio-node-first.studio-redesign .studio-node footer.studio-node-summary {
+  position: absolute;
+  inset: calc(100% + 8px) 0 auto;
+  gap: 12px;
+  height: 28px;
+  min-height: 0;
+  justify-content: start;
+  padding: 0 2px;
+  border: 0;
+  color: var(--s-muted) !important;
+  opacity: 1;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node-format {min-width: 0; overflow: hidden; text-overflow: ellipsis}
+.studio-shell.studio-node-first.studio-redesign .studio-node-done {color: var(--node-complete)}
+.studio-shell.studio-node-first.studio-redesign .studio-node-done::before {
+  content: '';
+  display: inline-block;
+  vertical-align: middle;
+  width: 6px;
+  height: 6px;
+  margin: 0 8px 2px 0;
+  background: currentColor;
+  border-radius: 50%;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node-summary button {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: inherit !important;
+  height: 100%;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node-summary button:hover {color: var(--s-text) !important}
+
+/* The port's enlarged pointer target is inherited from CanvasPage.css. */
+.studio-shell.studio-node-first.studio-redesign .studio-node .studio-port {
+  width: 14px;
+  height: 14px;
+  top: calc(50% - 7px);
+  opacity: 1;
+  background: var(--s-bg);
+  box-shadow: 0 0 0 2px var(--s-bg);
+  border: 2px solid var(--node-accent);
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node .port-in {left: -7px}
+.studio-shell.studio-node-first.studio-redesign .studio-node .port-out {right: -7px}
+.studio-shell.studio-node-first.studio-redesign .studio-node .studio-port:is(.ready, :hover, :focus-visible) {background: var(--node-accent)}
+.studio-shell.studio-node-first.studio-redesign .studio-node .studio-port.link-valid {background: #6ba765; box-shadow: 0 0 0 6px #81b47c52}
+.studio-shell.studio-node-first.studio-redesign .studio-node .studio-port.link-invalid {background: #ca725c; box-shadow: 0 0 0 6px #ca725c52}
+.studio-shell.studio-node-first.studio-redesign .studio-resize {width: 12px; height: 12px; border: 2px solid var(--node-accent)}
+.studio-shell.studio-node-first.studio-redesign .studio-connections .is-reference {stroke-dasharray: none}
+.studio-shell.studio-node-first.studio-redesign .studio-connections :is(.is-reference,.is-dashed) {stroke: var(--node-line); stroke-width: 1.7}
+.studio-shell.studio-node-first.studio-redesign .studio-connections .is-dashed {opacity: .78}
+.studio-shell.studio-node-first.studio-redesign .studio-connections[data-vertical] :is(.is-dashed,.is-reference) {stroke-width: 1.4}
+
+/* A central channel above and below the card keeps phone links off its title and history. */
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical] {border-radius: 12px}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical] > header {gap: 6px; bottom: calc(100% + 4px)}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical] > header input:not(:focus) {max-width: calc(50% - 40px); font-size: 14px}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical] > header input:focus {z-index: 3}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical] > header input:focus ~ * {display: none}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical] > header > :last-child {margin-left: auto}
+.studio-shell.studio-node-first.studio-redesign .studio-node-resolution {
+  padding: 3px 8px;
+  font-size: 12px;
+  border-radius: 7px;
+  color: var(--s-text);
+  border: 1px solid var(--s-border);
+  background: var(--s-surface);
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical] .studio-node-summary {gap: 8px; font-size: 12px}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical] .studio-node-format {max-width: calc(50% - 80px)}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical] .studio-port {
+  left: calc(50% - 6px);
+  right: auto;
+  width: 12px;
+  height: 12px;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical] .port-in {top: -6px}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical] .port-out {top: calc(100% - 6px)}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical] :is(.studio-resize,.studio-port)::after {content: ''; position: absolute; inset: -13px}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical] .studio-node-media-actions button {width: 40px; height: 40px}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical]:not(:is(.is-selected,:focus-within)) .studio-node-media-actions {opacity: 0; pointer-events: none}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical]:not(:is(.is-selected,:focus-within)) .studio-node-media-actions button {pointer-events: none}
+
+/* Change density at one phone zoom threshold rather than scaling every card on each pinch frame. */
+.studio-shell.studio-node-first.studio-redesign .studio-world[data-small-nodes] .studio-node > header input:not(:focus) {font-size:20px}
+.studio-shell.studio-node-first.studio-redesign .studio-world[data-small-nodes] .studio-node-icon svg {width:20px; height:20px}
+.studio-shell.studio-node-first.studio-redesign .studio-world[data-small-nodes] :is(.studio-node-reference,.studio-node-resolution) {font-size:18px}
+.studio-shell.studio-node-first.studio-redesign .studio-world[data-small-nodes] .studio-node[data-vertical] .studio-node-summary {font-size:18px}
+.studio-shell.studio-node-first.studio-redesign .studio-world[data-small-nodes] .studio-node[data-vertical] .studio-node-format {max-width:calc(50% - 96px)}
+.studio-shell.studio-node-first.studio-redesign .studio-world[data-small-nodes] .studio-node[data-vertical] .studio-port {border-width:3px; width:16px; height:16px; left:calc(50% - 8px)}
+.studio-shell.studio-node-first.studio-redesign .studio-world[data-small-nodes] .studio-node[data-vertical] .port-in {top:-8px}
+.studio-shell.studio-node-first.studio-redesign .studio-world[data-small-nodes] .studio-node[data-vertical] .port-out {top:calc(100% - 8px)}
+.studio-shell.studio-node-first.studio-redesign .studio-world[data-small-nodes] .studio-node[data-vertical] :is(.studio-resize,.studio-port)::after {inset:-16px}
+.studio-shell.studio-node-first.studio-redesign .studio-world[data-small-nodes] .studio-node-job {font-size:16px}
+.studio-shell.studio-node-first.studio-redesign .studio-world[data-small-nodes] .studio-node-empty strong {font-size:18px}
+.studio-shell.studio-node-first.studio-redesign .studio-world[data-small-nodes] .studio-node-empty span:not(.studio-empty-badge) {font-size:16px}
+.studio-shell.studio-node-first.studio-redesign .studio-world[data-small-nodes] .studio-node > .studio-node-pick {font-size:16px !important}
+.studio-shell.studio-node-first.studio-redesign .studio-world[data-small-nodes] .studio-node:not(.has-media) .studio-empty-badge {display:none}
+
+.studio-shell.studio-node-first.studio-redesign .studio-world[data-overview] .studio-node:not(.is-selected) {box-shadow: none; transition: none}
+.studio-shell.studio-node-first.studio-redesign .studio-world[data-overview] .studio-connections .is-dashed {stroke-dasharray: none}
+.studio-shell.studio-node-first.studio-redesign .studio-world[data-overview] .studio-node:not(:is(.is-selected,:hover,:focus-within)) :is(.studio-node-media-actions,.studio-node-more,.studio-node-play) {display: none}
+.studio-shell.studio-node-first.studio-redesign .studio-stage:is(.is-moving-node,.is-panning) .studio-node {transition: none}

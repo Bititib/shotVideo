@@ -14,7 +14,10 @@ import './smartReferences.css';
 import { bindReferences, referenceLabel, insertReference, resolveReferenceMentions, type ReferenceBindings } from './referenceMentions';
 import type { CSSProperties } from 'react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, Video, Sparkles, X, RefreshCw, Paperclip, Crosshair } from 'lucide-react';
+import { ArrowUpRight, AudioLines, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Image as ImageIcon, Maximize2,
+  Paperclip, Plus, RectangleHorizontal, RefreshCw, ShieldCheck, Sparkles, Type, Video, X } from 'lucide-react';
+import { ImageThumbnail, VideoPoster } from '../components/MediaPreview';
+import { usePhoneLayout } from '../hooks/usePhoneLayout';
 import { Link } from 'react-router-dom';
 import type { ImageModel } from '../api/imageGen';
 import type { VideoModel } from '../api/video';
@@ -50,11 +53,14 @@ export default function GeneratorPanel({ onSmartReferences, onPreviewReference, 
     const position = () => {
       const rect = (menu === 'models' ? modelTrigger : paramsTrigger).current?.getBoundingClientRect();
       if (!rect) return;
-      const bounds = [rect.left, rect.top, rect.bottom, window.innerWidth, window.innerHeight].join(':');
+      const viewport = window.visualViewport;
+      const viewportTop = viewport?.offsetTop || 0;
+      const viewportBottom = viewportTop + (viewport?.height || window.innerHeight);
+      const bounds = [rect.left, rect.top, rect.bottom, window.innerWidth, window.innerHeight, viewportTop, viewportBottom].join(':');
       if (bounds === lastBounds) return;
       lastBounds = bounds;
       const width = Math.min(menu === 'models' ? 360 : 250, window.innerWidth - 24);
-      const above = rect.top - 20, below = window.innerHeight - rect.bottom - 20;
+      const above = rect.top - viewportTop - 20, below = viewportBottom - rect.bottom - 20;
       const up = above >= Math.min(320, below);
       setPopupStyle({position:'fixed', width, left:Math.max(12,Math.min(rect.left,window.innerWidth-width-12)),
         top:up ? 'auto' : Math.max(12,rect.bottom+8), // The parameter popover has a CSS bottom offset. Clear it when opening downwards.
@@ -160,8 +166,151 @@ export default function GeneratorPanel({ onSmartReferences, onPreviewReference, 
   const videoQuote = useVideoQuote(model, resolution, seconds, Boolean(user && kind === 'video' && video), quoteReferences);
   const videoPrice = videoQuote.quote?.cost;
   const estimatedCost = kind === 'image' && imagePrice != null ? imagePrice * (isMj || managedLimits?.outputsPerTask ? 1 : outputCount) : kind === 'audio' && activeModel?.rate != null ? activeModel.rate * combined.length : videoPrice;
-  return <aside className="studio-inspector" aria-label="创作面板">
-    <div className="studio-inspector-scroll">
+  const phone = usePhoneLayout();
+  const inspector = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const viewport = window.visualViewport;
+    const anchor = inspector.current?.closest<HTMLElement>('.studio-composer-anchor');
+    if (!phone || !viewport || !anchor) return;
+    // On-screen keyboards often resize only visualViewport. Keep the composer
+    // inside it without changing document zoom, canvas coordinates or body scroll.
+    const sync = () => {
+      if (viewport.scale > 1.01) return;
+      const top = Math.max(0, viewport.offsetTop);
+      const bottom = Math.max(0, window.innerHeight - viewport.height - top);
+      anchor.style.setProperty('--studio-editor-height', Math.max(1, viewport.height - 12) + 'px');
+      anchor.style.setProperty('--studio-keyboard-offset', bottom + 'px');
+      anchor.style.setProperty('--studio-view-top', top + 'px');
+      anchor.toggleAttribute('data-short-editor', viewport.height < 430);
+    };
+    sync();
+    viewport.addEventListener('resize', sync);
+    viewport.addEventListener('scroll', sync);
+    window.addEventListener('resize', sync);
+    return () => {
+      viewport.removeEventListener('resize', sync);
+      viewport.removeEventListener('scroll', sync);
+      window.removeEventListener('resize', sync);
+      for (const key of ['--studio-editor-height', '--studio-keyboard-offset', '--studio-view-top']) anchor.style.removeProperty(key);
+      anchor.removeAttribute('data-short-editor');
+    };
+  }, [phone]);
+  const [openReference, setOpenReference] = useState('');
+  const files = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!openReference) return;
+    const dismiss = (event: PointerEvent) => {
+      if (!files.current?.contains(event.target as Node)) setOpenReference('');
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault(); event.stopPropagation();
+      files.current?.querySelector<HTMLButtonElement>('[aria-expanded="true"]')?.focus();
+      setOpenReference('');
+    };
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('keydown', escape, true);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss);
+      document.removeEventListener('keydown', escape, true);
+    };
+  }, [openReference]);
+  const modes = [['multimodal', '多模态参考'], ['reference', '图片参考'], ['frames', '首尾帧'], ['edit', '视频编辑'], ['text', '文生视频']] as const;
+  const typeSelect = <label className="studio-create-kind">
+    {kind === 'video' ? <Video size={16}/> : kind === 'image' ? <ImageIcon size={16}/> : <AudioLines size={16}/>}
+    <select onPointerDown={() => setMenu(null)} aria-label="创作类型" value={kind} onChange={e => setKind(e.target.value as GenerationDraft['kind'])}>
+      <option value="image">图像生成</option><option value="video">视频生成</option><option value="audio">音频生成</option>
+    </select><ChevronDown size={13}/>
+  </label>;
+  const toolbar = phone ? <>{typeSelect}{kind === 'video' &&
+    <label className="studio-mode-select">
+      <select aria-label="视频模式" value={videoMode} onChange={event => setVideoMode(event.target.value as typeof videoMode)}>
+        {modes.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+      </select><ChevronDown size={13}/>
+    </label>}</>
+    : kind === 'video' ? <div className="studio-video-modes">{modes.map(([id, label]) =>
+        <button type="button" key={id} aria-pressed={videoMode === id} className={videoMode === id ? 'active' : ''} onClick={() => setVideoMode(id)}>{label}</button>
+      )}</div> : <span>{kind === 'image' ? '图像创作' : '音频创作'}</span>;
+  const quoteLoading = kind === 'video' && user && videoQuote.loading;
+  const quoteError = kind === 'video' && videoQuote.error;
+  const price = !quoteLoading && !quoteError && estimatedCost != null ?
+    '¥' + estimatedCost.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 6 }) : '';
+  const billingDetail = kind === 'image' && (isMj || managedLimits?.outputsPerTask) ? ' · 完整保留原结果，仅收一次费用'
+    : kind === 'image' && outputCount > 1 ? ' · 按成功张数结算' : '';
+  const addReferences = <section className="studio-attachments" ref={files} aria-label={`已连接 ${references.length} 项`}
+    onDragOver={e => { e.preventDefault(); e.stopPropagation(); }}
+    onDrop={e => { e.preventDefault(); e.stopPropagation(); onDropReferences?.(kind, Array.from(e.dataTransfer.files)); }}>
+    {!!references.length && <div className="studio-linked-media">{references.map((node, index) => {
+      const label = referenceLabel(bindings, node.id);
+      const title = node.title + ((node.kind === 'text' ? !node.text.trim() : !node.src) ? ' · 待添加内容' : node.job?.status === 'running' ? ' · 生成中' : '');
+      const open = openReference === node.id;
+      const role = videoMode === 'frames' ? (firstFrameId || imageRefs[0]?.id) === node.id ? 'first'
+        : lastFrameId === node.id ? 'last' : 'unused' : 'reference';
+      return <div className="studio-attachment" key={node.id} data-open={open || undefined}>
+        <button type="button" className="studio-asset-chip" title={(label ? '@' + label + ' · ' : '') + title}
+          aria-label={'参考素材 ' + title + (label ? ' @' + label : '')} aria-expanded={open}
+          onClick={() => setOpenReference(open ? '' : node.id)}>
+          <span className="studio-chip-art">
+            {node.kind === 'image' && node.src ? <ImageThumbnail src={node.src} alt=""/> :
+              node.kind === 'video' ? <><Video size={16}/>{node.src && <VideoPoster src={node.src}/>}</> :
+              node.kind === 'audio' ? <AudioLines size={17}/> : <Type size={16}/>}
+            {label && <span className="studio-chip-number">{label.replace(/^\D+/, '')}</span>}
+          </span>
+          <span className="studio-chip-name">{title}</span>
+        </button>
+        <div className="studio-asset-options">
+          {open && <div className="studio-asset-identity">{label && <b className="studio-reference-label">@{label}</b>} {title}</div>}
+          <div className="studio-attachment-preview">
+            {node.kind === 'image' && node.src ? open && <ImageThumbnail src={node.src} alt={node.title}/> :
+              node.kind === 'audio' && node.src ? <audio controls preload="none" src={open ? node.src : undefined} aria-label={'试听 ' + node.title}/> :
+              node.kind === 'video' && node.src ? <video controls playsInline preload="none"
+                src={!open ? undefined : node.src.startsWith('data:') ? node.src : '/api/video/play?url=' + encodeURIComponent(node.src)} aria-label={'预览 ' + node.title}/> : open && <p>{node.text}</p>}
+          </div>
+          <div className="studio-asset-controls">
+            {node.kind === 'image' && node.src && onPreviewReference && <button type="button" aria-label={'放大参考图 ' + node.title}
+              title="放大查看参考图" onClick={() => { setOpenReference(''); onPreviewReference(node); }}><Maximize2 size={14}/>放大</button>}
+            {onReorderReference && references.length > 1 && <>
+              <button type="button" disabled={busy || index === 0} aria-label={'前移参考 ' + node.title} onClick={() => onReorderReference(node.id, -1)}><ChevronLeft size={14}/>前移</button>
+              <button type="button" disabled={busy || index === references.length - 1} aria-label={'后移参考 ' + node.title} onClick={() => onReorderReference(node.id, 1)}>后移<ChevronRight size={14}/></button>
+            </>}
+            {kind === 'video' && node.kind === 'image' && node.src && supportsFrames &&
+              <select aria-label={'参考用途 ' + node.title} value={role} disabled={busy} onChange={e => {
+                const next = e.target.value;
+                if (next === 'reference') { setVideoMode('reference'); return; }
+                setVideoMode('frames');
+                if (next === 'first') { setFirstFrame(node.id); if (lastFrameId === node.id) setLastFrame(''); }
+                if (next === 'last') {
+                  setLastFrame(node.id);
+                  if ((firstFrameId || imageRefs[0]?.id) === node.id) setFirstFrame(imageRefs.find(r => r.id !== node.id)?.id || node.id);
+                }
+              }}><option value="reference">普通参考</option><option value="first">首帧</option><option value="last">尾帧</option><option value="unused" disabled>本次不使用</option></select>}
+            {phone && onRemoveReference && <button type="button" disabled={busy} aria-label={'移除参考 ' + node.title}
+              onClick={() => { setOpenReference(''); onRemoveReference(node.id); }}>移除</button>}
+          </div>
+        </div>
+        {!phone && onRemoveReference && <button type="button" className="studio-chip-remove" disabled={busy}
+          onClick={() => { setOpenReference(''); onRemoveReference(node.id); }} aria-label={'移除参考 ' + node.title}><X size={13}/></button>}
+      </div>;
+    })}</div>}
+    {onPickReferences && <button type="button" className="studio-attach-button" aria-label="从素材库引用" title="从素材库引用或上传素材"
+      disabled={busy} onClick={() => onPickReferences(kind)}><Plus size={18}/>{!phone && '添加素材'}</button>}
+    {onUploadReferences && <button type="button" className="studio-quick-upload" aria-label="上传参考图片 / 视频 / 音频"
+      title="上传或拖入参考素材" disabled={importing} onClick={() => onUploadReferences(kind)}>
+      {importing ? '导入中…' : <Paperclip size={16}/>}</button>}
+  </section>;
+  const notices = <div className="studio-inspector-scroll">
+      {selected?.job && selected.job.status !== 'done' && <p className="studio-job-detail">{publicCanvasJobMessage(selected.job)}<Link to="/app/history">查看生成记录 <ArrowUpRight size={12} /></Link></p>}
+      {selected?.origin && <p className="studio-hint">来源：{selected.origin.title} · 原始素材已保留</p>}
+      {kind === 'video' && videoMode === 'edit' && <p className="studio-hint">连接一个不超过 15 秒的原视频，可附加图片。输出固定 10 秒，原片保留。{!loading && !models.length && ' 视频编辑模型暂不可用，请检查登录状态或重试加载。'}</p>}
+      {inputError && (model || !inputError.includes('请选择可用')) && <p className="studio-inline-error" role="alert">{inputError}</p>}
+      {kind === 'video' && videoMode === 'frames' && <div className="studio-frame-slots"><label>首帧<select value={firstFrameId || imageRefs[0]?.id || ''} onChange={e => setFirstFrame(e.target.value)}><option value="">选择参考图</option>{imageRefs.map(n => <option key={n.id} value={n.id}>{n.title}</option>)}</select></label><label>尾帧（选填）<select value={lastFrameId} onChange={e => setLastFrame(e.target.value)}><option value="">不指定</option>{imageRefs.map(n => <option key={n.id} value={n.id}>{n.title}</option>)}</select></label>{!supportsFrames && <small>首尾帧模式请选择 Veo 或 Wan 3.0 模型。</small>}</div>}
+      {kind === 'image' && activeModel && !activeModel.available && <p className="studio-inline-error" role="status">{modelAvailabilityMessage(activeModel)}</p>}
+      {error && <div className="studio-inline-error" role="alert">{error}<button disabled={refreshing} onClick={refresh}><RefreshCw size={13} /> 重试</button></div>}
+      {mentionResult.error && <p className="studio-inline-error" role="alert">{mentionResult.error}</p>}
+      {missingRef && <p className="studio-inline-error">此模型需要参考图，请先选中或连接一张图片。</p>}
+  </div>;
+  return <aside ref={inspector} className="studio-inspector" aria-label="创作面板">
+      {phone && <div aria-hidden="true" className="studio-editor-grip"/>}
       <div className="studio-prompt-label"><label htmlFor="canvas-prompt">你想创作什么？</label></div>
       <ReferencePrompt value={prompt} onChange={setPrompt} references={references} bindings={bindings} document={canvasDocument} projects={projects} target={selected} kind={kind}
         smartAction={choosingManually => kind !== 'audio' && onSmartReferences && <SmartReference compact prompt={prompt} current={current} limits={limits}
@@ -179,7 +328,9 @@ export default function GeneratorPanel({ onSmartReferences, onPreviewReference, 
             setFirstFrame(next.firstFrameId ?? '');
             setLastFrame(next.lastFrameId ?? '');
           }} />}
-        toolbar={kind === 'video' ? <div className="studio-video-modes">{([['multimodal', '多模态参考'], ['reference', '图片参考'], ['frames', '首尾帧'], ['edit', '视频编辑'], ['text', '文生视频']] as const).map(([id, label]) => <button key={id} aria-pressed={videoMode === id} className={videoMode === id ? 'active' : ''} onClick={() => setVideoMode(id)}>{label}</button>)}</div> : <span>{kind === 'image' ? '图像创作' : '音频创作'}</span>}
+        toolbar={toolbar} attachments={addReferences} notices={notices}
+        counter={<div className="studio-prompt-count" aria-label="提示词字数">{activeModel?.promptMax ?
+          prompt.length.toLocaleString('zh-CN') + ' / ' + activeModel.promptMax.toLocaleString('zh-CN') : prompt.length + ' 字符'}</div>}
         panelActions={<>{onFocus && <button type="button" className="studio-prompt-panel-action" onClick={onFocus} aria-label="聚焦节点" title="聚焦节点"><Crosshair size={15}/></button>}<button type="button" className="studio-prompt-panel-action" onClick={onClose} aria-label="收起创作面板" title="收起创作面板"><X size={16}/></button></>}
         onPick={(source,start,end) => {
           if (!/^[@＠][^@＠\s]{0,60}$/.test(prompt.slice(start, end))) return { error: '提示词已变化，请重新选择引用位置。' };
@@ -191,23 +342,11 @@ export default function GeneratorPanel({ onSmartReferences, onPreviewReference, 
           if (!result || 'error' in result) return result;
           setPrompt(result.prompt);setBindings(result.bindings);return result.caret;
         }} placeholder={kind === 'image' ? '描述主体、场景、光线和你想要的感觉…' : kind === 'audio' ? '输入希望朗读的文字…' : videoMode === 'edit' ? '描述想修改的部分，以及需要保留的主体与动作…' : '描述主体动作、镜头运动和画面变化…'}/>
-      {selected?.job && <p className="studio-job-detail">{publicCanvasJobMessage(selected.job)}{selected.job.status !== 'done' && <Link to="/app/history">查看生成记录 <ArrowUpRight size={12} /></Link>}</p>}
-      {selected?.origin && <p className="studio-hint">来源：{selected.origin.title} · 原始素材已保留</p>}
-      <section className="studio-attachments" onDragOver={e => { e.preventDefault(); e.stopPropagation(); }} onDrop={e => { e.preventDefault(); e.stopPropagation(); onDropReferences?.(kind, Array.from(e.dataTransfer.files)); }}>
-{onPickReferences && <button className="studio-attach-button" disabled={busy} onClick={()=>onPickReferences(kind)}>从素材库引用</button>}
-{onUploadReferences && <button className="studio-attach-button" aria-label="上传参考图片 / 视频 / 音频" title="上传或拖入参考素材" disabled={importing} onClick={() => onUploadReferences(kind)}><Paperclip size={14}/>{importing ? '导入中…' : '添加参考'}</button>}
-{references.length > 0 && <span className="studio-linked-label">已连接 {references.length} 项</span>}
-{references.map((n, index) => <div className="studio-attachment" key={n.id}><details><summary title={n.title}>{n.kind === 'image' && n.src ? <img src={n.src} alt=""/> : n.kind === 'video' ? <Video size={14}/> : <span>{n.kind === 'audio' ? '♫' : '文'}</span>}<span>{referenceLabel(bindings,n.id) && <b className="studio-reference-label">@{referenceLabel(bindings,n.id)} </b>}{n.title}{(n.kind === 'text' ? !n.text.trim() : !n.src) ? ' · 待添加内容' : n.job?.status === 'running' ? ' · 生成中' : ''}</span></summary><div className="studio-attachment-preview">{n.kind === 'image' && n.src ? <img src={n.src} alt={n.title}/> : n.kind === 'audio' && n.src ? <audio controls preload="metadata" src={n.src} aria-label={'试听 '+n.title}/> : n.kind === 'video' && n.src ? <video controls preload="metadata" src={n.src.startsWith('data:') ? n.src : '/api/video/play?url='+encodeURIComponent(n.src)} aria-label={'预览 '+n.title}/> : <p>{n.text}</p>}</div></details>{n.kind === 'image' && n.src && onPreviewReference && <button aria-label={'放大参考图 '+n.title} title="放大查看参考图" onClick={() => onPreviewReference(n)}>放大</button>}{onReorderReference && references.length > 1 && <><button disabled={busy || index === 0} aria-label={'前移参考 '+n.title} onClick={() => onReorderReference(n.id,-1)}>‹</button><button disabled={busy || index === references.length-1} aria-label={'后移参考 '+n.title} onClick={() => onReorderReference(n.id,1)}>›</button></>}{kind === 'video' && n.kind === 'image' && n.src && supportsFrames && <select aria-label={'参考用途 '+n.title} value={videoMode === 'frames' ? (firstFrameId || imageRefs[0]?.id) === n.id ? 'first' : lastFrameId === n.id ? 'last' : 'unused' : 'reference'} disabled={busy} onChange={e => { if (e.target.value === 'reference') setVideoMode('reference'); else { setVideoMode('frames'); if(e.target.value === 'first') {setFirstFrame(n.id); if(lastFrameId === n.id) setLastFrame('');} else {setLastFrame(n.id); if((firstFrameId || imageRefs[0]?.id) === n.id) setFirstFrame(imageRefs.find(r => r.id !== n.id)?.id || n.id);} } }}><option value="reference">普通参考</option><option value="first">首帧</option><option value="last">尾帧</option><option value="unused" disabled>本次不使用</option></select>}{onRemoveReference && <button disabled={busy} onClick={() => onRemoveReference(n.id)} aria-label={'移除参考 '+n.title}><X size={12}/></button>}</div>)}
-</section>
-      {!references.length && <p className="studio-hint studio-link-hint">从素材节点右侧拖线到此节点左侧，即可用作参考。</p>}
-      {kind === 'video' && videoMode === 'edit' && <p className="studio-hint">连接一个不超过 15 秒的原视频，可附加图片。输出固定 10 秒，原片保留。{!loading && !models.length && ' 视频编辑模型暂不可用，请检查登录状态或重试加载。'}</p>}
-      {inputError && (model || !inputError.includes('请选择可用')) && <p className="studio-inline-error" role="alert">{inputError}</p>}
-      {kind === 'video' && videoMode === 'frames' && <div className="studio-frame-slots"><label>首帧<select value={firstFrameId || imageRefs[0]?.id || ''} onChange={e => setFirstFrame(e.target.value)}><option value="">选择参考图</option>{imageRefs.map(n => <option key={n.id} value={n.id}>{n.title}</option>)}</select></label><label>尾帧（选填）<select value={lastFrameId} onChange={e => setLastFrame(e.target.value)}><option value="">不指定</option>{imageRefs.map(n => <option key={n.id} value={n.id}>{n.title}</option>)}</select></label>{!supportsFrames && <small>首尾帧模式请选择 Veo 或 Wan 3.0 模型。</small>}</div>}
-      {kind === 'image' && activeModel && !activeModel.available && <p className="studio-inline-error" role="status">{modelAvailabilityMessage(activeModel)}</p>}
-      {error && <div className="studio-inline-error" role="alert">{error}<button disabled={refreshing} onClick={refresh}><RefreshCw size={13} /> 重试</button></div>}
-      {mentionResult.error && <p className="studio-inline-error" role="alert">{mentionResult.error}</p>}
-      {missingRef && <p className="studio-inline-error">此模型需要参考图，请先选中或连接一张图片。</p>}
-    </div><div className="studio-prompt-count" aria-label="提示词字数">{prompt.length} 字符</div><div className="studio-composer-tools"><select onPointerDown={() => setMenu(null)} aria-label="创作类型" value={kind} onChange={e => setKind(e.target.value as GenerationDraft['kind'])}><option value="image">图像生成</option><option value="video">视频生成</option><option value="audio">音频生成</option></select><button ref={modelTrigger} className="studio-model-trigger" aria-label="生成模型" aria-haspopup="listbox" aria-expanded={menu === 'models'} title={activeModel?.name || '选择模型'} disabled={loading || !models.length} onClick={() => {setSearch('');setMenu(menu === 'models' ? null : 'models');}}><span>{loading ? '加载模型…' : activeModel?.name || '暂无可用模型'}</span><span aria-hidden="true">⌄</span></button><button ref={paramsTrigger} className="studio-params-trigger" aria-label="生成参数" aria-expanded={menu === 'params'} onClick={() => setMenu(menu === 'params' ? null : 'params')}>{kind === 'audio' ? voice : ratio+' · '+resolution+' · '+(kind === 'video' ? seconds+' 秒' : isMj ? '4 张候选图' : outputCount+' 张')} ⌄</button>
+    <div className="studio-composer-tools">
+      {!phone && typeSelect}
+      <button ref={modelTrigger} className="studio-model-trigger" aria-label="生成模型" aria-haspopup="listbox" aria-expanded={menu === 'models'} title={activeModel?.name || '选择模型'} disabled={loading || !models.length} onClick={() => {setSearch('');setMenu(menu === 'models' ? null : 'models');}}><span>{loading ? '加载模型…' : activeModel?.name || '暂无可用模型'}</span><ChevronDown size={13}/></button>
+      <button ref={paramsTrigger} className="studio-params-trigger" aria-label="生成参数" aria-expanded={menu === 'params'} onClick={() => setMenu(menu === 'params' ? null : 'params')}>{kind !== 'audio' && <RectangleHorizontal size={16}/> }
+        <span>{kind === 'audio' ? voice : ratio+' · '+resolution+' · '+(kind === 'video' ? seconds+' 秒' : isMj ? '4 张候选图' : outputCount+' 张')}</span><ChevronDown size={13}/></button>
       {menu === 'models' && createPortal(<div ref={popup} className="studio-floating-menu studio-model-menu" style={popupStyle} data-canvas-ui onKeyDown={e => {if(e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return; e.preventDefault(); const options: HTMLButtonElement[]=Array.from(popup.current?.querySelectorAll<HTMLButtonElement>('[role="option"]') || []);const index=options.indexOf(document.activeElement as HTMLButtonElement);options[(index+(e.key === 'ArrowDown' ? 1 : -1)+options.length)%options.length]?.focus();}}><input autoFocus aria-label="搜索模型" placeholder="搜索模型…" value={search} onChange={e => setSearch(e.target.value)}/><div role="listbox" aria-label="可用生成模型">{models.filter(m => (m.name+' '+m.id+' '+(m.description || '')).toLowerCase().includes(search.toLowerCase())).map(m => <button role="option" title={m.name + "\n" + canvasModelPrice(m, kind) + "\n" + (m.description?.trim() || '后台暂未填写模型说明')} aria-label={m.name} aria-description={canvasModelPrice(m, kind) + '；' + (m.description?.trim() || '后台暂未填写模型说明')} aria-selected={model === m.id} key={m.id} onClick={() => {setModel(m.id);setMenu(null);modelTrigger.current?.focus();}}><span className="studio-model-copy"><span className="studio-model-name">{m.name}{!m.available ? ' · 暂不可用' : ''}</span><span className="studio-model-price" title={canvasModelPrice(m, kind)}>{canvasModelPrice(m, kind)}</span></span>{model === m.id && <span className="studio-model-check" aria-hidden="true">✓</span>}</button>)}</div>{!models.some(m => (m.name+' '+m.id+' '+(m.description || '')).toLowerCase().includes(search.toLowerCase())) && <p>未找到匹配模型</p>}</div>, popupHost)}
       {createPortal(<div ref={paramsPopup} hidden={menu !== 'params'} role="dialog" aria-label="生成参数设置" className="studio-floating-menu studio-parameter-popover" style={menu === 'params' ? popupStyle : undefined} data-canvas-ui>
       {kind !== 'audio' && <div className="studio-field-grid"><label className="studio-field">画面比例<select value={ratio} onChange={e => setRatio(e.target.value)}>{ratios.map(r => <option key={r}>{r}</option>)}</select></label><label className="studio-field">{kind === 'image' && managedLimits?.resolutions.length === 1 ? '输出分辨率（固定）' : '清晰度'}<select disabled={kind === 'image' && managedLimits?.resolutions.length === 1} value={resolution} onChange={e => setResolution(e.target.value)}>{resolutions.map(r => <option key={r}>{r}</option>)}</select></label></div>}
@@ -216,7 +355,13 @@ export default function GeneratorPanel({ onSmartReferences, onPreviewReference, 
       {kind === 'image' && <label className="studio-field">生成数量<select disabled={isMj || Boolean(managedLimits?.outputsPerTask)} value={outputCount} onChange={e => setCount(Number(e.target.value))}>{[1, 2, 4].filter(n => isMj ? n === 1 : managedLimits?.outputsPerTask ? n === managedLimits.outputsPerTask : !managedLimits || n <= managedLimits.maxOutputs).map(n => <option key={n} value={n}>{isMj ? '4 张候选图 · 按次计费' : managedLimits?.outputsPerTask ? '按实际结果 · 按次计费' : n + ' 张'}</option>)}</select></label>}
       {kind === 'video' && <label className="studio-field">视频时长<select value={seconds} onChange={e => setSeconds(Number(e.target.value))}>{durations.map(s => <option key={s} value={s}>{s} 秒</option>)}</select></label>}
 {kind === 'video' && videoMode === 'reference' && <small>参考上限：{managedLimits?.maxImages ?? canvasVideoReferenceLimits(model)?.images ?? 10} 张图片</small>}{referenceLimits && <small>参考上限：{referenceLimits.images} 图 / {referenceLimits.videos} 视频 / {referenceLimits.audios} 音频{referenceLimits.wavOnly ? '（仅 WAV）' : ''}</small>}<small>图片 ≤20 MB · 视频 / 音频 ≤40 MB</small></div>, popupHost)}</div>
-    <footer className="studio-generate-footer"><button aria-label={busy ? '节点正在生成' : user ? `生成${kind === 'image' ? '图像' : kind === 'audio' ? '音频' : '视频'}` : '登录后生成'} title={user ? '生成' : '登录后生成'} className="studio-generate" disabled={busy || (Boolean(user) && (!activeModel || (activeModel as any).available === false || loading || (kind === 'video' && (!videoQuote.quote || videoQuote.loading)) || (kind === 'audio' && !voices.includes(voice)) || !hasPrompt || Boolean(mjError) || Boolean(mentionResult.error) || Boolean(inputError) || missingRef || frameInvalid || kind === 'video' && videoMode === 'text' && video?.requireRef))} onClick={() => onGenerate({ ...(isMj ? {mjOptions:hussMjOptions(mjOptions)} : {}), expectedCost: kind === 'video' ? videoQuote.quote?.cost : undefined, routingLimits: managedLimits, kind, prompt: mentionResult.prompt, inputPrompt: prompt, referenceBindings: bindings, model, ratio, resolution: kind === 'image' && managedLimits?.resolutions.length === 1 ? managedLimits.resolutions[0] : resolution, seconds, count: outputCount, videoMode, firstFrameId: firstFrameId || imageRefs[0]?.id, lastFrameId, voice })}><Sparkles size={17} />{busy ? '节点正在生成' : user ? `生成${kind === 'image' ? '图像' : kind === 'audio' ? '音频' : '视频'}` : '登录后生成'}<ArrowUpRight size={17} /></button>
-      <small aria-label="本次生成费用" role="status" aria-live="polite">{kind === 'video' && user && videoQuote.loading ? '正在预估费用…' : kind === 'video' && videoQuote.error ? videoQuote.error : estimatedCost != null ? '将预扣 ¥'+(kind === 'video' ? estimatedCost.toLocaleString('zh-CN', {minimumFractionDigits:2,maximumFractionDigits:6}) : Number(estimatedCost.toFixed(kind === 'audio' ? 6 : 2)))+' · 失败退回' : '价格待确认，以提交时服务端报价为准'}{kind === 'image' && (isMj || managedLimits?.outputsPerTask) ? ' · 完整保留原结果，仅收一次费用' : kind === 'image' && outputCount > 1 ? ' · 按成功张数结算' : ''}</small>{kind === 'video' && videoQuote.error && <button type="button" className="studio-icon" onClick={videoQuote.refresh}>重新预估</button>}</footer>
+    <footer className="studio-generate-footer"><button aria-label={busy ? '节点正在生成' : user ? `生成${kind === 'image' ? '图像' : kind === 'audio' ? '音频' : '视频'}` : '登录后生成'} title={user ? '生成' : '登录后生成'} className="studio-generate" disabled={busy || (Boolean(user) && (!activeModel || (activeModel as any).available === false || loading || (kind === 'video' && (!videoQuote.quote || videoQuote.loading)) || (kind === 'audio' && !voices.includes(voice)) || !hasPrompt || Boolean(mjError) || Boolean(mentionResult.error) || Boolean(inputError) || missingRef || frameInvalid || kind === 'video' && videoMode === 'text' && video?.requireRef))} onClick={() => onGenerate({ ...(isMj ? {mjOptions:hussMjOptions(mjOptions)} : {}), expectedCost: kind === 'video' ? videoQuote.quote?.cost : undefined, routingLimits: managedLimits, kind, prompt: mentionResult.prompt, inputPrompt: prompt, referenceBindings: bindings, model, ratio, resolution: kind === 'image' && managedLimits?.resolutions.length === 1 ? managedLimits.resolutions[0] : resolution, seconds, count: outputCount, videoMode, firstFrameId: firstFrameId || imageRefs[0]?.id, lastFrameId, voice })}><Sparkles size={17} />{busy ? '节点正在生成' : user ? `生成${kind === 'image' ? '图像' : kind === 'audio' ? '音频' : '视频'}` : '登录后生成'}{price && <span className="studio-button-price">{price}</span>}</button>
+      <div className="studio-billing-message">
+        <small aria-label="本次生成费用" role="status" aria-live="polite">{quoteLoading ? '正在预估费用…' : quoteError || (price ?
+          <><span className="studio-sr-note">将预扣 ¥{kind === 'video' ? price.slice(1) : Number(estimatedCost!.toFixed(kind === 'audio' ? 6 : 2))} · 失败退回</span>
+            <span aria-hidden="true"><ShieldCheck size={13}/>提交后预扣，生成失败自动退回</span></> : '价格待确认，以提交时服务端报价为准')}{billingDetail}</small>
+        {quoteError && <button type="button" className="studio-requote" onClick={videoQuote.refresh}>重新预估</button>}
+      </div>
+    </footer>
   </aside>;
 }

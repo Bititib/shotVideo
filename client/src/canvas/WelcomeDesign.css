@@ -1,0 +1,230 @@
+.studio-shell.studio-node-first.studio-redesign .canvas-welcome {
+  --welcome-top: 86px;
+  --welcome-bottom: 78px;
+  --welcome-heading: var(--s-text);
+  --welcome-muted: #606458;
+  --welcome-rule: var(--s-border);
+  --welcome-import: var(--s-surface);
+  position: absolute;
+  inset: var(--welcome-top) 0 var(--welcome-bottom);
+  width: min(834px, calc(100% - 180px));
+  height: fit-content;
+  max-height: calc(100% - var(--welcome-top) - var(--welcome-bottom));
+  margin: auto;
+  padding: 6px;
+  overflow: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  text-align: center;
+  line-height: 1.45;
+  cursor: default;
+
+  & button {
+    min-height: 0;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    font: inherit;
+    background: transparent;
+  }
+  & button:focus-visible { outline: 2px solid var(--s-green); outline-offset: 3px; }
+  /* The legacy dark theme assigns global !important text colors to these elements. */
+  & button, & strong, & h1, & h2, & p, & small { color: var(--welcome-ink, inherit) !important; }
+  & svg { flex: none; }
+  & .canvas-welcome-logo {
+    width: clamp(52px, 8.6vh, 77px);
+    aspect-ratio: 1;
+    margin: 0 auto clamp(8px, 2.1vh, 19px);
+  }
+  & h1 {
+    margin: 0;
+    --welcome-ink: var(--welcome-heading);
+    font-size: clamp(30px, 3vw, 36px);
+    font-family: inherit;
+    font-weight: 550;
+    line-height: 1.38;
+    letter-spacing: 1.3px;
+  }
+  & .canvas-welcome-intro {
+    margin: 12px 0 0;
+    --welcome-ink: var(--welcome-muted);
+    font-size: 15px;
+    letter-spacing: .15px;
+  }
+  & .canvas-welcome-intro button {
+    letter-spacing: inherit;
+    text-decoration: underline dotted;
+    text-decoration-color: color-mix(in srgb, currentColor 50%, transparent);
+    text-underline-offset: 4px;
+  }
+  & .canvas-welcome-actions {
+    display: flex;
+    justify-content: center;
+    gap: 14px;
+    margin-top: clamp(16px, 3.7vh, 33px);
+  }
+  & .canvas-welcome-actions button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    width: 164px;
+    height: 52px;
+    border-radius: 14px;
+    border: 1px solid var(--welcome-rule);
+    background: var(--welcome-import);
+    --welcome-ink: var(--welcome-heading);
+    font-size: 16px;
+    font-weight: 580;
+  }
+  & .canvas-welcome-actions .start-image { background: #d5e2be; --welcome-ink: #26321e; border-color: transparent; }
+  & .canvas-welcome-actions .start-video { background: #d5dcfa; --welcome-ink: #191e2d; border-color: transparent; }
+  & h2 {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: clamp(22px, 7.6vh, 68px) 0 17px;
+    font-size: 14px;
+    font-weight: 500;
+    --welcome-ink: var(--s-text);
+  }
+  & h2::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    margin-left: 6px;
+    background: linear-gradient(to right, var(--welcome-rule), transparent);
+  }
+  & .canvas-welcome-templates {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 18px;
+  }
+  & .canvas-welcome-templates button {
+    position: relative;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    isolation: isolate;
+    overflow: hidden;
+    height: clamp(134px, 18.5vh, 166px);
+    padding: 16px 18px;
+    border-radius: 16px;
+    background: #24272c;
+    --welcome-ink: #fafafa;
+    text-align: left;
+  }
+  & .canvas-welcome-templates img,
+  & .canvas-welcome-templates button::after {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  & .canvas-welcome-templates button::after {
+    content: '';
+    box-sizing: border-box;
+    border-radius: inherit;
+    border: 1px solid #ffffff1f;
+    background: linear-gradient(to top, #040609e0, #06070a91 26%, transparent 72%);
+  }
+  & .canvas-welcome-templates strong { display: block; font-size: 17px; font-weight: 560; }
+  & .canvas-welcome-templates small { display: block; margin-top: 5px; font-size: 12.5px; --welcome-ink: #e4e4e6; }
+  & .canvas-welcome-templates svg { margin-bottom: 4px; }
+  & .canvas-welcome-hint {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    margin: 29px 0 0;
+    --welcome-ink: var(--welcome-muted);
+    font-size: 13px;
+  }
+  @media (hover: hover) {
+    & .canvas-welcome-intro button:hover { --welcome-ink: var(--welcome-heading); }
+    & .canvas-welcome-actions button:enabled:hover,
+    & .canvas-welcome-templates button:hover { filter: brightness(1.07); box-shadow: 0 4px 14px #0002; }
+  }
+  /* Let the canvas receive blank-area gestures between controls on a full-size stage. */
+  @media (min-width: 768px) and (min-height: 680px) {
+    pointer-events: none;
+    & button { pointer-events: auto; }
+  }
+  @media (max-height: 780px) {
+    & .canvas-welcome-intro { margin-top: 6px; }
+    & .canvas-welcome-actions { margin-top: 18px; }
+    & h2 { margin: 26px 0 12px; }
+    & .canvas-welcome-hint { margin-top: 15px; }
+  }
+  @media (max-width: 767px) {
+    --welcome-top: calc(74px + env(safe-area-inset-top, 0px));
+    --welcome-bottom: calc(98px + env(safe-area-inset-bottom, 0px));
+    width: min(434px, calc(100% - clamp(16px, 8vw, 32px)));
+    & .canvas-welcome-logo { width: 62px; margin-bottom: 15px; }
+    & h1 { font-size: clamp(23px, 6.5vw, 26px); letter-spacing: .3px; }
+    & .canvas-welcome-intro { margin-top: 8px; font-size: 13px; letter-spacing: 0; }
+    & .canvas-welcome-intro button { padding: 9px 4px; margin: -9px -4px; }
+    & .canvas-welcome-actions { gap: 10px; margin-top: 26px; }
+    & .canvas-welcome-actions button {
+      flex: 1;
+      flex-direction: column;
+      gap: 9px;
+      height: 91px;
+      border-radius: 16px;
+      font-size: 14px;
+    }
+    & h2 { margin: 38px 0 15px; }
+    & .canvas-welcome-templates { grid-template-columns: 1fr; gap: 12px; }
+    & .canvas-welcome-templates button {
+      align-items: center;
+      justify-content: flex-start;
+      gap: clamp(9px, 3.5vw, 14px);
+      height: 83px;
+      padding: 8px;
+      border-radius: 15px;
+      background: var(--s-surface);
+      border: 1px solid var(--s-border);
+      --welcome-ink: var(--welcome-heading);
+    }
+    & .canvas-welcome-templates img {
+      position: static;
+      flex: none;
+      width: min(26vw, 101px);
+      border-radius: 10px;
+    }
+    & .canvas-welcome-templates button::after { display: none; }
+    & .canvas-welcome-templates strong { font-size: 15px; }
+    & .canvas-welcome-templates small { font-size: 12px; --welcome-ink: var(--welcome-muted); }
+    & .canvas-welcome-templates svg { margin: 0 6px 0 auto; color: var(--welcome-muted); }
+  }
+  @media (max-width: 767px) and (max-height: 805px) {
+    & .canvas-welcome-logo { width: 50px; margin-bottom: 8px; }
+    & .canvas-welcome-actions { margin-top: 18px; }
+    & .canvas-welcome-actions button { height: 76px; gap: 5px; }
+    & h2 { margin: 24px 0 12px; }
+    & .canvas-welcome-templates { gap: 8px; }
+    & .canvas-welcome-templates button { height: 74px; }
+  }
+  @media (max-height: 665px) {
+    & .canvas-welcome-logo, & .canvas-welcome-hint { display: none; }
+    & h2 { margin: 18px 0 10px; }
+  }
+  @media (max-width: 767px) and (max-height: 630px) {
+    & .canvas-welcome-actions { margin-top: 12px; }
+    & .canvas-welcome-actions button { height: 66px; }
+    & h2 { margin: 10px 0 8px; }
+    & .canvas-welcome-templates button { height: 62px; padding: 6px; }
+    & .canvas-welcome-templates img { width: 75px; }
+    & .canvas-welcome-templates small { margin-top: 2px; }
+  }
+}
+
+.studio-shell.studio-node-first.studio-redesign[data-theme="dark"] .canvas-welcome {
+  --welcome-heading: #e8e9ee;
+  --welcome-muted: #a1a5ae;
+  --welcome-rule: #383b42;
+  --welcome-import: #202227;
+}

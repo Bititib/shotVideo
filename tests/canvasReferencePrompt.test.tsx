@@ -139,3 +139,62 @@ describe('canvas reference candidate selection', () => {
       .toEqual({ prompt: '@Image1 和 @Video1，配合@Audio1', error: '' });
   });
 });
+
+describe('prompt thumbnails stay bound to draft labels', () => {
+  const next = { ...image, id: 'second', title: '海岸远景', src: '/uploads/coast.png' };
+  const sources = [image, next, video, audio];
+  const bindings = { 图片1: image.id, 图片2: next.id, 视频1: video.id, 音频1: audio.id };
+
+  it('uses actual source identities for the thumbnail, including after disconnection and reorder', () => {
+    const value = '让 @Image1 中的人物来到 ＠图片2 的海边，动作参考 @Video1，音色参考 @Audio1';
+    const view = render(<ReferencePrompt {...props} value={value} references={sources} bindings={bindings} />);
+    const chip = (label: string) => view.container.querySelector('[data-reference="@' + label + '"]');
+    const mirror = view.container.querySelector('.studio-prompt-mirror');
+    expect(mirror?.getAttribute('aria-hidden')).toBe('true');
+    expect(chip('Image1')?.querySelector('img')?.getAttribute('src')).toBe('/actor.png');
+    expect(chip('Image2')?.querySelector('img')?.getAttribute('src')).toBe('/uploads/coast.png?preview=image');
+    expect(chip('Video1')?.getAttribute('data-node')).toBe(video.id);
+    expect(chip('Audio1')?.getAttribute('data-node')).toBe(audio.id);
+    expect(mirror?.querySelector('video,audio')).toBeNull();
+    view.rerender(<ReferencePrompt {...props} value={value} bindings={bindings} references={[audio, next, image, video]} />);
+    expect(chip('Image1')?.getAttribute('data-node')).toBe(image.id);
+    expect(chip('Image2')?.getAttribute('data-node')).toBe(next.id);
+    view.rerender(<ReferencePrompt {...props} value={value} bindings={bindings} references={[next]} />);
+    expect(chip('Image1')).toBeNull();
+    expect(chip('Image2')?.getAttribute('data-node')).toBe(next.id);
+    expect((screen.getByPlaceholderText('提示词') as HTMLTextAreaElement).value).toBe(value);
+  });
+
+  it('does not decorate unbound ordinals, unavailable media, links, or email addresses', () => {
+    const value = 'a@Image1.com https://example.test/@Image1 @Image3 @Video1 @Audio1';
+    const running = { ...video, job: { status: 'running' as const } };
+    const view = render(<ReferencePrompt {...props} value={value} references={[image, running]} bindings={bindings} />);
+    expect(view.container.querySelector('.studio-prompt-mirror')).toBeNull();
+  });
+
+  it('retains a single textarea, its native selection and scroll position, and exposes raw text for IME and search', () => {
+    const value = '站在 @Image1 的海边。'.repeat(30);
+    const view = render(<ReferencePrompt {...props} value={value} references={[image]} bindings={bindings} />);
+    const input = screen.getByPlaceholderText('提示词') as HTMLTextAreaElement;
+    const mirror = view.container.querySelector('.studio-prompt-mirror') as HTMLElement;
+    input.focus();
+    fireEvent.scroll(input, { target: { scrollTop: 80 } });
+    expect(mirror.scrollTop).toBe(80);
+    fireEvent.compositionStart(input);
+    expect(mirror.hidden).toBe(true);
+    fireEvent.compositionEnd(input);
+    expect(mirror.hidden).toBe(false);
+    fireEvent.select(input, { target: { selectionStart: 4, selectionEnd: 7 } });
+    expect(mirror.hidden).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '展开编辑' }));
+    expect(view.container.querySelector('.studio-prompt-mirror')).toBeNull();
+    expect(screen.getByPlaceholderText('提示词')).toBe(input);
+    expect(input.selectionStart).toBe(4);
+    expect(input.selectionEnd).toBe(7);
+    expect(screen.getByLabelText('查找提示词内容')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '完成编辑' }));
+    expect(screen.getByPlaceholderText('提示词')).toBe(input);
+    expect(input.value).toBe(value);
+    expect(input.scrollTop).toBe(80);
+  });
+});

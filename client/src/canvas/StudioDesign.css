@@ -1,0 +1,294 @@
+/* Studio navigation lives in screen coordinates. Keep the stage free of fixed-width sidebars. */
+.studio-shell.studio-redesign {
+  --board-bg: var(--s-surface);
+  --board-edge: var(--s-border);
+  --board-ink: var(--s-text);
+  --board-muted: var(--s-muted);
+  --board-hover: var(--s-light);
+  --board-primary: #52684e;
+  --board-label: #fffefa;
+  --board-ok: #52684e;
+  --board-shadow: 0 6px 20px #3026130c, 0 1px 4px #3026130a;
+  --board-inset: 24px;
+}
+.studio-redesign[data-theme="dark"] {
+  --board-bg: #181a1e;
+  --board-edge: #32353c;
+  --board-ink: #e6e9f2;
+  --board-muted: #a7abb5;
+  --board-hover: #333844;
+  --board-primary: #d6ddfa;
+  --board-label: #1b2030;
+  --board-ok: #b4c89a;
+  --board-shadow: 0 6px 18px #0002, 0 1px 3px #0003;
+}
+.studio-redesign.studio-dark .studio-stage { background-image: radial-gradient(circle, #272a31 .8px, transparent 1.1px); }
+.studio-redesign .board-controls { display: contents; }
+.studio-redesign :is(.board-controls, .board-selection) :is(button, a) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 34px;
+  min-height: 35px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--board-ink) !important;
+  font: inherit;
+  font-weight: 550;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.studio-redesign :is(.board-controls, .board-selection) :is(button, a):hover { background: color-mix(in srgb, var(--board-hover) 75%, transparent); }
+.studio-redesign :is(.board-controls, .board-selection) button:is([aria-pressed="true"], [aria-expanded="true"], .is-active) { background: var(--board-hover); }
+.studio-redesign :is(.board-controls, .board-selection) button.board-primary {
+  background: var(--board-primary);
+  color: var(--board-label) !important;
+  padding: 0 14px;
+  font-weight: 650;
+}
+.studio-redesign :is(.board-controls, .board-selection) button.board-primary:hover { filter: brightness(1.06); }
+.studio-redesign :is(.board-controls, .board-selection) svg { flex: none; stroke-width: 1.65; }
+.studio-redesign :is(.board-controls, .board-selection) hr {
+  width: 1px;
+  height: 18px;
+  flex: none;
+  margin: 0 5px;
+  border: 0;
+  background: var(--board-edge);
+}
+.studio-redesign :is(.board-project,.board-actions,.board-tools,.board-view,.board-dock,.board-selection,.board-menu) {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 6px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--board-ink);
+  background: var(--board-bg);
+  border: 1px solid var(--board-edge);
+  border-radius: 16px;
+  box-shadow: var(--board-shadow);
+}
+.studio-redesign .board-header {
+  position: absolute;
+  inset: 22px var(--board-inset) auto;
+  z-index: 16;
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+  pointer-events: none;
+}
+.studio-redesign .board-header > div { pointer-events: auto; height: 50px; }
+.studio-redesign .board-project { min-width: 0; font-size: 14px; }
+.studio-redesign .board-project a { flex: none; font-size: 15px; font-weight: 700; }
+.studio-redesign .board-project .board-title { min-width: 0; padding: 0 6px; }
+.studio-redesign .board-title strong { overflow: hidden; text-overflow: ellipsis; max-width: min(23vw, 320px); }
+.studio-redesign .board-project .board-sync { flex: none; padding: 0 5px; color: var(--board-ok) !important; }
+.studio-redesign .board-project .board-sync[data-error] {
+  max-width: min(210px, 20vw);
+  font-size: 12px;
+  white-space: normal;
+  line-height: 1.3;
+  color: #d77c66 !important;
+}
+.studio-redesign .board-actions { flex: none; }
+.studio-redesign .board-actions .board-primary { padding: 0 17px; }
+.studio-redesign .board-menu {
+  position: absolute;
+  z-index: 25;
+  width: max-content;
+  min-width: 178px;
+  max-height: min(480px, calc(100dvh - 106px));
+  overflow: auto;
+  overscroll-behavior: contain;
+  display: grid;
+  gap: 2px;
+  padding: 7px;
+  border-radius: 14px;
+  box-shadow: 0 12px 44px #0003;
+}
+.studio-redesign .board-menu > :is(button, a) { justify-content: flex-start; gap: 10px; padding-inline: 12px; }
+.studio-redesign .board-menu .board-delete { color: #dd786c !important; }
+.studio-redesign .board-options .board-view {
+  position: static;
+  transform: none;
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+}
+.studio-redesign .board-options { right: var(--board-inset); top: 80px; }
+.studio-redesign .board-tools {
+  position: absolute;
+  z-index: 14;
+  top: 50%;
+  left: var(--board-inset);
+  transform: translateY(-50%);
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px;
+  max-height: calc(100% - 168px);
+  overflow: auto;
+  scrollbar-width: none;
+}
+.studio-redesign .board-tools hr { width: 26px; height: 1px; margin: 6px 0; }
+.studio-redesign .board-tools button { flex: none; width: 38px; height: 38px; }
+.studio-redesign .board-view {
+  position: absolute;
+  z-index: 14;
+  bottom: 23px;
+  left: 50%;
+  transform: translateX(-50%);
+  border-radius: 28px;
+  padding: 7px 9px;
+  font-size: 12px;
+}
+.studio-redesign .board-view button { border-radius: 20px; min-width: 35px; padding: 0 7px; font-variant-numeric: tabular-nums; }
+.studio-redesign .board-controls > .board-theme,
+.studio-redesign .board-help {
+  position: absolute;
+  z-index: 14;
+  bottom: 25px;
+  left: var(--board-inset);
+  display: flex;
+  gap: 8px;
+}
+.studio-redesign .board-controls > .board-theme, .studio-redesign .board-help button:first-child {
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--board-edge);
+  border-radius: 50%;
+  background: var(--board-bg);
+  color: var(--board-muted) !important;
+}
+.studio-redesign .board-controls > .board-theme { left: auto; right: var(--board-inset); border-radius: 13px; }
+.studio-redesign[data-has-content] .board-controls > .board-theme { right: calc(var(--board-inset) + 172px); }
+.studio-redesign.studio-node-first .studio-minimap { bottom: 23px; right: var(--board-inset); width: 160px; height: 98px; border-radius: 14px; }
+.studio-redesign[data-composing] :is(.studio-minimap, .board-controls > .board-view, .board-controls > .board-theme, .board-help) { display: none; }
+.studio-redesign.studio-node-first .studio-library { top: 84px; left: 90px; bottom: 88px; width: 304px; z-index: 19; }
+.studio-redesign .studio-toast { bottom: 90px; z-index: 23; }
+.studio-redesign[data-composing] .studio-toast { top: 88px; bottom: auto; }
+.studio-redesign .studio-context { z-index: 22; max-height: min(374px, calc(100dvh - 20px)); overscroll-behavior: contain; }
+.studio-redesign .board-selection {
+  position: absolute;
+  z-index: 15;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  min-height: 50px;
+  max-width: calc(100vw - 32px);
+}
+.studio-redesign .board-selection .board-primary { padding: 0 11px; }
+.studio-redesign .board-secondary { top: calc(100% + 6px); right: 0; max-height: calc(50dvh - 64px); }
+.studio-redesign .board-secondary[data-above] { top: auto; bottom: calc(100% + 6px); }
+.studio-redesign.studio-node-first .studio-composer-anchor { padding: 0; }
+@media (min-width: 768px) and (max-width: 940px) {
+  .studio-redesign.studio-shell { --board-inset: 12px; }
+  .studio-redesign[data-has-content] .board-controls > .board-theme { left: 108px; right: auto; }
+  .studio-redesign .board-project a { font-size: 0; min-width: 30px; gap: 0; padding: 0; }
+  .studio-redesign .board-view { gap: 0; }
+}
+@media (min-width: 768px) and (max-height: 550px) {
+  .studio-redesign .board-header { top: 8px; }
+  .studio-redesign .board-tools { top: 68px; transform: none; max-height: calc(100% - 128px); }
+  .studio-redesign .board-view { bottom: 6px; }
+  .studio-redesign .board-help, .studio-redesign .board-controls > .board-theme { bottom: 8px; }
+  .studio-redesign[data-composing] .board-header { display: none; }
+}
+
+@media (max-width: 767px) {
+  .studio-redesign.studio-shell { --board-inset: 15px; }
+  .studio-redesign .board-header { top: calc(16px + env(safe-area-inset-top)); gap: 10px; }
+  .studio-redesign .board-header > div { height: 44px; padding: 0 2px; border-radius: 14px; gap: 0; }
+  .studio-redesign .board-header :is(a, button) { min-height: 42px; min-width: 40px; padding: 0 8px; }
+  .studio-redesign .board-project .board-title { padding: 0 10px 0 1px; font-size: 14px; }
+  .studio-redesign .board-project .board-title strong { max-width: 45vw; }
+  .studio-redesign .board-header hr { margin: 0; }
+  .studio-redesign .board-project .board-sync[data-error] { max-width: 40px; font-size: 0; gap: 0; }
+  .studio-redesign .board-options {
+    inset: auto var(--board-inset) calc(96px + env(safe-area-inset-bottom));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 9px;
+    border-radius: 20px;
+    width: auto;
+    max-height: calc(100dvh - 180px - env(safe-area-inset-bottom) - env(safe-area-inset-top));
+  }
+  .studio-redesign .board-menu > :is(button, a) { min-height: 44px; white-space: normal; text-align: left; font-size: 13px; padding-inline: 9px; gap: 7px; }
+  .studio-redesign .board-options :is(.board-view,.board-tools) {
+    position: static;
+    transform: none;
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: repeat(5,minmax(0,1fr));
+    border: none;
+    border-bottom: 1px solid var(--board-edge);
+    border-radius: 0;
+    box-shadow: none;
+    padding: 4px 0;
+    max-height: none;
+  }
+  .studio-redesign .board-options .board-tools { grid-template-columns: repeat(6,minmax(0,1fr)); gap: 0; }
+  .studio-redesign .board-tools button { width: 100%; min-height: 58px; padding: 4px 0; font-size: 12px; flex-direction: column; }
+  .studio-redesign .board-view button { height: 42px; border-radius: 10px; padding: 0; }
+  .studio-redesign :is(.board-dock, .board-view, .board-tools) hr { display: none; }
+  .studio-redesign :is(.board-dock, .board-selection, .studio-selection-bar.studio-section-toolbar) {
+    display: flex;
+    position: absolute;
+    top: auto !important;
+    left: var(--board-inset) !important;
+    right: var(--board-inset) !important;
+    width: auto;
+    max-width: none;
+    bottom: calc(16px + env(safe-area-inset-bottom));
+    transform: none !important;
+    min-height: 72px;
+    padding: 7px;
+    gap: 2px;
+    border-radius: 22px;
+    z-index: 15;
+  }
+  .studio-redesign .board-dock > button {
+    flex: 1;
+    min-height: 54px;
+    padding: 0 3px;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    border-radius: 16px;
+  }
+  .studio-redesign .board-dock > button.board-primary {
+    flex: 1.58;
+    padding: 0 5px;
+    flex-direction: row;
+    gap: 6px;
+    background: #d5e2be;
+    color: #24301e !important;
+    font-size: 15px;
+  }
+  .studio-redesign .board-selection .studio-batch-connect { max-width: 30%; min-height: 42px; }
+  .studio-redesign .board-secondary[data-above] { max-height: calc(100dvh - 190px); }
+  .studio-redesign .board-selection:has(.board-secondary) { z-index: 21; }
+  .studio-redesign.studio-node-first .studio-library {
+    inset: 72px 12px calc(96px + env(safe-area-inset-bottom));
+    width: auto;
+    max-width: none;
+    z-index: 21;
+  }
+  .studio-redesign[data-composing] .board-options { inset: calc(70px + env(safe-area-inset-top)) 12px auto; max-height: calc(100dvh - 88px); }
+  .studio-redesign.studio-node-first .studio-section-toolbar :is(button, a) { min-width: 36px; min-height: 40px; }
+  .studio-redesign .studio-context { max-height: min(428px, calc(100dvh - 32px)); }
+  .studio-redesign .studio-context button { min-height: 40px; }
+}
+@media (max-width: 370px) {
+  .studio-redesign.studio-shell { --board-inset: 10px; }
+  .studio-redesign .board-dock > button.board-primary { font-size: 13px; gap: 4px; }
+}
+@media (max-width: 767px) and (max-height: 550px) {
+  .studio-redesign .board-header { top: 5px; }
+  .studio-redesign[data-composing] .board-header { display: none; }
+  .studio-redesign .board-dock { bottom: 5px; min-height: 56px; padding: 4px; }
+  .studio-redesign .board-dock > button { min-height: 44px; flex-direction: row; }
+  .studio-redesign .board-options { bottom: 66px; max-height: calc(100dvh - 124px); }
+  .studio-redesign .board-secondary[data-above] { max-height: calc(100dvh - 140px); }
+}

@@ -1,12 +1,12 @@
-import { ImageThumbnail } from '../components/MediaPreview';
+import { ImageThumbnail, VideoPoster } from '../components/MediaPreview';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { type CanvasDocument, type CanvasNode } from './model';
 import { cyclicReferenceIds, referenceKinds, referenceLabel, type ReferenceBindings } from './referenceMentions';
 import { connectionError } from './videoInputs';
-import { mediaLiteralRanges } from '../../../shared/mediaReferences';
+import { MEDIA_REFERENCE_NAMES, mediaLiteralRanges, parseMediaReferences } from '../../../shared/mediaReferences';
 import type { CSSProperties, ReactNode } from 'react';
-import { Maximize2 } from 'lucide-react';
+import { AudioLines, Maximize2, Video } from 'lucide-react';
 
 type Props = {
   value: string; onChange: (value: string) => void; placeholder: string;
@@ -14,14 +14,63 @@ type Props = {
   projects?: CanvasDocument[]; target?: CanvasNode; kind: 'image' | 'video' | 'audio';
   onPick: (node: CanvasNode, start: number, end: number) => number | {error: string} | undefined;
   toolbar?: ReactNode;
+  attachments?: ReactNode;
+  notices?: ReactNode;
+  counter?: ReactNode;
   panelActions?: ReactNode;
   smartAction?: (choosingManually: boolean) => ReactNode;
 };
+/** The native textarea owns input, IME, selection and undo. This non-interactive
+ * mirror uses the very same text runs, with the chip drawn outside line flow. */
+function promptMentions(value: string, bindings: ReferenceBindings, references: CanvasNode[]) {
+  if (!references.length || !/[@＠]|参考/.test(value)) return null;
+  const mentions = parseMediaReferences(value).filter(ref => ref.syntax === 'mention' || ref.syntax === 'canvas');
+  if (!mentions.length) return null;
+  const available = new Map(references.map(node => [node.id, node]));
+  const parts: ReactNode[] = [];
+  let cursor = 0;
+  for (const { kind, index, text, start } of mentions) {
+    const id = bindings[referenceKinds[kind] + index] || bindings[MEDIA_REFERENCE_NAMES[kind] + index];
+    const node = available.get(id);
+    if (!node || node.kind !== kind || !node.src || node.job?.status === 'running') continue;
+    const label = '@' + MEDIA_REFERENCE_NAMES[kind] + index;
+    parts.push(value.slice(cursor, start));
+    parts.push(<span key={start} className="studio-prompt-mention" data-reference={label} data-node={id}>
+      {text}<span className="studio-chip-bounds"><span className="studio-prompt-chip" data-token={text}>
+        {kind === 'image' ? <ImageThumbnail src={node.src} alt=""/> : kind === 'video'
+          ? <span className="studio-clip-poster"><Video size={14} /><VideoPoster src={node.src}/></span>
+          : <AudioLines size={16}/>}
+      </span></span>
+    </span>);
+    cursor = start + text.length;
+  }
+  if (!cursor) return null;
+  parts.push(value.slice(cursor), '\u200b');
+  return {parts, mentions};
+}
+
 export default function ReferencePrompt(props: Props) {
   const input = useRef<HTMLTextAreaElement>(null);
   const editor = useRef<HTMLDivElement>(null);
   const expandButton = useRef<HTMLButtonElement>(null);
   const [expanded, setExpanded] = useState(false);
+  const mirror = useRef<HTMLDivElement>(null);
+  const marks = useMemo(() => expanded || props.kind === 'audio' ? null :
+    promptMentions(props.value, props.bindings, props.references),
+    [expanded, props.kind, props.value, props.bindings, props.references]);
+  const composing = useRef(false);
+  const syncMirror = () => {
+    const area = input.current, layer = mirror.current;
+    if (!area || !layer) return;
+    layer.scrollTop = area.scrollTop;
+    layer.scrollLeft = area.scrollLeft;
+    // Reveal raw text while selecting it or editing the inside of a token.
+    const caret = area.selectionStart;
+    const inside = composing.current || area.selectionEnd !== caret ||
+      marks?.mentions.some(ref => ref.start < caret && ref.start + ref.text.length > caret);
+    layer.hidden = document.activeElement === area && Boolean(inside);
+  };
+  useLayoutEffect(syncMirror, [marks]);
   const [fontSize, setFontSize] = useState(() => {
     try { const saved = Number(localStorage.getItem('canvas-prompt-font-size')); return [16,18,20].includes(saved) ? saved : 18; }
     catch { return 18; }
@@ -196,13 +245,16 @@ export default function ReferencePrompt(props: Props) {
       {expanded ? <button type="button" onClick={collapse}>完成编辑</button> : <><button type="button" className="studio-prompt-expand" aria-label="展开编辑" title="展开长文编辑" ref={expandButton} onClick={()=>{setQuery(null);setExpanded(true);}}><Maximize2 size={17}/></button>{props.panelActions}</>}
     </div>
     {expanded && <div className="studio-prompt-find"><input aria-label="查找提示词内容" placeholder="查找文字或镜头编号" value={findText} onChange={event=>{setFindText(event.target.value);setFindMessage('');}} onKeyDown={event=>{if(event.key==='Enter'&&!event.nativeEvent.isComposing){event.preventDefault();findNext();}}}/><button type="button" disabled={!findText} onClick={findNext}>查找下一处</button><span role="status">{findMessage}</span></div>}
+    <div className="studio-prompt-field">
     <textarea ref={input} id="canvas-prompt" className="studio-prompt" value={props.value}
+      onScroll={syncMirror} onSelect={syncMirror} onFocus={syncMirror}
+      onCompositionStart={() => { composing.current = true; if (mirror.current) mirror.current.hidden = true; }}
       aria-autocomplete="list" aria-controls={query ? 'reference-mention-list' : undefined}
       aria-activedescendant={query && nodes[activeIndex] ? `reference-mention-${activeIndex}` : undefined}
       onChange={e => {props.onChange(e.target.value); inspect(e.target.value,e.target.selectionStart);}}
-      onCompositionEnd={e => inspect(e.currentTarget.value, e.currentTarget.selectionStart)}
+      onCompositionEnd={e => {composing.current = false; syncMirror(); inspect(e.currentTarget.value, e.currentTarget.selectionStart);}}
       onClick={e => inspect(e.currentTarget.value,e.currentTarget.selectionStart)}
-      onBlur={e => {if (!menuPointer.current && !(e.relatedTarget as HTMLElement | null)?.closest('.studio-mention-menu')) setQuery(null);}}
+      onBlur={e => {composing.current = false; if (mirror.current) mirror.current.hidden = false; if (!menuPointer.current && !(e.relatedTarget as HTMLElement | null)?.closest('.studio-mention-menu')) setQuery(null);}}
       onKeyDown={e => {
         if (!query || e.nativeEvent.isComposing) return;
         if (['ArrowDown','ArrowUp','Enter','Escape'].includes(e.key)) {e.preventDefault();e.stopPropagation();}
@@ -211,12 +263,19 @@ export default function ReferencePrompt(props: Props) {
         if (e.key === 'ArrowUp') setIndex((activeIndex-1+nodes.length) % Math.max(1,nodes.length));
         if (e.key === 'Enter' && nodes[activeIndex]) pick(nodes[activeIndex]);
       }} placeholder={props.placeholder}/>
-    <div className="studio-prompt-editor-bottom">{props.kind !== 'audio' && <div className="studio-reference-actions"><button type="button" className="studio-mention-trigger" onClick={() => {
+    {marks && <div aria-hidden="true" className="studio-prompt-mirror" ref={mirror}>{marks.parts}</div>}
+    </div>
+    {!expanded && props.notices}
+    <div className="studio-prompt-editor-bottom">
+      {!expanded && props.attachments}
+      {props.kind !== 'audio' && <div className="studio-reference-actions"><button type="button" className="studio-mention-trigger" aria-label="@ 引用素材" title="@ 引用素材" onClick={() => {
       const caret=input.current?.selectionStart ?? props.value.length;
       const value=props.value.slice(0,caret)+'@'+props.value.slice(caret);
       props.onChange(value);input.current?.focus();inspect(value,caret+1);
       requestAnimationFrame(()=>input.current?.setSelectionRange(caret+1,caret+1));
-    }}>@ 引用素材</button>{props.smartAction?.(Boolean(query))}</div>}{expanded && <span className="studio-prompt-editor-count">{props.value.length.toLocaleString('zh-CN')} 字符 · 编辑同步到画布草稿</span>}</div>
+    }}>@<span> 引用素材</span></button>{props.smartAction?.(Boolean(query))}</div>}
+      {expanded ? <span className="studio-prompt-editor-count">{props.value.length.toLocaleString('zh-CN')} 字符 · 编辑同步到画布草稿</span> : props.counter}
+    </div>
     {query && createPortal(<div className="studio-mention-menu" data-canvas-ui data-theme={input.current?.closest('[data-theme]')?.getAttribute('data-theme') || 'mood'} style={{position:'fixed',...position}}
       onPointerDown={e => {menuPointer.current=true; e.stopPropagation();}}
       onPointerUp={e => {menuPointer.current=false; e.stopPropagation();}}

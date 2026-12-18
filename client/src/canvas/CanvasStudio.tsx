@@ -4,15 +4,16 @@ import { HUSS_MJ_MODEL } from '../../../shared/hussMidjourney';
 import { publicGenerationError } from '../../../shared/generationMessages';
 import { bindReferences, referenceLabel, insertReference } from './referenceMentions';
 import { planSmartReferences } from './smartReferences';
-import BrandMark from '../components/BrandMark';
+import CanvasWelcome from './CanvasWelcome';
+import StudioControls, { SelectionMore, type StudioTool } from './StudioControls';
+import { composerPosition, focusForComposer, nextNode, referencePosition, studioNode } from './studioLayout';
 import ProjectLibrary from './ProjectLibrary';
 import AssetPicker from './AssetPicker';
 import { connectionError } from './videoInputs';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
-import { Link } from 'react-router-dom';
 import { usePhoneLayout } from '../hooks/usePhoneLayout';
-import { Ellipsis, ArrowLeft, ArrowUpRight, Check, ChevronDown, Copy, Download, FolderOpen, Frame, Hand, HelpCircle, Image as ImageIcon, LayoutGrid, Link2, Maximize, Minus, MousePointer2, PanelRightClose, Plus, Redo2, Search, Sparkles, Trash2, Type, Undo2, Upload, Video, X, Layers3, Loader2, CheckCircle2, Music2, Eye, EyeOff, Sun, Moon } from 'lucide-react';
+import { Check, Copy, Download, FolderOpen, Frame, Image as ImageIcon, LayoutGrid, Link2, Maximize, Plus, Sparkles, Trash2, Type, Upload, Video, X, Layers3, Music2, PencilLine, Crop, History as HistoryIcon } from 'lucide-react';
 import { useAuthGuard } from '../hooks/useAuthGuard';
 import { contentApi } from '../api/content';
 import { api } from '../api/client';
@@ -22,7 +23,7 @@ import { normalizeImageFile, isSupportedImageFile } from '../utils/imageNormaliz
 import { startPolling } from '../utils/polling';
 import GeneratorPanel from './GeneratorPanel';
 import CanvasNodeCard, { type CanvasNodeActions } from './CanvasNodeCard';
-import CanvasConnections from './CanvasConnections';
+import CanvasConnections, { connectionPath, connectionPort } from './CanvasConnections';
 import CanvasMinimapNodes from './CanvasMinimapNodes';
 import CanvasImagePreview from './CanvasImagePreview';
 import MjImagePicker, { latestMjImages } from './MjImagePicker';
@@ -50,15 +51,13 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
   const [sectionDraft, setSectionDraft] = useState<{ a: Point; b: Point } | null>(null);
   const [history, setHistory] = useState<History>({ past: [], future: [] });
   const historyRef = useRef(history);
-  const [mode, setMode] = useState<'select' | 'box' | 'section' | 'hand'>('select');
+  const [mode, setMode] = useState<StudioTool>('select');
   const [space, setSpace] = useState(false);
   const [alt, setAlt] = useState(false);
   const [panel, setPanel] = useState(false);
   const phone = usePhoneLayout();
-  const [phoneMore,setPhoneMore] = useState(false);
-  useEffect(()=>{if(panel || !phone) setPhoneMore(false);},[panel,phone]);
   const composerElement = useRef<HTMLDivElement>(null);
-  const [composerHeight, setComposerHeight] = useState(300);
+  const [composerHeight, setComposerHeight] = useState(352);
   useEffect(() => {
     if (!panel || !composerElement.current) return;
     const observer = new ResizeObserver(entries => { const height = entries[0]?.contentRect.height; if (height) setComposerHeight(height); });
@@ -266,10 +265,10 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
   };
   const safeFit = (nodes = docRef.current.nodes, w = size.width, h = size.height, withLibrary = library, extraSections: CanvasSection[] = []) => {
     if (!nodes.length && !extraSections.length) return fitView(nodes, w, h);
-    const leftPad = w < 640 ? 64 : (withLibrary ? 412 : 96);
-    const rightPad = w < 640 ? 20 : 48;
-    const topPad = h < 520 ? 68 : 88;
-    const bottomPad = h < 520 ? 76 : 96;
+    const leftPad = w < 768 ? 24 : (withLibrary ? 412 : 96);
+    const rightPad = w < 768 ? 24 : 48;
+    const topPad = h < 520 ? 78 : 118;
+    const bottomPad = h < 520 ? 92 : 118;
     const b = bounds(nodes, extraSections);
     const availW = Math.max(120, w - leftPad - rightPad);
     const availH = Math.max(120, h - topPad - bottomPad);
@@ -281,24 +280,29 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
     };
   };
   const fit = (nodes = docRef.current.nodes, secs = nodes === docRef.current.nodes ? (docRef.current.sections || []) : []) => update({ ...docRef.current, view: safeFit(nodes, size.width, size.height, library, secs) });
-  const focusNode = (node: CanvasNode) => { setPanel(false); setSelected([node.id]); fit([node]); };
+  const focusNode = (node: CanvasNode) => {
+    setPanel(false); setSelected([node.id]); fit([node]);
+    if (phone) setLibrary(false);
+  };
   const addAssets = (assets: CanvasNode[]) => {
     const at = center();
-    const nodes = assets.map((n, i) => ({ ...n, id: uid(), x: at.x + i % 3 * 350, y: at.y + Math.floor(i / 3) * 320 }));
-    commit(d => ({ ...d, nodes: [...d.nodes, ...nodes], view: fitView(nodes, size.width, size.height) }));
+    const cellWidth = Math.max(300, ...assets.map(n => n.width)) + 50;
+    const cellHeight = Math.max(240, ...assets.map(n => n.height)) + 80;
+    const nodes = assets.map((n, i) => ({ ...n, id: uid(), x: at.x + i % 3 * cellWidth, y: at.y + Math.floor(i / 3) * cellHeight }));
+    commit(d => ({ ...d, nodes: [...d.nodes, ...nodes], view: safeFit(nodes) }));
     setSelected(nodes.map(n => n.id)); setAssetBrowser(false);
   };
   const createBatch = () => {
     const prompts = batchText.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
     if (!prompts.length || prompts.length > 20) { setNotice('每行一个提示词，每次可创建 1–20 个节点。'); return; }
     const at = center();
-    const nodes = prompts.map((text, i) => ({ ...newNode(batchKind, { x: at.x + i % 4 * 370, y: at.y + Math.floor(i / 4) * 340 }, text), generator: true, title: `${batchKind === 'image' ? '图片' : '视频'} ${String(i + 1).padStart(2, '0')}` }));
-    commit(d => ({ ...d, nodes: [...d.nodes, ...nodes], view: fitView(nodes, size.width, size.height) })); setBatch(false); setBatchText(''); setSelected([nodes[0].id]); setPanel(true);
+    const nodes = prompts.map((text, i) => ({ ...studioNode(batchKind, { x: at.x + i % 4 * (batchKind === 'video' ? 484 : 370), y: at.y + Math.floor(i / 4) * 340 }, text), generator: true, title: `${batchKind === 'image' ? '图片' : '视频'} ${String(i + 1).padStart(2, '0')}` }));
+    commit(d => ({ ...d, nodes: [...d.nodes, ...nodes], view: safeFit(nodes) })); setBatch(false); setBatchText(''); setSelected([nodes[0].id]); setPanel(true);
     setNotice(`已创建 ${nodes.length} 个独立生成节点，尚未调用模型。`);
   };
   const continueCreation = (kind: 'image' | 'video') => {
     if (!active?.src) return;
-    const node: CanvasNode = { ...newNode(kind, { x: active.x + active.width + 100, y: active.y + 40 }),
+    const node: CanvasNode = { ...nextNode(active, kind, phone),
       title: kind === 'image' ? '继续修改 · 新版本' : '图片生成视频', ratio: active.ratio,
       text: kind === 'image' ? '保留主体与构图，' : '保留主体细节，镜头缓慢推进，自然流畅的运动',
       origin: { projectId: doc.id, nodeId: active.id, title: active.title } };
@@ -307,7 +311,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
   };
   const editVideo = () => {
     if (active?.kind !== 'video' || !active.src) return;
-    const node: CanvasNode = { ...newNode('video', { x: active.x + active.width + 100, y: active.y }), generator: true, title: '视频编辑 · 新版本', ratio: '16:9', origin: { projectId: doc.id, nodeId: active.id, title: active.title } };
+    const node: CanvasNode = { ...nextNode(active, 'video', phone), generator: true, title: '视频编辑 · 新版本', ratio: '16:9', origin: { projectId: doc.id, nodeId: active.id, title: active.title } };
     commit(d => ({ ...d, nodes: [...d.nodes, node], edges: [...d.edges, { id: uid(), from: active.id, to: node.id }], drafts: { ...d.drafts, [node.id]: { kind: 'video', videoMode: 'edit', prompt: '', model: VIDEO_EDIT_MODEL, ratio: '16:9', resolution: '720p', seconds: 10 } } }));
     setSelected([node.id]); setPanel(true); fit([active, node]);
   };
@@ -318,7 +322,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
     setNotice('素材已加入当前画布，原项目保持完整。');
   };
   const add = (kind: NodeKind, at = center(), text = '') => {
-    const node = { ...newNode(kind, at, text), generator: kind !== 'text' };
+    const node = { ...studioNode(kind, at, text), generator: kind !== 'text' };
     commit(d => ({ ...d, nodes: [...d.nodes, node] })); setSelected([node.id]); setContext(null);
     if (kind !== 'text') setPanel(true);
     return node;
@@ -425,11 +429,19 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
     setConnecting(null);
     setNotice(`已连接 ${added} 项素材到「${target.title}」${existing ? `，${existing} 项已连接` : ''}${skipped ? `，跳过 ${skipped} 项未就绪或会形成循环的素材` : ''}。生成前可在视频节点中确认参考和模型限制。`);
   };
-  const portPoint = (node: CanvasNode, side: 'in' | 'out'): Point => ({ x: node.x + (side === 'out' ? node.width : 0), y: node.y + node.height / 2 });
+  const portPoint = (node: CanvasNode, side: 'in' | 'out') => connectionPort(node, side, phone);
   const linkTarget = (point: Point, drag: NonNullable<typeof linkDrag.current>) => {
     const opposite = drag.side === 'out' ? 'in' : 'out';
-    return docRef.current.nodes.filter(n => n.id !== drag.id).map(node => ({ node, distance: Math.hypot(portPoint(node, opposite).x - point.x, portPoint(node, opposite).y - point.y) }))
-      .filter(hit => hit.distance * docRef.current.view.zoom <= 24).sort((a, b) => a.distance - b.distance)[0]?.node;
+    const {nodes, view} = docRef.current;
+    let nearest: CanvasNode | undefined;
+    let distance = 24 / view.zoom;
+    for (const node of nodes) {
+      if (node.id === drag.id) continue;
+      const port = portPoint(node, opposite);
+      const delta = Math.hypot(port.x - point.x, port.y - point.y);
+      if (delta <= distance) { distance = delta; nearest = node; }
+    }
+    return nearest;
   };
   const beginLink = (event: ReactPointerEvent, node: CanvasNode, side: 'in' | 'out') => {
     event.stopPropagation();
@@ -444,7 +456,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
     const at = center(); const existing = docRef.current.nodes;
     if (existing.length) at.x = bounds(existing).x + bounds(existing).width + 100;
     const template = templateNodes(type, at);
-    commit(d => ({ ...d, nodes: [...d.nodes, ...template.nodes], edges: [...d.edges, ...template.edges], view: fitView(template.nodes, size.width, size.height) }));
+    commit(d => ({ ...d, nodes: [...d.nodes, ...template.nodes], edges: [...d.edges, ...template.edges], view: safeFit(template.nodes) }));
     setSelected([]); setNotice('已添加可编辑的创作起点，不会自动产生生成费用。');
   };
 
@@ -464,7 +476,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
           const minY = b.y * current.view.zoom + current.view.y;
           const maxX = (b.x + b.width) * current.view.zoom + current.view.x;
           const maxY = (b.y + b.height) * current.view.zoom + current.view.y;
-          const clippedByChrome = minX < 84 || minY < 76 || maxX > width - 24 || maxY > height - 84;
+          const clippedByChrome = minX < (width < 768 ? 24 : 84) || minY < 108 || maxX > width - 24 || maxY > height - 84;
           if (clippedByChrome) update({ ...current, view: safeFit(current.nodes, width, height, false) });
         }
       }
@@ -519,7 +531,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
   const importFiles = async (files: File[], at = center(), targetId?: string, fill = false, folder?: string) => {
     if (importing) return;
     const target = docRef.current.nodes.find(node => node.id === targetId);
-    const selectedModel = target && (docRef.current.drafts[target.id]?.model || target.model);
+    const selectedModel = target && (docRef.current.drafts?.[target.id]?.model || target.model);
     const registeredModel = getCachedVideoModels().find(m => m.id === selectedModel);
     const importLimit = registeredModel?.strictReferences ? registeredModel.routingLimits?.maxReferences ?? 50 : isZhiyingVideoModel(selectedModel) ? 50 : 20;
     if (files.length > importLimit) { setNotice(`每次最多导入 ${importLimit} 个素材，请分批选择。`); return; }
@@ -528,14 +540,13 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
     const imported: CanvasNode[] = [], failures: string[] = [];
     for (const [i, file] of files.entries()) {
       try {
-        const previousReferences = targetId ? docRef.current.edges.filter(e => e.to === targetId).length : 0;
-        const position = targetId ? { x: at.x, y: at.y + (previousReferences + i) * 310 } : { x: at.x + (i % 3) * 340, y: at.y + Math.floor(i / 3) * 310 };
+        const position = { x: at.x + (i % 3) * 468, y: at.y + Math.floor(i / 3) * 330 };
         if (isSupportedImageFile(file) || file.type === 'image/gif') {
           const image = await normalizeImageFile(file, { maxInputBytes: 20 * 1024 * 1024, maxDimension: 2560 });
-          imported.push({ ...newNode('image', position), title: file.name, generator: false, src: image.dataUrl });
+          imported.push({ ...studioNode('image', position), title: file.name, generator: false, src: image.dataUrl });
         } else if (['video/mp4', 'video/webm', 'audio/mpeg', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'audio/webm'].includes(file.type) && file.size <= 40 * 1024 * 1024) {
           const src = await new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = () => reject(reader.error); reader.readAsDataURL(file); });
-          imported.push({ ...newNode(file.type.startsWith('audio/') ? 'audio' : 'video', position), title: file.name, src });
+          imported.push({ ...studioNode(file.type.startsWith('audio/') ? 'audio' : 'video', position), title: file.name, src });
         } else throw new Error('图片限 20 MB，MP4 / WebM 视频限 40 MB');
       } catch { failures.push(file.name); }
     }
@@ -571,10 +582,11 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
       commit(d=>({...d,nodes:d.nodes.map(n=>n.id === target.id ? {...n,src:source.src,text:source.kind === 'text' ? source.text : n.text,origin:source.origin,versions,job:undefined} : n)}));
     } else {
       let next={...docRef.current,nodes:[...docRef.current.nodes],edges:[...docRef.current.edges]};
+      const offset = next.edges.filter(edge => edge.to === target.id).length;
       for (const [i,source] of eligible.entries()) {
         const error=connectionError(source,target);if(error){setNotice(error);return;}
         const existing=source.origin?.projectId === next.id ? next.nodes.find(n=>n.id === source.origin?.nodeId) : undefined;
-        const node=existing || {...source,id:uid(),generator:false,job:undefined,x:target.x-380,y:target.y+i*310};
+        const node=existing || {...source,id:uid(),generator:false,job:undefined,...referencePosition(target, source, offset + i, phone, next.nodes)};
         if (!canConnect(next.edges,node.id,target.id)) {setNotice('此素材已连接或会形成循环');return;}
         attached.push(node);
         if(!existing)next.nodes.push(node);
@@ -582,13 +594,13 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
       }
       commit(()=>next);
     }
-    if (focus) {setSelected([target.id]);setPanel(true);}
+    if (focus) {setSelected([target.id]);setPanel(true);if (phone) setLibrary(false);}
     setAssetBrowser(false);setAssetIntent(null);setNotice(intent.mode === 'fill' ? '已填入节点，原素材保留' : '已引用素材并连接到当前节点');
     return attached;
   };
   const referenceTarget = (kind: GenerateOptions['kind']) => {
     if (active && active.kind === kind && (!active.src || active.generator)) return active;
-    const node = { ...newNode(kind, center()), generator: true };
+    const node = { ...studioNode(kind, center()), generator: true };
     const draft = docRef.current.drafts?.[active?.id || 'general'];
     commit(d => ({ ...d, nodes: [...d.nodes, node], drafts: draft ? { ...d.drafts, [node.id]: { ...draft, kind } } : d.drafts }));
     setSelected([node.id]); setPanel(true); return node;
@@ -956,6 +968,15 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
     const byId = new Map(doc.nodes.map(n => [n.id, n]));
     return doc.edges.filter(e => e.to === active.id).map(e => byId.get(e.from)).filter((n): n is CanvasNode => Boolean(n));
   }, [usesIncoming, active, doc.nodes, doc.edges, selection]);
+  const savedBindings = doc.drafts?.[active?.id || 'general']?.referenceBindings;
+  const labels = useMemo(() => {
+    const result = new Map<string, string>();
+    if (!usesIncoming && !panel) return result;
+    for (const [key, id] of Object.entries(bindReferences(savedBindings, references))) {
+      if (!result.has(id)) result.set(id, referenceLabel({[key]: id}, id) || key);
+    }
+    return result;
+  }, [references, savedBindings, usesIncoming, panel]);
   const generate = async (options: GenerateOptions) => {
     if (!guard()) return;
     if (!options.model || !options.prompt.trim()) { setNotice('请先填写提示词并选择模型。'); return; }
@@ -967,7 +988,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
     catch (error) {setNotice(error instanceof Error ? error.message : '请检查图片参数');return;}
     const source = active;
     const target = source && source.kind === options.kind && (!source.src || source.generator) ? source
-      : newNode(options.kind, source ? { x: source.x + source.width + 100, y: source.y } : center());
+      : source ? nextNode(source, options.kind, phone) : studioNode(options.kind, center());
     const capturedRefs = references.slice();
     const imageLimit = options.routingLimits?.maxImages ?? (options.kind === 'video' ? canvasVideoReferenceLimits(options.model)?.images : undefined) ?? 10;
     const imageRefs = capturedRefs.filter(n => n.kind === 'image' && n.src);
@@ -1104,7 +1125,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
   };
   const nodeActions = useRef<CanvasNodeActions>(null!);
   nodeActions.current = {
-    begin, beginLink, editNode, downloadNode, previewNode: setPreview,
+    begin, beginLink, editNode, downloadNode, previewNode: setPreview, openHistory: setNodeHistory,
     select: (id, open) => { setSelected([id]); setSelectedSectionId(null); setPanel(open); },
     context: (event, node) => {
       if (suppressContextMenu.current || activeGesture === 'pan') { event.preventDefault(); event.stopPropagation(); suppressContextMenu.current = false; return; }
@@ -1136,9 +1157,9 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
     // Retain the single active editor, not every offscreen card in a bulk selection.
     return doc.nodes.filter(n => intersects(n, a, b) || selected.length === 1 && n.id === selected[0]);
   }, [doc.nodes, doc.view, size, selected]);
-  let gridWorld = 48;
-  while (gridWorld * doc.view.zoom < 24) gridWorld *= 2;
-  while (gridWorld * doc.view.zoom > 96) gridWorld /= 2;
+  let gridWorld = 24;
+  while (gridWorld * doc.view.zoom < 17) gridWorld *= 2;
+  while (gridWorld * doc.view.zoom > 38) gridWorld /= 2;
   const gridScreen = gridWorld * doc.view.zoom;
   const gridOffsetX = ((doc.view.x % gridScreen) + gridScreen) % gridScreen;
   const gridOffsetY = ((doc.view.y % gridScreen) + gridScreen) % gridScreen;
@@ -1149,98 +1170,89 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
     updateInteraction({ ...docRef.current, view: { ...docRef.current.view, x: size.width / 2 - x * docRef.current.view.zoom, y: size.height / 2 - y * docRef.current.view.zoom } });
   };
   const mjImages = active ? latestMjImages(active) : [];
-  const composerWidth = Math.min(900, Math.max(240, size.width - 24));
-  const nodeLeft = active ? active.x * doc.view.zoom + doc.view.x : 0;
-  const nodeRight = active ? nodeLeft + active.width * doc.view.zoom : 0;
-  const belowNode = active ? (active.y + active.height) * doc.view.zoom + doc.view.y + 16 : size.height - 530;
-
-  // Keep the composer attached below the node in screen coordinates at every zoom.
-  // Viewport constraints must never flip it above the node or pin it to the screen.
-  const rawComposerLeft = active ? (nodeLeft + nodeRight - composerWidth) / 2
-    : Math.max(12, (size.width - composerWidth) / 2);
-  const composerLeft = library
-    ? Math.max(412, Math.min(rawComposerLeft, Math.max(412, size.width - composerWidth - 16)))
-    : rawComposerLeft;
-  const composerTop = active ? belowNode : Math.max(70, size.height - composerHeight - 90);
+  const composerStyle = composerPosition(size, library, phone, active, doc.view, composerHeight);
   const selBounds = selection.length ? bounds(selection) : null;
   const selCenterX = selBounds ? (selBounds.x + selBounds.width / 2) * doc.view.zoom + doc.view.x : size.width / 2;
   const mjClearance = active && mjImages.length === 4 ? 128 : 0;
-  const selRawTop = selBounds ? selBounds.y * doc.view.zoom + doc.view.y - 52 - mjClearance : 74;
-  const minToolbarLeft = library ? 420 : 120;
-  const selToolbarLeft = clamp(selCenterX, minToolbarLeft, Math.max(minToolbarLeft, size.width - 120));
-  const selToolbarTop = clamp(selRawTop, 68, Math.max(68, size.height - 136));
+  const selRawTop = selBounds ? selBounds.y * doc.view.zoom + doc.view.y - 64 - 38 * doc.view.zoom - mjClearance : 84;
+  const halfToolbar = active ? 192 : Math.min(370, size.width / 2 - 16);
+  const minToolbarLeft = (library ? 412 : 16) + halfToolbar;
+  const selToolbarLeft = clamp(selCenterX, Math.min(minToolbarLeft, size.width / 2 + (library ? 180 : 0)), size.width - 16 - halfToolbar);
+  const selToolbarTop = clamp(selRawTop, 84, Math.max(84, size.height - 140));
   const secCenterX = selectedSection ? (selectedSection.x + selectedSection.width / 2) * doc.view.zoom + doc.view.x : size.width / 2;
   const secRawTop = selectedSection ? selectedSection.y * doc.view.zoom + doc.view.y - 52 : 74;
-  const secToolbarLeft = clamp(secCenterX, minToolbarLeft, Math.max(minToolbarLeft, size.width - 140));
-  const secToolbarTop = clamp(secRawTop, 68, Math.max(68, size.height - 136));
+  const halfSection = Math.min(size.width / 2 - 14, 345);
+  const secToolbarLeft = clamp(secCenterX, halfSection + 14, size.width - halfSection - 14);
+  const secToolbarTop = clamp(secRawTop, 84, Math.max(84, size.height - 136));
   const dropTargetSectionId = activeGesture === 'move' && selBounds
     ? sections.find(s => {
         const cx = selBounds.x + selBounds.width / 2, cy = selBounds.y + selBounds.height / 2;
         return cx >= s.x && cx <= s.x + s.width && cy >= s.y && cy <= s.y + s.height;
       })?.id
     : undefined;
-  const focusActive = () => {
-    if (!active) return;
-    const panelHeight = composerElement.current?.getBoundingClientRect().height || composerHeight;
-    const leftSafe = library ? 412 : 30;
-    const availW = Math.max(160, size.width - leftSafe - 30);
-    const available = Math.max(100, size.height - (panel ? panelHeight : 0) - 190);
-    const zoom = Math.min(1, available / active.height, availW / active.width);
-    update({...docRef.current, view:{zoom, x:leftSafe+(availW-active.width*zoom)/2-active.x*zoom, y:80-active.y*zoom}});
+  // The temporary mobile reframe should not leave a tiny overview after the bottom sheet closes.
+  const phoneFrame = useRef<{ id: string; before: CanvasDocument['view']; focused: CanvasDocument['view'] } | null>(null);
+  const closeComposer = () => {
+    const frame = phoneFrame.current;
+    const current = docRef.current;
+    if (phone && frame && frame.id === active?.id && current.view === frame.focused) {
+      update({ ...current, view: frame.before });
+    }
+    setPanel(false);
   };
-  useEffect(() => {
-    if (!panel || !active) return;
-    // Reframe only when opening/selecting a node, not while the user pans or drags it.
-    // Read the mounted panel before ResizeObserver has delivered its first measurement.
-    const panelHeight = composerElement.current?.getBoundingClientRect().height || composerHeight;
-    if (composerTop + panelHeight > size.height - 90 || active.y * doc.view.zoom + doc.view.y < 70
-      || composerLeft < (library ? 408 : 12) || composerLeft + composerWidth > size.width - 12) focusActive();
-  }, [panel, active?.id]);
+  const focusActive = (force = true) => {
+    if (!active) return;
+    const height = composerElement.current?.getBoundingClientRect().height || composerHeight;
+    const current = docRef.current;
+    const view = focusForComposer(size, library, phone, active, current.view, height, force, usesIncoming ? references : []);
+    if (view !== current.view) {
+      if (phone && !force) {
+        const { x, y, zoom } = current.view;
+        const visible = active.x * zoom + x >= 8 && active.y * zoom + y >= 72
+          && (active.x + active.width) * zoom + x <= size.width - 8
+          && (active.y + active.height) * zoom + y <= size.height - 100;
+        phoneFrame.current = { id: active.id, before: visible ? current.view : safeFit([active]), focused: view };
+      }
+      update({ ...current, view });
+    }
+  };
+  useLayoutEffect(() => {
+    // Only reframe on entry, when switching nodes or layout. Typing, zooming and dragging stay independent.
+    phoneFrame.current = null;
+    if (panel && active) focusActive(false);
+  }, [panel, active?.id, phone, library]);
   const contextNode = context?.nodeId ? doc.nodes.find(n => n.id === context.nodeId) : undefined;
   const historyNode = nodeHistory ? doc.nodes.find(n => n.id === nodeHistory) : undefined;
   const twoSelectedImages = selection.filter(n => n.kind === 'image' && n.src);
 
-  return <main data-tools={phone && phoneMore || undefined} data-editing={phone && panel || undefined} data-theme={dark ? 'dark' : 'mood'} className={`studio-shell studio-node-first ${dark ? 'studio-dark' : ''}`}>
-    <header className="studio-header">
-      <div className="studio-brand-bar" data-canvas-ui>
-        <Link to="/" className="studio-logo" aria-label="返回首页"><BrandMark /></Link>
-        <span className="studio-bar-sep" />
-        <button className="studio-project-trigger" onClick={() => setProjectMenu(v => !v)} aria-expanded={projectMenu}><span><small>灵序 AI · 无限画布</small><strong>{doc.title}</strong></span><ChevronDown size={14} /></button>
-        <span className="studio-bar-sep" />
-        <button className={`studio-save ${status.includes('失败') ? 'is-error' : ''}`} onClick={onSync} title={status + ' · 点击重试同步'}><span />{status}</button>
-      </div>
-      <div className="studio-header-actions" data-canvas-ui>
-        <div className="studio-header-tools" onClick={()=>setPhoneMore(false)}>
-          <button onClick={() => setBatch(true)}>批量节点</button>
-          <button onClick={() => {setAssetIntent(null);setAssetBrowser(true);}}>生成资产</button>
-          <button aria-pressed={snap} onClick={() => setSnap(v => !v)}>自动吸附 {snap ? '开' : '关'}</button>
-        </div>
-        <span className="studio-bar-sep" />
-        <button className="studio-export" aria-label="导出画布" onClick={exportBackup}><Download size={14} /><span>导出画布</span></button>
-        <button className={`studio-create-toggle ${panel ? 'active' : ''}`} onClick={() => setPanel(v => !v)}><Sparkles size={15} /> 创作</button>
-      </div>
-    </header>
+  return <main data-editing={phone && panel || undefined} data-composing={panel || undefined} data-has-content={!!doc.nodes.length || !!sections.length || undefined} data-theme={dark ? 'dark' : 'mood'}
+    className={`studio-shell studio-node-first studio-redesign ${dark ? 'studio-dark' : ''}`}>
+    <StudioControls title={doc.title} status={status} onSync={onSync} projectsOpen={projectMenu} onProjects={() => setProjectMenu(v => !v)}
+      phone={phone} dark={dark} panel={panel} hasSelection={!!selection.length || !!selectedSection} library={library}
+      importing={importing} snap={snap} connections={showConnections} mode={mode} zoom={doc.view.zoom}
+      canUndo={!!history.past.length && !running} canRedo={!!history.future.length && !running}
+      onAdd={kind => add(kind)} onTool={tool => {
+        setMode(mode === 'section' && tool === 'section' ? 'select' : tool);
+        if (tool === 'section') { setSelected([]); setPanel(false); }
+      }}
+      onZoom={factor => update({ ...doc, view: zoomAround(doc.view, { x: size.width / 2, y: size.height / 2 }, factor) })}
+      onUndo={undo} onFit={() => fit()} onTheme={() => {setDark(!dark); localStorage.setItem('canvas-theme', dark ? 'light' : 'dark');}}
+      onMoreNodes={() => {
+        setPanel(false);
+        setContext(context ? null : {x: library ? 412 : 92, y: Math.max(80, size.height / 2 - 168)});
+      }}
+      onAssets={() => {setAssetIntent(null);setAssetBrowser(true);}} onExport={exportBackup} onCreate={() => setPanel(v => !v)}
+      onBatch={() => setBatch(true)} onSnap={() => setSnap(v => !v)} onConnections={() => setShowConnections(v => !v)}
+      onImport={() => fileInput.current?.click()} onLibrary={() => setLibrary(v => !v)} onHelp={() => setHelp(true)}
+    />
     <div className="studio-body">
-      {phone && !panel && <nav className="studio-phone-dock" data-canvas-ui aria-label="手机画布操作">
-        <button onClick={()=>{setPhoneMore(false);fileInput.current?.click()}} disabled={importing}><Upload size={19}/>添加素材</button>
-        <button onClick={()=>{setPhoneMore(false);add('text')}}><Type size={19}/>文字</button>
-        <button className="studio-phone-create" onClick={()=>setPanel(true)}><Sparkles size={18}/>创作</button>
-        <button aria-expanded={phoneMore} onClick={()=>setPhoneMore(!phoneMore)}>{phoneMore?<X size={19}/>:<Ellipsis size={19}/>}{phoneMore?'收起':'更多'}</button>
-      </nav>}
-      <nav className="studio-rail" aria-label="画布工具" onClick={()=>setPhoneMore(false)}>
-        <button onClick={() => add('text')} aria-label="添加文字" title="文字 T"><Type size={19} /></button>
-        <button onClick={() => add('image')} aria-label="添加图像节点" title="图像创作"><ImageIcon size={19} /></button>
-        <button onClick={() => add('video')} aria-label="添加视频节点" title="视频创作"><Video size={19} /></button>
-        <button onClick={() => add('audio')} aria-label="添加音频节点" title="音频创作"><Music2 size={18} /></button>
-        <button className={mode === 'section' ? 'active' : ''} onClick={() => { setMode(m => m === 'section' ? 'select' : 'section'); setSelected([]); setPanel(false); }} aria-label="划定分区" title="划定分区框 (S) · 在画布按住拖拽划出区域"><Frame size={18} /></button>
-        <button onClick={() => fileInput.current?.click()} disabled={importing} aria-label="导入素材" title="导入图片 / 视频 / 音频">{importing ? <Loader2 className="studio-spin" size={19} /> : <Upload size={18} />}</button><hr />
-        <button className={library ? 'active' : ''} onClick={() => setLibrary(v => !v)} aria-label="素材列表" title="素材列表"><FolderOpen size={18} /></button>
-        <div className="studio-rail-bottom"><button onClick={() => setHelp(true)} aria-label="操作帮助" title="快捷键与帮助"><HelpCircle size={19} /></button><Link to="/app" title="返回工作台" aria-label="返回工作台"><ArrowLeft size={18} /></Link></div>
-      </nav>
       <div className="studio-stage-wrap">
         <div ref={surface} className={`studio-stage ${space || mode === 'hand' ? 'is-hand' : ''} ${mode === 'box' ? 'is-box-mode' : ''} ${mode === 'section' ? 'is-section-mode' : ''} ${alt ? 'is-alt' : ''} ${activeGesture === 'pan' ? 'is-panning' : ''} ${activeGesture === 'move' || activeGesture === 'section-move' ? 'is-moving-node' : ''} ${connecting ? 'is-connecting' : ''}`} aria-label="无限画布编辑区"
           style={{ backgroundSize: `${gridScreen}px ${gridScreen}px`, backgroundPosition: `${gridOffsetX}px ${gridOffsetY}px` }}
-          onPointerDown={event => { if(phoneMore) setPhoneMore(false); begin(event); }} onPointerMove={move} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end}
+          onDoubleClick={event => {
+            if (event.target === event.currentTarget && mode === 'select' && !space) setContext(localPoint(event.clientX, event.clientY));
+          }}
+          onPointerDown={event => begin(event)} onPointerMove={move} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end}
           onContextMenu={event => {
             if (suppressContextMenu.current || activeGesture === 'pan') { event.preventDefault(); suppressContextMenu.current = false; return; }
             if (isEditing(event.target)) return;
@@ -1249,7 +1261,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
           }}
 
           onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); void importFiles(Array.from(event.dataTransfer.files), screenToWorld(localPoint(event.clientX, event.clientY), doc.view)); }}>
-          <div className="studio-world" style={{ transform: `translate(${doc.view.x}px, ${doc.view.y}px) scale(${doc.view.zoom})` }}>
+          <div className="studio-world" data-overview={doc.view.zoom < .5 || undefined} data-small-nodes={phone && doc.view.zoom < .76 || undefined} style={{ transform: `translate(${doc.view.x}px, ${doc.view.y}px) scale(${doc.view.zoom})` }}>
             {sections.map(sec => {
               const insideCount = nodesInSection(sec, doc.nodes).length;
               const isSecSelected = selectedSectionId === sec.id;
@@ -1289,12 +1301,13 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
               </div>;
             })()}
             {groups.map(g => { const b = g.bounds; return <div key={g.id} className="studio-group" style={{ left: b.x - 20, top: b.y - 45, width: b.width + 40, height: b.height + 65 }}><button onPointerDown={e => begin(e, g.nodes.map(n => n.id))}><Frame size={13} /> 素材分组 · {g.nodes.length} 项</button></div>; })}
-            <CanvasConnections nodes={doc.nodes} edges={doc.edges} view={doc.view} viewport={size} visible={showConnections || Boolean(linkPreview)} color={dark ? '#777e98' : '#899775'}/><svg className="studio-connections" aria-label="正在连接素材">{linkPreview && <path className={`studio-link-preview ${linkPreview.target && !linkPreview.valid ? 'invalid' : ''}`} data-testid="connection-preview" d={`M${linkPreview.from.x},${linkPreview.from.y} C${linkPreview.from.x + 80},${linkPreview.from.y} ${linkPreview.to.x - 80},${linkPreview.to.y} ${linkPreview.to.x},${linkPreview.to.y}`} />}</svg>
-            {visibleNodes.map(node => <CanvasNodeCard key={node.id} node={node} isSelected={selected.includes(node.id)}
+            <CanvasConnections vertical={phone} nodes={doc.nodes} edges={doc.edges} view={doc.view} viewport={size} visible={showConnections || Boolean(linkPreview)} color={dark ? '#777e98' : '#899775'}/><svg className="studio-connections" aria-label="正在连接素材">{linkPreview && <path className={`studio-link-preview ${linkPreview.target && !linkPreview.valid ? 'invalid' : ''}`} data-testid="connection-preview" d={connectionPath(linkPreview.from, linkPreview.to, phone)} />}</svg>
+            {visibleNodes.map(node => <CanvasNodeCard key={node.id} vertical={phone} referenceLabel={labels.get(node.id)} node={node} isSelected={selected.includes(node.id)}
               incomingReady={Boolean(connecting || linkPreview)} outgoingReady={connecting === node.id || Boolean(linkPreview)}
               linkState={linkPreview?.target === node.id ? linkPreview.valid ? 'valid' : 'invalid' : ''} actions={nodeActions} />)}
           </div>
-          {!doc.nodes.length && !sections.length && <div className="studio-welcome" data-canvas-ui onPointerDown={e => e.stopPropagation()}><span className="studio-welcome-mark"><BrandMark size={56} /></span><p className="studio-eyebrow">A LITTLE SPACE. ENDLESS POSSIBILITIES.</p><h1>给灵感，一点自由。</h1><p>想法、参考图和新的作品，在这里自然连接。</p><div className="studio-start-actions"><button onClick={() => fileInput.current?.click()}><Plus size={17} /> 导入第一份素材</button><button onClick={() => add('text')}><Type size={16} /> 记下一个想法</button></div><div className="studio-start-label"><span /> 或者，从一个创作起点开始 <span /></div><div className="studio-template-grid"><button onClick={() => useTemplate('story')}><span className="template-symbol story">01 / 02 / 03</span><strong>短片分镜</strong><small>从故事到镜头，让叙事连贯</small><ArrowUpRight size={15} /></button><button onClick={() => useTemplate('product')}><span className="template-symbol product"><Frame size={27} /><Sparkles size={15} /></span><strong>产品视觉</strong><small>整理卖点，找到品牌的表达</small><ArrowUpRight size={15} /></button><button onClick={() => useTemplate('mood')}><span className="template-symbol mood"><i /><i /><i /></span><strong>灵感情绪板</strong><small>收集色彩、质感与视觉参考</small><ArrowUpRight size={15} /></button></div><p className="studio-welcome-tip">{phone?'单指拖动画布 · 双指缩放':'拖入文件或直接粘贴 · 点击左侧「划定分区」组织画布'}</p></div>}
+          {!doc.nodes.length && !sections.length && !panel && <CanvasWelcome phone={phone} importing={importing}
+            onCreate={kind => add(kind)} onImport={() => fileInput.current?.click()} onTemplate={useTemplate} />}
           {mode === 'section' && !sectionDraft && <div className="studio-mode-banner" data-canvas-ui>在画布上按住左键拖拽划定区域（单击创建标准大小）· 按 <kbd>Esc</kbd> 退出</div>}
           {marquee && <div className="studio-marquee" style={{ left: Math.min(marquee.a.x, marquee.b.x), top: Math.min(marquee.a.y, marquee.b.y), width: Math.abs(marquee.a.x - marquee.b.x), height: Math.abs(marquee.a.y - marquee.b.y) }} />}
         </div>
@@ -1310,33 +1323,53 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
           <button onClick={() => removeSection(selectedSection.id, false)} aria-label="移除分区框" title="仅移除分区边框，保留内部素材">解散框</button>
           {nodesInSection(selectedSection, doc.nodes).length > 0 && <button className="studio-ctx-danger" onClick={() => removeSection(selectedSection.id, true)} aria-label="连同内容删除" title="删除分区及内部素材"><Trash2 size={14} /></button>}
         </div>}
-        {!!selection.length && <div className="studio-selection-bar studio-context-toolbar" data-canvas-ui role="toolbar" aria-label="所选素材操作" style={{ left: selToolbarLeft, top: selToolbarTop }}>
-          <span className="studio-sel-count">{selection.length} 项已选</span>
-          {selection.length > 1 && <select className="studio-batch-connect" aria-label="批量连接到视频节点" value="" onChange={e => connectSelectionToVideo(e.target.value)}><option value="" disabled>连接到视频…</option>{connectableVideos.map(n => <option key={n.id} value={n.id} disabled={n.job?.status === 'running'}>{n.title}{n.job?.status === 'running' ? '（生成中）' : ''}</option>)}</select>}
-          {twoSelectedImages.length === 2 && <button className="studio-ctx-chip" onClick={() => setCompare(twoSelectedImages)}><Layers3 size={13} />并排对比这两张图</button>}
-          {active?.kind === 'image' && active.src && <><button className="studio-ctx-chip" onClick={() => continueCreation('image')}><Sparkles size={13} />继续修改</button><button className="studio-ctx-chip" onClick={() => continueCreation('video')}><Video size={13} />生成视频</button></>}
-          {active?.kind === 'video' && active.src && <button className="studio-ctx-chip" onClick={editVideo}><Video size={13}/>编辑视频 · 保留原片</button>}
-          {active && <button className="studio-ctx-chip" onClick={() => { const node = { ...newNode('image', { x: active.x + active.width + 120, y: active.y }), generator: true }; commit(d => ({ ...d, nodes: [...d.nodes, node], edges: [...d.edges, { id: uid(), from: active.id, to: node.id }] })); setSelected([node.id]); setPanel(true); }}>＋ 连接下一步</button>}
-          {active?.kind === 'image' && active.src && <button className="studio-ctx-chip" onClick={() => setImageTools(active)}>裁剪 / 旋转</button>}
-          {active && <button className="studio-ctx-chip" onClick={() => setNodeHistory(active.id)}>节点历史 · {active.versions?.length || 0}</button>}
-          <button className="studio-ctx-chip" onClick={wrapSelectionInSection} title="用分区框包裹所选素材"><Frame size={13} />划为分区</button>
-          <span className="studio-bar-sep" />
-          <button onClick={duplicate} aria-label="复制所选" title="复制 Ctrl / ⌘ D"><Copy size={14} /></button>
-          <button onClick={() => commit(d => ({ ...d, nodes: arrange(d.nodes, selected) }))} aria-label="排列所选" title="整齐排列"><LayoutGrid size={14} /></button>
-          {selection.length > 1 && <button onClick={group} aria-label="组合所选" title="组合 Ctrl / ⌘ G"><Frame size={14} /></button>}
-          {selection.some(n => n.group) && <button className="studio-ctx-chip" onClick={() => commit(d => ({ ...d, nodes: d.nodes.map(n => selected.includes(n.id) ? { ...n, group: undefined } : n) }))}>取消分组</button>}
-          {active && selectedHasEdges && <button onClick={() => commit(d => ({ ...d, edges: d.edges.filter(e => e.from !== active.id && e.to !== active.id) }))} aria-label="断开素材连线" title="断开此素材的连线"><Link2 size={14} /></button>}
-          {active?.src && <button onClick={() => setPreview(active)} aria-label="预览素材" title="放大预览"><Maximize size={14} /></button>}
-          {active?.src && <button onClick={() => void downloadNode(active)} aria-label="下载素材" title="下载到本地"><Download size={14} /></button>}
-          <button className="studio-ctx-danger" onClick={remove} disabled={selection.every(n => n.job?.status === 'running')} aria-label="删除所选" title="删除，可撤销"><Trash2 size={14} /></button>
-          <button className="studio-selection-create" onClick={() => setPanel(true)}><Sparkles size={13} /> 创作</button>
+        {!!selection.length && !panel && <div className={`board-selection ${phone ? 'board-dock' : ''}`} data-canvas-ui role="toolbar"
+          aria-label="所选素材操作" style={phone ? undefined : { left: selToolbarLeft, top: selToolbarTop }}>
+          <button className="board-primary" aria-label="创作" onClick={() => setPanel(true)}>
+            {active ? <PencilLine size={17}/> : <Sparkles size={17}/>}{active ? phone ? '继续创作' : '编辑创作' : '创作'}
+          </button>
+          {active?.src && <button onClick={() => void downloadNode(active)} aria-label="下载素材" title="下载到本地"><Download size={16}/>下载</button>}
+          {active && <>
+            <hr/>
+            <button aria-label="＋ 连接下一步" onClick={() => {
+              const node = { ...nextNode(active, 'image', phone), generator: true };
+              commit(d => ({ ...d, nodes: [...d.nodes, node], edges: [...d.edges, { id: uid(), from: active.id, to: node.id }] }));
+              setSelected([node.id]); setPanel(true);
+            }}><Link2 size={16}/>{phone ? '连接' : '连接下一步'}</button>
+          </>}
+          {!active && <>
+            <span>{selection.length} 项已选</span>
+            <select className="studio-batch-connect" aria-label="批量连接到视频节点" value="" onChange={e => connectSelectionToVideo(e.target.value)}>
+              <option value="" disabled>连接到视频…</option>
+              {connectableVideos.map(n => <option key={n.id} value={n.id} disabled={n.job?.status === 'running'}>{n.title}{n.job?.status === 'running' ? '（生成中）' : ''}</option>)}
+            </select>
+            {twoSelectedImages.length === 2 && !phone && <button onClick={() => setCompare(twoSelectedImages)}><Layers3 size={15}/>并排对比这两张图</button>}
+          </>}
+          <SelectionMore key={active?.id || 'multiple'} phone={phone} above={phone || selToolbarTop > size.height / 2}>
+            {twoSelectedImages.length === 2 && phone && <button onClick={() => setCompare(twoSelectedImages)}><Layers3 size={15}/>并排对比这两张图</button>}
+            {active?.src && <button onClick={() => setPreview(active)}><Maximize size={15}/>预览素材</button>}
+            {active?.kind === 'image' && active.src && <>
+              <button onClick={() => continueCreation('image')}><Sparkles size={15}/>继续修改</button>
+              <button onClick={() => continueCreation('video')}><Video size={15}/>生成视频</button>
+              <button onClick={() => setImageTools(active)}><Crop size={15}/>裁剪 / 旋转</button>
+            </>}
+            {active?.kind === 'video' && active.src && <button onClick={editVideo}><Video size={15}/>编辑视频 · 保留原片</button>}
+            {active && <button onClick={() => setNodeHistory(active.id)}><HistoryIcon size={15}/>节点历史 · {active.versions?.length || 0}</button>}
+            <button onClick={wrapSelectionInSection}><Frame size={15}/>划为分区</button>
+            <button onClick={duplicate} title="复制 Ctrl / ⌘ D"><Copy size={15}/>复制所选</button>
+            <button onClick={() => commit(d => ({ ...d, nodes: arrange(d.nodes, selected) }))}><LayoutGrid size={15}/>排列所选</button>
+            {selection.length > 1 && <button onClick={group} title="组合 Ctrl / ⌘ G"><Frame size={15}/>组合所选</button>}
+            {selection.some(n => n.group) && <button onClick={() => commit(d => ({ ...d, nodes: d.nodes.map(n => selected.includes(n.id) ? { ...n, group: undefined } : n) }))}><Frame size={15}/>取消分组</button>}
+            {active && selectedHasEdges && <button onClick={() => commit(d => ({ ...d, edges: d.edges.filter(e => e.from !== active.id && e.to !== active.id) }))}><Link2 size={15}/>断开素材连线</button>}
+            <button className="board-delete" onClick={remove} disabled={selection.every(n => n.job?.status === 'running')} title="删除，可撤销"><Trash2 size={15}/>删除所选</button>
+          </SelectionMore>
         </div>}
         {library && <ProjectLibrary document={doc} projects={projects} selected={active} onClose={()=>setLibrary(false)} onFocus={focusNode} onReuse={reuse} onReference={(p,n)=>{if(active)applyAssets([{...n,origin:{projectId:p.id,nodeId:n.id,title:p.title}}],{id:active.id,mode:'reference'});}} onMove={(id,folder)=>commit(d=>({...d,nodes:d.nodes.map(n=>n.id===id?{...n,assetFolder:folder}:n)}))} onCreateFolder={name=>update({...docRef.current,assetFolders:[...new Set([...(docRef.current.assetFolders||[]),name])].slice(0,100)})} onUpload={(files,folder)=>void importFiles(files,center(),undefined,false,folder)} onDownload={n=>void downloadNode(n)}/>}
-        {context && <div className="studio-context" data-canvas-ui role="menu" aria-label={contextNode ? '节点操作' : context.link ? '添加并连接节点' : '添加节点'} style={{ left: clamp(context.x, 8, Math.max(8, size.width - 206)), top: clamp(context.y, 8, Math.max(8, size.height - 340)) }}>
+        {context && <div className="studio-context" data-canvas-ui role="menu" aria-label={contextNode ? '节点操作' : context.link ? '添加并连接节点' : '添加节点'} style={{ left: clamp(context.x, 8, Math.max(8, size.width - 206)), top: clamp(context.y, 8, Math.max(8, size.height - (phone ? 440 : 386))) }}>
           {contextNode ? <>
             <p className="studio-context-title">{contextNode.title}</p>
             <button role="menuitem" onClick={() => { duplicate(); setContext(null); }}><Copy size={15}/> 复制节点</button>
-            <button role="menuitem" onClick={() => { const node = { ...newNode(contextNode.kind, { x: contextNode.x + contextNode.width + 60, y: contextNode.y }), generator: contextNode.kind !== 'text' }; commit(d => ({ ...d, nodes: [...d.nodes, node] })); setSelected([node.id]); setContext(null); setPanel(node.kind !== 'text'); }}><Plus size={15}/> 克隆空节点</button>
+            <button role="menuitem" onClick={() => { const node = { ...nextNode(contextNode, contextNode.kind, phone), generator: contextNode.kind !== 'text' }; commit(d => ({ ...d, nodes: [...d.nodes, node] })); setSelected([node.id]); setContext(null); setPanel(node.kind !== 'text'); }}><Plus size={15}/> 克隆空节点</button>
             {contextNode.kind !== 'text' && <button role="menuitem" onClick={() => { setPanel(true); setContext(null); }}><Sparkles size={15}/> 打开创作面板</button>}
             {contextNode.src && <><hr/><button role="menuitem" onClick={() => { setPreview(contextNode); setContext(null); }}><Maximize size={15}/> 预览素材</button><button role="menuitem" onClick={() => { void downloadNode(contextNode); setContext(null); }}><Download size={15}/> 下载素材</button></>}
             {!!contextNode.versions?.length && <button role="menuitem" onClick={() => { setNodeHistory(contextNode.id); setContext(null); }}><Layers3 size={15}/> 生成历史</button>}
@@ -1349,14 +1382,14 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
             const link = context.link;
             if (!link) { add(kind, screenToWorld(context, doc.view)); return; }
             if (!docRef.current.nodes.some(n => n.id === link.id)) { setContext(null); return; }
-            const node = { ...newNode(kind, link.at), generator: kind !== 'text' };
-            node.x = link.at.x - (link.side === 'in' ? node.width : 0); node.y = link.at.y - node.height / 2;
+            const node = { ...studioNode(kind, link.at), generator: kind !== 'text' };
+            node.x = link.at.x - (phone ? node.width / 2 : link.side === 'in' ? node.width : 0);
+            node.y = link.at.y - (phone ? link.side === 'in' ? node.height : 0 : node.height / 2);
             commit(d => ({ ...d, nodes: [...d.nodes, node], edges: [...d.edges, { id: uid(), from: link.side === 'out' ? link.id : node.id, to: link.side === 'out' ? node.id : link.id }] }));
             setContext(null); setSelected([node.id]); setPanel(kind !== 'text');
           }}><Icon size={15} /> 添加{kind === 'text' ? '文字' : kind === 'image' ? '图像节点' : kind === 'audio' ? '音频节点' : '视频节点'}</button>; })}
           {!context.link && <><hr/><button role="menuitem" onClick={() => { const at = screenToWorld(context, doc.view); const nextIdx = (docRef.current.sections?.length || 0) + 1; const sec = newSection({ x: at.x - 40, y: at.y - 40 }, { width: 680, height: 460 }, nextIdx); commit(d => ({ ...d, sections: [...(d.sections || []), sec] })); setSelected([]); setSelectedSectionId(sec.id); setContext(null); }}><Frame size={15}/> 在此添加分区</button><button role="menuitem" onClick={() => { setAssetIntent(null); setAssetBrowser(true); setContext(null); }}><FolderOpen size={15}/> 生成资产库</button><button role="menuitem" onClick={() => { setBatch(true); setContext(null); }}><LayoutGrid size={15}/> 批量创建节点</button></>}
           {!context.link && <button role="menuitem" onClick={() => { fit(); setContext(null); }}><Maximize size={15} /> 查看全部素材</button>}<button role="menuitem" onClick={() => setContext(null)}><X size={15} /> 关闭菜单</button></>}</div>}
-        <div className="studio-bottom-left"><span className="studio-board-count"><span /> {doc.nodes.length} 个素材{sections.length ? ` · ${sections.length} 个分区` : ''}{running && ' · 正在生成'}</span><span className="studio-key-hint"><kbd>拖空白</kbd> 平移 <kbd>S</kbd> 划分区 <kbd>Shift+拖空白</kbd> 框选 <kbd>Alt+拖卡片</kbd> 复制</span></div>
         <div className="studio-navigation">
           {(!!doc.nodes.length || !!sections.length) && <div className="studio-minimap" data-canvas-ui title="点击或拖动定位画布"
             onPointerDown={e => { if (e.button !== 0) return; e.stopPropagation(); minimapDrag.current = e.pointerId; e.currentTarget.setPointerCapture(e.pointerId); scrubMinimap(e); }}
@@ -1365,15 +1398,9 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
             onPointerCancel={() => { flushInteraction(); minimapDrag.current = null; }}
             onLostPointerCapture={() => { flushInteraction(); minimapDrag.current = null; }}
           ><svg viewBox="0 0 168 98" aria-label="画布缩略图">{sections.map(s => <rect key={s.id} x={10 + (s.x - miniBounds.x) * miniScale} y={10 + (s.y - miniBounds.y) * miniScale} width={s.width * miniScale} height={s.height * miniScale} rx="3" className={`section color-${s.color}`} />)}<CanvasMinimapNodes nodes={doc.nodes} selected={selected} origin={miniBounds} scale={miniScale} /><rect className="viewport" x={10 + (-doc.view.x / doc.view.zoom - miniBounds.x) * miniScale} y={10 + (-doc.view.y / doc.view.zoom - miniBounds.y) * miniScale} width={size.width / doc.view.zoom * miniScale} height={size.height / doc.view.zoom * miniScale} /></svg></div>}
-          <div className="studio-zoom" role="toolbar" aria-label="画布视图工具">
-            <button className={mode === 'select' ? 'active' : ''} onClick={() => setMode('select')} aria-label="选择工具" title="智能指针 V · 拖空白平移 / Shift+拖空白框选"><MousePointer2 size={18} /></button>
-            <button className={mode === 'box' ? 'active' : ''} onClick={() => setMode('box')} aria-label="框选工具" title="框选工具 B · 左键直接拉框多选"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeDasharray="4 3"><rect x="3" y="3" width="18" height="18" rx="3" /></svg></button>
-            <button className={mode === 'section' ? 'active' : ''} onClick={() => { setMode(m => m === 'section' ? 'select' : 'section'); setSelected([]); setPanel(false); }} aria-label="分区工具" title="划定分区 S · 在画布拖拽划出区域"><Frame size={17} /></button>
-            <button className={mode === 'hand' ? 'active' : ''} onClick={() => setMode('hand')} aria-label="平移工具" title="纯平移 H · 按住空格无视卡片强制平移"><Hand size={18} /></button><hr />
-<button onClick={() => update({ ...doc, view: zoomAround(doc.view, { x: size.width / 2, y: size.height / 2 }, 1 / 1.2) })} aria-label="缩小画布"><Minus size={15} /></button><button onClick={() => update({ ...doc, view: zoomAround(doc.view, { x: size.width / 2, y: size.height / 2 }, 1 / doc.view.zoom) })} title="恢复 100%">{Math.round(doc.view.zoom * 100)}%</button><button onClick={() => update({ ...doc, view: zoomAround(doc.view, { x: size.width / 2, y: size.height / 2 }, 1.2) })} aria-label="放大画布"><Plus size={15} /></button><button onClick={() => fit()} aria-label="查看全部素材" title="适应画布 F"><Maximize size={15} /></button><hr/><button aria-label={showConnections ? '隐藏连线' : '显示连线'} title="显示 / 隐藏连线" onClick={() => setShowConnections(v => !v)}>{showConnections ? <Eye size={16}/> : <EyeOff size={16}/>}</button><button aria-label={dark ? '浅色画布' : '深色画布'} title={dark ? '切换到灵感浅色 · 鼠尾草绿 / 暖沙 / 奶油米' : '切换到经典黑色'} onClick={() => { const next = !dark; setDark(next); localStorage.setItem('canvas-theme', next ? 'dark' : 'light'); }}>{dark ? <Sun size={16}/> : <Moon size={16}/>}</button><hr/><button className="studio-icon" disabled={!history.past.length || running} onClick={() => undo('undo')} aria-label="撤销" title="撤销 Ctrl / ⌘ Z"><Undo2 size={17} /></button><button className="studio-icon" disabled={!history.future.length || running} onClick={() => undo('redo')} aria-label="重做" title="重做 Ctrl / ⌘ Shift Z"><Redo2 size={17} /></button></div>
         </div>
       {active && mjImages.length === 4 && <MjImagePicker key={active.id + ':' + mjImages[0].id} node={active} versions={mjImages} view={doc.view} viewport={size} onSelect={version => selectImageVersion(active.id, version)} />}
-      {panel && <div ref={composerElement} className="studio-composer-anchor" data-canvas-ui style={{ left: composerLeft, top: composerTop, width: composerWidth }}><GeneratorPanel onPreviewReference={setPreview} document={doc} projects={projects}
+      {panel && <div ref={composerElement} className="studio-composer-anchor" data-canvas-ui style={composerStyle}><GeneratorPanel onPreviewReference={setPreview} document={doc} projects={projects}
       onSmartReferences={(draft, result, limits) => {
         const current = docRef.current;
         const plan = planSmartReferences(current, projects, active, references, draft, result, limits, center());
@@ -1395,7 +1422,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
         const result=insertReference(draft.prompt,start,end,referenceLabel(bindings,picked.id)!);
         update({...docRef.current,drafts:{...docRef.current.drafts,[target.id]:{...draft,prompt:result.prompt,referenceBindings:bindings}}});
         return {...result,bindings};
-      }} onPickReferences={kind => {const target=referenceTarget(kind);openAssets(target.id,'reference');}} onFocus={active ? focusActive : undefined} onReorderReference={active ? (id, direction) => { const incoming = docRef.current.edges.filter(e => e.to === active.id); const index = incoming.findIndex(e => e.from === id); const next = index + direction; if (index < 0 || next < 0 || next >= incoming.length) return; [incoming[index], incoming[next]] = [incoming[next], incoming[index]]; commit(d => ({...d, edges:[...d.edges.filter(e => e.to !== active.id), ...incoming]})); } : undefined} importing={importing} onUploadReferences={kind => uploadReferences(kind)} onDropReferences={(kind, files) => uploadReferences(kind, files)} key={active?.id || "general"} draft={doc.drafts?.[active?.id || "general"]} onDraft={draft => { const key = active?.id || "general"; if (JSON.stringify(docRef.current.drafts?.[key]) !== JSON.stringify(draft)) update({ ...docRef.current, drafts: { ...docRef.current.drafts, [key]: draft } }); }} onRemoveReference={active && (active.generator || !active.src) ? id => { commit(d => ({ ...d, edges: d.edges.filter(e => !(e.from === id && e.to === active.id)) })); } : undefined} references={references} selected={active} busy={active?.job?.status === 'running'} onClose={() => setPanel(false)} onGenerate={options => void generate(options)} onConnect={() => { setLibrary(true); setNotice('选中一张图片即可作为参考；按 Shift 可选择多张。'); }} /></div>}
+      }} onPickReferences={kind => {const target=referenceTarget(kind);openAssets(target.id,'reference');}} onFocus={active ? () => focusActive() : undefined} onReorderReference={active ? (id, direction) => { const incoming = docRef.current.edges.filter(e => e.to === active.id); const index = incoming.findIndex(e => e.from === id); const next = index + direction; if (index < 0 || next < 0 || next >= incoming.length) return; [incoming[index], incoming[next]] = [incoming[next], incoming[index]]; commit(d => ({...d, edges:[...d.edges.filter(e => e.to !== active.id), ...incoming]})); } : undefined} importing={importing} onUploadReferences={kind => uploadReferences(kind)} onDropReferences={(kind, files) => uploadReferences(kind, files)} key={active?.id || "general"} draft={doc.drafts?.[active?.id || "general"]} onDraft={draft => { const key = active?.id || "general"; if (JSON.stringify(docRef.current.drafts?.[key]) !== JSON.stringify(draft)) update({ ...docRef.current, drafts: { ...docRef.current.drafts, [key]: draft } }); }} onRemoveReference={active && (active.generator || !active.src) ? id => { commit(d => ({ ...d, edges: d.edges.filter(e => !(e.from === id && e.to === active.id)) })); } : undefined} references={references} selected={active} busy={active?.job?.status === 'running'} onClose={closeComposer} onGenerate={options => void generate(options)} onConnect={() => { setLibrary(true); setNotice('选中一张图片即可作为参考；按 Shift 可选择多张。'); }} /></div>}
         {notice && <div className="studio-toast" role="status"><span>{notice}</span><button onClick={() => setNotice('')} aria-label="关闭提示"><X size={15} /></button></div>}
       </div>
 
@@ -1408,7 +1435,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
     {batch && <div className="studio-overlay"><section className="studio-batch-dialog" role="dialog" aria-modal="true" aria-label="批量创建生成节点"><header><h2>批量创建生成节点</h2><button onClick={() => setBatch(false)} aria-label="关闭批量节点">✕</button></header><p>每行一个提示词，最多 20 个。先创建草稿，再按节点设置模型与参考图。</p><label>节点类型<select value={batchKind} onChange={e => setBatchKind(e.target.value as 'image' | 'video')}><option value="image">图片生成</option><option value="video">视频生成</option></select></label><textarea aria-label="批量节点提示词" value={batchText} onChange={e => setBatchText(e.target.value)} placeholder={'远景：晨雾中的山间湖泊\n近景：人物沿湖边小路前行\n特写：阳光透过树叶落在水面'} /><button className="studio-primary-action" onClick={createBatch}>创建节点 · 不产生生成费用</button></section></div>}
     {historyNode && <div className="studio-overlay"><section className="studio-node-history" role="dialog" aria-modal="true" aria-label="节点生成历史"><header><div><h2>{historyNode.title} · 生成历史</h2><p>每次生成的结果都保留在节点中</p></div><button onClick={() => setNodeHistory(null)} aria-label="关闭节点历史">✕</button></header><div className="studio-version-grid">{[...(historyNode.versions || [])].reverse().map(v => <article key={v.id}>{historyNode.kind === 'image' ? <img src={v.src} alt="历史生成结果"/> : historyNode.kind === 'audio' ? <audio src={v.src} controls/> : <video src={playable(v.src)} controls preload="metadata"/>}<small title="北京时间">{formatBeijingTime(new Date(v.createdAt))} · {zhiyingVideoDisplayName(v.model) || v.model || '生成结果'}</small><p>{v.prompt}</p><div><button disabled={historyNode.job?.status === 'running'} onClick={() => { commit(d => ({ ...d, nodes: d.nodes.map(n => n.id === historyNode.id ? { ...n, src: v.src, text: v.prompt, model: v.model, ratio: v.ratio, settings:{resolution:v.resolution || '1K',seconds:historyNode.settings?.seconds || 5,mjOptions:v.mjOptions}, job: { status: 'done', contentId: v.contentId, message: '已恢复历史版本' } } : n), drafts: { ...d.drafts, [historyNode.id]: { kind: historyNode.kind === 'text' ? 'image' : historyNode.kind, prompt: v.prompt, mjOptions:v.mjOptions, model: v.model || '', ratio: v.ratio || '16:9', resolution: v.resolution || '1K', seconds: historyNode.settings?.seconds || 5 } } })); setNodeHistory(null); setPanel(false); }}>设为当前版本</button><button onClick={() => { addAssets([{ ...newNode(historyNode.kind, center()), src: v.src, text: v.prompt, model: v.model, settings:{resolution:v.resolution || '1K',seconds:5,mjOptions:v.mjOptions}, title: `${historyNode.title} · 历史版本` }]); setNodeHistory(null); }}>复制到画布</button></div></article>)}</div>{!historyNode.versions?.length && <p>此节点还没有生成结果。生成后可以在这里比较、恢复或复制各个版本。</p>}</section></div>}
     {projectMenu && <div className="studio-overlay" onClick={() => setProjectMenu(false)}><section className="studio-project-menu" role="dialog" aria-modal="true" aria-label="画布项目" onClick={e => e.stopPropagation()}><header><h2>我的创作空间</h2><button className="studio-icon" onClick={() => setProjectMenu(false)} aria-label="关闭项目列表"><X size={18} /></button></header><label className="studio-field">当前画布名称<input value={doc.title} maxLength={80} onChange={e => update({ ...docRef.current, title: e.target.value })} /></label><div className="studio-project-list">{projects.map(p => <button key={p.id} onClick={() => { onSwitch(p.id); setProjectMenu(false); }}><Layers3 size={18} /><span><strong>{p.title || '未命名画布'}</strong><small>{p.nodes.length} 个素材</small></span>{p.id === doc.id && <Check size={15} />}</button>)}</div><div className="studio-project-actions"><button onClick={() => onCreate(newDocument(`新画布 ${projects.length + 1}`))}><Plus size={16} /> 新建画布</button><button onClick={() => backupInput.current?.click()}><Upload size={16} /> 导入备份</button></div><p>{status}</p>{onImportGuest && <button className="studio-import-guest" onClick={() => void onImportGuest()}>导入此浏览器的访客作品</button>}<p>访客保存在此浏览器；登录后自动同步到账户。云端暂不可用时可继续编辑，导出备份可独立保存作品。</p></section></div>}
-    {help && <div className="studio-overlay" onClick={() => setHelp(false)}><section className="studio-help" role="dialog" aria-modal="true" aria-label="画布操作帮助" onClick={e => e.stopPropagation()}><header><div><span className="studio-eyebrow">MAKE YOURSELF AT HOME</span><h2>顺手的小技巧</h2></div><button className="studio-icon" onClick={() => setHelp(false)} aria-label="关闭操作帮助"><X size={18} /></button></header><dl>{[['左键拖动空白处', '直接平移画布（单击空白取消选中）'], ['S / 划定分区', '在画布拖拽划定区域框，整体组织与拖动卡片'], ['Shift + 拖动空白处 / B', '拉框多选素材'], ['Alt / Option + 拖动卡片/分区', '原地克隆并拖走'], ['Shift + 拖动卡片/分区', '水平 / 垂直正交直线对齐移动'], ['空格 + 拖动 / 中键 / 右键拖动', '无视卡片阻挡，强制平移画布'], ['V / B / S / H', '切换智能指针 / 框选 / 分区 / 纯平移工具'], ['鼠标滚轮 / 触控板捏合', '以指针位置为中心缩放'], ['触控板双指滑动', '平移画布'], ['Shift + 单击', '增减多选素材'], ['Ctrl / ⌘ Z / Shift Z', '撤销 / 重做'], ['Ctrl / ⌘ D / G', '复制 / 组合所选素材'], ['F', '一键查看全部'], ['双击节点', '打开创作面板'], ['T / 添加文字', '创建文字节点']].map(([keys, label]) => <div key={keys}><dt>{label}</dt><dd>{keys}</dd></div>)}</dl><p>按住卡片右侧连接点，拖到另一张卡片左侧，松手完成关联；也可反向拖拽或逐点点击。拖动时按 Esc 取消。选中素材后，可在卡片正上方工具条排列、划为分区、复制和下载。</p></section></div>}
+    {help && <div className="studio-overlay" onClick={() => setHelp(false)}><section className="studio-help" role="dialog" aria-modal="true" aria-label="画布操作帮助" onClick={e => e.stopPropagation()}><header><div><span className="studio-eyebrow">MAKE YOURSELF AT HOME</span><h2>顺手的小技巧</h2></div><button className="studio-icon" onClick={() => setHelp(false)} aria-label="关闭操作帮助"><X size={18} /></button></header><dl>{[['左键拖动空白处', '直接平移画布（单击空白取消选中）'], ['S / 划定分区', '在画布拖拽划定区域框，整体组织与拖动卡片'], ['Shift + 拖动空白处 / B', '拉框多选素材'], ['Alt / Option + 拖动卡片/分区', '原地克隆并拖走'], ['Shift + 拖动卡片/分区', '水平 / 垂直正交直线对齐移动'], ['空格 + 拖动 / 中键 / 右键拖动', '无视卡片阻挡，强制平移画布'], ['V / B / S / H', '切换智能指针 / 框选 / 分区 / 纯平移工具'], ['鼠标滚轮 / 触控板捏合', '以指针位置为中心缩放'], ['触控板双指滑动', '平移画布'], ['Shift + 单击', '增减多选素材'], ['Ctrl / ⌘ Z / Shift Z', '撤销 / 重做'], ['Ctrl / ⌘ D / G', '复制 / 组合所选素材'], ['F', '一键查看全部'], ['双击节点', '打开创作面板'], ['T / 添加文字', '创建文字节点']].map(([keys, label]) => <div key={keys}><dt>{label}</dt><dd>{keys}</dd></div>)}</dl><p>{phone ? '单指拖动空白处平移，双指缩放。把上方卡片的底部连接点拖到另一张卡片顶部，或依次点击两个连接点。选中素材后在底部下载或继续创作。' : '按住卡片右侧连接点，拖到另一张卡片左侧，松手完成关联。也可反向拖拽或逐点点击。拖动时按 Esc 取消。选中素材后，在工具栏的更多菜单中可排列、划为分区或复制。'}</p></section></div>}
     {compare && <div className="studio-overlay" onClick={() => setCompare(null)}><section className="studio-compare" role="dialog" aria-modal="true" aria-label="版本对比" onClick={e => e.stopPropagation()}><header><h2>并排对比 · 保留每次探索</h2><button onClick={() => setCompare(null)} aria-label="关闭对比"><X size={20} /></button></header><div>{compare.map(n => <figure key={n.id}><img src={n.src} alt={n.title} /><figcaption><strong>{n.title}</strong><small>{[n.model, n.ratio, n.settings?.resolution].filter(Boolean).join(' · ') || '原始素材'}</small><p>{n.text || '未填写提示词'}</p><button onClick={() => { focusNode(n); setCompare(null); setPanel(true); }}>使用这个版本继续创作</button></figcaption></figure>)}</div></section></div>}
     {preview && (preview.kind === 'image' ? <CanvasImagePreview key={preview.src} src={preview.src!} title={preview.title} onClose={() => setPreview(null)}/> : <div className="studio-overlay studio-preview" onClick={() => setPreview(null)} role="dialog" aria-modal="true" aria-label="素材预览"><button className="studio-preview-close" onClick={() => setPreview(null)} aria-label="关闭预览"><X size={24} /></button>{preview.kind === 'audio' ? <audio src={preview.src} controls autoPlay onClick={e => e.stopPropagation()} /> : <video src={playable(preview.src!)} controls autoPlay onClick={e => e.stopPropagation()} />}<span>{preview.title}</span></div>)}
   </main>;

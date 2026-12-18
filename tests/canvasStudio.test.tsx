@@ -602,6 +602,7 @@ describe('canvas user workflows', () => {
     const board = mount({ ...newDocument(), nodes: [video] });
     fireEvent.pointerDown(screen.getByRole('article', { name: '原片' }), { button: 0, pointerId: 1 });
     fireEvent.pointerUp(screen.getByLabelText('无限画布编辑区'), { pointerId: 1 });
+    fireEvent.click(screen.getByRole('button', { name: '更多所选操作' }));
     fireEvent.click(screen.getByRole('button', { name: '编辑视频 · 保留原片' }));
     expect(board.current().nodes).toHaveLength(2); expect(streamGeneration).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.getByText('Test Video Edit', {exact:true})).toBeTruthy());
@@ -621,6 +622,7 @@ describe('canvas user workflows', () => {
     const board = mount({ ...newDocument(), nodes: [video] });
     fireEvent.pointerDown(screen.getByRole('article', { name: '长视频' }), { button: 0, pointerId: 1 });
     fireEvent.pointerUp(screen.getByLabelText('无限画布编辑区'), { pointerId: 1 });
+    fireEvent.click(screen.getByRole('button', { name: '更多所选操作' }));
     fireEvent.click(screen.getByRole('button', { name: '编辑视频 · 保留原片' }));
     await waitFor(() => expect(screen.getByText('Test Video Edit', {exact:true})).toBeTruthy());
     fireEvent.change(screen.getByLabelText('你想创作什么？'), { target: { value: '修改背景' } });
@@ -640,7 +642,9 @@ describe('canvas user workflows', () => {
     expect(screen.getByRole('menu', { name: '添加并连接节点' })).toBeTruthy();
     expect(board.current().nodes).toHaveLength(1);
     fireEvent.click(screen.getByRole('menuitem', { name: '添加视频节点' }));
-    expect(board.current().nodes[1]).toMatchObject({ kind: 'video', x: 760, y: 285, generator: true });
+    const added = board.current().nodes[1];
+    expect(added).toMatchObject({ kind: 'video', x: 760, generator: true });
+    expect(added.y + added.height / 2).toBe(420);
     expect(board.current().edges[0]).toMatchObject({ from: source.id, to: board.current().nodes[1].id });
     fireEvent.click(screen.getByRole('button', { name: '撤销', exact: true }));
     expect(board.current().nodes).toHaveLength(1); expect(board.current().edges).toHaveLength(0);
@@ -658,12 +662,15 @@ describe('canvas user workflows', () => {
     drag(); fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByRole('menu')).toBeNull(); expect(board.current().nodes).toHaveLength(1);
     drag(); fireEvent.click(screen.getByRole('menuitem', { name: '添加图像节点' }));
-    expect(board.current().nodes[1]).toMatchObject({ x: 50, y: 215 });
+    const added = board.current().nodes[1];
+    expect(added.x + added.width).toBe(350);
+    expect(added.y + added.height / 2).toBe(350);
     expect(board.current().edges[0]).toMatchObject({ from: board.current().nodes[1].id, to: target.id });
     await act(async () => {});
   });
   it('creates batch drafts without submitting and preserves each prompt', async () => {
     const board = mount();
+    fireEvent.click(screen.getByRole('button', { name: '更多画布操作' }));
     fireEvent.click(screen.getByRole('button', { name: '批量节点' }));
     fireEvent.change(screen.getByLabelText('批量节点提示词'), { target: { value: '晨雾湖泊\n日落湖泊\n星空湖泊' } });
     fireEvent.click(screen.getByRole('button', { name: '创建节点 · 不产生生成费用' }));
@@ -689,7 +696,7 @@ describe('canvas user workflows', () => {
     expect(board.current().nodes[1].versions?.map(v => v.src)).toEqual(['/previous.png', '/one.png', '/two.png']);
     expect(board.current().drafts?.[generator.id].prompt).toBe('新的场景');
     expect(streamGeneration).toHaveBeenCalledWith('image', expect.objectContaining({ prompt: '一致的角色设定\n\n新的场景', n: 2 }), expect.anything(), expect.anything());
-    fireEvent.click(screen.getByRole('button', { name: '节点历史 · 3' }));
+    fireEvent.click(screen.getByRole('button', { name: '历史版本 3' }));
     fireEvent.click(screen.getAllByRole('button', { name: '设为当前版本' })[2]);
     expect(board.current().nodes[1].src).toBe('/previous.png');
   });
@@ -772,6 +779,7 @@ describe('canvas user workflows', () => {
     const board = mount({ ...newDocument(), nodes: [reference] });
     fireEvent.pointerDown(screen.getByRole('article', { name: '参考图' }), { button: 0, pointerId: 1 });
     fireEvent.pointerUp(screen.getByLabelText('无限画布编辑区'), { pointerId: 1 });
+    fireEvent.click(screen.getByRole('button', { name: '更多所选操作' }));
     fireEvent.click(screen.getByRole('button', { name: '生成视频', exact: true }));
     expect(board.current().nodes[1].kind).toBe('video');
     expect(board.current().nodes[1].origin?.nodeId).toBe(reference.id);
@@ -822,6 +830,7 @@ describe('canvas user workflows', () => {
     const note = screen.getByLabelText('卡片文字');
     fireEvent.focus(note); fireEvent.change(note, { target: { value: '一个新的故事' } }); fireEvent.blur(note);
     expect(board.current().nodes[0].text).toBe('一个新的故事');
+    fireEvent.click(screen.getByRole('button', { name: '更多所选操作' }));
     fireEvent.click(screen.getByRole('button', { name: '删除所选', exact: true }));
     expect(board.current().nodes).toHaveLength(0);
     fireEvent.click(screen.getByRole('button', { name: '撤销', exact: true }));
@@ -1545,7 +1554,8 @@ describe('composer node anchoring',()=>{
     const anchor=panel.closest('.studio-composer-anchor') as HTMLElement;
     const assertAnchored=()=>{
       const view=board.current().view;
-      expect(parseFloat(anchor.style.top)).toBeCloseTo((node.y+node.height)*view.zoom+view.y+16);
+      const bottomLimit = 700 - 352 - 20;
+      expect(parseFloat(anchor.style.top)).toBeCloseTo(Math.min(bottomLimit, (node.y+node.height)*view.zoom+view.y+16));
       expect(parseFloat(anchor.style.left)+parseFloat(anchor.style.width)/2).toBeCloseTo((node.x+node.width/2)*view.zoom+view.x);
     };
     assertAnchored();
@@ -1653,7 +1663,7 @@ describe('smooth canvas ergonomics & sections', () => {
     const board = mount({ ...newDocument(), nodes: [node], view: { x: 0, y: 0, zoom: 0.4 } });
     const stage = screen.getByLabelText('无限画布编辑区');
 
-    expect(stage.style.backgroundSize).toBe(`${96 * 0.4}px ${96 * 0.4}px`);
+    expect(stage.style.backgroundSize).toBe(`${48 * 0.4}px ${48 * 0.4}px`);
 
     const z0 = board.current().view.zoom;
     fireEvent.wheel(stage, { deltaMode: 0, deltaX: 0, deltaY: 24, clientX: 200, clientY: 200 });
@@ -1699,7 +1709,8 @@ describe('smooth canvas ergonomics & sections', () => {
     const cardB = screen.getByRole('article', { name: '原卡B' });
     fireEvent.pointerDown(cardB, { button: 0, shiftKey: true, pointerId: 5, clientX: 500, clientY: 120 });
     fireEvent.pointerUp(stage, { shiftKey: true, pointerId: 5, clientX: 500, clientY: 120 });
-    expect(screen.getByText('1 项已选')).toBeTruthy();
+    expect(screen.queryByText('2 项已选')).toBeNull();
+    expect(document.querySelectorAll('.studio-node.is-selected')).toHaveLength(1);
 
     fireEvent.pointerDown(cardA, { button: 0, altKey: true, pointerId: 6, clientX: 150, clientY: 150 });
     fireEvent.pointerMove(stage, { altKey: true, pointerId: 6, clientX: 250, clientY: 230 });
@@ -1773,4 +1784,76 @@ it.each([0,1])('channel C canvas enforces required reference count %s',async cou
  const button=screen.getByRole('button',{name:'生成视频',exact:true});
  if(!count){await screen.findByText('图片数量需为 1–30');expect((button as HTMLButtonElement).disabled).toBe(true);fireEvent.click(button);expect(generate).not.toHaveBeenCalled();}
  else {await waitFor(()=>expect((button as HTMLButtonElement).disabled).toBe(false));fireEvent.click(button);expect(generate).toHaveBeenCalledWith(expect.objectContaining({model:'custom-channel-c',routingLimits:expect.objectContaining({minImages:1})}));}
+});
+
+describe('responsive studio navigation and history', () => {
+  const phoneLayout = () => {
+    vi.stubGlobal('matchMedia', (q: string) => ({
+      matches: q === '(max-width: 767px)', addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    }));
+  };
+
+  it('opens the blank node menu without adding a node and closes overflow without losing the selection', () => {
+    const board = mount();
+    const stage = screen.getByLabelText('无限画布编辑区');
+    fireEvent.doubleClick(stage, {clientX:405, clientY:175});
+    expect(board.current().nodes).toHaveLength(0);
+    fireEvent.click(screen.getByRole('menuitem', {name:'添加文字'}));
+    expect(board.current().nodes[0]).toMatchObject({x:405,y:175,kind:'text'});
+    const more = screen.getByRole('button',{name:'更多所选操作'});
+    fireEvent.click(more);
+    expect(screen.getByRole('button',{name:'复制所选'})).toBeTruthy();
+    fireEvent.keyDown(window, {key:'Escape'});
+    expect(screen.queryByRole('button',{name:'复制所选'})).toBeNull();
+    expect(more.getAttribute('aria-expanded')).toBe('false');
+    expect(document.querySelectorAll('.studio-node.is-selected')).toHaveLength(1);
+    expect(streamGeneration).not.toHaveBeenCalled();
+  });
+
+  it('preserves the saved draft, media, version IDs and bindings while using the phone dock and viewing history', async () => {
+    phoneLayout();
+    const image = {...newNode('image',{x:20,y:80}),title:'参考 A',src:'/photo.png'};
+    const version = {id:'original-version',src:'/original.mp4',contentId:425,createdAt:1000,prompt:'旧分镜'};
+    const video = {...newNode('video',{x:58,y:302}), title:'第一镜', generator:true, src:version.src,
+      versions:[version],job:{status:'done' as const,contentId:425}};
+    const draft = {kind:'video' as const, model:'test-video', prompt:'镜头移向 @Image1', ratio:'16:9',
+      videoMode:'reference' as const, resolution:'720p', seconds:5,referenceBindings:{图片1:image.id}};
+    const initial = {...newDocument(),nodes:[image,video],drafts:{[video.id]:draft},edges:[{id:'link',from:image.id,to:video.id}]};
+    const before = JSON.stringify(initial);
+    const board = mount(initial);
+    fireEvent.pointerDown(screen.getByRole('article',{name:video.title}),{pointerId:1,button:0});
+    fireEvent.pointerUp(screen.getByLabelText('无限画布编辑区'),{pointerId:1});
+    expect(screen.getByText('@Image1')).toBeTruthy();
+    expect(screen.queryByRole('navigation',{name:'手机画布操作'})).toBeNull();
+    expect(screen.getByRole('button',{name:'下载素材'})).toBeTruthy();
+    fireEvent.click(screen.getByRole('button',{name:'历史版本 1'}));
+    expect(screen.getByText('旧分镜')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button',{name:'关闭节点历史'}));
+    openSelectedComposer();
+    await waitFor(() => expect((screen.getByLabelText('你想创作什么？') as HTMLTextAreaElement).value).toBe(draft.prompt));
+    fireEvent.click(screen.getByRole('button',{name:'收起创作面板'}));
+    expect(board.current().view).toEqual(initial.view);
+    expect(board.current().drafts?.[video.id]).toMatchObject({prompt:draft.prompt,referenceBindings:draft.referenceBindings});
+    expect(board.current().edges).toEqual(initial.edges);
+    expect(board.current().nodes[1]).toMatchObject(video);
+    expect(JSON.stringify(initial)).toBe(before);
+    expect(streamGeneration).not.toHaveBeenCalled();
+  });
+
+  it('keeps view tools, asset import and batch creation reachable from the phone dock', () => {
+    phoneLayout();
+    const board = mount();
+    const dock = screen.getByRole('navigation',{name:'手机画布操作'});
+    fireEvent.click(within(dock).getByRole('button',{name:'更多'}));
+    const tools = within(screen.getByRole('group',{name:'画布操作'}));
+    expect(tools.getByRole('button',{name:'素材列表'})).toBeTruthy();
+    expect(tools.getByRole('button',{name:'导出画布'})).toBeTruthy();
+    fireEvent.click(tools.getByRole('button',{name:'放大画布'}));
+    expect(board.current().view.zoom).toBeGreaterThan(1);
+    fireEvent.click(tools.getByRole('button',{name:'批量节点'}));
+    expect(screen.getByLabelText('批量节点提示词')).toBeTruthy();
+    expect(screen.queryByRole('group',{name:'画布操作'})).toBeNull();
+    expect(board.current().nodes).toHaveLength(0);
+    expect(streamGeneration).not.toHaveBeenCalled();
+  });
 });
