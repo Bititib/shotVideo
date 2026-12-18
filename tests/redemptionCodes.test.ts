@@ -4,9 +4,12 @@ import { ensureFundLedger } from '../server/db/fundLedger.js';
 import {
   createRedemptionCodeBatch,
   ensureRedemptionCodesTable,
+  exportUnusedRedemptionCodes,
+  getRedemptionStoreConfig,
   listRedemptionCodes,
   listUserRedemptions,
   redeemPersonalBalanceCode,
+  saveRedemptionStoreConfig,
   voidRedemptionCodes,
 } from '../server/services/redemptionCodeService.js';
 import { normalizeRedemptionCode } from '../shared/redemptionCodes.js';
@@ -51,9 +54,9 @@ describe('Redemption Codes (Personal Balance Top-Up)', () => {
     db.close();
   });
 
-  it('normalizes user-typed codes ignoring whitespace, case, and hyphens', () => {
+  it('normalizes user-typed codes ignoring whitespace, case, BOM/zero-width chars, and hyphens', () => {
     expect(normalizeRedemptionCode('  lx-ab23-cd45-ef67 ')).toBe('LXAB23CD45EF67');
-    expect(normalizeRedemptionCode('lx ab23—cd45 ef67')).toBe('LXAB23CD45EF67');
+    expect(normalizeRedemptionCode('\uFEFFlx\u200B ab23—cd45\u200D ef67\u2060')).toBe('LXAB23CD45EF67');
   });
 
   it('creates batch codes, redeems strictly into personal balance (never org), logs fund_ledger, and blocks double redemption', () => {
@@ -161,5 +164,43 @@ describe('Redemption Codes (Personal Balance Top-Up)', () => {
     expect(() => createRedemptionCodeBatch(1, { count: 501, amount: 10 }, db)).toThrow();
     expect(() => createRedemptionCodeBatch(1, { count: 1, amount: 10.005 }, db)).toThrow('两位小数');
     expect(() => createRedemptionCodeBatch(1, { count: 1, amount: -5 }, db)).toThrow();
+  });
+
+  it('validates and persists storefront config while blocking unsafe URL protocols', () => {
+    expect(getRedemptionStoreConfig(db)).toEqual({ storeUrl: '', storeNotice: '' });
+    expect(() => saveRedemptionStoreConfig({ storeUrl: 'javascript:alert(1)' }, db)).toThrow('http:// 或 https://');
+    expect(() => saveRedemptionStoreConfig({ storeUrl: 'not-a-url' }, db)).toThrow('格式无效');
+
+    const saved = saveRedemptionStoreConfig({
+      storeUrl: 'https://www.ldxp.cn/shop/demo',
+      storeNotice: 'QQ内若打不开请复制到浏览器打开',
+    }, db);
+    expect(saved.storeUrl).toBe('https://www.ldxp.cn/shop/demo');
+    expect(getRedemptionStoreConfig(db)).toEqual(saved);
+  });
+
+  it('exports only unused and non-expired codes for storefront TXT import', () => {
+    const now = Date.UTC(2026, 11, 18, 4, 0, 0);
+    const activeBatch = createRedemptionCodeBatch(1, { count: 3, amount: 20, note: '正常批次' }, db, now);
+    const expiredBatch = createRedemptionCodeBatch(
+      1,
+      { count: 2, amount: 10, expiresAt: new Date(now + 5 * 60_000).toISOString(), note: '短效批次' },
+      db,
+      now,
+    );
+
+    // Redeem 1 and void 1 from activeBatch
+    redeemPersonalBalanceCode(2, activeBatch.codes[0], db, now);
+    const listed = listRedemptionCodes({ batchId: activeBatch.batchId }, db, now);
+    const voidTarget = listed.items.find(i => i.code === activeBatch.codes[1])!.id;
+    voidRedemptionCodes(1, { ids: [voidTarget] }, db, now);
+
+    // Advance time past expiredBatch expiry
+    const later = now + 10 * 60_000;
+    const exportedAll = exportUnusedRedemptionCodes({}, db, later);
+    expect(exportedAll.codes).toEqual([activeBatch.codes[2]]);
+
+    const exportedExpired = exportUnusedRedemptionCodes({ batchId: expiredBatch.batchId }, db, later);
+    expect(exportedExpired.codes).toEqual([]);
   });
 });

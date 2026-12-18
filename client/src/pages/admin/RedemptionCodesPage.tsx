@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Ban, Check, Copy, Download, Plus, RefreshCw, Search, Ticket } from 'lucide-react';
+import { Ban, Check, Copy, Download, ExternalLink, Plus, RefreshCw, Save, Search, Store, Ticket } from 'lucide-react';
 import { redemptionCodesApi } from '../../api/redemptionCodes';
 import { formatBeijingTime } from '../../../../shared/time';
 import type {
@@ -24,8 +24,8 @@ function formatMoney(v: number): string {
   return `¥${Number(v || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
-function downloadTextFile(filename: string, content: string, mime = 'text/plain;charset=utf-8') {
-  const blob = new Blob(['\uFEFF' + content], { type: mime });
+function downloadTextFile(filename: string, content: string, mime = 'text/plain;charset=utf-8', withBom = false) {
+  const blob = new Blob([withBom ? '\uFEFF' + content : content], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -62,6 +62,58 @@ export default function RedemptionCodesPage() {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [voidingId, setVoidingId] = useState<number | null>(null);
   const [voidingBatch, setVoidingBatch] = useState(false);
+  const [exportingUnused, setExportingUnused] = useState(false);
+
+  // Storefront link configuration (e.g., 链动小铺)
+  const [storeUrl, setStoreUrl] = useState('');
+  const [storeNotice, setStoreNotice] = useState('');
+  const [savingStore, setSavingStore] = useState(false);
+  const [storeFeedback, setStoreFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    redemptionCodesApi
+      .adminGetStoreConfig()
+      .then(cfg => {
+        setStoreUrl(cfg.storeUrl || '');
+        setStoreNotice(cfg.storeNotice || '');
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleSaveStoreConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingStore(true);
+    setStoreFeedback(null);
+    try {
+      const saved = await redemptionCodesApi.adminSaveStoreConfig({
+        storeUrl: storeUrl.trim(),
+        storeNotice: storeNotice.trim(),
+      });
+      setStoreUrl(saved.storeUrl);
+      setStoreNotice(saved.storeNotice);
+      setStoreFeedback({ type: 'ok', text: saved.storeUrl ? '发卡店铺配置已保存，用户个人中心已即时展示购卡入口。' : '已清空发卡店铺链接，前台购卡按钮已隐藏。' });
+    } catch (err: any) {
+      setStoreFeedback({ type: 'err', text: err?.message || '保存失败' });
+    } finally {
+      setSavingStore(false);
+    }
+  };
+
+  const handleExportUnusedTxt = async () => {
+    setExportingUnused(true);
+    setError('');
+    try {
+      const res = await redemptionCodesApi.adminExportUnusedTxt({
+        batchId: batchIdFilter || undefined,
+        search: search || undefined,
+      });
+      downloadTextFile(res.filename, res.text, 'text/plain;charset=utf-8', false);
+    } catch (err: any) {
+      setError(err?.message || '导出未使用卡密失败');
+    } finally {
+      setExportingUnused(false);
+    }
+  };
 
   const loadList = useCallback(async () => {
     setLoading(true);
@@ -218,6 +270,71 @@ export default function RedemptionCodesPage() {
         </div>
       </section>
 
+      {/* Storefront Config (链动小铺等发卡店铺) */}
+      <section className="rounded-xl border border-[#dfd9cd] bg-white p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-semibold text-base flex items-center gap-1.5">
+              <Store className="w-4 h-4 text-[#53684c]" />
+              发卡店铺入口配置（链动小铺等）
+            </h2>
+            <p className="text-xs opacity-65 mt-0.5">
+              填写链动小铺或其他发卡网店铺链接后，用户个人中心的「兑换码充值」卡片将自动显示「前往购买兑换码」按钮；留空则隐藏。
+            </p>
+          </div>
+          {storeUrl.trim() && (
+            <a
+              href={storeUrl.trim()}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 text-xs font-medium text-[#53684c] hover:underline"
+            >
+              预览店铺链接 <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          )}
+        </div>
+        <form onSubmit={handleSaveStoreConfig} className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
+          <label className="text-xs font-medium lg:col-span-5">
+            发卡店铺网址（http:// 或 https://）
+            <input
+              type="url"
+              maxLength={500}
+              value={storeUrl}
+              onChange={e => setStoreUrl(e.target.value)}
+              placeholder="例如：https://www.ldxp.cn/shop/你的店铺"
+              className={inputCls}
+            />
+          </label>
+          <label className="text-xs font-medium lg:col-span-5">
+            前台购卡提示语（选填）
+            <input
+              type="text"
+              maxLength={300}
+              value={storeNotice}
+              onChange={e => setStoreNotice(e.target.value)}
+              placeholder="例如：付款后自动发码，复制到上方即可充值；QQ内若打不开请复制到浏览器"
+              className={inputCls}
+            />
+          </label>
+          <button
+            type="submit"
+            disabled={savingStore}
+            className="lg:col-span-2 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#53684c] hover:bg-[#44573e] text-white px-4 py-2 text-sm font-medium h-[38px] disabled:opacity-50"
+          >
+            {savingStore ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+            {savingStore ? '保存中…' : '保存配置'}
+          </button>
+        </form>
+        {storeFeedback && (
+          <p
+            role={storeFeedback.type === 'err' ? 'alert' : 'status'}
+            className={`text-xs ${storeFeedback.type === 'err' ? 'text-red-700' : 'text-emerald-700'}`}
+          >
+            {storeFeedback.text}
+          </p>
+        )}
+      </section>
+
       {/* Batch Creation Form */}
       <section className="rounded-xl border border-[#dfd9cd] bg-white p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -337,6 +454,8 @@ export default function RedemptionCodesPage() {
                     downloadTextFile(
                       `redemption-${createdBatch.batchId}-${createdBatch.amount}yuan.txt`,
                       createdBatch.codes.join('\n'),
+                      'text/plain;charset=utf-8',
+                      false,
                     )
                   }
                   className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-50"
@@ -356,6 +475,7 @@ export default function RedemptionCodesPage() {
                       `redemption-${createdBatch.batchId}.csv`,
                       csv,
                       'text/csv;charset=utf-8',
+                      true,
                     );
                   }}
                   className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-50"
@@ -419,6 +539,16 @@ export default function RedemptionCodesPage() {
           className="rounded-lg bg-[#53684c] text-white px-4 py-2 text-sm font-medium h-[38px]"
         >
           查询
+        </button>
+        <button
+          type="button"
+          disabled={exportingUnused}
+          onClick={() => void handleExportUnusedTxt()}
+          title="仅导出当前筛选条件下未使用且未过期的兑换码（一行一个，无 BOM，可直接导入链动小铺）"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 px-3.5 py-2 text-sm font-medium h-[38px] disabled:opacity-50"
+        >
+          {exportingUnused ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+          {batchIdFilter ? `导出批次 ${batchIdFilter} 未用 TXT` : '导出未用卡密 TXT'}
         </button>
         {(statusFilter || search || batchIdFilter) && (
           <button

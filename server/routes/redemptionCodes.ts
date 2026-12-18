@@ -1,7 +1,7 @@
 import { Router, Response } from 'express';
 import rateLimit from 'express-rate-limit';
 import { authMiddleware, type AuthRequest } from '../middleware/auth.js';
-import { listUserRedemptions, redeemPersonalBalanceCode } from '../services/redemptionCodeService.js';
+import { getRedemptionStoreConfig, listUserRedemptions, redeemPersonalBalanceCode } from '../services/redemptionCodeService.js';
 
 const router = Router();
 router.use(authMiddleware);
@@ -23,6 +23,15 @@ router.post('/redeem', redeemLimiter, (req: AuthRequest, res: Response) => {
     res.json(result);
   } catch (error: any) {
     res.status(error?.status || 500).json({ error: error?.message || '兑换失败，请稍后重试' });
+  }
+});
+
+router.get('/config', (_req: AuthRequest, res: Response) => {
+  res.setHeader('Cache-Control', 'private, no-store');
+  try {
+    res.json(getRedemptionStoreConfig());
+  } catch (error: any) {
+    res.status(error?.status || 500).json({ error: error?.message || '获取购卡配置失败' });
   }
 });
 

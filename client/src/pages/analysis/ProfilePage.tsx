@@ -5,6 +5,7 @@ import {
   CalendarDays,
   CheckCircle2,
   Copy,
+  ExternalLink,
   Eye,
   EyeOff,
   Gauge,
@@ -28,7 +29,7 @@ import { authApi } from '../../api/auth';
 import { getPublicSettings } from '../../api/admin';
 import { tokensApi } from '../../api/tokens';
 import { redemptionCodesApi } from '../../api/redemptionCodes';
-import type { UserRedemptionHistoryItem } from '../../../../shared/redemptionCodes';
+import type { RedemptionStoreConfig, UserRedemptionHistoryItem } from '../../../../shared/redemptionCodes';
 
 const SpendingPanel = lazy(() => import('./SpendingPanel'));
 
@@ -66,6 +67,7 @@ export default function ProfilePage() {
   const [redeemSuccess, setRedeemSuccess] = useState<string | null>(null);
   const [redemptionHistory, setRedemptionHistory] = useState<UserRedemptionHistoryItem[]>([]);
   const [showRedemptionHistory, setShowRedemptionHistory] = useState(false);
+  const [storeConfig, setStoreConfig] = useState<RedemptionStoreConfig>({ storeUrl: '', storeNotice: '' });
   const [spendingRefreshKey, setSpendingRefreshKey] = useState(0);
 
   const loadRedemptionHistory = async () => {
@@ -92,6 +94,7 @@ export default function ProfilePage() {
 
   useEffect(() => {
     getPublicSettings().then(setContactInfo).catch(() => {});
+    redemptionCodesApi.getStoreConfig().then(setStoreConfig).catch(() => {});
     loadTokens();
     loadRedemptionHistory();
   }, []);
@@ -282,16 +285,32 @@ export default function ProfilePage() {
               <p>输入充值兑换码即可即时到账个人账户余额（自动记入资金流水）。</p>
             </div>
           </div>
-          {redemptionHistory.length > 0 && (
-            <button
-              type="button"
-              className="profile-count-badge cursor-pointer"
-              onClick={() => setShowRedemptionHistory(prev => !prev)}
-            >
-              {showRedemptionHistory ? '收起兑换记录' : `我的兑换记录 (${redemptionHistory.length})`}
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {storeConfig.storeUrl && (
+              <a
+                href={storeConfig.storeUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="profile-store-link"
+              >
+                前往购买兑换码 <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            )}
+            {redemptionHistory.length > 0 && (
+              <button
+                type="button"
+                className="profile-count-badge cursor-pointer"
+                onClick={() => setShowRedemptionHistory(prev => !prev)}
+              >
+                {showRedemptionHistory ? '收起兑换记录' : `我的兑换记录 (${redemptionHistory.length})`}
+              </button>
+            )}
+          </div>
         </div>
+
+        {storeConfig.storeNotice && (
+          <p className="profile-store-notice">{storeConfig.storeNotice}</p>
+        )}
 
         <form onSubmit={handleRedeemCode} className="profile-token-create profile-redeem-form">
           <div className="profile-field">

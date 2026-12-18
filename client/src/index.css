@@ -924,6 +924,9 @@ button.bg-gradient-to-r:disabled, a.bg-gradient-to-r[aria-disabled="true"] {
 .profile-balance-help > p { color:var(--earth-primary); font-size:11px; line-height:1.7; }
 .profile-redeem-card { margin-bottom:20px; }
 .profile-redeem-form { padding-bottom:0; border-bottom:0; }
+.profile-store-link { display:inline-flex; align-items:center; gap:5px; padding:6px 12px; border-radius:999px; border:1px solid var(--earth-primary); background:var(--earth-primary-soft); color:var(--earth-primary); font-size:12px; font-weight:600; text-decoration:none; white-space:nowrap; }
+.profile-store-link:hover { background:var(--earth-primary); color:var(--earth-surface-raised); }
+.profile-store-notice { margin:-6px 0 14px; padding:8px 12px; border-radius:10px; background:var(--earth-surface-soft); border:1px dashed var(--earth-line-strong); color:var(--earth-muted); font-size:12px; line-height:1.6; }
 .profile-redeem-history { margin-top:14px; padding-top:12px; border-top:1px solid var(--earth-line); display:grid; gap:8px; }
 .profile-redeem-history-row { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; padding:8px 12px; border-radius:10px; border:1px solid var(--earth-line); background:var(--earth-surface-raised); font-size:12px; }
 .profile-redeem-history-row code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; color:var(--earth-ink); }

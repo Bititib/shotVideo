@@ -16,6 +16,7 @@ import {
   type RedemptionCodeItem,
   type RedemptionCodeListResponse,
   type RedemptionCodeStatus,
+  type RedemptionStoreConfig,
   type UserRedemptionHistoryItem,
 } from '../../shared/redemptionCodes.js';
 
@@ -453,4 +454,103 @@ export function listRedemptionCodes(
       expiredCount: Number(summaryRow?.expired_count || 0),
     },
   };
+}
+
+const STORE_URL_KEY = 'redemption_store_url';
+const STORE_NOTICE_KEY = 'redemption_store_notice';
+
+function ensureSettingsTable(db: Database.Database): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS settings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      key TEXT NOT NULL UNIQUE,
+      value TEXT NOT NULL DEFAULT '',
+      label TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+}
+
+export function getRedemptionStoreConfig(db: Database.Database = defaultSqlite): RedemptionStoreConfig {
+  ensureSettingsTable(db);
+  const rows = db
+    .prepare('SELECT key, value FROM settings WHERE key IN (?, ?)')
+    .all(STORE_URL_KEY, STORE_NOTICE_KEY) as Array<{ key: string; value: string }>;
+  const map = new Map(rows.map(r => [r.key, r.value || '']));
+  return {
+    storeUrl: map.get(STORE_URL_KEY) || '',
+    storeNotice: map.get(STORE_NOTICE_KEY) || '',
+  };
+}
+
+export function saveRedemptionStoreConfig(
+  input: Partial<RedemptionStoreConfig>,
+  db: Database.Database = defaultSqlite,
+): RedemptionStoreConfig {
+  ensureSettingsTable(db);
+  const rawUrl = typeof input.storeUrl === 'string' ? input.storeUrl.trim() : '';
+  if (rawUrl) {
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      throw Object.assign(new Error('发卡店铺链接格式无效，请输入完整的 http:// 或 https:// 网址'), { status: 400 });
+    }
+    if (!['http:', 'https:'].includes(parsed.protocol)) {
+      throw Object.assign(new Error('发卡店铺链接仅支持 http:// 或 https:// 协议'), { status: 400 });
+    }
+    if (rawUrl.length > 500) {
+      throw Object.assign(new Error('发卡店铺链接不能超过 500 个字符'), { status: 400 });
+    }
+  }
+  const storeNotice = typeof input.storeNotice === 'string' ? input.storeNotice.trim().slice(0, 300) : '';
+  const nowStr = toUtcSqliteDateTime(new Date());
+
+  const upsert = db.prepare(`
+    INSERT INTO settings (key, value, label, updated_at)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+  `);
+  db.transaction(() => {
+    upsert.run(STORE_URL_KEY, rawUrl, '兑换码发卡店铺链接', nowStr);
+    upsert.run(STORE_NOTICE_KEY, storeNotice, '兑换码购卡提示', nowStr);
+  })();
+
+  return { storeUrl: rawUrl, storeNotice };
+}
+
+/** 导出未使用的有效兑换码（一行一个，纯 UTF-8 无 BOM，适配链动小铺等发卡平台 TXT 批量导入） */
+export function exportUnusedRedemptionCodes(
+  filters: { batchId?: string; search?: string } = {},
+  db: Database.Database = defaultSqlite,
+  nowMs = Date.now(),
+): { codes: string[]; batchId: string | null } {
+  ensureRedemptionCodesTable(db);
+  const nowStr = toUtcSqliteDateTime(new Date(nowMs));
+  const where: string[] = ["status = 'unused'", '(expires_at IS NULL OR expires_at > ?)'];
+  const params: any[] = [nowStr];
+
+  const batchId = typeof filters.batchId === 'string' && filters.batchId.trim() ? filters.batchId.trim() : null;
+  if (batchId) {
+    where.push('batch_id = ?');
+    params.push(batchId);
+  }
+  if (typeof filters.search === 'string' && filters.search.trim()) {
+    const q = filters.search.trim();
+    const norm = normalizeRedemptionCode(q);
+    where.push('(code LIKE ? OR normalized_code LIKE ? OR batch_id LIKE ? OR note LIKE ?)');
+    params.push(`%${q}%`, `%${norm || q}%`, `%${q}%`, `%${q}%`);
+  }
+
+  const rows = db
+    .prepare(`
+      SELECT code
+      FROM redemption_codes
+      WHERE ${where.join(' AND ')}
+      ORDER BY id ASC
+      LIMIT 50000
+    `)
+    .all(...params) as Array<{ code: string }>;
+
+  return { codes: rows.map(r => r.code), batchId };
 }

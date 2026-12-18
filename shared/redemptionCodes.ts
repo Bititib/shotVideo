@@ -75,13 +75,19 @@ export interface UserRedemptionHistoryItem {
   fundLedgerEntryId: number | null;
 }
 
+export interface RedemptionStoreConfig {
+  storeUrl: string;
+  storeNotice: string;
+}
+
 export const REDEMPTION_MAX_BATCH_COUNT = 500;
 export const REDEMPTION_MIN_AMOUNT = 0.01;
 export const REDEMPTION_MAX_AMOUNT = 100000;
 
-/** 标准化兑换码：去除空白和各类横杠后转大写，避免粘贴空格或漏输横杠导致误判 */
+/** 标准化兑换码：去除 BOM/零宽隐藏字符、空白和各类横杠后转大写，避免从发卡网复制或导入时带入不可见字符 */
 export function normalizeRedemptionCode(raw: string): string {
   return String(raw || '')
+    .replace(/[\uFEFF\u200B-\u200D\u2060]/g, '')
     .trim()
     .replace(/[\s\-_—–]+/g, '')
     .toUpperCase();

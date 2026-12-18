@@ -3,7 +3,10 @@ import { authMiddleware, type AuthRequest } from '../middleware/auth.js';
 import { adminMiddleware } from '../middleware/admin.js';
 import {
   createRedemptionCodeBatch,
+  exportUnusedRedemptionCodes,
+  getRedemptionStoreConfig,
   listRedemptionCodes,
+  saveRedemptionStoreConfig,
   voidRedemptionCodes,
 } from '../services/redemptionCodeService.js';
 
@@ -39,6 +42,47 @@ router.post('/batch', (req: AuthRequest, res: Response) => {
     res.status(201).json(result);
   } catch (error: any) {
     res.status(error?.status || 500).json({ error: error?.message || '批量生成兑换码失败' });
+  }
+});
+
+router.get('/settings', (_req: AuthRequest, res: Response) => {
+  res.setHeader('Cache-Control', 'private, no-store');
+  try {
+    res.json(getRedemptionStoreConfig());
+  } catch (error: any) {
+    res.status(error?.status || 500).json({ error: error?.message || '读取店铺配置失败' });
+  }
+});
+
+router.put('/settings', (req: AuthRequest, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const saved = saveRedemptionStoreConfig({
+      storeUrl: typeof req.body?.storeUrl === 'string' ? req.body.storeUrl : '',
+      storeNotice: typeof req.body?.storeNotice === 'string' ? req.body.storeNotice : '',
+    });
+    res.json(saved);
+  } catch (error: any) {
+    res.status(error?.status || 500).json({ error: error?.message || '保存店铺配置失败' });
+  }
+});
+
+router.get('/export', (req: AuthRequest, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const result = exportUnusedRedemptionCodes({
+      batchId: typeof req.query.batchId === 'string' ? req.query.batchId : undefined,
+      search: typeof req.query.search === 'string' ? req.query.search : undefined,
+    });
+    if (!result.codes.length) {
+      return res.status(404).json({ error: '当前筛选条件下没有可导出的未使用兑换码' });
+    }
+    const suffix = result.batchId ? result.batchId.replace(/[^A-Za-z0-9_-]/g, '') : 'unused-all';
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="redemption-${suffix}.txt"`);
+    res.send(result.codes.join('\n'));
+  } catch (error: any) {
+    res.status(error?.status || 500).json({ error: error?.message || '导出兑换码失败' });
   }
 });
 
