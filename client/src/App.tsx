@@ -34,6 +34,7 @@ const DashboardPage = lazy(() => import('./pages/admin/DashboardPage'));
 const UsersPage = lazy(() => import('./pages/admin/UsersPage'));
 const TiersPage = lazy(() => import('./pages/admin/TiersPage'));
 const ModelsPage = lazy(() => import('./pages/admin/ModelsPage'));
+const ModelOverviewPage = lazy(() => import('./pages/admin/ModelOverviewPage'));
 const ChannelsPage = lazy(() => import('./pages/admin/ChannelsPage'));
 const GeminiKeysPage = lazy(() => import('./pages/admin/GeminiKeysPage'));
 const TokensPage = lazy(() => import('./pages/admin/TokensPage'));
@@ -144,6 +145,7 @@ export default function App() {
           <Route path="users" element={<UsersPage />} />
           <Route path="tiers" element={<TiersPage />} />
           <Route path="models" element={<ModelsPage />} />
+          <Route path="model-overview" element={<ModelOverviewPage />} />
           <Route path="model-routing" element={<Navigate to="/admin/models" replace />} />
           <Route path="orgs" element={<OrgsPage />} />
           <Route path="contents" element={<ContentsPage />} />

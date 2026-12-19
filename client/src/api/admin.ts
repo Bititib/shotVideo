@@ -59,6 +59,7 @@ export const adminApi = {
   deleteTier(id: number) { return api.delete<any>(`/admin/tiers/${id}`); },
 
   getModels() { return api.get<any>('/admin/models?view=config'); },
+  getModelOverview() { return client.get<import('../../../shared/modelOverview').ModelOverviewResponse>('/admin/model-overview', { cache: 'no-store' }); },
   getModelStatistics() { return api.get<{ items: any[] }>('/admin/models/statistics'); },
   createModel(data: any) { return api.post<any>('/admin/models', data); },
   updateModel(id: number, data: any) { return api.put<any>(`/admin/models/${id}`, data); },

@@ -16,6 +16,7 @@ import { OrgService } from '../services/orgService.js';
 import { FeedbackService } from '../services/feedbackService.js';
 import { ChannelService } from '../services/channelService.js';
 import { hmStudioQueue } from '../services/hmStudioQueueService.js';
+import { getAdminModelOverview } from '../services/modelOverviewService.js';
 import {
   addGeminiKeys,
   deleteGeminiKey,
@@ -194,6 +195,12 @@ router.delete('/tiers/:id', async (req: AuthRequest, res: Response) => {
 });
 
 // ============ 模型管理 ============
+router.get('/model-overview', (_req: AuthRequest, res: Response) => {
+  res.setHeader('Cache-Control', 'private, no-store');
+  try { res.json(getAdminModelOverview()); }
+  catch (err: any) { res.status(500).json({ error: err.message || '获取模型总览失败' }); }
+});
+
 router.get('/models/statistics', (req: AuthRequest, res: Response) => {
   try { res.json({ items: AdminService.getModelStatistics(), cachedForSeconds: 30 }); }
   catch (err: any) { res.status(500).json({ error: err.message }); }
