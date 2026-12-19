@@ -6,6 +6,8 @@ import fs from 'fs';
 import * as schema from './schema.js';
 import { ensureUserModelTables } from './userModelMigration.js';
 import { migrateMjNaming } from './mjNamingMigration.js';
+import { ensureSkillsTable } from './skillsTable.js';
+import { ensureShowcaseTable } from './showcaseTable.js';
 
 const dataDir = path.resolve(process.cwd(), 'data');
 if (!fs.existsSync(dataDir)) {
@@ -146,5 +148,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_apipath_active_kind
 
 migrateMjNaming(sqlite);
 ensureFundLedger(sqlite);
+ensureSkillsTable(sqlite);
+ensureShowcaseTable(sqlite);
 export const db = drizzle(sqlite, { schema });
 export { sqlite };

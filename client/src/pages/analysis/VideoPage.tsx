@@ -20,6 +20,7 @@ import { getZonghengVideoSpec, getZonghengVideoReferenceLimits } from '../../../
 import { getHayaVideoSpec, HAYA_XG_SEEDANCE_20_MODEL } from '../../../../shared/hayaVideo';
 import { getHmStudioAdditionalVideoModel, HM_STUDIO_ADDITIONAL_VIDEO_MODEL_IDS, HM_STUDIO_MINIMAX_H3_MODEL, isHmStudioDefaultV20Model } from '../../../../shared/hmStudioVideo';
 import { isZhiyingVideoModel, zhiyingVideoDisplayName } from '../../../../shared/zhiyingVideo';
+import { consumeStudioHandoff } from '../ExploreHubPage';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -522,6 +523,31 @@ export default function VideoPage() {
   const [imageInputs, setImageInputs] = usePhoneDraft<VideoReferenceInput[]>(draftKey('referenceImages'), [], freshDraft);
   const referenceImages = React.useMemo(() => imageInputs.map(item => item.value), [imageInputs]);
   const maxRefs = getMaxReferenceImages(selectedModel, models);
+
+  useEffect(() => {
+    const handoff = consumeStudioHandoff('video');
+    if (!handoff) return;
+    if (handoff.prompt) setPrompt(handoff.prompt);
+    if (handoff.aspectRatio) setAspectRatio(handoff.aspectRatio);
+    if (handoff.duration) setDuration(handoff.duration);
+    if (handoff.modelId) setSelectedModel(handoff.modelId);
+    if (handoff.referenceUrl) {
+      if (handoff.referenceUrl.startsWith('data:')) {
+        setImageInputs([{ value: handoff.referenceUrl }]);
+      } else {
+        fetch(handoff.referenceUrl)
+          .then(res => res.blob())
+          .then(blob => new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject();
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(blob);
+          }))
+          .then(dataUrl => setImageInputs([{ value: dataUrl }]))
+          .catch(() => {});
+      }
+    }
+  }, []);
 
   useEffect(() => {
     if (!selectedModel) return;

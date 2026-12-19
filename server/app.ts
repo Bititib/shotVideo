@@ -41,6 +41,8 @@ import developerRoutes from './routes/developer.js';
 import spendingRoutes from './routes/spending.js';
 import redemptionCodeRoutes from './routes/redemptionCodes.js';
 import redemptionCodeAdminRoutes from './routes/redemptionCodesAdmin.js';
+import skillsRoutes from './routes/skills.js';
+import showcaseRoutes from './routes/showcase.js';
 import { pluginUpdateRouter } from './routes/pluginUpdates.js';
 
 import { AdminService } from './services/adminService.js';
@@ -117,6 +119,8 @@ export async function createApp() {
   app.use('/api/canvas', canvasRoutes);
   app.use('/api/media', mediaRoutes);
   app.use('/api/spending', spendingRoutes);
+  app.use('/api/skills', skillsRoutes);
+  app.use('/api/showcase', showcaseRoutes);
   app.use('/api/redemption-codes', redemptionCodeRoutes);
   app.use('/demo', videoReconstructionRoutes);
   app.use('/api/video-reconstruction', videoReconstructionRoutes);

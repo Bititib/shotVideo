@@ -32,10 +32,10 @@ const features = [
 ];
 
 const stats = [
-  { value: '50,000+', label: '累计分析' },
-  { value: '2,000+', label: '创作者使用' },
-  { value: '9', label: '创作工具' },
-  { value: '<30s', label: '平均响应' },
+  { value: '全功能', label: '注册即享全部能力' },
+  { value: '11+', label: '分析与生成工具' },
+  { value: '按量计费', label: '无会员等级门槛' },
+  { value: '多模型', label: '自由切换主流引擎' },
 ];
 
 const steps = [
@@ -47,7 +47,7 @@ const steps = [
 const faqs = [
   { q: '支持哪些平台和文件格式？', a: '支持 TikTok、YouTube 链接直接导入，也支持上传 MP4、MOV、AVI、WebM 视频以及常见图片格式。' },
   { q: 'AI 分析结果可以直接用于创作吗？', a: '可以。结果会包含内容结构、镜头策略、提示词、文案与可执行建议，并可继续进入图片或视频生成流程。' },
-  { q: '免费用户可以体验哪些能力？', a: '免费用户每天可以体验通用分析、图片逆向与带货分析。图片和视频生成按照实际使用量计费。' },
+  { q: '平台如何计费？有会员等级限制吗？', a: '平台不设会员等级门槛，所有分析与创作功能全部开放。图片、视频和语音生成按照实际使用量从账户余额扣除。' },
   { q: '上传的素材是否安全？', a: '平台仅在完成任务所需的范围内处理素材，并通过账户权限隔离内容。建议企业用户按自身要求配置私有部署方案。' },
 ];
 
@@ -65,20 +65,23 @@ export default function LandingPage() {
 
   const tiers = [
     {
-      name: '免费体验', price: '按需充值', period: '', desc: '适合个人探索',
-      features: ['每日 3 次免费 AI 分析', '通用视频与图片逆向', `视频生成 ¥${videoPrice} / 秒起`, `图片生成 ¥${imagePrice} / 张起`],
+      name: '按量计费', price: '按需充值', period: '', desc: '适合个人创作者与电商团队', popular: true,
+      features: [
+        '全部分析与生成功能无等级限制',
+        '不限每日使用次数',
+        `视频生成 ¥${videoPrice} / 秒起`,
+        `图片生成 ¥${imagePrice} / 张起`,
+        '支持 OpenAI 兼容 API 与无限画布',
+      ],
     },
     {
-      name: '基础会员', price: '¥99', period: '/月', desc: '适合稳定创作',
-      features: ['每日 30 次 AI 分析', '解锁全部分析能力', '视频与图片按标准费率', '基础客服支持'],
-    },
-    {
-      name: '专业会员', price: '¥299', period: '/月', desc: '适合电商团队', popular: true,
-      features: ['每日 100 次 AI 分析', '解锁 AI 生图与换品', '生成任务优先排队', '运营级数据洞察'],
-    },
-    {
-      name: '企业会员', price: '联系我们', period: '', desc: '适合规模化商用',
-      features: ['不限 AI 分析次数', 'OpenAI 兼容 API', '批量生成内部折扣', '私有化部署方案'],
+      name: '企业定制', price: '联系我们', period: '', desc: '适合规模化商用与团队协作',
+      features: [
+        '多成员组织管理与独立额度分配',
+        '批量生成专属费率折扣',
+        '专属渠道配置与高并发支持',
+        '私有化部署与技术支持方案',
+      ],
     },
   ];
 
@@ -100,7 +103,6 @@ export default function LandingPage() {
 
           <div className="landing-nav-links">
             <Link to="/app/canvas">无限画布</Link>
-            <Link to="/app/models">模型列表</Link>
             <a href="#features">核心能力</a>
             <a href="#workflow">工作流程</a>
             <a href="#pricing">方案定价</a>
@@ -110,7 +112,7 @@ export default function LandingPage() {
           <div className="landing-nav-actions">
             <Link to="/app/plugins" className="landing-compact-btn">插件下载</Link>
             <button type="button" className="landing-text-btn" onClick={goToWorkspace}>进入工作台</button>
-            {!user && <button type="button" className="landing-compact-btn" onClick={openLoginModal}>登录</button>}
+            {!user && <button type="button" className="landing-compact-btn" onClick={() => openLoginModal()}>登录</button>}
           </div>
         </div>
       </nav>
@@ -258,7 +260,7 @@ export default function LandingPage() {
       <footer className="landing-footer">
         <div className="landing-footer-brand"><span className="landing-brand-mark" aria-hidden="true"><BrandMark size={40} /></span><div><strong>灵序 AI</strong><small>AI CREATIVE STUDIO</small></div></div>
         <p>© 2026 灵序 AI · 让灵感，自由成形。</p>
-        <div><a href="#features">产品能力</a><Link to="/app/models">模型列表</Link><a href="#pricing">方案定价</a><a href="#faq">常见问题</a></div>
+        <div><a href="#features">产品能力</a><a href="#pricing">方案定价</a><a href="#faq">常见问题</a></div>
       </footer>
     </div>
   );

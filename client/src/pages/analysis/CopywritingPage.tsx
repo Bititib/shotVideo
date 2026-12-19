@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Megaphone, UploadCloud, RefreshCw, Wand2, X, Plus, ShoppingCart, Tag, Download, Image as ImageIcon, FileText, Pencil, Check, Copy, Save } from 'lucide-react';
 import { analysisApi } from '../../api/analysis';
+import { consumeStudioHandoff } from '../ExploreHubPage';
 import { contentApi } from '../../api/content';
 import { ResultSection, CopyButton, LoadingOverlay } from '../../components/UIComponents';
 import CopywritingDetail from '../../components/CopywritingDetail';
@@ -36,6 +37,17 @@ export default function CopywritingPage() {
   const [genBg, setGenBg] = useState<Record<number, string>>({});
   const [genBgLoading, setGenBgLoading] = useState<Record<number, boolean>>({});
   const [selectedModel, setSelectedModel] = useState('');
+
+  useEffect(() => {
+    const handoff = consumeStudioHandoff('copywriting');
+    if (handoff?.prompt) {
+      setOptions((prev) => ({
+        ...prev,
+        productFacts: handoff.prompt.slice(0, 3000),
+      }));
+      setMessage('已从 Skill 带入文案配方要求，请核对补充信息并上传商品素材。');
+    }
+  }, []);
   const fileRef = useRef<HTMLInputElement>(null);
   const resultRef = useRef<HTMLElement>(null);
   const busy = isAnalyzing || loadingHistory || uploading;

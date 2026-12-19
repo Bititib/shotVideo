@@ -5,7 +5,7 @@ import { useAuthStore } from '../stores/authStore';
 import { X, Mail, Lock, ArrowRight, User, Eye, EyeOff } from 'lucide-react';
 
 export default function LoginModal() {
-  const { showLoginModal, closeLoginModal, login, register } = useAuthStore();
+  const { showLoginModal, closeLoginModal, login, register, consumeLoginRedirect } = useAuthStore();
   const navigate = useNavigate();
   const location = useLocation();
   const [email, setEmail] = useState('');
@@ -53,9 +53,11 @@ export default function LoginModal() {
       if (isRegister) await register(email, username, password);
       else await login(email, password);
       setEmail(''); setPassword(''); setConfirmPassword(''); setUsername(''); setIsRegister(false); setError('');
-      // 如果在首页或登录页，跳转到工作台
-      if (location.pathname === '/' || location.pathname === '/login') {
-        navigate(window.matchMedia?.('(max-width: 767px)').matches ? '/' : '/app', { replace: true });
+      const redirectTo = consumeLoginRedirect();
+      if (redirectTo) {
+        navigate(redirectTo, { replace: true });
+      } else if (location.pathname === '/login') {
+        navigate('/', { replace: true });
       }
     } catch (err: any) {
       setError(err.message || (isRegister ? '注册失败' : '登录失败'));

@@ -2,12 +2,18 @@ import { lazy, Suspense, useEffect } from 'react';
 import { Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { ProtectedRoute, ApiKeyRoute, AdminRoute, OrgAdminRoute } from './components/ProtectedRoute';
 import { useAuthStore } from './stores/authStore';
+import { useThemeStore, applyDocumentTheme } from './stores/themeStore';
 import { usePhoneLayout } from './hooks/usePhoneLayout';
 import GenerationUndo from './components/GenerationUndo';
 import Layout from './components/Layout';
 import LoginModal from './components/LoginModal';
 
 // Keep the shell small: each page is downloaded only when its route is opened.
+const ExploreHubPage = lazy(() => import('./pages/ExploreHubPage'));
+const EcommerceHubPage = lazy(() => import('./pages/EcommerceHubPage'));
+const SkillsPage = lazy(() => import('./pages/SkillsPage'));
+const CommunityPage = lazy(() => import('./pages/CommunityPage'));
+const ModelHubPage = lazy(() => import('./pages/ModelHubPage'));
 const LandingPage = lazy(() => import('./pages/LandingPage'));
 const CanvasPage = lazy(() => import('./pages/CanvasPage'));
 const GeneralPage = lazy(() => import('./pages/analysis/GeneralPage'));
@@ -42,6 +48,7 @@ const PricingPage = lazy(() => import('./pages/admin/PricingPage'));
 const PriceMonitorPage = lazy(() => import('./pages/admin/PriceMonitorPage'));
 const OrgsPage = lazy(() => import('./pages/admin/OrgsPage'));
 const ContentsPage = lazy(() => import('./pages/admin/ContentsPage'));
+const AdminSkillsPage = lazy(() => import('./pages/admin/AdminSkillsPage'));
 const FundLedgerPage = lazy(() => import('./pages/admin/FundLedgerPage'));
 const BillingReviewPage = lazy(() => import('./pages/admin/BillingReviewPage'));
 const RedemptionCodesPage = lazy(() => import('./pages/admin/RedemptionCodesPage'));
@@ -53,26 +60,31 @@ const OrgContentsPage = lazy(() => import('./pages/org/OrgContentsPage'));
 
 function PageLoading() {
   return (
-    <div className="min-h-screen bg-zinc-950 flex items-center justify-center" role="status" aria-live="polite">
+    <div className="min-h-screen lx-bg flex items-center justify-center" role="status" aria-live="polite">
       <div className="h-8 w-8 animate-spin rounded-full border-2 border-zinc-700 border-t-indigo-500" />
       <span className="sr-only">页面加载中</span>
     </div>
   );
 }
 
-/** /login 路由 → 已登录跳工作台，未登录弹登录框 */
+/** /login 路由 → 已登录跳原页面或首页创作台，未登录保留目标路径并弹登录框 */
 function LoginRedirect() {
-  const phone = usePhoneLayout();
   const navigate = useNavigate();
+  const location = useLocation();
   const { isAuthenticated, isLoading, openLoginModal } = useAuthStore();
 
   useEffect(() => {
     if (isLoading) return; // 等 checkAuth 完成
+    const rawFrom = (location.state as { from?: string } | null)?.from;
+    const target =
+      typeof rawFrom === 'string' && rawFrom.startsWith('/') && !rawFrom.startsWith('//') && rawFrom !== '/login'
+        ? rawFrom
+        : '/';
     if (isAuthenticated) {
-      navigate(phone ? '/' : '/app', { replace: true });
+      navigate(target, { replace: true });
     } else {
-      openLoginModal();
-      navigate(phone ? '/' : '/app', { replace: true });
+      openLoginModal(target !== '/' ? target : undefined);
+      navigate('/', { replace: true });
     }
   }, [isLoading, isAuthenticated]);
 
@@ -91,10 +103,11 @@ function ImageWorkspace() {
 }
 
 export default function App() {
-  const phone = usePhoneLayout();
   const { checkAuth } = useAuthStore();
+  const theme = useThemeStore((s) => s.theme);
 
   useEffect(() => { checkAuth(); }, []);
+  useEffect(() => { applyDocumentTheme(theme); }, [theme]);
 
   return (
     <>
@@ -105,30 +118,38 @@ export default function App() {
       <Suspense fallback={<PageLoading />}>
       <Routes>
         {/* Public */}
-        <Route path="/" element={phone ? <Layout /> : <LandingPage />} />
         <Route path="/login" element={<LoginRedirect />} />
+        <Route path="/welcome" element={<LandingPage />} />
         <Route path="/models" element={<Navigate to="/app/models" replace />} />
 
-        {/* 工作台 — 共享同一个持久化布局，切换子页面时不重复挂载侧栏和公共请求 */}
-        <Route path="/app" element={<Layout />}>
-          <Route index element={<GeneralPage />} />
-          <Route path="chat" element={<ChatPage />} />
-          <Route path="ecommerce" element={<EcommercePage />} />
-          <Route path="image" element={<ImagePage />} />
-          <Route path="copywriting" element={<CopywritingPage />} />
-          <Route path="account" element={<AccountPage />} />
-          <Route path="video" element={<VideoPage />} />
-          <Route path="video-batch" element={<VideoBatchPage />} />
-          <Route path="comic-drama" element={<ComicDramaPage />} />
-          <Route path="image-gen" element={<ImageWorkspace />} />
-          <Route path="music" element={<ProtectedRoute><MusicPage /></ProtectedRoute>} />
-          <Route path="tts" element={<TtsPage />} />
-          <Route path="works" element={<ProtectedRoute><HistoryPage works /></ProtectedRoute>} />
-          <Route path="history" element={<ApiKeyRoute><HistoryPage /></ApiKeyRoute>} />
-          <Route path="docs" element={<DeveloperPage />} />
-          <Route path="plugins" element={<PluginDownloadPage />} />
-          <Route path="models" element={<ApiModelsPage />} />
-          <Route path="profile" element={<ProtectedRoute><ProfilePage /></ProtectedRoute>} />
+        {/* Commercial Studio Shell — root `/` and `/app/*` share the same persistent Layout */}
+        <Route element={<Layout />}>
+          <Route path="/" element={<ExploreHubPage />} />
+          <Route path="/app" element={<ExploreHubPage />} />
+          <Route path="/app/ecom-hub" element={<EcommerceHubPage />} />
+          <Route path="/app/skills" element={<SkillsPage />} />
+          <Route path="/app/community" element={<CommunityPage />} />
+          <Route path="/app/general" element={<GeneralPage />} />
+          <Route path="/app/chat" element={<ChatPage />} />
+          <Route path="/app/ecommerce" element={<EcommercePage />} />
+          <Route path="/app/image" element={<ImagePage />} />
+          <Route path="/app/copywriting" element={<CopywritingPage />} />
+          <Route path="/app/account" element={<AccountPage />} />
+          <Route path="/app/video" element={<VideoPage />} />
+          <Route path="/app/video-batch" element={<VideoBatchPage />} />
+          <Route path="/app/comic-drama" element={<ComicDramaPage />} />
+          <Route path="/app/comic-drama/:projectId" element={<ComicDramaPage />} />
+          <Route path="/app/comic-drama/:projectId/episodes/:episodeId" element={<ComicDramaPage />} />
+          <Route path="/app/image-gen" element={<ImageWorkspace />} />
+          <Route path="/app/music" element={<ProtectedRoute><MusicPage /></ProtectedRoute>} />
+          <Route path="/app/tts" element={<TtsPage />} />
+          <Route path="/app/works" element={<ProtectedRoute><HistoryPage works /></ProtectedRoute>} />
+          <Route path="/app/history" element={<ApiKeyRoute><HistoryPage /></ApiKeyRoute>} />
+          <Route path="/app/docs" element={<DeveloperPage />} />
+          <Route path="/app/plugins" element={<PluginDownloadPage />} />
+          <Route path="/app/models" element={<ModelHubPage />} />
+          <Route path="/app/api-models" element={<ApiModelsPage />} />
+          <Route path="/app/profile" element={<ProtectedRoute><ProfilePage /></ProtectedRoute>} />
         </Route>
         <Route path="/app/video/studio" element={<VideoStudioPage />} />
         <Route path="/app/video-reconstruction/*" element={<ProtectedRoute><VideoReconstructionPage /></ProtectedRoute>} />
@@ -149,6 +170,7 @@ export default function App() {
           <Route path="model-routing" element={<Navigate to="/admin/models" replace />} />
           <Route path="orgs" element={<OrgsPage />} />
           <Route path="contents" element={<ContentsPage />} />
+          <Route path="skills" element={<AdminSkillsPage />} />
           <Route path="feedback" element={<FeedbackPage />} />
           <Route path="fund-ledger" element={<FundLedgerPage />} />
           <Route path="billing-review" element={<BillingReviewPage />} />

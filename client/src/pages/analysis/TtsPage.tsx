@@ -4,6 +4,7 @@ import { ttsVoices, audioExtension, ttsPriceLabel, type TtsVoice } from '../../.
 import React, { useState, useEffect, useRef } from 'react';
 import { Volume2, Play, Pause, Download, Loader2, Sparkles, AlertCircle, RefreshCw, FileText, Check, Music, Trash2 } from 'lucide-react';
 import { analysisApi, getCachedTtsModels, type StudioVoice } from '../../api/analysis';
+import { consumeStudioHandoff } from '../ExploreHubPage';
 import { contentApi } from '../../api/content';
 import { formatBeijingTime, parseUtcTimestamp } from '../../../../shared/time';
 import { useAuthGuard } from '../../hooks/useAuthGuard';
@@ -86,6 +87,13 @@ export default function TtsPage() {
     setSelectedVoice(current => voices.includes(current) || clones.some(v => v.voiceId === current && v.state === 'ACTIVE') ? current : (voices[0] || ''));
   }, [voices, clones]);
   const [text, setText] = useState('');
+
+  useEffect(() => {
+    const handoff = consumeStudioHandoff('tts');
+    if (handoff?.prompt) {
+      setText(handoff.prompt.slice(0, 2000));
+    }
+  }, []);
   const [isGenerating, setIsGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [currentAudio, setCurrentAudio] = useState<GeneratedVoice | null>(null);

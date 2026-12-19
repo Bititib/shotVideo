@@ -18,6 +18,7 @@ import { useImageDropPaste } from '../../hooks/useImageDropPaste';
 import { useAuthGuard } from '../../hooks/useAuthGuard';
 import { useAuthStore } from '../../stores/authStore';
 import { isSupportedImageFile, MOBILE_IMAGE_ACCEPT, normalizeImageFile } from '../../utils/imageNormalization';
+import { consumeStudioHandoff } from '../ExploreHubPage';
 import { formatBeijingTime } from '../../../../shared/time';
 
 interface GeneratedImage {
@@ -313,6 +314,31 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
   // Keep the filename and the original library URL next to the value sent to the API.
   const [imageInputs, setImageInputs] = usePhoneDraft<ReferenceInput[]>(
     draftKey('referenceImages'), () => initialImages.map(value => ({ value })), freshDraft);
+
+  useEffect(() => {
+    const handoff = consumeStudioHandoff('image');
+    if (!handoff) return;
+    if (handoff.prompt) setPrompt(handoff.prompt);
+    if (handoff.aspectRatio) setAspectRatio(handoff.aspectRatio);
+    if (handoff.imageCount) setImageCount(handoff.imageCount);
+    if (handoff.modelId) setSelectedModel(handoff.modelId);
+    if (handoff.referenceUrl) {
+      if (handoff.referenceUrl.startsWith('data:')) {
+        setImageInputs([{ value: handoff.referenceUrl }]);
+      } else {
+        fetch(handoff.referenceUrl)
+          .then(res => res.blob())
+          .then(blob => new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject();
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(blob);
+          }))
+          .then(dataUrl => setImageInputs([{ value: dataUrl }]))
+          .catch(() => {});
+      }
+    }
+  }, []);
   const referenceImages = React.useMemo(() => imageInputs.map(item => item.value), [imageInputs]);
   const currentAssets = React.useMemo<SmartAsset[]>(() => imageInputs.map((item, i) => ({
     id: 'image-' + i, kind: 'image', title: item.title || '', src: item.src || item.value,

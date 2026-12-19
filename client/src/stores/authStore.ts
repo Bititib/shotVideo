@@ -8,14 +8,16 @@ interface AuthState {
   isLoading: boolean;
   isAuthenticated: boolean;
   showLoginModal: boolean;
+  loginRedirectTo: string | null;
 
   login: (email: string, password: string) => Promise<void>;
   register: (email: string, username: string, password: string) => Promise<void>;
   logout: () => void;
   fetchProfile: () => Promise<void>;
   checkAuth: () => Promise<boolean>;
-  openLoginModal: () => void;
+  openLoginModal: (redirectTo?: string) => void;
   closeLoginModal: () => void;
+  consumeLoginRedirect: () => string | null;
   /** 需要登录才能执行的操作：已登录直接返回 true，未登录弹窗并返回 false */
   requireAuth: () => boolean;
 }
@@ -39,6 +41,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   isLoading: true,
   isAuthenticated: false,
   showLoginModal: false,
+  loginRedirectTo: null,
 
   login: async (email, password) => {
     await completeLogin(() => authApi.login(email, password));
@@ -88,8 +91,18 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     }
   },
 
-  openLoginModal: () => set({ showLoginModal: true }),
-  closeLoginModal: () => set({ showLoginModal: false }),
+  openLoginModal: (redirectTo?: string) => set({
+    showLoginModal: true,
+    loginRedirectTo: typeof redirectTo === 'string' && redirectTo.startsWith('/') && !redirectTo.startsWith('//') && redirectTo !== '/login'
+      ? redirectTo
+      : null,
+  }),
+  closeLoginModal: () => set({ showLoginModal: false, loginRedirectTo: null }),
+  consumeLoginRedirect: () => {
+    const target = get().loginRedirectTo;
+    if (target) set({ loginRedirectTo: null });
+    return target;
+  },
 
   requireAuth: () => {
     const { isAuthenticated } = get();
