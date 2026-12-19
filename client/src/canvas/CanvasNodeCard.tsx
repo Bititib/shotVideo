@@ -1,5 +1,5 @@
 import { mediaPreviewUrl } from '../utils/mediaPreview';
-import { ImageThumbnail } from '../components/MediaPreview';
+import { flushSync } from 'react-dom';
 import { memo, useRef, useState, type MutableRefObject, type PointerEvent, type MouseEvent } from 'react';
 import { CheckCircle2, Download, Ellipsis, History, Image as ImageIcon, Loader2, Maximize2, Music2, Play, Replace, RotateCw, Type, Video } from 'lucide-react';
 import { publicCanvasJobMessage } from '../../../shared/generationMessages';
@@ -23,16 +23,34 @@ export type CanvasNodeActions = {
 type Props = {
   node: CanvasNode; isSelected: boolean; incomingReady: boolean; outgoingReady: boolean;
   linkState: '' | 'valid' | 'invalid'; actions: MutableRefObject<CanvasNodeActions>;
-  referenceLabel?: string; vertical?: boolean; phone?: boolean;
+  referenceLabel?: string; vertical?: boolean; phone?: boolean; overview?: boolean;
 };
 const playable = (src: string) => src.startsWith('data:') || src.startsWith('blob:') ? src : '/api/video/play?url=' + encodeURIComponent(src);
 
-const NodeVideo = memo(function NodeVideo({ src, title }: {src: string; title: string}) {
+type NodeMediaProps = { src: string; title: string; overview: boolean };
+const NodeImage = memo(function NodeImage({ src, title, overview }: NodeMediaProps) {
+  // A preview queue miss on a distant card must not trigger an original-size
+  // download. Full cards retain the usual thumbnail -> original fallback.
+  const preview = mediaPreviewUrl(src, 'image');
+  const [failed, setFailed] = useState<{src: string; deferred: boolean}>();
+  const fallback = failed?.src === src;
+  if (overview && fallback && failed.deferred) return <span role="img" aria-label={title}>图片</span>;
+  return <img src={preview && !fallback ? preview : src} alt={title} draggable={false}
+    loading="lazy" decoding="async" fetchPriority={overview ? 'low' : 'auto'}
+    onLoad={fallback && failed.deferred ? () => setFailed({src, deferred: false}) : undefined}
+    onError={preview && !fallback ? () => setFailed({src, deferred: overview}) : undefined}/>;
+});
+
+const NodeVideo = memo(function NodeVideo({ src, title, overview }: NodeMediaProps) {
   const video = useRef<HTMLVideoElement>(null);
   const poster = mediaPreviewUrl(src, 'poster');
   const [phase, setPhase] = useState<'initial' | 'active' | 'failed'>('initial');
   const cover = Boolean(poster) && phase === 'initial';
+  const posterOnly = overview && cover;
   const start = () => {
+    // Mount before play() in this very click, including on browsers where
+    // tapping a button doesn't focus it. Never replace a started player.
+    if (posterOnly) flushSync(() => setPhase('active'));
     const player = video.current;
     if (!player) return;
     setPhase('active');
@@ -43,13 +61,14 @@ const NodeVideo = memo(function NodeVideo({ src, title }: {src: string; title: s
     });
   };
   return <>
-    <video ref={video} aria-label={title} src={playable(src)} controls={!cover} playsInline preload="none" poster={poster}
+    {posterOnly ? <img src={poster} alt={title} loading="lazy" decoding="async" fetchPriority="low" draggable={false}/>
+      : <video ref={video} aria-label={title} src={playable(src)} controls={!cover} playsInline preload="none" poster={poster}
       onPointerDown={event => { if (!cover) event.stopPropagation(); }}
-      onPlay={() => setPhase('active')} onError={() => setPhase('failed')}/>
+      onPlay={() => setPhase('active')} onError={() => setPhase('failed')}/>}
     {(cover || phase === 'failed') && <button className={cover ? 'studio-node-play' : 'studio-node-retry'}
       aria-label={`${cover ? '播放视频' : '重试播放'} ${title}`} onPointerDown={event => event.stopPropagation()}
       onClick={event => { event.stopPropagation(); start(); }}>
-      {cover ? <Play size={19} fill="currentColor"/> : <><RotateCw size={15}/>重试播放</>}
+      {cover ? !posterOnly && <Play size={19} fill="currentColor"/> : <><RotateCw size={15}/>重试播放</>}
     </button>}
   </>;
 });
@@ -64,18 +83,28 @@ function emptyTitle({job, kind}: CanvasNode) {
 }
 
 // Events read the current controller; viewport/draft updates do not repaint unchanged media cards.
-export default memo(function CanvasNodeCard({ node, isSelected, incomingReady, outgoingReady, linkState, actions, referenceLabel, vertical, phone }: Props) {
+export default memo(function CanvasNodeCard({ node, isSelected, incomingReady, outgoingReady, linkState, actions, referenceLabel, vertical, phone, overview }: Props) {
+  // Focus can be inside an editor or native player even when the selection
+  // changes. Keep the same DOM and input selection through zoom transitions.
+  const [focused, setFocused] = useState(false);
+  const compact = Boolean(overview && !focused);
   const Icon = node.kind === 'image' ? ImageIcon : node.kind === 'video' ? Video : node.kind === 'audio' ? Music2 : Type;
   const label = node.kind === 'image' ? '图片' : node.kind === 'video' ? '视频' : '音频';
+  const overviewTitle = compact ? `${referenceLabel ? '@' + referenceLabel : node.kind === 'text' ? '文字' : label} · ${node.title}` : undefined;
   const running = node.job?.status === 'running';
   const done = node.job?.status === 'done';
   const message = publicCanvasJobMessage(node.job);
   const progress = node.job?.progress == null ? undefined : Math.min(100, Math.max(0, node.job.progress));
   const versions = node.versions?.length || 0;
-  const summary = isSelected && node.src && node.kind !== 'text' && (done || versions > 0);
+  const summary = !compact && isSelected && node.src && node.kind !== 'text' && (done || versions > 0);
   const showJob = node.job && (!done || !node.src || (message && message !== '已完成'));
   return <article className={`studio-node kind-${node.kind} ${node.src ? 'has-media' : 'is-empty'} ${isSelected ? 'is-selected' : ''}`}
     data-vertical={vertical || undefined} data-phone={phone || undefined} data-job={node.job?.status}
+    data-overview-title={overviewTitle}
+    onFocusCapture={() => setFocused(true)}
+    onBlurCapture={event => {
+      if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setFocused(false);
+    }}
     data-compact={node.width < 320 || undefined} data-short={node.height < 192 || undefined}
     style={{ left: node.x, top: node.y, width: node.width, height: node.height }} aria-label={node.title}
     onPointerDown={event => actions.current.begin(event, [node.id])}
@@ -87,7 +116,7 @@ export default memo(function CanvasNodeCard({ node, isSelected, incomingReady, o
     }}
     onContextMenu={event => actions.current.context(event, node)}>
     <button className={`studio-port port-in ${incomingReady ? 'ready' : ''} ${linkState ? 'link-' + linkState : ''}`} aria-label={`连接到 ${node.title}`} title="按住拖拽连接参考素材，也可点击连线" onPointerDown={e => actions.current.beginLink(e, node, 'in')} onClick={e => actions.current.connectClick(e, node.id)} />
-    <header>
+    {!compact && <header>
       <span className="studio-node-icon"><Icon size={16}/></span>
       <input aria-label="素材名称" value={node.title} maxLength={120} title="拖动标题栏移动卡片，再次点击或双击修改名称"
         onPointerDown={event => actions.current.titlePointerDown(event, node.id, isSelected)}
@@ -99,8 +128,8 @@ export default memo(function CanvasNodeCard({ node, isSelected, incomingReady, o
         : <button className="studio-node-more" aria-label={`更多操作 ${node.title}`} title="更多操作" onPointerDown={event => event.stopPropagation()}
           onKeyDown={event => { if (event.code === 'Space') event.stopPropagation(); }}
           onClick={event => actions.current.context(event, node)}><Ellipsis size={17}/></button>}
-    </header>
-    {node.kind === 'text' ? <>
+    </header>}
+    {node.kind === 'text' ? compact ? <div className="studio-overview-text">{node.text.slice(0, 120) || '写下想法、提示词或分镜…'}</div> : <>
       <textarea aria-label="卡片文字" placeholder="写下想法、提示词或分镜…" value={node.text} onPointerDown={event => actions.current.textPointerDown(event, node.id)}
         onFocus={() => actions.current.startEdit()} onChange={event => actions.current.editNode(node.id, { text: event.target.value })} onBlur={() => actions.current.finishEdit()}/>
       <footer><span>{node.text.length} 字</span></footer>
@@ -110,30 +139,30 @@ export default memo(function CanvasNodeCard({ node, isSelected, incomingReady, o
         actions.current.select(node.id, false);
       }
     }}>
-      {node.kind === 'image' ? <ImageThumbnail src={node.src} alt={node.title} draggable={false} loading="lazy" />
+      {node.kind === 'image' ? <NodeImage src={node.src} title={node.title} overview={compact}/>
         : node.kind === 'audio' ? <audio src={node.src} aria-label={node.title} preload="none" controls onPointerDown={event => event.stopPropagation()} />
-        : <NodeVideo key={node.src} src={node.src} title={node.title}/>}
-      <div className="studio-node-media-actions" onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
+        : <NodeVideo key={node.src} src={node.src} title={node.title} overview={compact}/>}
+      {!compact && <div className="studio-node-media-actions" onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
         <button className="studio-node-pick" disabled={running} aria-label="从素材库选择 / 替换" title="从素材库选择 / 替换"
           onClick={() => actions.current.pick(node.id)}><Replace size={16}/></button>
         {node.kind === 'image' && <button className="studio-node-enlarge" aria-label={`放大查看 ${node.title}`} title="放大查看原图"
           onClick={() => actions.current.previewNode(node)}><Maximize2 size={15}/><span>放大查看</span></button>}
         <button className="studio-node-download" aria-label={`下载${label} ${node.title}`} title={`下载${label}`}
           onClick={() => void actions.current.downloadNode(node)}><Download size={16}/><span>下载{label}</span></button>
-      </div>
+      </div>}
     </div> : <>
       <button className="studio-node-empty" onClick={event => { if (event.detail === 0) actions.current.select(node.id, false); }}>
-        <span className="studio-empty-badge">{running ? node.job?.message === '视频已生成，正在等待结果交付'
-          ? <CheckCircle2 size={23}/> : <Loader2 size={23} className="studio-spin" /> : <Icon size={24}/>}</span>
+        {!compact && <span className="studio-empty-badge">{running ? node.job?.message === '视频已生成，正在等待结果交付'
+          ? <CheckCircle2 size={23}/> : <Loader2 size={23} className="studio-spin" /> : <Icon size={24}/>}</span>}
         <strong>{emptyTitle(node)}</strong>
-        {!node.job && <span>{phone ? '连接参考素材，点按创作' : '连接参考素材，双击节点开始创作'}</span>}
+        {!compact && !node.job && <span>{phone ? '连接参考素材，点按创作' : '连接参考素材，双击节点开始创作'}</span>}
       </button>
     </>}
     {showJob && <div className="studio-node-job" role="status" title={message}>
       <span>{message}{running && progress != null && !message.includes('%') && `${message ? ' · ' : ''}${Math.round(progress)}%`}</span>
-      {running && <progress aria-label="生成进度" max={100} value={progress}/>}
+      {!compact && running && <progress aria-label="生成进度" max={100} value={progress}/>}
     </div>}
-    {node.kind !== 'text' && !node.src && <button className="studio-node-pick" disabled={running} onPointerDown={event => event.stopPropagation()}
+    {!compact && node.kind !== 'text' && !node.src && <button className="studio-node-pick" disabled={running} onPointerDown={event => event.stopPropagation()}
       onClick={() => actions.current.pick(node.id)}>从素材库选择 / 上传</button>}
     {summary && <footer className="studio-node-summary">
       {done && !showJob && <span className="studio-node-done" role="status">已完成</span>}

@@ -8,7 +8,7 @@ import path from 'node:path';
 import {createRequire} from 'node:module';
 import {execFileSync} from 'node:child_process';
 const require = createRequire(process.env.CANVAS_PLAYWRIGHT_MODULE || import.meta.url);
-const {chromium} = require('playwright');
+const {chromium} = require('playwright-core');
 const root = path.resolve(process.env.CANVAS_CLIENT_DIST || 'client/dist');
 let photo, thumbnail, video;
 let requests = {media:0, poll:0, video:0, bytes:0};
@@ -53,12 +53,14 @@ try {
     await page.evaluate(async config=>{
       const nodes=Array.from({length:config.nodes},(_,i)=>({id:'node-'+i,kind:i===0?'text':config.media&&i%5===1?'image':'video',title:'节点'+i,text:i===0?'分镜描述'.repeat(5000):'',width:300,height:270,x:i%20*340,y:Math.floor(i/20)*310,...(config.media&&i%5===1?{src:'/uploads/fixture-photo-'+i+'.jpg'}:config.media&&i%10===2?{src:'/uploads/fixture-video-'+i+'.webm'}:config.media&&i%10===3?{job:{status:'running',contentId:1000+i,requestId:'fixture-'+i,message:'测试后台任务',progress:35}}:{})}));
       const edges=[];for(let i=1;i<nodes.length;i++)for(let j=1;j<=config.links&&i-j>=0;j++)edges.push({id:'edge-'+i+'-'+j,from:'node-'+(i-j),to:'node-'+i});
-      const doc={id:'fixture',title:'性能验收画布',nodes,edges,view:{x:80,y:180,zoom:.3},updatedAt:Date.now()};
+      const doc={id:'fixture',title:'性能验收画布',nodes,edges,view:{x:140,y:180,zoom:.15},updatedAt:Date.now()};
       const workspace={version:2,activeId:doc.id,projects:[doc],cloudPending:false};
       const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('creative-infinite-canvas',1);r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});
       await new Promise((resolve,reject)=>{const tx=db.transaction('boards','readwrite');tx.objectStore('boards').put(workspace,'guest:workspace-v2');tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error)});db.close();
     },config);
     await page.reload();await page.getByRole('article',{name:'节点0',exact:true}).waitFor();await page.waitForTimeout(1000);
+    const zoom=await page.locator('.studio-world').evaluate(e=>new DOMMatrix(getComputedStyle(e).transform).a);
+    if(Math.abs(zoom-.15)>.0001)throw new Error(config.name+': expected 15% overview, got '+zoom);
     const cdp=await context.newCDPSession(page);await cdp.send('Performance.enable');await cdp.send('Emulation.setCPUThrottlingRate',{rate:report.cpuRate});
     await page.evaluate(()=>{window.fixtureLongTasks=[];new PerformanceObserver(list=>window.fixtureLongTasks.push(...list.getEntries().map(e=>e.duration))).observe({type:'longtask',buffered:false});});
     const samples=[];
@@ -86,26 +88,33 @@ try {
     // Confirm real pointer movement and durability, independently of synthetic timings.
     const card=page.getByRole('article',{name:'节点0',exact:true});
     const prior=await card.evaluate(e=>({x:parseFloat(e.style.left),y:parseFloat(e.style.top)}));
-    const grip=await card.locator('.studio-node-grip').boundingBox();
-    await page.mouse.move(grip.x+grip.width/2,grip.y+grip.height/2);await page.mouse.down();await page.mouse.move(grip.x+grip.width/2+30,grip.y+grip.height/2+15,{steps:10});await page.mouse.up();
+    if(await card.locator('.studio-overview-text').count())await card.click();
+    const grip=await card.locator('.studio-node-icon').boundingBox();
+    // Move towards the free space, leaving the center clickable after a reload.
+    await page.mouse.move(grip.x+grip.width/2,grip.y+grip.height/2);await page.mouse.down();await page.mouse.move(grip.x+grip.width/2-30,grip.y+grip.height/2-15,{steps:10});await page.mouse.up();
     const moved=await card.evaluate(e=>({x:parseFloat(e.style.left),y:parseFloat(e.style.top)}));
-    if(Math.abs(moved.x-prior.x-100)>2||Math.abs(moved.y-prior.y-50)>2)throw new Error(config.name+': final drag position lost '+JSON.stringify({prior,moved,grip}));
+    if(Math.abs(moved.x-prior.x+30/zoom)>2||Math.abs(moved.y-prior.y+15/zoom)>2)throw new Error(config.name+': final drag position lost '+JSON.stringify({prior,moved,grip}));
     const input=card.getByLabel('卡片文字');const start=performance.now();await input.focus();await input.press('End');await input.pressSequentially('保存检查ABCDEFGHIJKLMNOPQRSTUVWXYZ');const typingMs=performance.now()-start;
     const text=await input.inputValue();await page.waitForTimeout(1200);
     const stats=await page.evaluate(()=>({longTasks:window.fixtureLongTasks,domNodes:document.getElementsByTagName('*').length,visibleNodes:document.querySelectorAll('.studio-node').length,paths:document.querySelectorAll('.studio-connections path').length}));
     const passiveRequests={...requests};
     let videoPlayback;
     if(config.media) {
-      videoPlayback=await page.locator('.studio-media video').first().evaluate(async player=>{await player.play();return !player.paused;});
+      const clip=page.getByRole('article',{name:'节点2',exact:true});
+      await clip.hover();
+      await clip.getByRole('button',{name:'播放视频 节点2'}).click();
+      await page.waitForFunction(()=>[...document.querySelectorAll('.studio-media video')].some(player=>player.currentTime>0));
+      videoPlayback=await clip.locator('video').evaluate(player=>player.currentTime>0);
       if(!videoPlayback)throw new Error('Video playback failed');
     }
     await page.screenshot({path:`data/canvas-acceptance-${report.label}-${config.name}.png`});
     await page.reload();await page.getByRole('article',{name:'节点0',exact:true}).waitFor();
     const restored=page.getByRole('article',{name:'节点0',exact:true});
+    if(await restored.locator('.studio-overview-text').count())await restored.click();
     if(await restored.getByLabel('卡片文字').inputValue()!==text)throw new Error(config.name+': text not saved');
     if(JSON.stringify(await restored.evaluate(e=>({x:parseFloat(e.style.left),y:parseFloat(e.style.top)})))!==JSON.stringify(moved))throw new Error(config.name+': movement not saved');
     if(errors.length)throw new Error(errors.join('\n'));
-    const result={...config,samples,typingMs,...stats,requests:passiveRequests,videoPlayback,durable:true};report.cases.push(result);console.log(JSON.stringify(result));await context.close();
+    const result={...config,zoom,samples,typingMs,...stats,requests:passiveRequests,videoPlayback,durable:true};report.cases.push(result);console.log(JSON.stringify(result));await context.close();
   }
   const output=process.env.CANVAS_PERF_OUTPUT||`data/canvas-acceptance-${report.label}.json`;fs.mkdirSync(path.dirname(output),{recursive:true});fs.writeFileSync(output,JSON.stringify(report,null,2));console.log('Report: '+output);
   const limit=Number(process.env.CANVAS_P95_LIMIT_MS);

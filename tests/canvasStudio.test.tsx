@@ -93,6 +93,71 @@ describe('uploaded media and undo history', () => {
 });
 
 describe('canvas interaction scheduling', () => {
+  it.each([390,1440])('keeps the saved working area of a large board after measuring a %ipx screen', width => {
+    let measure!: () => void;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: Function) { measure = () => callback([{contentRect:{width,height:800}}]); }
+      observe() {} disconnect() {}
+    });
+    const nodes = Array.from({length:60}, (_,i) => newNode('image',{x:i*600,y:100}));
+    const view = {x:100 - 20*600*.7,y:130,zoom:.7};
+    const board = mount({...newDocument(),nodes,view});
+    act(measure);
+    expect(board.current().view).toEqual(view);
+    expect(board.onChange).not.toHaveBeenCalled();
+    cleanup();
+    const blank = mount({...newDocument(),nodes,view:{x:20000,y:20000,zoom:.7}});
+    act(measure);
+    expect(blank.current().view.zoom).toBe(.15);
+    expect(document.querySelector('.studio-node')).toBeTruthy();
+  });
+
+  it('moves one layer at 15% but commits every selected position and undoes the whole drag once', () => {
+    const advance = controlledFrames();
+    const nodes = Array.from({length:60}, (_,i) => ({...newNode('image',{x:100+i*600,y:500}),title:'节点'+i}));
+    const board = mount({...newDocument(),nodes,view:{x:0,y:0,zoom:.15}});
+    const stage = screen.getByLabelText('无限画布编辑区');
+    fireEvent.keyDown(window,{key:'a',ctrlKey:true});
+    const first = screen.getByRole('article',{name:nodes[0].title});
+    const layer = stage.querySelector<HTMLElement>('.studio-card-layer')!;
+    expect(layer.querySelectorAll('article').length).toBeLessThan(nodes.length);
+    expect(first.hasAttribute('data-overview-title')).toBe(true);
+    fireEvent.pointerDown(first,{button:0,pointerId:1,clientX:30,clientY:90});
+    fireEvent.pointerMove(stage,{pointerId:1,clientX:90,clientY:120});
+    advance();
+    expect(layer.style.transform).toBe('translate(400px,200px)');
+    expect(first.style.left).toBe('100px');
+    expect(board.current().nodes.at(-1)).toMatchObject({x:nodes.at(-1)!.x+400,y:700});
+    fireEvent.pointerUp(stage,{pointerId:1,clientX:90,clientY:120});
+    expect(layer.style.transform).toBe('');
+    expect(first.style.left).toBe('500px');
+    expect(board.current().nodes[0]).toMatchObject({x:500,y:700});
+    fireEvent.click(screen.getByRole('button',{name:'撤销',exact:true}));
+    expect(board.current().nodes).toEqual(nodes);
+    expect(first.style.left).toBe('100px');
+  });
+
+  it('does not toggle full editors repeatedly during small zoom changes around 35%', () => {
+    const advance = controlledFrames();
+    const nodes = Array.from({length:60}, (_,i) => newNode('image',{x:i*600,y:100}));
+    const board = mount({...newDocument(),nodes,view:{x:0,y:0,zoom:.344}});
+    const stage = screen.getByLabelText('无限画布编辑区');
+    const zoom = (deltaY:number) => {
+      fireEvent.wheel(stage,{ctrlKey:true,deltaY,clientX:0,clientY:0});
+      advance();
+      return board.current().view.zoom;
+    };
+    const first = stage.querySelector('article')!;
+    expect(zoom(-20)).toBeGreaterThan(.35);
+    expect(first.hasAttribute('data-overview-title')).toBe(true);
+    expect(zoom(-80)).toBeGreaterThan(.4);
+    expect(first.querySelector('input')).toBeTruthy();
+    expect(zoom(100)).toBeLessThan(.35);
+    expect(first.querySelector('input')).toBeTruthy();
+    expect(zoom(100)).toBeLessThan(.3);
+    expect(first.hasAttribute('data-overview-title')).toBe(true);
+  });
+
   it('keeps bulk-selected offscreen cards unmounted while still moving the complete selection', () => {
     controlledFrames();
     const nodes=Array.from({length:20},(_,i)=>({...newNode('image',{x:i*600,y:0}),title:'大画布节点'+i}));

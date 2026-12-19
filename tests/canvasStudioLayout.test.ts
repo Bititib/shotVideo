@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { composerPosition, focusForComposer, nextNode, referencePosition, selectionToolbarTop, studioNode } from '../client/src/canvas/studioLayout';
+import { cardViewport, composerPosition, focusForComposer, nextNode, referencePosition, selectionToolbarTop, studioNode } from '../client/src/canvas/studioLayout';
 import type { CanvasNode, View } from '../client/src/canvas/model';
 
 const oldVideo: CanvasNode = {
@@ -10,6 +10,27 @@ const oldVideo: CanvasNode = {
   settings: { resolution: '720p', seconds: 5 },
 };
 const offscreen = { x: -1800, y: 750, zoom: 2.5 };
+
+describe('overview culling', () => {
+  it.each([.15, .2, .34])('rounds outwards at zoom %s without clipping a visible card', zoom => {
+    for (const size of [{width:390,height:844}, {width:1440,height:900}]) {
+      for (const x of [-10000.4, -72, 0, 20, 5599]) {
+        const view = {x, y:-x, zoom};
+        const b = cardViewport(view, size, true);
+        expect(b.left * zoom + x).toBeLessThanOrEqual(-31);
+        expect(b.top * zoom - x).toBeLessThanOrEqual(-31);
+        expect(b.right * zoom + x).toBeGreaterThanOrEqual(size.width + 31);
+        expect(b.bottom * zoom - x).toBeGreaterThanOrEqual(size.height + 31);
+      }
+    }
+  });
+  it('reuses the same extents for a short overview pan while leaving ordinary overscan unchanged', () => {
+    const size = {width:1440,height:900};
+    const view = {x:0,y:0,zoom:.15};
+    expect(cardViewport(view, size, true)).toEqual(cardViewport({...view,x:2}, size, true));
+    expect(cardViewport({...view,zoom:1}, size, false)).toEqual({left:-128,top:-128,right:1568,bottom:1028});
+  });
+});
 
 describe('desktop node and section toolbars', () => {
   it.each([.15, .5, 1, 1.15, 2.5])('does not cover the name when the top row is selected at %sx', zoom => {

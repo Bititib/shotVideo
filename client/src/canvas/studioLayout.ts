@@ -2,6 +2,22 @@ import { clamp, newNode, type CanvasNode, type NodeKind, type Point, type View }
 
 type Size = {width: number; height: number};
 
+export function cardViewport(view: View, size: Size, overview: boolean) {
+  const pad = overview ? 32 : 128;
+  // Round outwards, never dropping a card intersecting the viewport. At 15% a
+  // tile corresponds to 38px, so the overscan is bounded even on small phones.
+  const tile = 256;
+  const start = (offset: number) => {
+    const n = (-offset - pad) / view.zoom;
+    return overview ? Math.floor(n / tile) * tile : n;
+  };
+  const end = (offset: number, length: number) => {
+    const n = (length - offset + pad) / view.zoom;
+    return overview ? Math.ceil(n / tile) * tile : n;
+  };
+  return { left: start(view.x), top: start(view.y), right: end(view.x, size.width), bottom: end(view.y, size.height) };
+}
+
 // The title is above the node, in world units. The toolbar is 50 screen pixels tall.
 // Falling back to the top of the screen would put actions over the editable title.
 export function selectionToolbarTop(bounds: { y: number; height: number }, view: View, height: number, above = 0) {

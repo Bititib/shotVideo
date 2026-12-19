@@ -82,16 +82,22 @@ export default memo(function CanvasConnections({ nodes, edges, view, viewport, v
     let dashed: boolean | undefined;
     for (const c of shown) {
       const next = view.zoom >= .5 && c.dashed;
-      if (next !== dashed) {dashed = next;ctx.setLineDash(dashed ? [5,4] : []);}
-      ctx.beginPath();ctx.moveTo(c.from.x,c.from.y);
+      if (next !== dashed) {
+        if (dashed !== undefined) ctx.stroke();
+        dashed = next;
+        ctx.setLineDash(dashed ? [5,4] : []);
+        ctx.beginPath();
+      }
+      ctx.moveTo(c.from.x,c.from.y);
       ctx.bezierCurveTo(c.curve.cx,c.curve.cy,c.curve.cex,c.curve.cey,c.to.x,c.to.y);
-      ctx.stroke();
     }
+    if (dashed !== undefined) ctx.stroke();
   }, [curves, view, viewport, visible, color, dense, vertical]);
   // Rasterize dense graphs in a viewport-sized layer, never a giant world-sized surface.
   // Small graphs retain SVG and the live connection preview stays SVG in either mode.
   if (dense) return <canvas ref={canvas} aria-label="素材关联线" style={{position:'absolute',pointerEvents:'none',
-    left:-view.x/view.zoom,top:-view.y/view.zoom,width:viewport.width/view.zoom,height:viewport.height/view.zoom}}/>;
+    left:0,top:0,width:viewport.width,height:viewport.height,transformOrigin:'0 0',willChange:'transform',
+    transform:`scale(${1 / view.zoom}) translate(${-view.x}px,${-view.y}px)`}}/>;
   return <svg className="studio-connections" data-vertical={vertical || undefined} aria-label="素材关联线">
     {shown.map(c=><path key={c.id} d={c.d} className={c.dashed ? 'is-dashed' : 'is-reference'}/>)}
   </svg>;

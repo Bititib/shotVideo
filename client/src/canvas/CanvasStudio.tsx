@@ -6,7 +6,7 @@ import { bindReferences, referenceLabel, insertReference } from './referenceMent
 import { planSmartReferences } from './smartReferences';
 import CanvasWelcome from './CanvasWelcome';
 import StudioControls, { SelectionMore, useCanvasContextDismiss, type StudioTool } from './StudioControls';
-import { composerPosition, focusForComposer, nextNode, referencePosition, selectionToolbarTop, studioNode } from './studioLayout';
+import { cardViewport, composerPosition, focusForComposer, nextNode, referencePosition, selectionToolbarTop, studioNode } from './studioLayout';
 import ProjectLibrary from './ProjectLibrary';
 import AssetPicker from './AssetPicker';
 import { connectionError } from './videoInputs';
@@ -44,6 +44,7 @@ type AssetIntent = { id: string; mode: 'fill' | 'reference'; pending?: {
 } };
 type Gesture = { kind: 'pan' | 'move' | 'box' | 'resize' | 'section-draw' | 'section-move' | 'section-resize'; pointer: number; start: Point; last: Point; doc: CanvasDocument; originals: Map<string, CanvasNode>; origSection?: CanvasSection; additive: boolean; checkpointed: boolean; altClone?: boolean; blankDeselect?: boolean; shiftToggleOff?: string };
 const isEditing = (target: EventTarget | null) => target instanceof HTMLElement && Boolean(target.closest('input,textarea,select,[contenteditable="true"]'));
+const LARGE_BOARD_SIZE = 60;
 const iconFor = (kind: NodeKind) => kind === 'image' ? ImageIcon : kind === 'video' ? Video : kind === 'audio' ? Music2 : Type;
 const playable = (src: string) => src.startsWith('data:') || src.startsWith('blob:') ? src : `/api/video/play?url=${encodeURIComponent(src)}`;
 
@@ -114,10 +115,8 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
   const controllers = useRef(new Map<string, AbortController>());
   const guard = useAuthGuard();
   const [size, setSize] = useState({ width: 1000, height: 700 });
-  const selection = useMemo(() => {
-    const ids = new Set(selected);
-    return doc.nodes.filter(n => ids.has(n.id));
-  }, [doc.nodes, selected]);
+  const selectedIds = useMemo(() => new Set<string>(selected), [selected]);
+  const selection = useMemo(() => selectedIds.size ? doc.nodes.filter(n => selectedIds.has(n.id)) : [], [doc.nodes, selectedIds]);
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
   const active = selection.length === 1 ? selection[0] : undefined;
@@ -130,13 +129,22 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
   useEffect(() => {
     if (initial.nodes === previousInitial.current.nodes) { previousInitial.current = initial; return; }
     const replacements = new Map<string,string>();
-    const previousNodes = new Map<string, CanvasNode>(previousInitial.current.nodes.map(n => [n.id, n]));
-    for (const node of initial.nodes) {
-      const old = previousNodes.get(node.id);
-      if (old?.src?.startsWith('data:') && node.src?.startsWith('/api/media/')) replacements.set(old.src,node.src);
-      for (const version of node.versions || []) {
-        const oldVersion=old?.versions?.find(v=>v.id===version.id);
-        if(oldVersion?.src.startsWith('data:')&&version.src.startsWith('/api/media/'))replacements.set(oldVersion.src,version.src);
+    // Position changes retain version arrays. Avoid scanning every historical result during a drag.
+    const previous = previousInitial.current.nodes;
+    let byId: Map<string, CanvasNode> | undefined;
+    for (const [i, node] of initial.nodes.entries()) {
+      if (node === previous[i]) continue;
+      if (node.id !== previous[i]?.id) byId ??= new Map(previous.map(n => [n.id, n]));
+      const old = byId ? byId.get(node.id) : previous[i];
+      if (!old || old === node) continue;
+      if (old.src?.startsWith('data:') && node.src?.startsWith('/api/media/')) replacements.set(old.src, node.src);
+      if (old.versions === node.versions || !old.versions?.length || !node.versions?.length) continue;
+      const inline = new Map<string, string>();
+      for (const v of old.versions) if (v.src.startsWith('data:')) inline.set(v.id, v.src);
+      if (!inline.size) continue;
+      for (const v of node.versions) {
+        const src = inline.get(v.id);
+        if (src && v.src.startsWith('/api/media/')) replacements.set(src, v.src);
       }
     }
     previousInitial.current=initial;
@@ -409,7 +417,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
   const duplicate = () => {
     const result = duplicateSelection(docRef.current, selected); commit(d => ({ ...d, ...result.snapshot })); setSelected(result.ids);
   };
-  const group = () => { const id = uid(); commit(d => ({ ...d, nodes: d.nodes.map(n => selected.includes(n.id) ? { ...n, group: id } : n) })); };
+  const group = () => { const id = uid(); commit(d => ({ ...d, nodes: d.nodes.map(n => selectedIds.has(n.id) ? { ...n, group: id } : n) })); };
   const linkError = (from: string, to: string) => {
     const a = docRef.current.nodes.find(n => n.id === from), b = docRef.current.nodes.find(n => n.id === to);
     return a && b ? connectionError(a, b) : '节点不存在';
@@ -426,7 +434,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
     if (!target || target.job?.status === 'running') { setNotice('请选择未在生成中的视频节点。'); return; }
     const edges = [...current.edges];
     let added = 0, existing = 0, skipped = 0;
-    for (const source of current.nodes.filter(n => selected.includes(n.id) && n.id !== targetId)) {
+    for (const source of current.nodes.filter(n => selectedIds.has(n.id) && n.id !== targetId)) {
       if (edges.some(e => e.from === source.id && e.to === targetId)) { existing++; continue; }
       if (source.job?.status === 'running' || (source.kind === 'text' ? !source.text.trim() : !source.src)
         || connectionError(source, target) || !canConnect(edges, source.id, targetId)) { skipped++; continue; }
@@ -483,8 +491,18 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
           const minY = b.y * current.view.zoom + current.view.y;
           const maxX = (b.x + b.width) * current.view.zoom + current.view.x;
           const maxY = (b.y + b.height) * current.view.zoom + current.view.y;
-          const clippedByChrome = minX < (width < 768 ? 24 : 84) || minY < 108 || maxX > width - 24 || maxY > height - 84;
-          if (clippedByChrome) update({ ...current, view: safeFit(current.nodes, width, height, false) });
+          const left = width < 768 ? 24 : 84;
+          const clippedByChrome = minX < left || minY < 108 || maxX > width - 24 || maxY > height - 84;
+          // A large project's saved working area rarely includes every node. Avoid
+          // resetting it to 15% on each reload. Still fit new or empty views.
+          const { x, y, zoom } = current.view;
+          const hasWorkingArea = current.nodes.length >= LARGE_BOARD_SIZE && (x !== 0 || y !== 0 || zoom !== 1)
+            && current.nodes.some(node => {
+              const cx = (node.x + node.width / 2) * zoom + x;
+              const cy = (node.y + node.height / 2) * zoom + y;
+              return cx >= left && cx <= width - 24 && cy >= 108 && cy <= height - 84;
+            });
+          if (clippedByChrome && !hasWorkingArea) update({ ...current, view: safeFit(current.nodes, width, height, false) });
         }
       }
     }); resize.observe(element);
@@ -648,6 +666,17 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
         setAssetBrowser(false); setAssetIntent(null);
         return;
       }
+      if (key === 'escape' && (gesture.current?.kind === 'section-draw' || gesture.current?.kind === 'box')) {
+        const pointer = gesture.current.pointer;
+        gesture.current = null;
+        touches.current.delete(pointer);
+        setActiveGesture(null);
+        setSectionDraft(null);
+        setMarquee(null);
+        if (a.mode === 'section') setMode('select');
+        if (surface.current?.hasPointerCapture?.(pointer)) surface.current.releasePointerCapture(pointer);
+        return;
+      }
       if (key === 'escape') { suppressPortClick.current = true; cancelLink(); setConnecting(null); setContext(null); setHelp(false); setProjectMenu(false); setPreview(null); setCompare(null); setBatch(false); setNodeHistory(null); setAssetBrowser(false); setAssetIntent(null); setImageTools(null); setSectionDraft(null); if (a.mode === 'section') setMode('select'); setSelected([]); setSelectedSectionId(null); return; }
       if (isEditing(event.target)) return;
       if (a.help || a.projectMenu || a.preview) return;
@@ -770,7 +799,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
     if (!forcePan && ids) {
       if (!resize && event.shiftKey && ids.length === 1) {
         titleCandidate.current = null;
-        if (selected.includes(ids[0])) {
+        if (selectedIds.has(ids[0])) {
           moving = selected;
           shiftToggleOff = ids[0];
         } else {
@@ -778,7 +807,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
           setSelected(moving);
         }
       } else {
-        moving = ids.every(id => selected.includes(id)) ? selected : ids;
+        moving = ids.every(id => selectedIds.has(id)) ? selected : ids;
         setSelected(moving);
       }
     } else if (!pan && !event.shiftKey) {
@@ -818,8 +847,8 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
       const target = linkTarget(point, drag), fixed = portPoint(source, drag.side);
       const moving = target ? portPoint(target, drag.side === 'out' ? 'in' : 'out') : point;
       const from = drag.side === 'out' ? drag.id : target?.id, to = drag.side === 'out' ? target?.id : drag.id;
-      const batchVideo = drag.side === 'out' && target?.kind === 'video' && selected.length > 1 && selected.includes(drag.id);
-      const valid = batchVideo ? target.job?.status !== 'running' && docRef.current.nodes.some(n => selected.includes(n.id)
+      const batchVideo = drag.side === 'out' && target?.kind === 'video' && selected.length > 1 && selectedIds.has(drag.id);
+      const valid = batchVideo ? target.job?.status !== 'running' && docRef.current.nodes.some(n => selectedIds.has(n.id)
         && n.job?.status !== 'running' && (n.kind === 'text' ? n.text.trim() : n.src)
         && canConnect(docRef.current.edges, n.id, target.id) && !connectionError(n, target))
         : Boolean(from && to && canConnect(docRef.current.edges, from, to) && !linkError(from, to));
@@ -827,16 +856,20 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
         target: target?.id, valid });
       return;
     }
-    if (touches.current.has(event.pointerId)) touches.current.set(event.pointerId, localPoint(event.clientX, event.clientY));
+    const touch = touches.current.has(event.pointerId) ? localPoint(event.clientX, event.clientY) : undefined;
+    if (touch) touches.current.set(event.pointerId, touch);
     if (pinch.current && touches.current.size === 2) {
       const [a, b] = [...touches.current.values()], p = pinch.current;
       const zoom = clamp(p.zoom * Math.hypot(a.x - b.x, a.y - b.y) / p.distance, .15, 2.5);
       updateInteraction({ ...docRef.current, view: { zoom, x: (a.x + b.x) / 2 - p.anchor.x * zoom, y: (a.y + b.y) / 2 - p.anchor.y * zoom } }); return;
     }
     const g = gesture.current; if (!g || g.pointer !== event.pointerId) return;
-    const point = localPoint(event.clientX, event.clientY), dx = point.x - g.start.x, dy = point.y - g.start.y;
+    const point = touch ?? localPoint(event.clientX, event.clientY), dx = point.x - g.start.x, dy = point.y - g.start.y;
     if (Math.abs(dx) + Math.abs(dy) < 3 && !g.checkpointed) return;
     if (!g.checkpointed) {
+      // The generation poller or upload acknowledgement may have advanced since pointerdown.
+      // Keep the gesture's original coordinates, but clone and checkpoint the latest document.
+      if (g.kind !== 'pan') g.doc = docRef.current;
       if (g.kind === 'move' && g.altClone) {
         record(g.doc);
         const origIds = [...g.originals.keys()];
@@ -942,7 +975,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
       const local = localPoint(event.clientX, event.clientY), at = screenToWorld(local, docRef.current.view);
       const target = linkTarget(at, drag);
       const from = drag.side === 'out' ? drag.id : target?.id, to = drag.side === 'out' ? target?.id : drag.id;
-      if (drag.side === 'out' && target?.kind === 'video' && selected.length > 1 && selected.includes(drag.id)) {
+      if (drag.side === 'out' && target?.kind === 'video' && selected.length > 1 && selectedIds.has(drag.id)) {
         connectSelectionToVideo(target.id); return;
       }
       if (from && to && linkError(from, to)) { setNotice(linkError(from, to)); return; }
@@ -983,7 +1016,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
     if (g && !g.checkpointed && event?.type === 'pointerup') {
       if (g.blankDeselect) { setSelected([]); setSelectedSectionId(null); setPanel(false); }
       else if (g.shiftToggleOff) setSelected(current => current.filter(id => id !== g.shiftToggleOff));
-    } else if (g?.kind === 'box' && g.checkpointed) {
+    } else if (g?.kind === 'box' && g.checkpointed && event?.type === 'pointerup') {
       const a = screenToWorld(g.start, docRef.current.view), b = screenToWorld(g.last, docRef.current.view);
       const ids = docRef.current.nodes.filter(n => intersects(n, a, b)).map(n => n.id);
       setSelectedSectionId(null);
@@ -1183,13 +1216,47 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
   }, [doc.nodes]);
   const sections = useMemo(() => doc.sections ?? [], [doc.sections]);
   const selectedSection = sections.find(s => s.id === selectedSectionId);
+  const sectionCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const section of sections) counts.set(section.id, nodesInSection(section, doc.nodes).length);
+    return counts;
+  }, [sections, doc.nodes]);
   const miniBounds = useMemo(() => bounds(doc.nodes, sections), [doc.nodes, sections]);
   const miniScale = Math.min(148 / Math.max(miniBounds.width, 1), 78 / Math.max(miniBounds.height, 1));
-  const visibleNodes = useMemo(() => {
-    const a = screenToWorld({ x: -128, y: -128 }, doc.view), b = screenToWorld({ x: size.width + 128, y: size.height + 128 }, doc.view);
-    // Retain the single active editor, not every offscreen card in a bulk selection.
-    return doc.nodes.filter(n => intersects(n, a, b) || selected.length === 1 && n.id === selected[0]);
-  }, [doc.nodes, doc.view, size, selected]);
+  // Buffer by world-space tiles in overview. Small pans then reuse the exact same card tree.
+  // A little hysteresis avoids rebuilding hundreds of editors on every tiny pinch around 35%.
+  const [smallScale, setSmallScale] = useState(doc.view.zoom < .35);
+  const compactScale = doc.view.zoom < (smallScale ? .40 : .30);
+  useLayoutEffect(() => { if (compactScale !== smallScale) setSmallScale(compactScale); }, [compactScale, smallScale]);
+  const overview = compactScale && doc.nodes.length >= LARGE_BOARD_SIZE;
+  // A move of the whole board has one visual displacement. Apply it once to the card
+  // layer instead of forcing hundreds of style recalculations on each pointer sample.
+  // Document positions, hit tests, the minimap and connections always use live coordinates.
+  const moving = activeGesture === 'move' || activeGesture === 'section-move' ? gesture.current : null;
+  const originals = moving && (moving.kind === 'section-move' || !snap)
+    && doc.nodes.length >= LARGE_BOARD_SIZE && moving.originals.size === doc.nodes.length
+    && doc.nodes.every(node => moving.originals.has(node.id)) ? moving.originals : undefined;
+  const anchor = originals?.get(doc.nodes[0]?.id);
+  const offset = anchor ? { x: doc.nodes[0].x - anchor.x, y: doc.nodes[0].y - anchor.y } : null;
+  const { left, top, right, bottom } = cardViewport(doc.view, size, overview);
+  const linkMoving = Boolean(linkPreview);
+  const linkTo = linkPreview?.target;
+  const linkValid = linkPreview?.valid;
+  const cards = useMemo(() => {
+    const a = {x: left, y: top}, b = {x: right, y: bottom};
+    const single = selectedIds.size === 1;
+    return doc.nodes.filter(n => intersects(n, a, b) || (single && selectedIds.has(n.id))).map(node => {
+      const isSelected = selectedIds.has(node.id);
+      const original = originals?.get(node.id);
+      const card = !original ? node : original.job === node.job && original.src === node.src &&
+        original.versions === node.versions && original.title === node.title && original.text === node.text
+        ? original : { ...node, x: original.x, y: original.y };
+      return <CanvasNodeCard key={node.id} phone={phone} vertical={vertical} overview={overview && !(single && isSelected)}
+        referenceLabel={labels.get(node.id)} node={card} isSelected={isSelected}
+        incomingReady={Boolean(connecting || linkMoving)} outgoingReady={connecting === node.id || linkMoving}
+        linkState={linkTo === node.id ? linkValid ? 'valid' : 'invalid' : ''} actions={nodeActions}/>;
+    });
+  }, [doc.nodes, left, top, right, bottom, selectedIds, phone, vertical, overview, originals, labels, connecting, linkMoving, linkTo, linkValid]);
   let gridWorld = 24;
   while (gridWorld * doc.view.zoom < 17) gridWorld *= 2;
   while (gridWorld * doc.view.zoom > 38) gridWorld /= 2;
@@ -1204,7 +1271,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
   };
   const mjImages = active ? latestMjImages(active) : [];
   const composerStyle = composerPosition(size, library, phone, active, doc.view, composerHeight);
-  const selBounds = selection.length ? bounds(selection) : null;
+  const selBounds = useMemo(() => selection.length ? bounds(selection) : null, [selection]);
   const selCenterX = selBounds ? (selBounds.x + selBounds.width / 2) * doc.view.zoom + doc.view.x : size.width / 2;
   const mjClearance = active && mjImages.length === 4 ? 136 : 0;
   const halfToolbar = active ? 192 : Math.min(370, size.width / 2 - 16);
@@ -1294,7 +1361,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
           onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); void importFiles(Array.from(event.dataTransfer.files), screenToWorld(localPoint(event.clientX, event.clientY), doc.view)); }}>
           <div className="studio-world" data-overview={doc.view.zoom < .5 || undefined} data-small-nodes={phone && doc.view.zoom < .76 || undefined} style={{ transform: `translate(${doc.view.x}px, ${doc.view.y}px) scale(${doc.view.zoom})` }}>
             {sections.map(sec => {
-              const insideCount = nodesInSection(sec, doc.nodes).length;
+              const insideCount = sectionCounts.get(sec.id) ?? 0;
               const isSecSelected = selectedSectionId === sec.id;
               return <section key={sec.id} aria-label={sec.title}
                 className={`studio-section color-${sec.color} ${isSecSelected ? 'is-selected' : ''} ${dropTargetSectionId === sec.id ? 'is-drop-target' : ''} ${insideCount === 0 ? 'is-empty-section' : ''}`}
@@ -1333,9 +1400,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
             })()}
             {groups.map(g => { const b = g.bounds; return <div key={g.id} className="studio-group" style={{ left: b.x - 20, top: b.y - 45, width: b.width + 40, height: b.height + 65 }}><button onPointerDown={e => begin(e, g.nodes.map(n => n.id))}><Frame size={13} /> 素材分组 · {g.nodes.length} 项</button></div>; })}
             <CanvasConnections vertical={vertical} nodes={doc.nodes} edges={doc.edges} view={doc.view} viewport={size} visible={showConnections || Boolean(linkPreview)} color={dark ? '#777e98' : '#899775'}/><svg className="studio-connections" aria-label="正在连接素材">{linkPreview && <path className={`studio-link-preview ${linkPreview.target && !linkPreview.valid ? 'invalid' : ''}`} data-testid="connection-preview" d={connectionPath(linkPreview.from, linkPreview.to, vertical)} />}</svg>
-            {visibleNodes.map(node => <CanvasNodeCard key={node.id} phone={phone} vertical={vertical} referenceLabel={labels.get(node.id)} node={node} isSelected={selected.includes(node.id)}
-              incomingReady={Boolean(connecting || linkPreview)} outgoingReady={connecting === node.id || Boolean(linkPreview)}
-              linkState={linkPreview?.target === node.id ? linkPreview.valid ? 'valid' : 'invalid' : ''} actions={nodeActions} />)}
+            <div className="studio-card-layer" style={offset ? {transform: `translate(${offset.x}px,${offset.y}px)`} : undefined}>{cards}</div>
           </div>
           {!doc.nodes.length && !sections.length && mode !== 'section' && !panel && <CanvasWelcome phone={phone} importing={importing}
             onCreate={kind => add(kind)} onImport={() => fileInput.current?.click()} onTemplate={useTemplate} />}
@@ -1349,10 +1414,10 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
           </div>
           <span className="studio-bar-sep" />
           <button className="studio-ctx-chip" onClick={() => update({ ...docRef.current, view: safeFit([], size.width, size.height, library, [selectedSection]) })}><Maximize size={13} />聚焦分区</button>
-          {nodesInSection(selectedSection, doc.nodes).length > 0 && <button className="studio-ctx-chip" onClick={() => fitSectionToContent(selectedSection.id)}><LayoutGrid size={13} />贴合内容</button>}
+          {(sectionCounts.get(selectedSection.id) ?? 0) > 0 && <button className="studio-ctx-chip" onClick={() => fitSectionToContent(selectedSection.id)}><LayoutGrid size={13} />贴合内容</button>}
           <button onClick={() => duplicateSectionById(selectedSection.id)} aria-label="复制分区" title="复制整块分区及内部卡片"><Copy size={14} /></button>
           <button onClick={() => removeSection(selectedSection.id, false)} aria-label="移除分区框" title="仅移除分区边框，保留内部素材">解散框</button>
-          {nodesInSection(selectedSection, doc.nodes).length > 0 && <button className="studio-ctx-danger" onClick={() => removeSection(selectedSection.id, true)} aria-label="连同内容删除" title="删除分区及内部素材"><Trash2 size={14} /></button>}
+          {(sectionCounts.get(selectedSection.id) ?? 0) > 0 && <button className="studio-ctx-danger" onClick={() => removeSection(selectedSection.id, true)} aria-label="连同内容删除" title="删除分区及内部素材"><Trash2 size={14} /></button>}
         </div>}
         {!!selection.length && !panel && <div className={`board-selection ${phone ? 'board-dock' : ''}`} data-canvas-ui role="toolbar"
           aria-label="所选素材操作" style={phone ? undefined : { left: selToolbarLeft, top: selToolbarTop }}>
@@ -1390,7 +1455,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
             <button onClick={duplicate} title="复制 Ctrl / ⌘ D"><Copy size={15}/>复制所选</button>
             <button onClick={() => commit(d => ({ ...d, nodes: arrange(d.nodes, selected) }))}><LayoutGrid size={15}/>排列所选</button>
             {selection.length > 1 && <button onClick={group} title="组合 Ctrl / ⌘ G"><Frame size={15}/>组合所选</button>}
-            {selection.some(n => n.group) && <button onClick={() => commit(d => ({ ...d, nodes: d.nodes.map(n => selected.includes(n.id) ? { ...n, group: undefined } : n) }))}><Frame size={15}/>取消分组</button>}
+            {selection.some(n => n.group) && <button onClick={() => commit(d => ({ ...d, nodes: d.nodes.map(n => selectedIds.has(n.id) ? { ...n, group: undefined } : n) }))}><Frame size={15}/>取消分组</button>}
             {active && selectedHasEdges && <button onClick={() => commit(d => ({ ...d, edges: d.edges.filter(e => e.from !== active.id && e.to !== active.id) }))}><Link2 size={15}/>断开素材连线</button>}
             <button className="board-delete" onClick={remove} disabled={selection.every(n => n.job?.status === 'running')} title="删除，可撤销"><Trash2 size={15}/>删除所选</button>
           </SelectionMore>

@@ -61,3 +61,25 @@ it('keeps a pending viewport in its original project when switching and editing 
   expect(saved.projects[0].view).toEqual({x:100,y:50,zoom:1});
   expect(saved.projects[1]).toMatchObject({view:{x:0,y:0,zoom:1},nodes:[{text:'第二份已修改'}]});
 });
+
+it.each(['pagehide','beforeunload','unmount'])('saves an already painted view without waiting 800ms on %s', async finish => {
+  const mounted = await openWithPendingPan();
+  const stage = screen.getByLabelText('无限画布编辑区');
+  fireEvent.pointerUp(stage, {button:1, clientX:110, clientY:60});
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  vi.mocked(saveWorkspace).mockClear();
+  fireEvent.pointerDown(stage, {button:1, clientX:0, clientY:0});
+  fireEvent.pointerMove(stage, {button:1, clientX:50, clientY:40});
+  fireEvent.pointerUp(stage, {button:1, clientX:50, clientY:40});
+  expect(saveWorkspace).not.toHaveBeenCalled();
+  await act(async () => {
+    if (finish === 'unmount') mounted.unmount();
+    else window.dispatchEvent(new Event(finish, {cancelable:true}));
+  });
+  expect(saveWorkspace).toHaveBeenCalledTimes(1);
+  const saved = vi.mocked(saveWorkspace).mock.calls.at(-1)![1];
+  expect(saved.projects[0].view).toEqual({x:150,y:90,zoom:1});
+  expect(saved.cloudPending).toBe(false);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(saveWorkspace).toHaveBeenCalledTimes(1);
+});

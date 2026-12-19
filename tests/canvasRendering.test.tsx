@@ -35,6 +35,10 @@ it('draws dense connections at the viewport scale, clears hidden links and resto
   expect(canvas.width).toBe(1600);expect(canvas.height).toBe(1200);
   expect(context.setTransform).toHaveBeenLastCalledWith(.6,0,0,.6,40,60);
   expect(context.bezierCurveTo).toHaveBeenCalledWith(380,135,320,135,400,135);
+  expect(context.bezierCurveTo).toHaveBeenCalledTimes(301);
+  expect(context.stroke).toHaveBeenCalledTimes(1);
+  expect(canvas.style.width).toBe('800px');
+  expect(canvas.style.transform).toContain('translate(-20px,-30px)');
   expect(context.setLineDash).toHaveBeenLastCalledWith([]);
   board.rerender(<CanvasConnections {...props} view={{x:20,y:30,zoom:1}}/>);
   expect(context.setLineDash).toHaveBeenLastCalledWith([5,4]);

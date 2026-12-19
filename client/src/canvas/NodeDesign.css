@@ -308,3 +308,57 @@
 .studio-shell.studio-node-first.studio-redesign .studio-world[data-overview] .studio-connections .is-dashed {stroke-dasharray: none}
 .studio-shell.studio-node-first.studio-redesign .studio-world[data-overview] .studio-node:not(:is(.is-selected,:hover,:focus-within)) :is(.studio-node-media-actions,.studio-node-more,.studio-node-play) {display: none}
 .studio-shell.studio-node-first.studio-redesign .studio-stage:is(.is-moving-node,.is-panning) .studio-node {transition: none}
+
+/* Large-board overview. One line replaces the editable header. Keep article
+   geometry, selection outlines and the port hit targets in world coordinates. */
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-overview-title] {
+  transition: none;
+  box-shadow: none !important;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-overview-title].is-selected {
+  outline: 5px solid var(--node-accent) !important;
+  outline-offset: 3px;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-overview-title]::before {
+  content: attr(data-overview-title);
+  position: absolute;
+  inset: auto 0 calc(100% + 7px);
+  color: var(--s-text);
+  font-size: 22px;
+  line-height: 1.2;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-vertical][data-overview-title]::before {
+  bottom: calc(100% + 14px);
+}
+.studio-shell.studio-node-first.studio-redesign .studio-overview-text {
+  padding: 14px;
+  font-size: 23px;
+  line-height: 1.45;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-overview-title] .studio-node-job {
+  font-size: 20px;
+  padding: 4px 10px;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-overview-title] .studio-node-job span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-overview-title] .studio-media > span[role="img"] {
+  display: grid;
+  height: 100%;
+  place-items: center;
+  font-size: 22px;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-overview-title] .studio-node-play:empty::after {
+  content: "";
+  border: 10px solid transparent;
+  border-left: 16px solid currentColor;
+  margin-left: 8px;
+}

@@ -26,6 +26,7 @@ function CanvasWorkspace({ owner }: { owner: string; key?: string }) {
   const dirty = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const maxWaitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const viewTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mounted = useRef(true);
   const version = useRef(0);
   const [retry, setRetry] = useState(0);
@@ -36,7 +37,15 @@ function CanvasWorkspace({ owner }: { owner: string; key?: string }) {
     if (timer.current !== null) clearTimeout(timer.current);
     if (maxWaitTimer.current !== null) clearTimeout(maxWaitTimer.current);
     timer.current = null; maxWaitTimer.current = null;
-    if (!latest.current || (!dirty.current && !latest.current.cloudPending)) return;
+    const viewPending = viewTimer.current !== null;
+    if (viewTimer.current !== null) clearTimeout(viewTimer.current);
+    viewTimer.current = null;
+    if (!latest.current) return;
+    if (!dirty.current && !latest.current.cloudPending) {
+      // Saving only the viewport must not replace a cloud error with a synced status.
+      if (viewPending) saveView(latest.current);
+      return;
+    }
     const savingVersion = version.current;
     const snapshot = latest.current;
     void saveWorkspace(owner, snapshot).then(async () => {
@@ -105,7 +114,10 @@ function CanvasWorkspace({ owner }: { owner: string; key?: string }) {
       .catch(() => { if (!cancelled) setError('暂时无法读取本地画布。请允许浏览器存储后重试，原有内容不会被覆盖。'); });
     const pagehide = () => flush();
     const hidden = () => { if (document.visibilityState === 'hidden') flush(); };
-    const beforeunload = (event: BeforeUnloadEvent) => { if (dirty.current) { flush(); event.preventDefault(); event.returnValue = ''; } };
+    const beforeunload = (event: BeforeUnloadEvent) => {
+      if (dirty.current || viewTimer.current !== null) flush();
+      if (dirty.current) { event.preventDefault(); event.returnValue = ''; }
+    };
     window.addEventListener('pagehide', pagehide);
     window.addEventListener('online', pagehide);
     window.addEventListener('beforeunload', beforeunload);
@@ -124,7 +136,11 @@ function CanvasWorkspace({ owner }: { owner: string; key?: string }) {
     setWorkspace(next); setStatus('正在保存…');
     scheduleFlush();
   };
-  const viewTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  function saveView(snapshot: Workspace) {
+    void saveWorkspace(owner, snapshot).catch(() => {
+      if (mounted.current && latest.current === snapshot) setStatus('视角保存失败 · 请重试');
+    });
+  }
   const update = (doc: CanvasDocument) => {
     const current = latest.current;
     if (!current) return;
@@ -133,9 +149,9 @@ function CanvasWorkspace({ owner }: { owner: string; key?: string }) {
     const next: Workspace = { ...current, projects: current.projects.map(p => p.id === doc.id ? doc : p) };
     if (!contentChanged) {
       latest.current = next;
-      if (!mounted.current) { void saveWorkspace(owner, next); return; }
+      if (!mounted.current) { saveView(next); return; }
       if (viewTimer.current !== null) clearTimeout(viewTimer.current);
-      viewTimer.current = setTimeout(() => { viewTimer.current = null; if (latest.current) void saveWorkspace(owner, latest.current); }, 800);
+      viewTimer.current = setTimeout(() => { viewTimer.current = null; if (latest.current) saveView(latest.current); }, 800);
       return;
     }
     if (viewTimer.current !== null) { clearTimeout(viewTimer.current); viewTimer.current = null; }
