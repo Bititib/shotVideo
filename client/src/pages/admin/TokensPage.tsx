@@ -71,67 +71,73 @@ export default function TokensPage() {
     catch (e: any) { alert(e.message); }
   };
 
-  if (loading) return <div className="flex items-center justify-center h-full"><div className="w-8 h-8 border-2 border-white/10 border-t-white rounded-full animate-spin" /></div>;
+  if (loading) return <div className="flex items-center justify-center py-24"><div className="w-7 h-7 border-2 border-[var(--lx-border)] border-t-[var(--earth-primary)] rounded-full animate-spin" /></div>;
 
   return (
-    <div className="p-8 max-w-4xl mx-auto">
-      <div className="flex items-center justify-between mb-6">
-        <h1 className="text-2xl font-bold text-white">🔑 Token 管理</h1>
-        <button onClick={openNew} className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-500 rounded-xl text-sm font-medium transition-colors">
-          <Plus className="w-4 h-4" /> 新建 Token
+    <div className="space-y-4 max-w-[1440px] mx-auto">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <h1 className="text-[20px] font-semibold tracking-tight text-[var(--lx-text)]">Token 管理</h1>
+          <span className="inline-flex items-center rounded-full bg-[var(--lx-pill)] border border-[var(--lx-border)] px-2.5 py-0.5 text-[11px] text-[var(--lx-muted)] tabular-nums">
+            共 {data.total ?? data.items.length} 个
+          </span>
+        </div>
+        <button type="button" onClick={openNew} className="admin-btn-primary admin-compact-btn inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs">
+          <Plus className="w-3.5 h-3.5" /> 新建 Token
         </button>
       </div>
 
       {/* 新创建 Token 提示 */}
       {newTokenKey && (
-        <div className="mb-6 bg-green-500/10 border border-green-500/30 rounded-2xl p-4">
-          <p className="text-sm text-green-400 mb-2">✅ Token 创建成功！请立即复制保存，此 Token 仅展示一次：</p>
+        <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-4 space-y-2">
+          <p className="text-xs font-medium text-emerald-500">Token 创建成功！请立即复制保存，此 Token 仅展示一次：</p>
           <div className="flex items-center gap-2">
-            <code className="flex-1 bg-black/30 rounded-lg px-4 py-2 text-sm text-green-300 font-mono break-all">{newTokenKey}</code>
-            <button onClick={() => { navigator.clipboard.writeText(newTokenKey); }} className="px-3 py-2 bg-green-600 hover:bg-green-500 rounded-lg text-sm">
-              <Copy className="w-4 h-4" />
+            <code className="flex-1 admin-panel-subtle px-3 py-2 text-xs text-emerald-500 font-mono break-all">{newTokenKey}</code>
+            <button type="button" onClick={() => { navigator.clipboard.writeText(newTokenKey); }} className="admin-btn-primary admin-compact-btn px-3 py-1.5 text-xs">
+              <Copy className="w-3.5 h-3.5" />
             </button>
           </div>
-          <button onClick={() => setNewTokenKey(null)} className="mt-2 text-xs text-zinc-400 hover:text-zinc-300">我已保存，关闭提示</button>
+          <button type="button" onClick={() => setNewTokenKey(null)} className="admin-quiet-action admin-action-btn px-2 py-0.5 rounded text-xs">我已保存，关闭提示</button>
         </div>
       )}
 
-      <div className="space-y-4">
+      <div className="space-y-3">
         {data.items.map(t => (
-          <div key={t.id} className={`bg-white/[0.02] border rounded-2xl p-5 ${t.status ? 'border-white/5' : 'border-red-500/20 opacity-60'}`}>
-            <div className="flex items-center justify-between mb-3">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-amber-500/20 to-orange-500/20 flex items-center justify-center border border-white/5">
-                  <Key className="w-5 h-5 text-amber-400" />
+          <div key={t.id} className={`admin-panel p-4 transition-colors hover:border-[var(--lx-border-strong)] ${t.status ? '' : 'opacity-65'}`}>
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-2.5">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-[var(--lx-pill)] border border-[var(--lx-border)] flex items-center justify-center shrink-0">
+                  <Key className="w-4 h-4 text-amber-500" />
                 </div>
-                <div>
-                  <h3 className="text-sm font-semibold text-white">{t.name || '未命名 Token'}</h3>
+                <div className="min-w-0">
                   <div className="flex items-center gap-2">
-                    <code className="text-[10px] text-zinc-500 font-mono">{t.tokenKeyMasked}</code>
+                    <h3 className="text-sm font-semibold text-[var(--lx-text)] truncate">{t.name || '未命名 Token'}</h3>
+                    <span className={`w-1.5 h-1.5 rounded-full ${t.status ? 'bg-emerald-500' : 'bg-rose-500'}`} />
                   </div>
+                  <code className="text-[11px] text-[var(--lx-muted)] font-mono">{t.tokenKeyMasked}</code>
                 </div>
               </div>
-              <div className="flex items-center gap-2">
-                <button onClick={() => toggleStatus(t)} className={`p-1.5 rounded-lg transition-colors ${t.status ? 'bg-green-500/10 text-green-400' : 'bg-red-500/10 text-red-400'}`}>
-                  {t.status ? <Power className="w-4 h-4" /> : <PowerOff className="w-4 h-4" />}
+              <div className="flex items-center gap-1">
+                <button type="button" onClick={() => toggleStatus(t)} className={`admin-action-btn p-1.5 rounded-lg border transition-colors ${t.status ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20' : 'bg-rose-500/10 text-rose-500 border-rose-500/20'}`} title={t.status ? '停用' : '启用'}>
+                  {t.status ? <Power className="w-3.5 h-3.5" /> : <PowerOff className="w-3.5 h-3.5" />}
                 </button>
-                <button onClick={() => openEdit(t)} className="text-[10px] px-3 py-1 bg-white/5 hover:bg-white/10 rounded-lg text-zinc-300"><Pencil className="w-3 h-3 inline mr-1" />编辑</button>
-                <button onClick={() => handleDelete(t.id)} className="text-[10px] px-3 py-1 bg-red-500/10 hover:bg-red-500/20 rounded-lg text-red-400"><Trash2 className="w-3 h-3 inline mr-1" />删除</button>
+                <button type="button" onClick={() => openEdit(t)} className="admin-quiet-action admin-action-btn px-2 py-0.5 rounded-md text-xs font-medium inline-flex items-center gap-1"><Pencil className="w-3 h-3" />编辑</button>
+                <button type="button" onClick={() => handleDelete(t.id)} className="admin-quiet-action is-danger admin-action-btn px-2 py-0.5 rounded-md text-xs font-medium inline-flex items-center gap-1"><Trash2 className="w-3 h-3" />删除</button>
               </div>
             </div>
-            <div className="flex flex-wrap gap-4 text-xs text-zinc-400">
-              <span>用户: <span className="text-zinc-300">{t.userName || t.userEmail || '系统'}</span></span>
-              <span>余额: <span className={t.balance === -1 ? 'text-green-400' : t.balance > 0 ? 'text-zinc-300' : 'text-red-400'}>
+            <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs text-[var(--lx-muted)] tabular-nums">
+              <span>用户：<span className="text-[var(--lx-text)]">{t.userName || t.userEmail || '系统'}</span></span>
+              <span>余额：<span className={t.balance === -1 ? 'text-emerald-500 font-medium' : t.balance > 0 ? 'text-[var(--lx-text)]' : 'text-rose-500'}>
                 {t.balance === -1 ? '无限' : `¥${t.balance.toFixed(2)}`}
               </span></span>
-              <span>已用: <span className="text-zinc-300">¥{t.usedAmount.toFixed(2)}</span></span>
-              <span>频率限制: <span className="text-zinc-300">{t.rateLimit === -1 ? '不限' : `${t.rateLimit}/min`}</span></span>
-              <span>模型: <span className="text-zinc-300">{t.allowedModels.length === 0 ? '全部' : t.allowedModels.join(', ')}</span></span>
-              {t.expiresAt && <span>过期（北京时间）: <span className="text-zinc-300">{formatBeijingTime(t.expiresAt)}</span></span>}
+              <span>已用：<span className="text-[var(--lx-text)]">¥{t.usedAmount.toFixed(2)}</span></span>
+              <span>频率限制：<span className="text-[var(--lx-text)]">{t.rateLimit === -1 ? '不限' : `${t.rateLimit}/min`}</span></span>
+              <span>模型：<span className="text-[var(--lx-text)]">{t.allowedModels.length === 0 ? '全部' : t.allowedModels.join(', ')}</span></span>
+              {t.expiresAt && <span>过期（北京）：<span className="text-[var(--lx-text)]">{formatBeijingTime(t.expiresAt)}</span></span>}
             </div>
           </div>
         ))}
-        {data.items.length === 0 && <div className="text-center text-zinc-500 py-12">暂无 Token，点击上方按钮创建</div>}
+        {data.items.length === 0 && <div className="admin-panel text-center text-xs text-[var(--lx-muted)] py-12">暂无 Token，点击上方按钮创建</div>}
       </div>
 
       {/* Edit Modal */}

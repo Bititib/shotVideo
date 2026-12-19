@@ -2,7 +2,7 @@ import { balanceInput, balanceUpdate } from '../../utils/balance';
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { adminApi } from '../../api/admin';
 import UserModelSettings from '../../components/UserModelSettings';
-import { Search, ChevronLeft, ChevronRight, X, Check, Ban, UserPlus } from 'lucide-react';
+import { Search, ChevronLeft, ChevronRight, UserPlus } from 'lucide-react';
 
 export default function UsersPage() {
   const [users, setUsers] = useState<any[]>([]);
@@ -79,64 +79,109 @@ export default function UsersPage() {
   const totalPages = Math.ceil(total / pageSize);
 
   return (
-    <div className="p-8 max-w-6xl mx-auto">
-      {error && <div role="alert" className="mb-4 p-3 text-red-500">{error} <button onClick={() => void load()}>重试</button></div>}
-      <div className="flex items-center justify-between mb-6">
-        <h1 className="text-2xl font-bold text-white">👥 用户管理</h1>
-        <div className="flex items-center gap-3">
-          <span className="text-xs text-zinc-500">共 {total} 个用户</span>
-          <button onClick={() => setShowCreate(true)} className="flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-500 rounded-xl text-sm font-medium transition-colors">
-            <UserPlus className="w-4 h-4" /> 创建用户
-          </button>
-        </div>
-      </div>
-
-      {/* Search */}
-      <div className="relative mb-6">
-        <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-500" />
-        <input type="text" aria-label="搜索用户名或邮箱" value={search} onChange={e => { setSearch(e.target.value); setPage(1); }} placeholder="搜索用户名或邮箱..." className="w-full bg-white/[0.03] border border-white/5 rounded-xl pl-11 pr-4 py-3 text-sm text-white focus:outline-none focus:border-white/10 placeholder:text-zinc-600" />
-      </div>
-
-      {/* Table */}
-      <div className="bg-white/[0.02] border border-white/5 rounded-2xl overflow-x-auto mb-6">
-        <table className="w-full">
-          <thead><tr className="border-b border-white/5">
-            {['ID', '邮箱', '用户名', '等级', '余额', '今日视频任务', '状态', '操作'].map(h => <th key={h} className="text-left text-[10px] text-zinc-500 uppercase tracking-wider px-4 py-3 font-medium">{h}</th>)}
-          </tr></thead>
-          <tbody>
-            {loading ? (
-              <tr><td colSpan={8} className="text-center py-12"><div className="w-6 h-6 border-2 border-white/10 border-t-white rounded-full animate-spin mx-auto" /></td></tr>
-            ) : users.map(u => {
-              const tierColors: Record<string, string> = { '免费用户': 'text-zinc-400', '基础会员': 'text-yellow-400', '专业会员': 'text-blue-400', '企业会员': 'text-purple-400' };
-              return (
-                <tr key={u.id} className="border-b border-white/[0.03] hover:bg-white/[0.02] transition-colors">
-                  <td className="px-4 py-3 text-xs text-zinc-500">{u.id}</td>
-                  <td className="px-4 py-3 text-sm text-zinc-300">{u.email}</td>
-                  <td className="px-4 py-3 text-sm text-zinc-300">{u.username}</td>
-                  <td className="px-4 py-3"><span className={`text-xs font-medium ${tierColors[u.tierName] || 'text-zinc-400'}`}>{u.tierName || '-'}</span></td>
-                  <td className="px-4 py-3 text-xs"><span className={u.balance > 0 ? 'text-green-400' : 'text-zinc-500'}>¥{(u.balance || 0).toFixed(2)}</span></td>
-                  <td className="px-4 py-3 text-xs text-zinc-400" title="北京时间今日通过网页或 API 创建的视频任务数">{u.videoTasksToday ?? u.usedToday}</td>
-                  <td className="px-4 py-3">{u.isActive ? <span className="text-xs text-green-400">启用</span> : <span className="text-xs text-red-400">禁用</span>}</td>
-                  <td className="px-4 py-3 flex items-center gap-2">
-                    <button onClick={() => setEditUser({ ...u })} className="text-[10px] px-2.5 py-1 bg-white/5 hover:bg-white/10 rounded-lg text-zinc-300 transition-colors">编辑</button>
-                    <button onClick={() => setModelUser(u)} className="text-[10px] px-2.5 py-1 bg-blue-500/10 hover:bg-blue-500/20 rounded-lg text-blue-400 transition-colors">模型与价格</button>
-                    <button onClick={() => handleDelete(u.id)} className="text-[10px] px-2.5 py-1 bg-red-500/10 hover:bg-red-500/20 rounded-lg text-red-400 transition-colors">删除</button>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-
-      {/* Pagination */}
-      {totalPages > 1 && (
-        <div className="flex items-center justify-center gap-2">
-          <button onClick={() => setPage(p => Math.max(1, p - 1))} disabled={page === 1} className="p-2 bg-white/5 rounded-lg disabled:opacity-30"><ChevronLeft className="w-4 h-4" /></button>
-          <span className="text-xs text-zinc-400 px-3">{page} / {totalPages}</span>
-          <button onClick={() => setPage(p => Math.min(totalPages, p + 1))} disabled={page === totalPages} className="p-2 bg-white/5 rounded-lg disabled:opacity-30"><ChevronRight className="w-4 h-4" /></button>
+    <div className="space-y-4 max-w-[1440px] mx-auto">
+      {error && (
+        <div role="alert" className="rounded-xl bg-red-500/10 border border-red-500/20 px-3.5 py-2.5 text-xs text-red-400 flex items-center justify-between gap-3">
+          <span>{error}</span>
+          <button type="button" onClick={() => void load()} className="admin-btn-ghost admin-compact-btn px-2.5 py-1 text-xs">重试</button>
         </div>
       )}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <h1 className="text-[20px] font-semibold tracking-tight text-[var(--lx-text)]">用户管理</h1>
+          <span className="inline-flex items-center rounded-full bg-[var(--lx-pill)] border border-[var(--lx-border)] px-2.5 py-0.5 text-[11px] text-[var(--lx-muted)] tabular-nums">
+            共 {total} 个用户
+          </span>
+        </div>
+        <button type="button" onClick={() => setShowCreate(true)} className="admin-btn-primary admin-compact-btn inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs">
+          <UserPlus className="w-3.5 h-3.5" /> 创建用户
+        </button>
+      </div>
+
+      {/* Unified Search + Table + Pagination Card */}
+      <div className="admin-panel overflow-hidden">
+        <div className="px-3.5 py-2.5 border-b border-[var(--lx-border)] flex flex-wrap items-center justify-between gap-2.5">
+          <div className="relative flex-1 min-w-[200px] max-w-[340px]">
+            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[var(--lx-muted)] pointer-events-none" />
+            <input
+              type="text"
+              aria-label="搜索用户名或邮箱"
+              value={search}
+              onChange={e => { setSearch(e.target.value); setPage(1); }}
+              placeholder="搜索用户名或邮箱..."
+              className="admin-input admin-compact-btn w-full pl-8 pr-3 py-1 text-xs"
+            />
+          </div>
+          <span className="text-[11px] text-[var(--lx-muted)] tabular-nums">
+            第 {page} / {Math.max(1, totalPages)} 页
+          </span>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs text-left">
+            <thead className="admin-table-head">
+              <tr>
+                <th className="px-3.5 py-2.5 w-14">ID</th>
+                <th className="px-3 py-2.5">邮箱 / 用户名</th>
+                <th className="px-3 py-2.5 w-28">等级</th>
+                <th className="px-3 py-2.5 w-28 text-right">余额</th>
+                <th className="px-3 py-2.5 w-24 text-right">今日视频</th>
+                <th className="px-3 py-2.5 w-20">状态</th>
+                <th className="px-3.5 py-2.5 w-44 text-right">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {loading ? (
+                <tr><td colSpan={7} className="text-center py-12"><div className="w-6 h-6 border-2 border-[var(--lx-border)] border-t-[var(--earth-primary)] rounded-full animate-spin mx-auto" /></td></tr>
+              ) : users.length === 0 ? (
+                <tr><td colSpan={7} className="text-center py-12 text-xs text-[var(--lx-muted)]">暂无匹配用户</td></tr>
+              ) : users.map(u => {
+                const tierColors: Record<string, string> = { '免费用户': 'text-[var(--lx-muted)]', '基础会员': 'text-amber-500', '专业会员': 'text-sky-500', '企业会员': 'text-indigo-500' };
+                return (
+                  <tr key={u.id} className="admin-table-row">
+                    <td className="px-3.5 py-2.5 text-[var(--lx-muted)] tabular-nums">#{u.id}</td>
+                    <td className="px-3 py-2.5 min-w-0">
+                      <div className="font-medium text-[var(--lx-text)] truncate">{u.email}</div>
+                      <div className="text-[11px] text-[var(--lx-muted)] truncate mt-0.5">{u.username || '—'}</div>
+                    </td>
+                    <td className="px-3 py-2.5 whitespace-nowrap">
+                      <span className={`text-xs font-medium ${tierColors[u.tierName] || 'text-[var(--lx-muted)]'}`}>{u.tierName || '—'}</span>
+                    </td>
+                    <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap">
+                      <span className={u.balance > 0 ? 'text-emerald-500 font-medium' : 'text-[var(--lx-muted)]'}>¥{(u.balance || 0).toFixed(2)}</span>
+                    </td>
+                    <td className="px-3 py-2.5 text-right tabular-nums text-[var(--lx-muted)]" title="北京时间今日通过网页或 API 创建的视频任务数">{u.videoTasksToday ?? u.usedToday ?? 0}</td>
+                    <td className="px-3 py-2.5 whitespace-nowrap">
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className={`w-1.5 h-1.5 rounded-full ${u.isActive ? 'bg-emerald-500' : 'bg-red-500'}`} />
+                        <span className={u.isActive ? 'text-emerald-500 font-medium' : 'text-red-400 font-medium'}>{u.isActive ? '启用' : '禁用'}</span>
+                      </span>
+                    </td>
+                    <td className="px-3.5 py-2.5 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center justify-end gap-0.5">
+                        <button type="button" onClick={() => setEditUser({ ...u })} className="admin-quiet-action admin-action-btn px-2 py-0.5 rounded-md text-xs font-medium">编辑</button>
+                        <button type="button" onClick={() => setModelUser(u)} className="admin-quiet-action admin-action-btn px-2 py-0.5 rounded-md text-xs font-medium">模型与价格</button>
+                        <button type="button" onClick={() => handleDelete(u.id)} className="admin-quiet-action is-danger admin-action-btn px-2 py-0.5 rounded-md text-xs font-medium">删除</button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        {totalPages > 1 && (
+          <div className="flex items-center justify-between gap-3 px-4 py-2.5 border-t border-[var(--lx-border)] text-xs text-[var(--lx-muted)]">
+            <span className="tabular-nums">共 {total} 条记录</span>
+            <div className="flex items-center gap-2">
+              <button type="button" onClick={() => setPage(p => Math.max(1, p - 1))} disabled={page === 1} className="admin-btn-ghost admin-compact-btn px-2.5 py-1 text-xs inline-flex items-center gap-1 disabled:opacity-40"><ChevronLeft className="w-3.5 h-3.5" />上一页</button>
+              <span className="tabular-nums">{page} / {totalPages}</span>
+              <button type="button" onClick={() => setPage(p => Math.min(totalPages, p + 1))} disabled={page === totalPages} className="admin-btn-ghost admin-compact-btn px-2.5 py-1 text-xs inline-flex items-center gap-1 disabled:opacity-40">下一页<ChevronRight className="w-3.5 h-3.5" /></button>
+            </div>
+          </div>
+        )}
+      </div>
 
       {modelUser && <UserModelSettings user={modelUser} onClose={() => setModelUser(null)} />}
       {/* Edit Modal */}

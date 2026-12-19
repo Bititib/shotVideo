@@ -7,8 +7,7 @@ import AdminCollection from '../../components/AdminCollection';
 import AdminBatch from '../../components/AdminBatch';
 import { useEditDraft } from '../../hooks/useEditDraft';
 import { priceSource, priceSummary } from '../../utils/adminPricing';
-import { isArchivedResolutionPrice, isResolutionPriceKey, pricingResolutionFields } from '../../utils/pricingResolution';
-import PriceMonitorPanel from './PriceMonitorPanel';
+import { isResolutionPriceKey, pricingResolutionFields } from '../../utils/pricingResolution';
 import {
   Asterisk,
   AudioLines,
@@ -20,7 +19,6 @@ import {
   Plus,
   Search,
   Trash2,
-  TrendingUp,
   Video,
   X,
 } from 'lucide-react';
@@ -37,7 +35,6 @@ interface PricingRule {
   inputPrice: number;
   outputPrice: number;
   extraParams: Record<string, any>;
-  resolutionOptions?: string[];
   modelActive: boolean | null;
   configured: boolean;
   inherited: boolean;
@@ -86,7 +83,6 @@ function formatPrice(value: number) {
 }
 
 export default function PricingPage({ modelId, onEditingChange }: { modelId?: string; onEditingChange?: (editing: boolean) => void } = {}) {
-  const [activeTab, setActiveTab] = useState<'rules' | 'monitor'>('rules');
   const cacheKey = modelId ? `/admin/pricing?${new URLSearchParams({ modelId })}` : '/admin/pricing';
   const [rules, setRules] = useState<PricingRule[]>(() => getAdminCached<PricingRule[]>(cacheKey) || []);
   const [selected, setSelected] = useState<string[]>([]);
@@ -134,25 +130,21 @@ export default function PricingPage({ modelId, onEditingChange }: { modelId?: st
     ? rules.length
     : rules.filter(rule => rule.category === value).length;
 
-  const openNew = () => {
-    const rule = rules.find(rule => rule.modelPattern === modelId);
-    if (rule) return openEdit(rule);
-    setEdit({
-      modelPattern: modelId || '',
-      lockedModel: Boolean(modelId),
-      category: 'video',
-      billingType: 'per_call',
-      inputPrice: 0,
-      outputPrice: 0,
-      extraText: '',
-      resolutionKeys: [],
-      resolutionPrices: {},
-      isNew: true,
-    });
-  };
+  const openNew = () => setEdit({
+    modelPattern: modelId || '',
+    lockedModel: Boolean(modelId),
+    category: 'video',
+    billingType: 'per_call',
+    inputPrice: 0,
+    outputPrice: 0,
+    extraText: '',
+    resolutionKeys: [],
+    resolutionPrices: {},
+    isNew: true,
+  });
 
   const openEdit = (rule: PricingRule) => {
-    const resolutionFields = pricingResolutionFields(rule.modelPattern, rule.extraParams || {}, rule.resolutionOptions);
+    const resolutionFields = pricingResolutionFields(rule.modelPattern, rule.extraParams || {});
     setEdit({
       ...rule,
       extraText: resolutionFields.otherText,
@@ -161,12 +153,6 @@ export default function PricingPage({ modelId, onEditingChange }: { modelId?: st
       isNew: !rule.configured,
       lockedModel: Boolean(modelId) || rule.modelActive === true,
     });
-  };
-
-  const changeModel = (modelPattern: string) => {
-    const rule = rules.find(rule => rule.modelPattern === modelPattern.trim());
-    const fields = pricingResolutionFields(modelPattern.trim(), edit.resolutionPrices || {}, rule?.resolutionOptions);
-    setEdit({ ...edit, modelPattern, resolutionKeys: fields.keys, resolutionPrices: fields.values });
   };
 
   const handleSave = async () => {
@@ -180,10 +166,7 @@ export default function PricingPage({ modelId, onEditingChange }: { modelId?: st
       return setError('价格必须是大于或等于 0 的有效数字');
     }
 
-    const extraParams: Record<string, any> = {
-      ...Object.fromEntries(Object.entries(edit.extraParams || {}).filter(([key]) => isArchivedResolutionPrice(modelPattern, key))),
-      category: edit.category,
-    };
+    const extraParams: Record<string, any> = { category: edit.category };
     for (const rawLine of String(edit.extraText || '').split('\n')) {
       const line = rawLine.trim();
       if (!line) continue;
@@ -228,131 +211,172 @@ export default function PricingPage({ modelId, onEditingChange }: { modelId?: st
   };
 
   return (
-    <div className="pricing-page p-5 md:p-8 max-w-7xl mx-auto">
-      <header className="flex flex-col lg:flex-row lg:items-end justify-between gap-5 mb-7">
-        <div>
-          <div className="flex items-center gap-2 text-xs font-semibold tracking-[0.18em] uppercase text-[#9a4f2f] mb-2">
-            <CircleDollarSign className="w-4 h-4" /> Billing center
-          </div>
-          <h1 className="text-2xl md:text-3xl font-bold text-white tracking-tight">{modelId ? "模型计费设置" : "统一计费设置"}</h1>
-          <p className="text-sm text-zinc-500 mt-2 max-w-2xl">{modelId ? `正在管理 ${modelId}，保存后可继续操作原模型列表。` : "卡片自动跟随模型管理中的启用状态；删除或停用模型后会自动从此页消失。"}</p>
+    <div className={modelId ? 'p-4 space-y-4' : 'space-y-4 max-w-[1440px] mx-auto'}>
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h1 className="text-[20px] font-semibold tracking-tight text-[var(--lx-text)] flex items-center gap-2">
+            <CircleDollarSign className="w-5 h-5 text-[var(--earth-primary)]" />
+            {modelId ? '模型计费设置' : '计费设置'}
+          </h1>
+          <span className="text-xs text-[var(--lx-muted)]">
+            {modelId ? `正在管理 ${modelId}` : `共 ${rules.length} 条规则，随启用模型自动同步`}
+          </span>
         </div>
-        <div className="flex items-center gap-2.5">
-          {!modelId && (
-            <div className="inline-flex rounded-xl border border-zinc-800 bg-zinc-900/80 p-1">
-              <button
-                onClick={() => setActiveTab('rules')}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                  activeTab === 'rules' ? 'bg-blue-600 text-white' : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                计费规则
-              </button>
-              <button
-                onClick={() => setActiveTab('monitor')}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                  activeTab === 'monitor' ? 'bg-blue-600 text-white' : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                <TrendingUp className="w-3.5 h-3.5" /> 上游价格监控
-              </button>
-            </div>
-          )}
-          {(modelId || activeTab === 'rules') && (
-            <button onClick={openNew} className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-blue-600 hover:bg-blue-500 rounded-xl text-sm font-semibold transition-colors">
-              <Plus className="w-4 h-4" /> 新增计费规则
-            </button>
-          )}
-        </div>
+        <button type="button" onClick={openNew} className="admin-btn-primary admin-compact-btn inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs">
+          <Plus className="w-3.5 h-3.5" /> 新增计费规则
+        </button>
       </header>
 
-      {!modelId && activeTab === 'monitor' ? (
-        <PriceMonitorPanel onPricesUpdated={load} />
-      ) : (
-      <>
-
-      {!modelId && <>
-      <section className="pricing-summary-grid grid grid-cols-2 lg:grid-cols-4 gap-3 mb-5" aria-label="计费概览">
-        {[
-          { label: '启用模型', value: rules.filter(rule => rule.modelActive === true).length, helper: '自动同步' },
-          { label: '视频模型', value: countByCategory('video'), helper: '按次或按秒' },
-          { label: '图片模型', value: countByCategory('image'), helper: '通常按次' },
-          { label: '文本与语音', value: countByCategory('text') + countByCategory('tts'), helper: '按量计费' },
-        ].map(item => (
-          <div key={item.label} className="pricing-summary-card rounded-2xl border p-4 md:p-5">
-            <p className="text-xs text-zinc-500">{item.label}</p>
-            <div className="flex items-end justify-between gap-2 mt-2">
-              <strong className="text-2xl md:text-3xl tabular-nums text-white">{item.value}</strong>
-              <span className="text-[10px] text-zinc-500">{item.helper}</span>
+      {!modelId && (
+        <section className="grid grid-cols-2 lg:grid-cols-4 gap-2.5" aria-label="计费概览">
+          {[
+            { label: '启用模型', value: rules.filter(rule => rule.modelActive === true).length, helper: '自动同步' },
+            { label: '视频模型', value: countByCategory('video'), helper: '按次或按秒' },
+            { label: '图片模型', value: countByCategory('image'), helper: '通常按次' },
+            { label: '文本与语音', value: countByCategory('text') + countByCategory('tts'), helper: '按量计费' },
+          ].map(item => (
+            <div key={item.label} className="admin-panel px-3.5 py-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] text-[var(--lx-muted)]">{item.label}</p>
+                <span className="text-[10px] text-[var(--lx-muted)]">{item.helper}</span>
+              </div>
+              <strong className="block text-xl font-semibold tabular-nums text-[var(--lx-text)] mt-1">{item.value}</strong>
             </div>
-          </div>
-        ))}
-      </section>
-
-      <button onClick={reset} className="mb-3 text-xs">清除筛选</button>
-      <section className="admin-sticky-filters pricing-filter-panel rounded-2xl border p-3 md:p-4 mb-6">
-        <div className="flex flex-col xl:flex-row gap-3 xl:items-center">
-          <div className="relative flex-1 min-w-0">
-            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-500" aria-hidden="true" />
-            <input
-              aria-label="搜索模型"
-              value={search}
-              onChange={event => setSearch(event.target.value)}
-              placeholder="搜索模型名称或模型 ID"
-              className="w-full h-11 pl-10 pr-4 rounded-xl border text-sm focus:outline-none"
-            />
-          </div>
-          <div className="flex gap-2 overflow-x-auto pb-1 xl:pb-0" aria-label="业务分类筛选">
-            {categories.map(item => {
-              const Icon = item.icon;
-              const active = category === item.value;
-              return (
-                <button
-                  key={item.value}
-                  onClick={() => setCategory(item.value)}
-                  aria-pressed={active}
-                  className={`pricing-filter-chip inline-flex items-center gap-1.5 px-3 h-11 rounded-xl border text-xs font-medium whitespace-nowrap transition-colors ${active ? 'is-active' : ''}`}
-                >
-                  <Icon className="w-3.5 h-3.5" /> {item.label}
-                  <span className="tabular-nums opacity-60">{countByCategory(item.value)}</span>
-                </button>
-              );
-            })}
-          </div>
-          <select
-            aria-label="计费方式筛选"
-            value={billingType}
-            onChange={event => setBillingType(event.target.value as BillingType)}
-            className="h-11 min-w-36 rounded-xl border px-3 text-sm focus:outline-none"
-          >
-            <option value="all">全部计费方式</option>
-            <option value="per_call">按次计费</option>
-            <option value="per_second">按秒计费</option>
-            <option value="per_character">按字计费</option>
-            <option value="per_token">按 Token 计费</option>
-          </select>
-        </div>
-      </section>
-
-      </>}
-      {error && (
-        <div role="alert" className="mb-5 px-4 py-3 rounded-xl border border-red-500/20 bg-red-500/10 text-sm text-red-400">{error}</div>
+          ))}
+        </section>
       )}
 
-      {available && !edit && <button onClick={restore} className="mb-3 underline">恢复未保存的价格草稿</button>}
-      {!modelId && <AdminBatch kind="pricing" items={rules.filter(rule => selected.includes(rule.modelPattern))} onBusy={setBatchBusy} onDone={async () => { setSelected([]); await load(); }} />}
+      {error && (
+        <div role="alert" className="px-3.5 py-2.5 rounded-xl border border-red-500/20 bg-red-500/10 text-xs text-red-400">{error}</div>
+      )}
+
+      {available && !edit && (
+        <div className="admin-panel-subtle px-3.5 py-2 text-xs text-[var(--lx-muted)] flex items-center justify-between gap-3">
+          <span>检测到未保存的价格草稿</span>
+          <button type="button" onClick={restore} className="admin-btn-ghost admin-compact-btn px-2.5 py-1 text-xs">恢复草稿</button>
+        </div>
+      )}
+      {!modelId && (
+        <AdminBatch
+          kind="pricing"
+          hideWhenEmpty
+          onClear={() => setSelected([])}
+          items={rules.filter(rule => selected.includes(rule.modelPattern))}
+          onBusy={setBatchBusy}
+          onDone={async () => { setSelected([]); await load(); }}
+        />
+      )}
       {loading ? (
-        <div className="flex items-center justify-center py-24"><div className="w-8 h-8 border-2 border-[#d8c0a3] border-t-[#9a4f2f] rounded-full animate-spin" /></div>
-      ) : filteredRules.length > 0 ? (
-        <AdminCollection<PricingRule> name={'pricing-' + (modelId || 'all')} items={filteredRules} id={rule => rule.modelPattern} selected={selected} onSelect={modelId ? undefined : setSelected} columns={[
-          { title: '模型', sort: rule => rule.displayName, render: rule => <><strong>{rule.displayName}</strong><small className="block truncate">{rule.modelPattern}</small></> },
-          { title: '价格', sort: rule => rule.inputPrice, render: rule => priceSummary(rule) },
-          { title: '来源', sort: rule => priceSource(rule), render: rule => priceSource(rule) },
-          { title: '操作', render: rule => <div className="flex gap-2 text-xs"><button disabled={batchBusy} onClick={() => openEdit(rule)}>{rule.configured ? '编辑' : '配置价格'}</button>{rule.configured && <button disabled={batchBusy} onClick={() => handleDelete(rule)}>删除</button>}</div> },
-        ]}>{visibleRules => <div className={modelId ? "pricing-card-grid grid grid-cols-1 gap-4" : "pricing-card-grid grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"}>
+        <div className="flex items-center justify-center py-20"><div className="w-7 h-7 border-2 border-[var(--lx-border)] border-t-[var(--earth-primary)] rounded-full animate-spin" /></div>
+      ) : (
+        <AdminCollection<PricingRule>
+          name={'pricing-' + (modelId || 'all')}
+          items={filteredRules}
+          id={rule => rule.modelPattern}
+          selected={selected}
+          onSelect={modelId ? undefined : setSelected}
+          rowHeight={56}
+          minTableWidth={modelId ? 480 : 720}
+          toolbarStart={!modelId ? (
+            <>
+              <div className="relative flex-1 min-w-[180px] max-w-[260px]">
+                <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[var(--lx-muted)] pointer-events-none" aria-hidden="true" />
+                <input
+                  aria-label="搜索模型"
+                  value={search}
+                  onChange={event => setSearch(event.target.value)}
+                  placeholder="搜索模型名称或 ID..."
+                  className="admin-input admin-compact-btn w-full pl-8 pr-2.5 py-1 text-xs"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-1" aria-label="业务分类筛选">
+                {categories.map(item => {
+                  const active = category === item.value;
+                  return (
+                    <button
+                      type="button"
+                      key={item.value}
+                      onClick={() => setCategory(item.value)}
+                      aria-pressed={active}
+                      className={`admin-compact-btn px-2.5 py-1 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors ${
+                        active
+                          ? 'bg-[var(--earth-primary-soft)] text-[var(--earth-primary)] border-[var(--earth-primary)]/40'
+                          : 'bg-[var(--lx-pill)] text-[var(--lx-muted)] border-[var(--lx-border)] hover:text-[var(--lx-text)]'
+                      }`}
+                    >
+                      {item.label} <span className="tabular-nums opacity-70">{countByCategory(item.value)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <select
+                aria-label="计费方式筛选"
+                value={billingType}
+                onChange={event => setBillingType(event.target.value as BillingType)}
+                className="admin-input admin-compact-btn px-2.5 py-1 text-xs cursor-pointer"
+              >
+                <option value="all">全部计费方式</option>
+                <option value="per_call">按次计费</option>
+                <option value="per_second">按秒计费</option>
+                <option value="per_character">按字计费</option>
+                <option value="per_token">按 Token 计费</option>
+              </select>
+              {(search.trim() || category !== 'all' || billingType !== 'all') && (
+                <button type="button" onClick={reset} className="admin-quiet-action admin-compact-btn px-2 py-1 rounded-lg text-xs">清除</button>
+              )}
+            </>
+          ) : undefined}
+          emptyState={
+            <div className="py-14 text-center">
+              <p className="text-sm text-[var(--lx-muted)]">没有匹配的计费规则</p>
+              <button type="button" onClick={reset} className="admin-btn-ghost admin-compact-btn mt-3 px-3 py-1 text-xs">清除筛选条件</button>
+            </div>
+          }
+          columns={[
+            {
+              title: '模型',
+              sort: rule => rule.displayName,
+              render: rule => (
+                <div className="min-w-0">
+                  <div className="font-medium text-xs text-[var(--lx-text)] truncate">{rule.displayName}</div>
+                  <div className="text-[11px] font-mono text-[var(--lx-muted)] truncate mt-0.5">{rule.modelPattern}</div>
+                </div>
+              ),
+            },
+            {
+              title: '价格',
+              width: modelId ? '160px' : '210px',
+              sort: rule => rule.inputPrice,
+              render: rule => <span className="text-xs text-[var(--lx-text)] tabular-nums block truncate" title={priceSummary(rule)}>{priceSummary(rule)}</span>,
+            },
+            {
+              title: '来源',
+              width: '100px',
+              sort: rule => priceSource(rule),
+              render: rule => <span className="text-xs text-[var(--lx-muted)] whitespace-nowrap">{priceSource(rule)}</span>,
+            },
+            {
+              title: '操作',
+              width: '132px',
+              align: 'right',
+              render: rule => (
+                <div className="inline-flex items-center justify-end gap-0.5 whitespace-nowrap">
+                  <button type="button" disabled={batchBusy} onClick={() => openEdit(rule)} className="admin-quiet-action admin-action-btn px-2 py-0.5 rounded-md text-xs font-medium">
+                    {rule.configured ? '编辑' : '配置'}
+                  </button>
+                  {rule.configured && (
+                    <button type="button" disabled={batchBusy} onClick={() => handleDelete(rule)} className="admin-quiet-action is-danger admin-action-btn px-2 py-0.5 rounded-md text-xs font-medium">
+                      删除
+                    </button>
+                  )}
+                </div>
+              ),
+            },
+          ]}
+        >{visibleRules => <div className={modelId ? "pricing-card-grid grid grid-cols-1 gap-4" : "pricing-card-grid grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"}>
           {visibleRules.map(rule => {
             const Icon = categoryIcons[rule.category] || Coins;
-            const extraPrices = Object.entries(rule.extraParams || {}).filter(([key]) => key !== 'category' && !isArchivedResolutionPrice(rule.modelPattern, key));
+            const extraPrices = Object.entries(rule.extraParams || {}).filter(([key]) => key !== 'category');
             const hasResolutionPrices = extraPrices.some(([key]) => isResolutionPriceKey(key));
             return (
               <article key={`${rule.modelPattern}-${rule.id ?? 'virtual'}`} className="pricing-rule-card rounded-2xl border p-5 flex flex-col min-h-56">
@@ -408,12 +432,6 @@ export default function PricingPage({ modelId, onEditingChange }: { modelId?: st
             );
           })}
         </div>}</AdminCollection>
-      ) : (
-        <div className="pricing-empty rounded-2xl border py-16 text-center">
-          <Coins className="w-8 h-8 mx-auto text-zinc-500 mb-3" />
-          <p className="text-sm font-semibold text-white">没有符合条件的计费规则</p>
-          <p className="text-xs text-zinc-500 mt-1">调整筛选条件或新增一条规则。</p>
-        </div>
       )}
 
       {edit && (
@@ -433,7 +451,7 @@ export default function PricingPage({ modelId, onEditingChange }: { modelId?: st
             <div className="space-y-4">
               <div>
                 <label htmlFor="pricing-model" className="block text-xs font-semibold text-zinc-400 mb-1.5">模型标识</label>
-                <input id="pricing-model" value={edit.modelPattern} onChange={event => changeModel(event.target.value)} disabled={edit.lockedModel} placeholder="例如：seedance-2.5-c1" className="w-full h-11 rounded-xl border px-4 text-sm font-mono focus:outline-none disabled:opacity-70 disabled:cursor-not-allowed" />
+                <input id="pricing-model" value={edit.modelPattern} onChange={event => setEdit({ ...edit, modelPattern: event.target.value })} disabled={edit.lockedModel} placeholder="例如：seedance-2.5-c1" className="w-full h-11 rounded-xl border px-4 text-sm font-mono focus:outline-none disabled:opacity-70 disabled:cursor-not-allowed" />
                 <p className="text-[10px] text-zinc-500 mt-1.5">必须与模型管理或 API 请求中的 model 完全一致；* 仅作为文本 Token 默认规则。</p>
               </div>
 
@@ -456,7 +474,7 @@ export default function PricingPage({ modelId, onEditingChange }: { modelId?: st
                 <div>
                   <label htmlFor="pricing-input" className="block text-xs font-semibold text-zinc-400 mb-1.5">{edit.billingType === 'per_token' ? '输入价格（¥/百万 Token）' : `${(edit.resolutionKeys || []).length > 0 ? '规格外兜底单价' : '单价'}（¥${pricingUnit(edit.billingType, edit.category) || ''}）`}</label>
                   <input id="pricing-input" type="number" min="0" step="0.001" value={edit.inputPrice} onChange={event => setEdit({ ...edit, inputPrice: event.target.value })} className="w-full h-11 rounded-xl border px-4 text-sm tabular-nums focus:outline-none" />
-                  {(edit.resolutionKeys || []).length > 0 && <p className="text-[10px] text-zinc-500 mt-1.5">分辨率未单独设置价格时，使用此单价。</p>}
+                  {(edit.resolutionKeys || []).length > 0 && <p className="text-[10px] text-zinc-500 mt-1.5">仅在请求未匹配下方分辨率时使用。</p>}
                 </div>
                 {edit.billingType === 'per_token' && (
                   <div>
@@ -468,7 +486,7 @@ export default function PricingPage({ modelId, onEditingChange }: { modelId?: st
 
               {(edit.resolutionKeys || []).length > 0 && (
                 <fieldset className="rounded-xl border border-white/10 bg-white/[0.02] p-4">
-                  <legend className="px-1 text-xs font-semibold text-zinc-300">分辨率单价（¥{pricingUnit(edit.billingType, edit.category)}）</legend>
+                  <legend className="px-1 text-xs font-semibold text-zinc-300">分辨率单价</legend>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-1">
                     {edit.resolutionKeys.map((resolutionKey: string) => (
                       <div key={resolutionKey}>
@@ -500,7 +518,7 @@ export default function PricingPage({ modelId, onEditingChange }: { modelId?: st
               <div>
                 <label htmlFor="pricing-extra" className="block text-xs font-semibold text-zinc-400 mb-1.5">其他规格价格（可选）</label>
                 <textarea id="pricing-extra" value={edit.extraText} onChange={event => setEdit({ ...edit, extraText: event.target.value })} rows={3} placeholder={'premium: 0.25\nlong_duration: 0.40'} className="w-full rounded-xl border px-4 py-3 text-sm font-mono resize-y focus:outline-none" />
-                <p className="text-[10px] text-zinc-500 mt-1.5">{edit.category === 'video' ? '视频报价使用基础单价与分辨率单价。不同固定时长售价的服务请保留独立入口，其他参数不会自动作为时长阶梯价。' : /^suno-v6(?:-mini|-wild)?$/.test(edit.modelPattern) ? '音乐操作单价每行填写一项：voice_generation（演唱音色生成）、enhanced_upload（强化上传）、enhanced_voice（强化克隆）。未配置的操作停用。' : '填写额外配置，每行填写“规格: 单价”。'}</p>
+                <p className="text-[10px] text-zinc-500 mt-1.5">{edit.category === 'video' ? '视频报价使用基础单价与分辨率单价。不同固定时长售价的服务请保留独立入口，其他参数不会自动作为时长阶梯价。' : '填写额外配置，每行填写“规格: 单价”。'}</p>
               </div>
             </div>
 
@@ -512,8 +530,6 @@ export default function PricingPage({ modelId, onEditingChange }: { modelId?: st
             </div>
           </div>
         </div>
-      )}
-      </>
       )}
     </div>
   );

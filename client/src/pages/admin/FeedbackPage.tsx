@@ -24,10 +24,10 @@ interface FeedbackItem {
 }
 
 const statusMeta = {
-  pending: { label: '待处理', className: 'border-[#e5b979] bg-[#fff3d9] text-[#9a5e1d]', icon: AlertTriangle },
-  reviewing: { label: '处理中', className: 'border-[#c9ad8d] bg-[#f2e4d3] text-[#82543c]', icon: Clock3 },
-  resolved: { label: '已解决', className: 'border-[#abd0b6] bg-[#e9f5ec] text-[#3c7750]', icon: CheckCircle2 },
-  ignored: { label: '已忽略', className: 'border-[#d4c8bc] bg-[#f2ede7] text-[#786b60]', icon: X },
+  pending: { label: '待处理', className: 'border-amber-500/30 bg-amber-500/10 text-amber-500', icon: AlertTriangle },
+  reviewing: { label: '处理中', className: 'border-sky-500/30 bg-sky-500/10 text-sky-500', icon: Clock3 },
+  resolved: { label: '已解决', className: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-500', icon: CheckCircle2 },
+  ignored: { label: '已忽略', className: 'border-[var(--lx-border)] bg-[var(--lx-pill)] text-[var(--lx-muted)]', icon: X },
 };
 
 export default function FeedbackPage() {
@@ -81,33 +81,38 @@ export default function FeedbackPage() {
   };
 
   return (
-    <div className="min-h-full space-y-6 bg-[#f8f1e7] p-5 text-[#4b3428] md:p-7">
-      <header className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-        <div>
-          <div className="flex items-center gap-2.5">
-            <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-[#d8b894] bg-[#f0ddc8] text-[#a45736] shadow-sm">
-              <MessageSquareWarning className="h-5 w-5" />
-            </span>
-            <div>
-              <h1 className="text-xl font-bold text-[#3f2c23]">模型故障反馈</h1>
-              <p className="mt-0.5 text-xs text-[#876d5c]">集中查看用户提交的模型失败信息并记录处理结果。</p>
-            </div>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-3 gap-2 text-center sm:min-w-[330px]">
-          <div className="rounded-xl border border-[#dcc4a6] bg-[#fffaf2] px-3 py-2.5"><strong className="block text-lg text-[#4b3428]">{total}</strong><span className="text-[10px] text-[#947663]">全部反馈</span></div>
-          <div className="rounded-xl border border-[#e5c38f] bg-[#fff4df] px-3 py-2.5"><strong className="block text-lg text-[#a16024]">{pending}</strong><span className="text-[10px] text-[#9a744e]">待处理</span></div>
-          <div className="rounded-xl border border-[#bed7c4] bg-[#edf7ef] px-3 py-2.5"><strong className="block text-lg text-[#477a56]">{resolvedCount}</strong><span className="text-[10px] text-[#688a70]">本页解决</span></div>
+    <div className="max-w-[1440px] mx-auto space-y-4">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h1 className="text-[20px] font-semibold tracking-tight text-[var(--lx-text)] flex items-center gap-2">
+            <MessageSquareWarning className="h-5 w-5 text-[var(--earth-primary)]" />
+            模型故障反馈
+          </h1>
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--lx-pill)] border border-[var(--lx-border)] px-2.5 py-0.5 text-[11px] text-[var(--lx-muted)] tabular-nums">
+            <span>共 {total}</span>
+            <span className="opacity-40">·</span>
+            <span className="text-amber-500 font-medium">{pending} 待处理</span>
+            <span className="opacity-40">·</span>
+            <span className="text-emerald-500 font-medium">{resolvedCount} 本页已解决</span>
+          </span>
         </div>
       </header>
 
-      <section className="flex flex-col gap-3 rounded-2xl border border-[#dcc4a6] bg-[#fffaf2] p-4 shadow-[0_10px_30px_rgba(80,52,34,0.06)] sm:flex-row">
-        <label className="relative min-w-0 flex-1">
-          <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#a58a76]" />
-          <input value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} placeholder="搜索模型、错误或用户……" className="w-full rounded-xl border border-[#dec5a7] bg-[#fffdf8] py-2.5 pl-9 pr-3 text-sm text-[#4b3428] outline-none transition placeholder:text-[#ae9888] focus:border-[#b86a44] focus:ring-4 focus:ring-[#b86a44]/10" />
+      <section className="admin-panel px-3.5 py-2.5 flex flex-col sm:flex-row gap-2.5">
+        <label className="relative min-w-0 flex-1 max-w-md">
+          <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--lx-muted)] pointer-events-none" />
+          <input
+            value={search}
+            onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+            placeholder="搜索模型、错误或用户…"
+            className="admin-input admin-compact-btn w-full pl-8 pr-3 py-1 text-xs"
+          />
         </label>
-        <select value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }} className="rounded-xl border border-[#dec5a7] bg-[#fffdf8] px-3 py-2.5 text-sm text-[#5f4638] outline-none focus:border-[#b86a44]">
+        <select
+          value={status}
+          onChange={(e) => { setStatus(e.target.value); setPage(1); }}
+          className="admin-input admin-compact-btn px-2.5 py-1 text-xs sm:w-36"
+        >
           <option value="">全部状态</option>
           <option value="pending">待处理</option>
           <option value="reviewing">处理中</option>
@@ -117,45 +122,45 @@ export default function FeedbackPage() {
       </section>
 
       {loading ? (
-        <div className="flex min-h-72 items-center justify-center text-sm text-[#927663]">正在加载反馈…</div>
+        <div className="admin-panel flex min-h-60 items-center justify-center text-xs text-[var(--lx-muted)]">正在加载反馈…</div>
       ) : items.length === 0 ? (
-        <div className="flex min-h-72 flex-col items-center justify-center rounded-2xl border border-dashed border-[#d8bea0] bg-[#fffaf2]/70 text-[#947663]">
-          <CheckCircle2 className="mb-3 h-9 w-9 text-[#79a585]" />
-          <p className="text-sm font-medium">当前没有符合条件的反馈</p>
+        <div className="admin-panel flex min-h-60 flex-col items-center justify-center text-[var(--lx-muted)]">
+          <CheckCircle2 className="mb-2.5 h-8 w-8 text-emerald-500 opacity-70" />
+          <p className="text-xs font-medium">当前没有符合条件的反馈</p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3.5 xl:grid-cols-2">
           {items.map(item => {
             const meta = statusMeta[item.status] || statusMeta.pending;
             const StatusIcon = meta.icon;
             return (
-              <article key={item.id} className="overflow-hidden rounded-2xl border border-[#dcc4a6] bg-[#fffaf2] shadow-[0_10px_28px_rgba(80,52,34,0.06)] transition hover:-translate-y-0.5 hover:border-[#c58e68] hover:shadow-[0_15px_34px_rgba(80,52,34,0.10)]">
-                <div className="flex items-start justify-between gap-3 border-b border-[#ead8c3] px-5 py-4">
+              <article key={item.id} className="admin-panel overflow-hidden transition-colors hover:border-[var(--lx-border-strong)]">
+                <div className="flex items-start justify-between gap-3 border-b border-[var(--lx-border)] px-4 py-3">
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
-                      <code className="truncate text-sm font-semibold text-[#6f3e2b]">{item.modelId}</code>
-                      <span className="text-[10px] text-[#a58a76]">#{item.id}</span>
+                      <code className="truncate text-xs font-semibold font-mono text-[var(--lx-text)]">{item.modelId}</code>
+                      <span className="text-[11px] text-[var(--lx-muted)] tabular-nums">#{item.id}</span>
                     </div>
-                    <p className="mt-1 flex items-center gap-1.5 truncate text-[11px] text-[#8b6f5d]"><UserRound className="h-3 w-3" />{item.userName || item.userEmail || `用户 #${item.userId}`}</p>
+                    <p className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-[var(--lx-muted)]"><UserRound className="h-3 w-3" />{item.userName || item.userEmail || `用户 #${item.userId}`}</p>
                   </div>
-                  <span className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] font-semibold ${meta.className}`}><StatusIcon className="h-3 w-3" />{meta.label}</span>
+                  <span className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium ${meta.className}`}><StatusIcon className="h-3 w-3" />{meta.label}</span>
                 </div>
 
-                <div className="space-y-3 px-5 py-4">
-                  <div className="rounded-xl border border-[#ecc8b8] bg-[#fff1eb] p-3">
-                    <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-[#a95a3f]">失败信息</p>
-                    <p className="line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed text-[#8d4232]">{item.errorMessage}</p>
+                <div className="space-y-2.5 px-4 py-3">
+                  <div className="rounded-lg border border-rose-500/20 bg-rose-500/10 p-2.5">
+                    <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-rose-500">失败信息</p>
+                    <p className="line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed text-rose-400">{item.errorMessage}</p>
                   </div>
-                  {item.description && <p className="line-clamp-2 text-xs leading-relaxed text-[#6f594b]"><span className="font-semibold">用户说明：</span>{item.description}</p>}
-                  {item.adminNote && <p className="line-clamp-2 rounded-lg bg-[#f3e7d8] px-3 py-2 text-xs text-[#725442]"><span className="font-semibold">处理备注：</span>{item.adminNote}</p>}
+                  {item.description && <p className="line-clamp-2 text-xs leading-relaxed text-[var(--lx-muted)]"><span className="font-medium text-[var(--lx-text)]">用户说明：</span>{item.description}</p>}
+                  {item.adminNote && <p className="line-clamp-2 admin-panel-subtle px-2.5 py-2 text-xs text-[var(--lx-muted)]"><span className="font-medium text-[var(--lx-text)]">处理备注：</span>{item.adminNote}</p>}
                 </div>
 
-                <footer className="flex items-center justify-between gap-3 border-t border-[#ead8c3] bg-[#fcf5eb] px-5 py-3">
-                  <div className="text-[10px] text-[#9b806e]">
+                <footer className="flex items-center justify-between gap-3 border-t border-[var(--lx-border)] px-4 py-2.5">
+                  <div className="text-[11px] text-[var(--lx-muted)] tabular-nums">
                     <span>{formatDate(item.createdAt)}</span>
-                    {item.contentId && <button onClick={() => navigate(`/admin/contents?search=${encodeURIComponent(String(item.contentId))}`)} className="ml-3 inline-flex items-center gap-1 text-[#a45736] hover:text-[#7c3f29]"><ExternalLink className="h-3 w-3" />任务 #{item.contentId}</button>}
+                    {item.contentId && <button type="button" onClick={() => navigate(`/admin/contents?search=${encodeURIComponent(String(item.contentId))}`)} className="admin-quiet-action admin-action-btn ml-2 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] text-[var(--earth-primary)]"><ExternalLink className="h-3 w-3" />任务 #{item.contentId}</button>}
                   </div>
-                  <button onClick={() => openFeedback(item)} className="rounded-lg border border-[#c89570] bg-[#f2dfca] px-3 py-1.5 text-[11px] font-semibold text-[#7c432d] transition hover:bg-[#e8ceb3]">查看并处理</button>
+                  <button type="button" onClick={() => openFeedback(item)} className="admin-btn-ghost admin-compact-btn px-3 py-1 text-xs">查看并处理</button>
                 </footer>
               </article>
             );
@@ -163,28 +168,30 @@ export default function FeedbackPage() {
         </div>
       )}
 
-      <div className="flex items-center justify-between text-xs text-[#8d725f]">
-        <span>第 {page} / {totalPages} 页</span>
-        <div className="flex gap-2">
-          <button disabled={page <= 1} onClick={() => setPage(p => p - 1)} className="rounded-lg border border-[#dec5a7] bg-[#fffaf2] p-2 transition hover:bg-[#f0e1cf] disabled:opacity-40"><ChevronLeft className="h-4 w-4" /></button>
-          <button disabled={page >= totalPages} onClick={() => setPage(p => p + 1)} className="rounded-lg border border-[#dec5a7] bg-[#fffaf2] p-2 transition hover:bg-[#f0e1cf] disabled:opacity-40"><ChevronRight className="h-4 w-4" /></button>
+      {totalPages > 1 && (
+        <div className="flex items-center justify-between text-xs text-[var(--lx-muted)]">
+          <span className="tabular-nums">第 {page} / {totalPages} 页</span>
+          <div className="flex gap-2">
+            <button type="button" disabled={page <= 1} onClick={() => setPage(p => p - 1)} className="admin-btn-ghost admin-compact-btn px-2.5 py-1 inline-flex items-center gap-1 disabled:opacity-40"><ChevronLeft className="h-3.5 w-3.5" />上一页</button>
+            <button type="button" disabled={page >= totalPages} onClick={() => setPage(p => p + 1)} className="admin-btn-ghost admin-compact-btn px-2.5 py-1 inline-flex items-center gap-1 disabled:opacity-40">下一页<ChevronRight className="h-3.5 w-3.5" /></button>
+          </div>
         </div>
-      </div>
+      )}
 
       {selected && createPortal(
-        <div className="fixed inset-0 z-[1300] flex items-center justify-center bg-[#302721]/60 p-4 backdrop-blur-sm" onMouseDown={(e) => { if (e.target === e.currentTarget) setSelected(null); }}>
-          <section role="dialog" aria-modal="true" aria-labelledby="admin-feedback-title" className="w-full max-w-xl overflow-hidden rounded-2xl border border-[#d9bea0] bg-[#fffaf2] shadow-[0_28px_80px_rgba(57,39,27,0.28)]">
-            <header className="flex items-start justify-between border-b border-[#e2ccb1] px-6 py-5">
-              <div><h2 id="admin-feedback-title" className="font-semibold text-[#4c3328]">处理反馈 #{selected.id}</h2><p className="mt-1 text-xs text-[#876b59]">{selected.modelId} · {selected.userEmail || selected.userName}</p></div>
-              <button onClick={() => setSelected(null)} aria-label="关闭" className="rounded-lg p-1.5 text-[#9a7a65] hover:bg-[#ead8c4]"><X className="h-4 w-4" /></button>
+        <div className="fixed inset-0 z-[1300] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm" onMouseDown={(e) => { if (e.target === e.currentTarget) setSelected(null); }}>
+          <section role="dialog" aria-modal="true" aria-labelledby="admin-feedback-title" className="admin-panel w-full max-w-xl overflow-hidden shadow-2xl">
+            <header className="flex items-start justify-between border-b border-[var(--lx-border)] px-5 py-4">
+              <div><h2 id="admin-feedback-title" className="text-sm font-semibold text-[var(--lx-text)]">处理反馈 #{selected.id}</h2><p className="mt-0.5 text-xs text-[var(--lx-muted)] font-mono">{selected.modelId} · {selected.userEmail || selected.userName}</p></div>
+              <button type="button" onClick={() => setSelected(null)} aria-label="关闭" className="admin-quiet-action admin-compact-btn rounded-lg p-1.5"><X className="h-4 w-4" /></button>
             </header>
-            <div className="space-y-4 px-6 py-5">
-              <div className="rounded-xl border border-[#ecc8b8] bg-[#fff1eb] p-4"><p className="text-[10px] font-semibold uppercase tracking-wider text-[#a95a3f]">错误详情</p><p className="mt-2 max-h-36 overflow-y-auto whitespace-pre-wrap text-xs leading-relaxed text-[#8d4232]">{selected.errorMessage}</p></div>
-              {selected.description && <div><p className="mb-1.5 text-xs font-semibold text-[#725442]">用户补充</p><p className="rounded-xl border border-[#dec5a7] bg-[#fbf2e7] p-3 text-xs leading-relaxed text-[#6f594b]">{selected.description}</p></div>}
-              <label className="block"><span className="mb-2 block text-xs font-semibold text-[#725442]">处理状态</span><select value={editStatus} onChange={(e) => setEditStatus(e.target.value as FeedbackItem['status'])} className="w-full rounded-xl border border-[#dec5a7] bg-[#fffdf8] px-3 py-2.5 text-sm text-[#4b3428] outline-none focus:border-[#b86a44]"><option value="pending">待处理</option><option value="reviewing">处理中</option><option value="resolved">已解决</option><option value="ignored">已忽略</option></select></label>
-              <label className="block"><span className="mb-2 block text-xs font-semibold text-[#725442]">管理员备注</span><textarea value={adminNote} onChange={(e) => setAdminNote(e.target.value.slice(0, 2000))} rows={4} placeholder="记录排查结果、解决方案或后续安排……" className="w-full resize-none rounded-xl border border-[#dec5a7] bg-[#fffdf8] px-3.5 py-3 text-sm text-[#4c3328] outline-none focus:border-[#b86a44] focus:ring-4 focus:ring-[#b86a44]/10 placeholder:text-[#b19a89]" /></label>
+            <div className="space-y-3.5 px-5 py-4">
+              <div className="rounded-lg border border-rose-500/20 bg-rose-500/10 p-3"><p className="text-[10px] font-semibold uppercase tracking-wider text-rose-500">错误详情</p><p className="mt-1.5 max-h-36 overflow-y-auto whitespace-pre-wrap text-xs leading-relaxed text-rose-400">{selected.errorMessage}</p></div>
+              {selected.description && <div><p className="mb-1 text-xs font-medium text-[var(--lx-muted)]">用户补充</p><p className="admin-panel-subtle p-3 text-xs leading-relaxed text-[var(--lx-text)]">{selected.description}</p></div>}
+              <label className="block"><span className="mb-1.5 block text-xs text-[var(--lx-muted)]">处理状态</span><select value={editStatus} onChange={(e) => setEditStatus(e.target.value as FeedbackItem['status'])} className="admin-input w-full px-3 py-2 text-xs"><option value="pending">待处理</option><option value="reviewing">处理中</option><option value="resolved">已解决</option><option value="ignored">已忽略</option></select></label>
+              <label className="block"><span className="mb-1.5 block text-xs text-[var(--lx-muted)]">管理员备注</span><textarea value={adminNote} onChange={(e) => setAdminNote(e.target.value.slice(0, 2000))} rows={4} placeholder="记录排查结果、解决方案或后续安排…" className="admin-input w-full resize-none px-3 py-2 text-xs" /></label>
             </div>
-            <footer className="flex gap-3 border-t border-[#e2ccb1] bg-[#fbf3e8] px-6 py-4"><button onClick={() => setSelected(null)} className="flex-1 rounded-xl border border-[#dec5a7] bg-[#fffaf2] py-2.5 text-xs font-medium text-[#684f40] hover:bg-[#efe0cf]">取消</button><button onClick={saveFeedback} disabled={saving} className="flex-1 rounded-xl border border-[#8f4027] bg-[#a64f30] py-2.5 text-xs font-semibold text-white shadow-[0_6px_16px_rgba(145,65,39,0.2)] hover:bg-[#8f4027] disabled:opacity-60"><span className="flex items-center justify-center gap-1.5"><Send className="h-3.5 w-3.5" />{saving ? '保存中…' : '保存处理结果'}</span></button></footer>
+            <footer className="flex gap-2.5 border-t border-[var(--lx-border)] px-5 py-3.5"><button type="button" onClick={() => setSelected(null)} className="admin-btn-ghost flex-1 py-2 text-xs">取消</button><button type="button" onClick={saveFeedback} disabled={saving} className="admin-btn-primary flex-1 py-2 text-xs disabled:opacity-60"><span className="flex items-center justify-center gap-1.5"><Send className="h-3.5 w-3.5" />{saving ? '保存中…' : '保存处理结果'}</span></button></footer>
           </section>
         </div>,
         document.body

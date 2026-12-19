@@ -108,10 +108,16 @@ export function dashboardUsageCategory(analysisType: unknown): DashboardUsageCat
 
 export class AdminService {
   // ============ 仪表盘 ============
-  static getDashboardStats() {
+  static getDashboardStats(rawDays = 14) {
+    const days = [7, 14, 30].includes(Number(rawDays)) ? Number(rawDays) : 14;
+    const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
+    const hasTable = (tableName: string) =>
+      Boolean(sqlite.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(tableName));
+
     const totalUsers = db.select({ count: sql<number>`count(*)` }).from(users).get()?.count || 0;
 
-    const today = beijingDayBounds(beijingDateKey())!;
+    const todayKey = beijingDateKey();
+    const today = beijingDayBounds(todayKey)!;
     const todayCalls = db.select({ count: sql<number>`count(*)` })
       .from(usageLogs)
       .where(and(gte(usageLogs.createdAt, today.start), lt(usageLogs.createdAt, today.end)))
@@ -153,8 +159,8 @@ export class AdminService {
     const usageTypeDistribution = (Object.keys(usageTypeTotals) as DashboardUsageCategory[])
       .map(type => ({ type, count: usageTypeTotals[type] }));
 
-    // 近7天趋势
-    const dateKeys = recentBeijingDateKeys(7);
+    // 周期趋势（支持 7 / 14 / 30 天）
+    const dateKeys = recentBeijingDateKeys(days);
     const trendStart = beijingDayBounds(dateKeys[0])!.start;
     const trendRows = db.select({
       date: sql<string>`date(created_at, '+8 hours')`,
@@ -186,7 +192,124 @@ export class AdminService {
       trendByDate.get(date) || { date, video: 0, image: 0, audio: 0, analysis: 0 },
     );
 
+    // 收入 vs 支出财务统计（基于 fund_ledger 真实账本）
+    const emptyBucket = () => ({ income: 0, consumption: 0, refund: 0, netRevenue: 0 });
+    const financeToday = emptyBucket();
+    const financePeriod = emptyBucket();
+    const financeAllTime = { ...emptyBucket(), totalBalance: 0 };
+    const financeByDate = new Map<string, { date: string; income: number; consumption: number; refund: number; netRevenue: number }>();
+
+    const userBalanceSum = (sqlite.prepare('SELECT COALESCE(SUM(balance), 0) AS total FROM users').get() as any)?.total || 0;
+    const orgBalanceSum = hasTable('organizations')
+      ? ((sqlite.prepare('SELECT COALESCE(SUM(balance), 0) AS total FROM organizations').get() as any)?.total || 0)
+      : 0;
+    financeAllTime.totalBalance = round2(Number(userBalanceSum) + Number(orgBalanceSum));
+
+    if (hasTable('fund_ledger')) {
+      const classifySql = `
+        COALESCE(SUM(CASE WHEN (kind = 'recharge' OR (kind IN ('credit', 'adjustment') AND delta > 0)) THEN delta ELSE 0 END), 0) AS income,
+        COALESCE(SUM(CASE WHEN (kind = 'charge' OR (kind IN ('debit', 'adjustment') AND delta < 0)) THEN ABS(delta) ELSE 0 END), 0) AS consumption,
+        COALESCE(SUM(CASE WHEN kind = 'refund' AND delta > 0 THEN delta ELSE 0 END), 0) AS refund
+      `;
+      const baseWhere = `account_type IN ('user', 'org') AND delta IS NOT NULL AND kind NOT IN ('opening', 'initial', 'quota_mode')`;
+
+      const allRow = sqlite.prepare(`SELECT ${classifySql} FROM fund_ledger WHERE ${baseWhere}`).get() as any;
+      if (allRow) {
+        financeAllTime.income = round2(allRow.income);
+        financeAllTime.consumption = round2(allRow.consumption);
+        financeAllTime.refund = round2(allRow.refund);
+        financeAllTime.netRevenue = round2(allRow.consumption - allRow.refund);
+      }
+
+      const todayRow = sqlite.prepare(
+        `SELECT ${classifySql} FROM fund_ledger WHERE ${baseWhere} AND created_at >= ? AND created_at < ?`
+      ).get(today.start, today.end) as any;
+      if (todayRow) {
+        financeToday.income = round2(todayRow.income);
+        financeToday.consumption = round2(todayRow.consumption);
+        financeToday.refund = round2(todayRow.refund);
+        financeToday.netRevenue = round2(todayRow.consumption - todayRow.refund);
+      }
+
+      const dailyRows = sqlite.prepare(`
+        SELECT date(created_at, '+8 hours') AS date, ${classifySql}
+        FROM fund_ledger
+        WHERE ${baseWhere} AND created_at >= ?
+        GROUP BY date(created_at, '+8 hours')
+        ORDER BY date(created_at, '+8 hours')
+      `).all(trendStart) as Array<{ date: string; income: number; consumption: number; refund: number }>;
+
+      for (const r of dailyRows) {
+        const income = round2(r.income);
+        const consumption = round2(r.consumption);
+        const refund = round2(r.refund);
+        const netRevenue = round2(consumption - refund);
+        financeByDate.set(r.date, { date: r.date, income, consumption, refund, netRevenue });
+        financePeriod.income = round2(financePeriod.income + income);
+        financePeriod.consumption = round2(financePeriod.consumption + consumption);
+        financePeriod.refund = round2(financePeriod.refund + refund);
+      }
+      financePeriod.netRevenue = round2(financePeriod.consumption - financePeriod.refund);
+    }
+
+    const financeDailyTrend = dateKeys.map(date =>
+      financeByDate.get(date) || { date, income: 0, consumption: 0, refund: 0, netRevenue: 0 },
+    );
+
+    const activeModels = (sqlite.prepare('SELECT COUNT(*) AS c FROM models WHERE is_active = 1').get() as any)?.c || 0;
+    const totalModels = (sqlite.prepare('SELECT COUNT(*) AS c FROM models').get() as any)?.c || 0;
+    const activeChannels = (sqlite.prepare('SELECT COUNT(*) AS c FROM channels WHERE status = 1').get() as any)?.c || 0;
+    const totalChannels = (sqlite.prepare('SELECT COUNT(*) AS c FROM channels').get() as any)?.c || 0;
+    const pendingReviews = hasTable('billing_reservations')
+      ? ((sqlite.prepare("SELECT COUNT(*) AS c FROM billing_reservations WHERE state = 'review'").get() as any)?.c || 0)
+      : 0;
+
+    let periodTasks = 0;
+    let periodCompleted = 0;
+    let periodFailed = 0;
+    let topModels: Array<{ modelId: string; calls: number; revenue: number; successRate: number }> = [];
+
+    if (hasTable('contents')) {
+      const taskRow = sqlite.prepare(`
+        SELECT
+          COUNT(*) AS total,
+          SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed,
+          SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
+        FROM contents
+        WHERE created_at >= ?
+      `).get(trendStart) as any;
+      periodTasks = Number(taskRow?.total || 0);
+      periodCompleted = Number(taskRow?.completed || 0);
+      periodFailed = Number(taskRow?.failed || 0);
+
+      const topRows = sqlite.prepare(`
+        SELECT
+          COALESCE(NULLIF(model_id, ''), '未知模型') AS modelId,
+          COUNT(*) AS calls,
+          COALESCE(SUM(CASE WHEN status = 'completed' THEN cost ELSE 0 END), 0) AS revenue,
+          SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS succeeded,
+          SUM(CASE WHEN status IN ('completed', 'failed') THEN 1 ELSE 0 END) AS settled
+        FROM contents
+        WHERE created_at >= ?
+        GROUP BY COALESCE(NULLIF(model_id, ''), '未知模型')
+        ORDER BY calls DESC, revenue DESC
+        LIMIT 6
+      `).all(trendStart) as Array<{ modelId: string; calls: number; revenue: number; succeeded: number; settled: number }>;
+
+      topModels = topRows.map(r => ({
+        modelId: r.modelId,
+        calls: Number(r.calls || 0),
+        revenue: round2(r.revenue),
+        successRate: r.settled > 0 ? Math.round((Number(r.succeeded || 0) / Number(r.settled)) * 1000) / 10 : 100,
+      }));
+    }
+
+    const settledTasks = periodCompleted + periodFailed;
+    const periodSuccessRate = settledTasks > 0 ? Math.round((periodCompleted / settledTasks) * 1000) / 10 : 100;
+
     return {
+      days,
+      generatedAt: new Date().toISOString(),
       totalUsers,
       todayActiveUsers,
       todayCalls,
@@ -196,6 +319,24 @@ export class AdminService {
       usageTypeDistribution,
       trend7Days,
       trend7DaysByType,
+      finance: {
+        today: financeToday,
+        period: { days, ...financePeriod },
+        allTime: financeAllTime,
+        dailyTrend: financeDailyTrend,
+      },
+      operations: {
+        activeModels,
+        totalModels,
+        activeChannels,
+        totalChannels,
+        pendingReviews,
+        periodTasks,
+        periodCompleted,
+        periodFailed,
+        periodSuccessRate,
+        topModels,
+      },
     };
   }
 
@@ -408,14 +549,48 @@ export class AdminService {
     const archived = archivedApipathModelIds();
     const allModels = db.select().from(models).all().filter(model => !archived.has(model.modelId));
     if (!includeStats) return allModels.map(m => ({ ...m, capabilities: JSON.parse(m.capabilities), apiKey: m.apiKey ? '****' + m.apiKey.slice(-4) : null }));
-    // Four queries regardless of model count. Only select fields used by statistics.
-    const contentByModel = new Map<string, Array<{ status: string; resultUrl: string | null; metadata: string; createdAt: string }>>();
-    for (const row of db.select({ modelId: contents.modelId, status: contents.status, resultUrl: contents.resultUrl, metadata: contents.metadata, createdAt: contents.createdAt }).from(contents).all()) {
-      if (!row.modelId) continue;
-      const bucket = contentByModel.get(row.modelId) || [];
-      bucket.push(row);
-      contentByModel.set(row.modelId, bucket);
-    }
+    // Aggregate contents directly in SQLite (GROUP BY model_id) so 100k+ rows never load into Node memory.
+    type ContentAggRow = {
+      modelId: string;
+      total: number;
+      success: number;
+      failed: number;
+      durationMs: number;
+      durationSamples: number;
+    };
+    const contentRowsAgg = sqlite.prepare(`
+      WITH per_row AS (
+        SELECT
+          model_id,
+          status,
+          (status = 'completed' AND result_url IS NOT NULL AND trim(result_url) != '') AS is_success,
+          CASE
+            WHEN status = 'completed' AND result_url IS NOT NULL AND trim(result_url) != '' AND json_valid(metadata) THEN
+              CASE
+                WHEN typeof(json_extract(metadata, '$.durationMs')) IN ('integer', 'real')
+                     AND json_extract(metadata, '$.durationMs') > 0
+                  THEN CAST(json_extract(metadata, '$.durationMs') AS REAL)
+                WHEN COALESCE(json_extract(metadata, '$.completedAt'), json_extract(metadata, '$.finishedAt')) IS NOT NULL
+                     AND julianday(COALESCE(json_extract(metadata, '$.completedAt'), json_extract(metadata, '$.finishedAt'))) >= julianday(created_at)
+                  THEN (julianday(COALESCE(json_extract(metadata, '$.completedAt'), json_extract(metadata, '$.finishedAt'))) - julianday(created_at)) * 86400000.0
+                ELSE 0
+              END
+            ELSE 0
+          END AS dur_ms
+        FROM contents
+        WHERE model_id IS NOT NULL AND model_id != ''
+      )
+      SELECT
+        model_id AS modelId,
+        COUNT(*) AS total,
+        SUM(CASE WHEN is_success THEN 1 ELSE 0 END) AS success,
+        SUM(CASE WHEN NOT is_success AND status = 'failed' THEN 1 ELSE 0 END) AS failed,
+        COALESCE(SUM(CASE WHEN dur_ms > 0 THEN dur_ms ELSE 0 END), 0) AS durationMs,
+        SUM(CASE WHEN dur_ms > 0 THEN 1 ELSE 0 END) AS durationSamples
+      FROM per_row
+      GROUP BY model_id
+    `).all() as ContentAggRow[];
+    const contentByModel = new Map(contentRowsAgg.map(row => [row.modelId, row]));
     const apiByModel = new Map(db.select({
       model: apiLogs.model,
       total: sql<number>`count(*)`,
@@ -429,40 +604,13 @@ export class AdminService {
       duration: sql<number>`sum(case when ${usageLogs.status} not in ('error', 'failed') and ${usageLogs.durationMs} > 0 then ${usageLogs.durationMs} else 0 end)`,
     }).from(usageLogs).groupBy(usageLogs.modelId).all().map(row => [row.modelId, row]));
     return allModels.map(m => {
-      // 1. contents 表 (视频/多媒体生成任务)
-      const contentRows = contentByModel.get(m.modelId) || [];
-
-      let contentTotal = contentRows.length;
-      let contentSuccessCount = 0;
-      let contentFailCount = 0;
-      let contentTotalDurationMs = 0;
-      let contentDurationSamples = 0;
-
-      for (const row of contentRows) {
-        if (row.status === 'completed' && row.resultUrl && row.resultUrl.trim() !== '') {
-          contentSuccessCount++;
-          let dur = 0;
-          try {
-            const meta = row.metadata ? JSON.parse(row.metadata) : {};
-            if (meta.durationMs && typeof meta.durationMs === 'number' && meta.durationMs > 0) {
-              dur = meta.durationMs;
-            } else if (meta.completedAt || meta.finishedAt) {
-              const compTime = new Date(meta.completedAt || meta.finishedAt).getTime();
-              const createdTime = new Date(row.createdAt).getTime();
-              if (!isNaN(compTime) && !isNaN(createdTime) && compTime >= createdTime) {
-                dur = compTime - createdTime;
-              }
-            }
-          } catch {}
-
-          if (dur > 0) {
-            contentTotalDurationMs += dur;
-            contentDurationSamples++;
-          }
-        } else if (row.status === 'failed') {
-          contentFailCount++;
-        }
-      }
+      // 1. contents 表 (SQLite 聚合结果)
+      const contentStats = contentByModel.get(m.modelId);
+      const contentTotal = Number(contentStats?.total || 0);
+      const contentSuccessCount = Number(contentStats?.success || 0);
+      const contentFailCount = Number(contentStats?.failed || 0);
+      const contentTotalDurationMs = Number(contentStats?.durationMs || 0);
+      const contentDurationSamples = Number(contentStats?.durationSamples || 0);
 
       const apiStats = apiByModel.get(m.modelId);
       const apiTotal = Number(apiStats?.total || 0);

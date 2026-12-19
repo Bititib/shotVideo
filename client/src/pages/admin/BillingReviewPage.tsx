@@ -1,21 +1,178 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../../api/client';
+import { formatBeijingTime } from '../../../../shared/time';
 
-type Entry = { id: string; amount: number; actual: number | null; state: string; created_at: string; note?: string; admin_id?: number; refunded?: number; context: { userId?: number; tokenId?: number; model?: string; operation?: string; contentId?: number } };
-const labels: Record<string,string> = { reserved:'处理中', review:'待核对', settled:'已结算', refunded:'已退款' };
-export default function BillingReviewPage() {
-  const [items,setItems]=useState<Entry[]>([]),[total,setTotal]=useState(0),[page,setPage]=useState(1),[state,setState]=useState('pending');
-  const [selected,setSelected]=useState<Entry|null>(null),[actual,setActual]=useState(''),[note,setNote]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
-  const load=async()=>{setBusy(true);setError('');try {const data=await api.get<{items:Entry[];total:number}>(`/admin/billing-reservations?page=${page}&state=${state}`);setItems(data.items);setTotal(data.total);}catch(e){setError((e as Error).message);}finally{setBusy(false);}};
-  useEffect(()=>{void load();},[page,state]);
-  const resolve=async()=>{if(!selected)return;setBusy(true);setError('');try {await api.post(`/admin/billing-reservations/${selected.id}/resolve`,{actual:Number(actual),note});setSelected(null);await load();}catch(e){setError((e as Error).message);}finally{setBusy(false);}};
-  return <div className="p-5 md:p-8 space-y-5">
-    <div><h1 className="text-xl font-bold">异常账单核对</h1><p className="text-sm opacity-70 mt-2">先核对上游任务结果与用量，再填写实收金额。差额将退回原扣款来源，实收为 0 时全额退款。</p></div>
-    <div className="flex gap-3 items-center"><select aria-label="账单范围" value={state} onChange={e=>{setState(e.target.value);setPage(1);}} className="border rounded-lg p-2"><option value="pending">待处理</option><option value="all">全部记录</option></select><button className="border rounded-lg px-4 py-2" disabled={busy} onClick={()=>void load()}>刷新</button><span className="text-sm">共 {total} 条</span></div>
-    {error&&<p role="alert" className="text-red-700">{error}</p>}
-    <div className="overflow-x-auto rounded-xl border"><table className="w-full text-sm text-left"><thead><tr className="border-b"><th className="p-3">任务 / 用户</th><th>预扣 / 实收</th><th>状态</th><th>操作</th></tr></thead><tbody>{items.map(item=><tr key={item.id} className="border-b"><td className="p-3"><div>{item.context.model||item.context.operation||'生成请求'} · 用户 {item.context.userId??'—'}</div><div className="text-xs opacity-60 mt-1">{item.created_at} UTC</div><div className="text-xs break-all opacity-60">{item.id}</div>{item.note&&<div className="mt-1">核对：{item.note}（管理员 {item.admin_id}）</div>}</td><td>¥{item.amount} / {item.actual===null?'待核对':`¥${item.actual}`}</td><td>{labels[item.state]}</td><td className="pr-3"><button disabled={item.state!=='review'||busy} className="border rounded-lg px-3 py-2 disabled:opacity-40" onClick={()=>{setSelected(item);setActual('');setNote('');}}>核对处理</button></td></tr>)}</tbody></table>{!items.length&&<p className="p-8 text-center">{busy?'正在加载…':'暂无账单'}</p>}</div>
-    <div className="flex gap-4"><button disabled={page===1||busy} onClick={()=>setPage(page-1)}>上一页</button><span>{page}</span><button disabled={page*30>=total||busy} onClick={()=>setPage(page+1)}>下一页</button></div>
-    <p className="text-xs opacity-60">超过 24 小时的未结算预扣会列入待核对，不会因超时自动退款。旧视频账单继续沿用原任务退款机制。</p>
-    {selected&&<div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-5"><section role="dialog" aria-modal="true" aria-label="核对账单" className="bg-[#f6f3ea] text-[#26352b] rounded-2xl p-6 w-full max-w-lg space-y-4"><h2 className="font-bold text-lg">核对账单</h2><p>原预扣 ¥{selected.amount}。提交后不可重复结算。</p><label className="block">确认实收金额<input autoFocus type="number" min="0" max={selected.amount} step="0.000001" value={actual} onChange={e=>setActual(e.target.value)} className="block w-full border rounded-lg p-2 mt-1"/></label><label className="block">上游核对依据<textarea value={note} onChange={e=>setNote(e.target.value)} placeholder="填写任务编号、上游结果和确认费用" className="block w-full border rounded-lg p-2 mt-1" maxLength={2000}/></label><p>将退回 ¥{Math.max(0,selected.amount-Number(actual||0)).toFixed(6)}</p>{error&&<p role="alert" className="text-red-700">{error}</p>}<div className="flex gap-3 justify-end"><button disabled={busy} onClick={()=>setSelected(null)}>取消</button><button className="bg-[#53684c] text-white px-4 py-2 rounded-lg" disabled={busy||!actual.trim()||!Number.isFinite(Number(actual))||Number(actual)<0||Number(actual)>selected.amount||note.trim().length<6} onClick={()=>void resolve()}>{busy?'处理中…':'确认结算并退回差额'}</button></div></section></div>}
-  </div>;
+type Entry = {
+  id: string;
+  amount: number;
+  actual: number | null;
+  state: string;
+  created_at: string;
+  note?: string;
+  admin_id?: number;
+  refunded?: number;
+  context: { userId?: number; tokenId?: number; model?: string; operation?: string; contentId?: number };
+};
+
+const labels: Record<string, string> = { reserved: '处理中', review: '待核对', settled: '已结算', refunded: '已退款' };
+const stateTone: Record<string, string> = {
+  review: 'bg-amber-500/15 text-amber-500 border-amber-500/25',
+  settled: 'bg-emerald-500/15 text-emerald-500 border-emerald-500/25',
+  refunded: 'bg-[var(--lx-pill)] text-[var(--lx-muted)] border-[var(--lx-border)]',
+  reserved: 'bg-sky-500/15 text-sky-500 border-sky-500/25',
+};
+
+export default function BillingReviewPage({ embedded = false }: { embedded?: boolean } = {}) {
+  const [items, setItems] = useState<Entry[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [state, setState] = useState('pending');
+  const [selected, setSelected] = useState<Entry | null>(null);
+  const [actual, setActual] = useState('');
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const load = async () => {
+    setBusy(true); setError('');
+    try {
+      const data = await api.get<{ items: Entry[]; total: number }>(`/admin/billing-reservations?page=${page}&state=${state}`);
+      setItems(data.items); setTotal(data.total);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  useEffect(() => { void load(); }, [page, state]);
+
+  const resolve = async () => {
+    if (!selected) return;
+    setBusy(true); setError('');
+    try {
+      await api.post(`/admin/billing-reservations/${selected.id}/resolve`, { actual: Number(actual), note });
+      setSelected(null);
+      await load();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className={embedded ? 'space-y-5' : 'p-6 md:p-8 max-w-7xl mx-auto space-y-5'}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          {embedded ? (
+            <h2 className="text-sm font-semibold text-[var(--lx-text)]">异常账单核对</h2>
+          ) : (
+            <h1 className="text-[22px] font-semibold tracking-tight text-[var(--lx-text)]">异常账单核对</h1>
+          )}
+          <p className="text-xs text-[var(--lx-muted)] mt-0.5">
+            生成任务因超时或上游异常无法确认结果时，预扣款会挂在这里等待人工核实；填写实收金额后差额自动退回（填 0 即全额退款）。
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <select aria-label="账单范围" value={state} onChange={e => { setState(e.target.value); setPage(1); }} className="admin-input h-8 !min-h-[32px] px-2.5 text-xs">
+            <option value="pending">仅看待处理</option>
+            <option value="all">全部记录</option>
+          </select>
+          <button className="admin-btn-ghost h-8 px-3 text-xs" disabled={busy} onClick={() => void load()}>刷新</button>
+          <span className="text-xs text-[var(--lx-muted)] tabular-nums">共 {total} 条</span>
+        </div>
+      </div>
+
+      {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+
+      <div className="admin-panel overflow-x-auto">
+        <table className="w-full text-xs text-left">
+          <thead className="admin-table-head text-[11px]">
+            <tr>
+              <th className="px-4 py-2.5 font-medium">任务 / 用户</th>
+              <th className="px-4 py-2.5 font-medium">时间（北京）</th>
+              <th className="px-4 py-2.5 font-medium">预扣 / 实收</th>
+              <th className="px-4 py-2.5 font-medium">状态</th>
+              <th className="px-4 py-2.5 font-medium text-right">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map(item => (
+              <tr key={item.id} className="admin-table-row">
+                <td className="px-4 py-3" title={`流水单号：${item.id}`}>
+                  <div className="font-medium text-[var(--lx-text)]">{item.context.model || item.context.operation || '生成请求'} · 用户 #{item.context.userId ?? '—'}</div>
+                  {item.note && <div className="text-[11px] text-[var(--lx-muted)] mt-1">核对记录：{item.note}（管理员 #{item.admin_id}）</div>}
+                </td>
+                <td className="px-4 py-3 whitespace-nowrap text-[var(--lx-muted)]">{formatBeijingTime(item.created_at)}</td>
+                <td className="px-4 py-3 whitespace-nowrap tabular-nums text-[var(--lx-text)]">
+                  ¥{Number(item.amount).toFixed(2)} / {item.actual === null ? <span className="text-amber-500">待核对</span> : `¥${Number(item.actual).toFixed(2)}`}
+                </td>
+                <td className="px-4 py-3">
+                  <span className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-medium border ${stateTone[item.state] || 'bg-[var(--lx-pill)] text-[var(--lx-muted)] border-[var(--lx-border)]'}`}>
+                    {labels[item.state] || item.state}
+                  </span>
+                </td>
+                <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                  <button
+                    type="button"
+                    disabled={item.state !== 'review' || busy}
+                    className="admin-quiet-action admin-action-btn px-2.5 py-0.5 rounded-md text-xs font-medium disabled:opacity-40"
+                    onClick={() => { setSelected(item); setActual(''); setNote(''); }}
+                  >
+                    核对处理
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {!items.length && (
+          <div className="p-10 text-center space-y-1">
+            <p className="text-xs font-medium text-[var(--lx-text)]">{busy ? '正在加载…' : '当前没有待核对的异常账单'}</p>
+            {!busy && <p className="text-xs text-[var(--lx-muted)]">所有生成任务的预扣款均已正常结算或自动退款。</p>}
+          </div>
+        )}
+        {total > 30 && (
+          <div className="flex items-center justify-between gap-3 px-4 py-2.5 border-t border-[var(--lx-border)] text-xs text-[var(--lx-muted)]">
+            <span className="tabular-nums">共 {total} 条</span>
+            <div className="flex items-center gap-2">
+              <button type="button" className="admin-btn-ghost admin-compact-btn px-2.5 py-1 text-xs disabled:opacity-40" disabled={page === 1 || busy} onClick={() => setPage(page - 1)}>上一页</button>
+              <span className="tabular-nums">第 {page} 页</span>
+              <button type="button" className="admin-btn-ghost admin-compact-btn px-2.5 py-1 text-xs disabled:opacity-40" disabled={page * 30 >= total || busy} onClick={() => setPage(page + 1)}>下一页</button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {selected && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-5">
+          <section role="dialog" aria-modal="true" aria-label="核对账单" className="bg-[#f6f3ea] text-[#26352b] rounded-2xl p-6 w-full max-w-lg space-y-4 shadow-2xl">
+            <h2 className="font-bold text-lg">核对账单</h2>
+            <p className="text-sm">原预扣 <strong>¥{Number(selected.amount).toFixed(2)}</strong>。提交后不可重复结算。</p>
+            <label className="block text-sm">
+              确认实收金额
+              <input autoFocus type="number" min="0" max={selected.amount} step="0.000001" value={actual} onChange={e => setActual(e.target.value)} className="block w-full border rounded-lg p-2 mt-1" />
+            </label>
+            <label className="block text-sm">
+              上游核对依据
+              <textarea value={note} onChange={e => setNote(e.target.value)} placeholder="填写上游任务结果和确认费用（至少 6 个字）" className="block w-full border rounded-lg p-2 mt-1" maxLength={2000} />
+            </label>
+            <p className="text-sm">将退回原账户：<strong>¥{Math.max(0, selected.amount - Number(actual || 0)).toFixed(2)}</strong></p>
+            {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+            <div className="flex gap-3 justify-end">
+              <button className="border rounded-lg px-4 py-2 text-sm" disabled={busy} onClick={() => setSelected(null)}>取消</button>
+              <button
+                className="bg-[#53684c] text-white px-4 py-2 rounded-lg text-sm disabled:opacity-40"
+                disabled={busy || !actual.trim() || !Number.isFinite(Number(actual)) || Number(actual) < 0 || Number(actual) > selected.amount || note.trim().length < 6}
+                onClick={() => void resolve()}
+              >
+                {busy ? '处理中…' : '确认结算并退回差额'}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+    </div>
+  );
 }

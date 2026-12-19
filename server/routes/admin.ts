@@ -80,7 +80,8 @@ router.get('/hm-queue', (_req: AuthRequest, res: Response) => {
 // ============ 仪表盘 ============
 router.get('/dashboard', async (req: AuthRequest, res: Response) => {
   try {
-    const stats = AdminService.getDashboardStats();
+    const rawDays = Number(req.query.days);
+    const stats = AdminService.getDashboardStats(Number.isFinite(rawDays) ? rawDays : 14);
     res.json(stats);
   } catch (err: any) {
     res.status(500).json({ error: err.message || '获取统计失败' });
@@ -92,8 +93,8 @@ router.get('/users', async (req: AuthRequest, res: Response) => {
   try {
     const { page = '1', pageSize = '20', search, tierId, isActive } = req.query;
     const result = AdminService.getUsers({
-      page: parseInt(page as string),
-      pageSize: parseInt(pageSize as string),
+      page: Math.max(1, parseInt(page as string) || 1),
+      pageSize: Math.min(100, Math.max(1, parseInt(pageSize as string) || 20)),
       search: search as string,
       tierId: tierId ? parseInt(tierId as string) : undefined,
       isActive: isActive !== undefined ? parseInt(isActive as string) : undefined,
@@ -319,8 +320,8 @@ router.get('/contents', async (req: AuthRequest, res: Response) => {
     const { page = '1', pageSize = '20', type, userId, modelId, status, search } = req.query;
     const { ContentService } = await import('../services/contentService.js');
     const result = ContentService.getAllContents({
-      page: parseInt(page as string),
-      pageSize: parseInt(pageSize as string),
+      page: Math.max(1, parseInt(page as string) || 1),
+      pageSize: Math.min(100, Math.max(1, parseInt(pageSize as string) || 20)),
       type: type as string,
       userId: userId ? parseInt(userId as string) : undefined,
       modelId: modelId as string,

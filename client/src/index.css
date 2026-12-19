@@ -241,6 +241,14 @@
 
 /* Admin console: one scoped theme domain for every current and future admin page. */
 .admin-shell {
+  --lx-bg: var(--earth-canvas);
+  --lx-surface: var(--earth-surface-raised);
+  --lx-text: var(--earth-ink);
+  --lx-muted: var(--earth-muted);
+  --lx-border: var(--earth-line);
+  --lx-border-strong: var(--earth-line-strong);
+  --lx-pill: var(--earth-surface-soft);
+  --lx-pill-hover: color-mix(in srgb, var(--earth-ink) 9%, transparent);
   color:var(--earth-ink);
   background:var(--earth-canvas);
 }
@@ -2126,3 +2134,81 @@ button.bg-gradient-to-r:disabled, a.bg-gradient-to-r[aria-disabled="true"] {
     padding: 10px 12px;
   }
 }
+
+/* Enterprise admin console primitives & unified table styling */
+.admin-panel {
+  background:var(--lx-surface);
+  border:1px solid var(--lx-border);
+  border-radius:14px;
+}
+.admin-panel-subtle {
+  background:var(--lx-pill);
+  border:1px solid var(--lx-border);
+  border-radius:12px;
+}
+.admin-input {
+  background:var(--lx-surface);
+  border:1px solid var(--lx-border-strong);
+  color:var(--lx-text);
+  border-radius:9px;
+  transition:border-color 150ms ease, box-shadow 150ms ease;
+}
+.admin-input:focus {
+  outline:none;
+  border-color:var(--earth-primary);
+  box-shadow:0 0 0 3px color-mix(in srgb, var(--earth-primary) 18%, transparent);
+}
+.admin-btn-primary {
+  background:var(--earth-primary);
+  color:#ffffff !important;
+  border:1px solid transparent;
+  border-radius:9px;
+  font-weight:500;
+  transition:filter 150ms ease;
+}
+.admin-btn-primary:hover:not(:disabled) { filter:brightness(1.06); }
+.admin-btn-primary:disabled { opacity:.5; }
+.admin-btn-ghost {
+  background:var(--lx-pill);
+  color:var(--lx-text);
+  border:1px solid var(--lx-border);
+  border-radius:9px;
+  font-weight:500;
+  transition:background-color 150ms ease, border-color 150ms ease;
+}
+.admin-btn-ghost:hover:not(:disabled) {
+  background:var(--lx-pill-hover);
+  border-color:var(--lx-border-strong);
+}
+.admin-btn-ghost:disabled { opacity:.5; }
+.admin-quiet-action {
+  color:var(--lx-muted);
+  transition:color 150ms ease, background-color 150ms ease;
+}
+.admin-quiet-action:hover { color:var(--lx-text); background:var(--lx-pill); }
+.admin-quiet-action.is-danger:hover { color:var(--earth-danger); background:color-mix(in srgb, var(--earth-danger) 12%, transparent); }
+.admin-shell .admin-compact-btn { min-height:30px !important; }
+.admin-shell .admin-action-btn { min-height:26px !important; }
+.admin-table-head,
+.admin-table-head th,
+.admin-shell thead,
+.admin-shell thead th {
+  background:color-mix(in srgb, var(--lx-surface) 94%, var(--lx-text) 6%);
+  color:var(--lx-muted);
+}
+.admin-shell thead th {
+  font-size:11px;
+  font-weight:600;
+  letter-spacing:0.02em;
+  border-bottom:1px solid var(--lx-border);
+  white-space:nowrap;
+}
+.admin-table-row,
+.admin-shell tbody tr {
+  border-top:1px solid var(--lx-border);
+  transition:background-color 120ms ease;
+}
+.admin-shell tbody tr:first-child { border-top:0; }
+.admin-shell tbody tr:hover { background:color-mix(in srgb, var(--lx-text) 3.5%, transparent) !important; }
+.admin-shell table td { vertical-align:middle; }
+.admin-shell table button { min-height:26px; }

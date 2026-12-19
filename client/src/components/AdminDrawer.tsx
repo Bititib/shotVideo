@@ -12,11 +12,11 @@ export default function AdminDrawer({ title, blocked, onClose, children, wide = 
     return () => { document.body.style.overflow = overflow; previous?.focus({ preventScroll: true }); };
   }, []);
   return (
-    <div className={`fixed inset-0 z-50 bg-black/40 flex ${compact || modal ? 'items-center justify-center p-4' : 'justify-end'}`} onMouseDown={e => {
+    <div className={`fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex ${compact || modal ? 'items-center justify-center p-4' : 'justify-end'}`} onMouseDown={e => {
       if (e.target === e.currentTarget && !blocked) onClose();
     }}>
       <div ref={panel} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title}
-        className={`w-full ${modal ? 'max-w-5xl max-h-[92vh] rounded-lg flex flex-col' : compact ? 'max-w-md max-h-[90vh] rounded-2xl' : `h-full ${wide ? 'max-w-6xl' : 'max-w-3xl'}`} overflow-y-auto bg-[#fffaf2] shadow-2xl ${panelClassName}`}
+        className={`w-full ${modal ? 'max-w-5xl max-h-[92vh] rounded-2xl flex flex-col border border-[var(--lx-border)]' : compact ? 'max-w-md max-h-[90vh] rounded-2xl border border-[var(--lx-border)]' : `h-full ${wide ? 'max-w-6xl' : 'max-w-3xl'} border-l border-[var(--lx-border)]`} overflow-y-auto bg-[var(--lx-surface)] text-[var(--lx-text)] shadow-2xl ${panelClassName}`}
         onKeyDown={e => {
           if (e.key === 'Escape' && !blocked) { e.stopPropagation(); onClose(); }
           if (e.key !== 'Tab') return;
@@ -27,9 +27,9 @@ export default function AdminDrawer({ title, blocked, onClose, children, wide = 
           if (e.shiftKey && (document.activeElement === first || document.activeElement === panel.current)) { e.preventDefault(); last.focus(); }
           else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
         }}>
-        <div className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b bg-[#fffaf2] px-5 py-4">
-          <h2 className="font-semibold">{title}</h2>
-          <button aria-label="关闭" disabled={blocked} title={blocked ? '请先完成当前编辑或批量操作' : '关闭详情'} onClick={onClose} className="rounded-lg border px-3 py-2 text-sm disabled:opacity-50">{modal ? '×' : '关闭'}</button>
+        <div className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-[var(--lx-border)] bg-[var(--lx-surface)]/95 backdrop-blur px-5 py-3.5">
+          <h2 className="text-sm font-semibold text-[var(--lx-text)] truncate">{title}</h2>
+          <button type="button" aria-label="关闭" disabled={blocked} title={blocked ? '请先完成当前编辑或批量操作' : '关闭详情'} onClick={onClose} className="admin-btn-ghost admin-compact-btn px-3 py-1 text-xs shrink-0 disabled:opacity-50">{modal ? '×' : '关闭'}</button>
         </div>
         {children}
       </div>

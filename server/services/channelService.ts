@@ -865,7 +865,7 @@ export class ChannelService {
     }
 
     if (isMjChannel(channel)) {
-      const { syncMjModels } = await import('./mjCatalogService.js');
+      const { syncMjModels } = await import('./channelCatalogSync.js');
       return syncMjModels(channel);
     }
 
@@ -875,11 +875,11 @@ export class ChannelService {
     }
 
     if (isFunAiChannel(channel)) {
-      const { syncFunAiModels } = await import('./funAiCatalogService.js');
+      const { syncFunAiModels } = await import('./channelCatalogSync.js');
       return syncFunAiModels(channel);
     }
     if (isHussChannel(channel)) {
-      const { syncHussModels } = await import('./hussCatalogService.js');
+      const { syncHussModels } = await import('./channelCatalogSync.js');
       return syncHussModels(channel);
     }
 

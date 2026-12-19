@@ -1,26 +1,68 @@
 import { api as client } from './client';
 import type { MinikeyModelConfiguration, MinikeyModelDraft, MinikeyCatalogOption } from '../../../shared/minikeyModelConfiguration';
 import { api as contentApiClient } from './client';
-import { cachedAdminGet, invalidateAdminCache } from './adminCache';
+import {
+  cachedAdminGet,
+  DEFAULT_CACHE_TTL_MS,
+  invalidateAdminCache,
+  SHORT_CACHE_TTL_MS,
+} from './adminCache';
 import type { UserModelSetting } from '../../../shared/userModelSettings';
 import type { ZhiyingModelConfiguration, ZhiyingModelDraft, ZhiyingCatalogOption } from '../../../shared/zhiyingModelConfiguration';
 import type { V6kModelConfiguration, V6kModelDraft, V6kRequestSample } from '../../../shared/v6kModelConfiguration';
 import type { ChannelModelCatalogEntry, ChannelModelConfigurations, ChannelModelDraft, ChannelModelRequestPreview } from '../../../shared/channelModelConfiguration';
 
-// Cache only configuration lists; runtime status and operational statistics stay live.
-const cacheable = new Set(['/admin/models?view=config', '/admin/pricing?scope=models', '/admin/models', '/admin/channels', '/admin/pricing', '/admin/tiers']);
-async function mutate<T>(request: () => Promise<T>) {
-  invalidateAdminCache();
-  try { return await request(); } finally { invalidateAdminCache(); }
+const LONG_TTL_EXACT = new Set([
+  '/admin/models?view=config',
+  '/admin/pricing?scope=models',
+  '/admin/models',
+  '/admin/channels',
+  '/admin/pricing',
+  '/admin/tiers',
+  '/admin/settings',
+  '/admin/orgs',
+  '/admin/model-specifications',
+  '/admin/model-specifications/suggestions',
+]);
+
+const SHORT_TTL_PREFIXES = [
+  '/admin/dashboard',
+  '/admin/model-overview',
+  '/admin/gemini-keys',
+  '/admin/models/statistics',
+  '/admin/channels/routing-stats',
+];
+
+function resolveCacheTtl(endpoint: string): number | null {
+  if (LONG_TTL_EXACT.has(endpoint) || endpoint.startsWith('/admin/pricing?modelId=')) {
+    return DEFAULT_CACHE_TTL_MS;
+  }
+  if (SHORT_TTL_PREFIXES.some(prefix => endpoint.startsWith(prefix))) {
+    return SHORT_CACHE_TTL_MS;
+  }
+  return null;
 }
+
+async function mutate<T>(request: () => Promise<T>, invalidatePrefixes?: string[]) {
+  invalidateAdminCache(invalidatePrefixes);
+  try { return await request(); } finally { invalidateAdminCache(invalidatePrefixes); }
+}
+
 const api = {
-  get<T>(endpoint: string) {
-    return cacheable.has(endpoint) || endpoint.startsWith('/admin/pricing?modelId=')
-      ? cachedAdminGet(endpoint, () => client.get<T>(endpoint)) : client.get<T>(endpoint);
+  get<T>(endpoint: string, options?: { force?: boolean; requestOptions?: RequestInit }) {
+    const ttlMs = resolveCacheTtl(endpoint);
+    if (ttlMs !== null) {
+      return cachedAdminGet(
+        endpoint,
+        () => client.get<T>(endpoint, options?.requestOptions),
+        { ttlMs, force: options?.force },
+      );
+    }
+    return client.get<T>(endpoint, options?.requestOptions);
   },
-  post<T>(endpoint: string, body?: any) { return mutate(() => client.post<T>(endpoint, body)); },
-  put<T>(endpoint: string, body?: any) { return mutate(() => client.put<T>(endpoint, body)); },
-  delete<T>(endpoint: string) { return mutate(() => client.delete<T>(endpoint)); },
+  post<T>(endpoint: string, body?: any, invalidatePrefixes?: string[]) { return mutate(() => client.post<T>(endpoint, body), invalidatePrefixes); },
+  put<T>(endpoint: string, body?: any, invalidatePrefixes?: string[]) { return mutate(() => client.put<T>(endpoint, body), invalidatePrefixes); },
+  delete<T>(endpoint: string, invalidatePrefixes?: string[]) { return mutate(() => client.delete<T>(endpoint), invalidatePrefixes); },
 };
 
 export const adminApi = {
@@ -35,7 +77,7 @@ export const adminApi = {
   deleteModelSpecification(id: string) { return api.delete<any>('/admin/model-specifications/' + encodeURIComponent(id)); },
   simulateModelRoutes(id: string, data: any) { return api.post<any>('/admin/model-specifications/' + encodeURIComponent(id) + '/simulate', data); },
   resetModelRouteHealth(id: string, key: string) { return api.post<any>('/admin/model-specifications/' + encodeURIComponent(id) + '/reset-health', { key }); },
-  getDashboard() { return api.get<any>('/admin/dashboard'); },
+  getDashboard(days = 14, options?: { force?: boolean }) { return api.get<any>(`/admin/dashboard?days=${days}`, options); },
 
   getUsers(params: { page?: number; pageSize?: number; search?: string; tierId?: number; isActive?: number } = {}) {
     const qs = new URLSearchParams();
@@ -58,9 +100,14 @@ export const adminApi = {
   updateTier(id: number, data: any) { return api.put<any>(`/admin/tiers/${id}`, data); },
   deleteTier(id: number) { return api.delete<any>(`/admin/tiers/${id}`); },
 
-  getModels() { return api.get<any>('/admin/models?view=config'); },
-  getModelOverview() { return client.get<import('../../../shared/modelOverview').ModelOverviewResponse>('/admin/model-overview', { cache: 'no-store' }); },
-  getModelStatistics() { return api.get<{ items: any[] }>('/admin/models/statistics'); },
+  getModels(options?: { force?: boolean }) { return api.get<any>('/admin/models?view=config', options); },
+  getModelOverview(options?: { force?: boolean }) {
+    return api.get<import('../../../shared/modelOverview').ModelOverviewResponse>('/admin/model-overview', {
+      force: options?.force,
+      requestOptions: { cache: 'no-store' },
+    });
+  },
+  getModelStatistics(options?: { force?: boolean }) { return api.get<{ items: any[] }>('/admin/models/statistics', options); },
   createModel(data: any) { return api.post<any>('/admin/models', data); },
   updateModel(id: number, data: any) { return api.put<any>(`/admin/models/${id}`, data); },
   deleteModel(id: number) { return api.delete<any>(`/admin/models/${id}`); },
@@ -85,7 +132,7 @@ export const adminApi = {
   syncChannelModels(id: number) { return api.post<any>(`/admin/channels/${id}/sync-models`); },
 
   // Gemini 免费层 Key 池
-  getGeminiKeys() { return api.get<any>('/admin/gemini-keys'); },
+  getGeminiKeys(options?: { force?: boolean }) { return api.get<any>('/admin/gemini-keys', options); },
   addGeminiKeys(data: { rawText?: string; apiKey?: string; label?: string; baseUrl?: string }) {
     return api.post<any>('/admin/gemini-keys', data);
   },
