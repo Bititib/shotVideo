@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { AuthService } from '../services/authService.js';
+import { canPredict } from '../services/predictionAccess.js';
 import { authMiddleware, AuthRequest } from '../middleware/auth.js';
 import rateLimit from 'express-rate-limit';
 
@@ -35,7 +36,7 @@ router.post('/login', async (req: Request, res: Response) => {
 router.get('/me', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
     const profile = await AuthService.getProfile(req.userId!);
-    res.json(profile);
+    res.json(canPredict(req.userId, req.userRole) ? { ...profile, predictionAccess: true } : profile);
   } catch (err: any) {
     res.status(err.status || 500).json({ error: err.message || '获取用户信息失败' });
   }

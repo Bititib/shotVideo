@@ -8,6 +8,7 @@ import {
   Cpu,
   Download,
   Flame,
+  Film,
   FolderOpen,
   Layers3,
   LogIn,
@@ -114,6 +115,10 @@ const RAIL_ITEMS: RailItem[] = [
   },
 ];
 
+const PREDICTION_ITEM: RailItem = {
+  id: 'predictions', to: '/app/predictions', label: 'AI 试映', icon: Film, matchPaths: ['/app/predictions'],
+};
+
 const STUDIO_SWITCH_TABS = [
   { to: '/app/video', label: '视频生成' },
   { to: '/app/image-gen', label: '图片生成' },
@@ -162,6 +167,7 @@ function preloadRoute(to: string) {
 
 export default function Layout({ children }: { children?: React.ReactNode }) {
   const { user, isAuthenticated, logout, openLoginModal } = useAuthStore();
+  const visibleRail = user?.predictionAccess ? [...RAIL_ITEMS, PREDICTION_ITEM] : RAIL_ITEMS;
   const { theme, toggleTheme } = useThemeStore();
   const navigate = useNavigate();
   const location = useLocation();
@@ -319,7 +325,7 @@ export default function Layout({ children }: { children?: React.ReactNode }) {
               </div>
 
               <nav className="flex flex-col gap-1">
-                {RAIL_ITEMS.map((item) => {
+                {visibleRail.map((item) => {
                   const active = isRailItemActive(item);
                   return (
                     <NavLink
@@ -398,7 +404,7 @@ export default function Layout({ children }: { children?: React.ReactNode }) {
           </button>
 
           <nav className="flex flex-col items-center gap-0.5 w-full overflow-y-auto [&::-webkit-scrollbar]:hidden">
-            {RAIL_ITEMS.map((item) => {
+            {visibleRail.map((item) => {
               const active = isRailItemActive(item);
               return (
                 <NavLink

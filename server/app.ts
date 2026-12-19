@@ -13,6 +13,7 @@ import billingAdminRoutes from './routes/billingAdmin.js';
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
+import { predictionsEnabled } from './services/predictionAccess.js';
 import helmet from 'helmet';
 import { applicationCors } from './middleware/cors.js';
 import compression from 'compression';
@@ -97,6 +98,11 @@ export async function createApp() {
 
   // API 路由（认证接口额外加严格限流）
   app.use('/api/auth', authLimiter, authRoutes);
+  if (predictionsEnabled()) {
+    const { predictionRouter, startPredictions } = await import('./routes/prediction.js');
+    startPredictions();
+    app.use('/api/predictions', predictionRouter);
+  }
   app.use('/api/analysis', privateReferences, analysisRoutes);
   app.use('/api/proxy', proxyRoutes);
   app.use('/api/admin/billing-reservations', billingAdminRoutes);
