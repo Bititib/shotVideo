@@ -436,7 +436,7 @@ export default function PricingPage({ modelId, onEditingChange }: { modelId?: st
 
       {edit && (
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4" onMouseDown={closeEdit}>
-          <div role="dialog" aria-modal="true" aria-labelledby="pricing-dialog-title" className="pricing-modal bg-[#1a1a1a] border border-white/10 rounded-2xl p-5 md:p-6 w-full max-w-xl max-h-[92vh] overflow-y-auto" onMouseDown={event => event.stopPropagation()}>
+          <div role="dialog" aria-modal="true" aria-labelledby="pricing-dialog-title" className="pricing-modal admin-panel p-5 md:p-6 w-full max-w-xl max-h-[92vh] overflow-y-auto shadow-2xl" onMouseDown={event => event.stopPropagation()}>
             {error && <p role="alert" className="mb-4 text-red-500">{error}</p>}
             <div className="flex items-start justify-between gap-4 mb-5">
               <div>

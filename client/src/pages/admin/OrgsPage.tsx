@@ -139,7 +139,7 @@ export default function OrgsPage() {
       {/* Create Modal */}
       {showCreate && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50" onClick={() => setShowCreate(false)}>
-          <div className="bg-[#1a1a1a] border border-white/10 rounded-2xl p-6 w-full max-w-md" onClick={e => e.stopPropagation()}>
+          <div role="dialog" aria-modal="true" className="admin-panel p-6 w-full max-w-md shadow-2xl" onClick={e => e.stopPropagation()}>
             <h3 className="text-lg font-semibold text-white mb-5">创建新组织</h3>
             <div className="space-y-4">
               <div>
@@ -191,7 +191,7 @@ export default function OrgsPage() {
       {/* Edit Modal */}
       {editOrg && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50" onClick={() => setEditOrg(null)}>
-          <div className="bg-[#1a1a1a] border border-white/10 rounded-2xl p-6 w-full max-w-md" onClick={e => e.stopPropagation()}>
+          <div role="dialog" aria-modal="true" className="admin-panel p-6 w-full max-w-md shadow-2xl" onClick={e => e.stopPropagation()}>
             <h3 className="text-lg font-semibold text-white mb-5">编辑组织: {editOrg.name}</h3>
             <div className="space-y-4">
               <div>

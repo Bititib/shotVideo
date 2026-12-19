@@ -143,7 +143,7 @@ export default function TokensPage() {
       {/* Edit Modal */}
       {edit && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50" onClick={() => setEdit(null)}>
-          <div className="bg-[#1a1a1a] border border-white/10 rounded-2xl p-6 w-full max-w-lg" onClick={e => e.stopPropagation()}>
+          <div role="dialog" aria-modal="true" className="admin-panel p-6 w-full max-w-lg shadow-2xl" onClick={e => e.stopPropagation()}>
             <h3 className="text-lg font-semibold text-white mb-5">{edit.isNew ? '新建 Token' : `编辑: ${edit.name || 'Token'}`}</h3>
             <div className="space-y-4">
               <div>
@@ -155,9 +155,9 @@ export default function TokensPage() {
                 <label className="block text-xs text-zinc-400 mb-1.5">关联用户</label>
                 <select value={edit.userId || ''} onChange={e => setEdit({ ...edit, userId: e.target.value })}
                   className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none">
-                  <option value="" className="bg-[#1a1a1a]">系统级 Token (不关联任何用户)</option>
+                  <option value="">系统级 Token (不关联任何用户)</option>
                   {userList.map(u => (
-                    <option key={u.id} value={u.id} className="bg-[#1a1a1a]">
+                    <option key={u.id} value={u.id}>
                       {u.username || u.email} ({u.email})
                     </option>
                   ))}

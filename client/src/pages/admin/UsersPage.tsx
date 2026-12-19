@@ -187,7 +187,7 @@ export default function UsersPage() {
       {/* Edit Modal */}
       {editUser && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50" onClick={() => setEditUser(null)}>
-          <div className="bg-[#1a1a1a] border border-white/10 rounded-2xl p-6 w-full max-w-md" onClick={e => e.stopPropagation()}>
+          <div role="dialog" aria-modal="true" className="admin-panel p-6 w-full max-w-md shadow-2xl" onClick={e => e.stopPropagation()}>
             <h3 className="text-lg font-semibold text-white mb-5">编辑用户: {editUser.username || editUser.email}</h3>
             <div className="space-y-4">
               <div>
@@ -264,7 +264,7 @@ export default function UsersPage() {
       {/* Create User Modal */}
       {showCreate && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50" onClick={() => setShowCreate(false)}>
-          <div className="bg-[#1a1a1a] border border-white/10 rounded-2xl p-6 w-full max-w-md" onClick={e => e.stopPropagation()}>
+          <div role="dialog" aria-modal="true" className="admin-panel p-6 w-full max-w-md shadow-2xl" onClick={e => e.stopPropagation()}>
             <h3 className="text-lg font-semibold text-white mb-5">创建新用户</h3>
             <div className="space-y-4">
               <div>

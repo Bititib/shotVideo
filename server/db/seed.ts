@@ -854,7 +854,6 @@ export async function initDatabase() {
     { key: 'grok_video_1_5_per_sec_rate', value: '0.09', label: 'grok-video-1.5（按秒） 费率(¥/秒)' },
     { key: 'grok_imagine_video_1_5_per_req_rate', value: '0.60', label: 'Grok Imagine Video 1.5 费率(¥/次)' },
     { key: 'snumom_sd_mini_per_req_rate', value: '0.60', label: 'snumom sd-mini 费率(¥/次)' },
-    { key: 'grok_imagine_video_1_5_preview_rate', value: '0.70', label: 'grok-imagine-video-1.5-preview 费率(¥/次)' },
     { key: 'seedance_2_5_deal_rate', value: '1.80', label: 'seedance-2.5-deal 费率(¥/次)' },
     { key: 'seedance_2_5_pro_rate', value: '0.20', label: 'seedance-2.5-pro 费率(¥/秒)' },
     { key: 'seedance_2_5m_rate', value: '3.00', label: 'seedance-2.5m 费率(¥/次)' },
