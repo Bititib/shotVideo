@@ -37,7 +37,7 @@ export async function fetchFunAiModels(channel: FunAiChannel) {
   const payload = await diagnosticJson('FunAI', '模型查询', response, channel.apiKey);
   if (payload?.error) throw new FunAiApiError(upstreamDiagnostic('FunAI', '模型查询', payload, channel.apiKey, response.status), response.status);
   const entries = Array.isArray(payload) ? payload : payload?.data;
-  if (!Array.isArray(entries) || entries.some(item => typeof item !== 'string' && (typeof item?.id !== 'string' || !item.id.trim()))) throw new FunAiApiError('FunAI 模型列表格式无效', 502);
+  if (!Array.isArray(entries) || entries.some(item => typeof item === 'string' ? !item.trim() : typeof item?.id !== 'string' || !item.id.trim())) throw new FunAiApiError('FunAI 模型列表格式无效', 502);
   return [...new Set<string>(entries.map(item => (typeof item === 'string' ? item : item.id).trim()))].filter(Boolean);
 }
 function reference(value: string) {

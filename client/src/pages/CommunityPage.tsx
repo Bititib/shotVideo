@@ -91,6 +91,7 @@ export default function CommunityPage() {
     const targetRoute = work.modelId ? `${baseRoute}?model=${encodeURIComponent(work.modelId)}` : baseRoute;
     saveStudioHandoff({
       prompt: work.prompt || work.title,
+      modelId: work.modelId,
       aspectRatio: work.aspectRatio || '16:9',
       mode: targetMode,
       createdAt: Date.now(),

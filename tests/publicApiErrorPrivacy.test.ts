@@ -3,6 +3,23 @@ import { publicApiDiagnostics, publicApiErrorReason } from '../server/services/p
 import { publicApiErrorResponse } from '../server/middleware/publicApiErrorResponse';
 
 describe('public API diagnostic projection', () => {
+  it('publishes only input limits on the model list and still strips private route metadata', () => {
+    const body = {object:'list',data:[{object:'model', capabilityVersion:1, routingRouteId:'private-id',
+      routingLimits:{ maxImages:4, resolutions:['720p',{apiKey:'private-key'}], maxVideos:{provider:'private'}, upstreamModel:'private-model', cost:17,
+        duration:{mode:'fixed', min:6, max:6, step:1, values:[6], apiKey:'private-key'} }}]};
+    for (const path of ['/models', '/videos/:id']) {
+      let sent: any;
+      const res: any = {json(value:any) { sent = value; return this; }};
+      publicApiErrorResponse(() => [])({ method:'GET', route:{path} } as any, res, () => {});
+      res.json(body);
+      expect(JSON.stringify(sent)).not.toContain('private-');
+      if (path === '/models') expect(sent.data[0].routingLimits).toEqual({
+        maxImages:4,resolutions:['720p'],duration:{mode:'fixed', min:6, max:6, step:1, values:[6]}});
+      else expect(sent.data[0]).not.toHaveProperty('routingLimits');
+    }
+    expect(body.data[0].routingLimits.cost).toBe(17);
+  });
+
   it.each(['funai', 'HM Studio', 'Megaby', 'V6K', 'unknown-private-provider'])('removes %s diagnostic envelopes in every response field', provider => {
     const raw = `所有候选线路均未完成提交：[上游诊断 ${provider} 提交] HTTP 403 code=insufficient_user_quota request_id=provider-123：insufficient_user_quota: 用户额度不足`;
     const body = { id: 'task_req_public', status: 'failed', error: raw, error_message: raw, progress_text: raw,

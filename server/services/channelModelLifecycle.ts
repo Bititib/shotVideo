@@ -66,7 +66,8 @@ const detachKey = (channelId:number) => 'internal_channel_model_detached_' + cha
 function savedIds(name:string):string[] {
   const row = db.select().from(settings).where(eq(settings.key,name)).get();
   const ids = JSON.parse(row?.value ?? '[]');
-  if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string')) throw new Error('模型移除记录格式无效，已停止同步');
+  if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string')) throw new Error(name === 'deleted_model_ids'
+    ? '已删除模型记录格式异常，已停止同步' : '模型移除记录格式无效，已停止同步');
   return ids;
 }
 export function excludedFromCatalog(channelId:number) {

@@ -1,40 +1,78 @@
 import { Router } from 'express';
+import rateLimit from 'express-rate-limit';
 import { authMiddleware, optionalAuthMiddleware, type AuthRequest } from '../middleware/auth.js';
 import { adminMiddleware, isSuperAdmin } from '../middleware/admin.js';
 import { SkillService } from '../services/skillService.js';
-import { AIService } from '../services/aiService.js';
+import { sqlite } from '../db/index.js';
+import { getEnabledPublicModels } from '../services/modelCatalogService.js';
+import { filterUserModels } from '../services/userModelAccessService.js';
+import { findActiveTextChannelsForModel } from '../services/reconstructionTextAnalysisService.js';
+import { runTextCompletion } from '../services/studioSkillService.js';
 
 const router = Router();
 
+const enhanceLimiter = rateLimit({
+  windowMs: 60_000, max: 10, standardHeaders: true, legacyHeaders: false,
+  skip: (req: AuthRequest) => !req.userId,
+  keyGenerator: (req: AuthRequest) => 'enhance-user-' + req.userId,
+  message: { error: '润色请求过于频繁，请稍后再试' },
+});
+
+function promptModel(userId: number) {
+  // Optional authentication also permits stale tokens. Only active accounts may call a model.
+  const user = sqlite.prepare('SELECT tier_id,tier_expires_at FROM users WHERE id=? AND is_active=1').get(userId) as
+    { tier_id: number; tier_expires_at: string | null } | undefined;
+  if (!user) return;
+  const tier = user.tier_expires_at && Date.parse(user.tier_expires_at) < Date.now()
+    ? (sqlite.prepare("SELECT id FROM tiers WHERE name='free'").get() as {id:number} | undefined)?.id : user.tier_id;
+  if (!tier) return;
+  const access = sqlite.prepare('SELECT model_id FROM tier_model_access WHERE tier_id=?').pluck().all(tier) as number[];
+  const allowed = filterUserModels(userId, getEnabledPublicModels('text', userId), access)
+    .filter(model => {
+      const caps = JSON.parse(model.capabilities);
+      return !caps.includes('image_gen') && !caps.includes('video');
+    });
+  // Prefer Gemini when configured, without taking a caller-supplied channel or model.
+  return allowed.sort((a, b) => Number(/gemini/i.test(b.modelId)) - Number(/gemini/i.test(a.modelId)))
+    .find(model => findActiveTextChannelsForModel(model.modelId).length)?.modelId;
+}
+
 /** AI 提示词深度润色（优先调用已配置的分析文本模型，未配置时回退至专业导演级模板润色） */
-router.post('/enhance-prompt', optionalAuthMiddleware, async (req: AuthRequest, res) => {
-  const idea = String(req.body?.idea || '').trim();
-  const style = String(req.body?.style || '电影大片').trim();
-  const camera = String(req.body?.camera || '缓慢推镜').trim();
+router.post('/enhance-prompt', optionalAuthMiddleware, enhanceLimiter, async (req: AuthRequest, res) => {
+  const idea = typeof req.body?.idea === 'string' ? req.body.idea.trim() : '';
+  const style = typeof req.body?.style === 'string' && req.body.style.trim() || '电影大片';
+  const camera = typeof req.body?.camera === 'string' && req.body.camera.trim() || '缓慢推镜';
   const mode = req.body?.mode === 'image' ? 'image' : 'video';
 
   if (!idea) {
     return res.status(400).json({ error: '请先输入一句画面想法' });
   }
+  if (idea.length > 6000 || style.length > 200 || camera.length > 200) {
+    return res.status(400).json({ error: '画面想法限 6,000 字，风格和运镜各限 200 字' });
+  }
 
   const fallbackPrompt = `${idea}，${camera}，${style}质感；主体细节与边缘轮廓清晰稳定，层次分明的主逆光与柔和环境反射，浅景深电影级构图，细腻材质与自然动态光影，8K 商业成片画质`;
 
   try {
-    const instruction = [
+    const modelId = req.userId && promptModel(req.userId);
+    if (!modelId) return res.json({ prompt: fallbackPrompt, source: 'template' });
+    const systemPrompt = [
       `你是顶级商业${mode === 'image' ? '平面视觉' : '短视频与广告'}提示词导演。`,
       '请将用户的简短创意扩写成一段可直接用于 AI 生成的高质感中文提示词（80~140字），不要输出任何解释、标题或引号。',
+    ].join('\n');
+    const userPrompt = [
       `用户想法：${idea}`,
       `目标风格：${style}`,
       mode === 'video' ? `运镜节奏：${camera}` : '构图与光影：突出主体与高转化商业构图',
     ].join('\n');
 
-    const aiText = await AIService.generateTextPrompt(instruction);
-    const cleaned = String(aiText || '').trim().replace(/^["「『]+|["」』]+$/g, '');
+    const { text } = await runTextCompletion({ modelId, systemPrompt, userPrompt, maxTokens: 512 });
+    const cleaned = text.trim().replace(/^["「『]+|["」』]+$/g, '');
     if (cleaned.length >= 12) {
       return res.json({ prompt: cleaned, source: 'ai' });
     }
   } catch {
-    // Fallback cleanly when Gemini channel is not configured or temporarily busy
+    // Keep the local result available without returning the provider error or retrying the request.
   }
 
   return res.json({ prompt: fallbackPrompt, source: 'template' });

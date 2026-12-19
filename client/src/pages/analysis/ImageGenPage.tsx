@@ -18,7 +18,7 @@ import { useImageDropPaste } from '../../hooks/useImageDropPaste';
 import { useAuthGuard } from '../../hooks/useAuthGuard';
 import { useAuthStore } from '../../stores/authStore';
 import { isSupportedImageFile, MOBILE_IMAGE_ACCEPT, normalizeImageFile } from '../../utils/imageNormalization';
-import { consumeStudioHandoff } from '../ExploreHubPage';
+import { useGenerationHandoff } from '../../utils/studioHandoff';
 import { formatBeijingTime } from '../../../../shared/time';
 
 interface GeneratedImage {
@@ -260,7 +260,7 @@ function Lightbox({ url, onClose, onEdit, editing }: { url: string; onClose: () 
   );
 }
 
-export default function ImageGenPage({initialPrompt='',initialImages=[],initialModel}:{initialPrompt?:string;initialImages?:string[];initialModel?:string} = {}) {
+export default function ImageGenPage({initialPrompt='',initialImages=[],initialModel,routeModel}:{initialPrompt?:string;initialImages?:string[];initialModel?:string;routeModel?:string | null} = {}) {
   const phone=usePhoneLayout();
   const styles = ['自然','胶片','插画','水彩'];
   const styleTag = /【风格：(自然|胶片|插画|水彩)】/;
@@ -269,9 +269,13 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
   const pricingUserId = useAuthStore(state => state.user?.id);
   const [models, setModels] = useState<ImageModel[]>(getCachedImageModels);
   const draftKey = (field: string) => phone ? 'image:' + (pricingUserId ?? 'guest') + ':' + field : null;
-  const freshDraft = Boolean(initialPrompt);
-  const [selectedModel, setSelectedModel] = usePhoneDraft<string>(draftKey('selectedModel'), () => initialModel || models[0]?.id || '', freshDraft);
+  const { handoff, modelId: requestedModel } = useGenerationHandoff('image', routeModel,
+    Boolean(initialPrompt || initialModel || initialImages.length));
+  const freshDraft = Boolean(initialPrompt || initialImages.length || handoff);
+  const [selectedModel, setSelectedModel] = usePhoneDraft<string>(draftKey('selectedModel'),
+    () => initialModel || requestedModel || models[0]?.id || '', freshDraft || Boolean(initialModel || requestedModel));
   const selectedImageModel = models.find(m => m.id === selectedModel);
+  const missingRequestedModel = Boolean(requestedModel && requestedModel === selectedModel && !selectedImageModel);
   // Refresh availability only; never submit or replay a generation automatically.
   useEffect(() => {
     let cancelled = false;
@@ -284,19 +288,19 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
   }, [selectedImageModel?.retryAt]);
   const managedLimits = selectedImageModel?.routingLimits;
   const maxReferenceImages = imageReferenceLimit(selectedImageModel);
-  const [generationMode, setGenerationMode] = usePhoneDraft<'text' | 'image'>(draftKey('generationMode'), initialImages.length?'image':'text', freshDraft);
+  const [generationMode, setGenerationMode] = usePhoneDraft<'text' | 'image'>(draftKey('generationMode'), initialImages.length || handoff?.referenceUrl ? 'image' : 'text', freshDraft);
   const [referenceImporting, setReferenceImporting] = useState(false);
   const referenceImportingRef = useRef(false);
   const [referenceNotice, setReferenceNotice] = useState('');
   const [editFocusRequest, setEditFocusRequest] = useState(0);
-  const [prompt, setPrompt] = usePhoneDraft<string>(draftKey('prompt'), initialPrompt, freshDraft);
+  const [prompt, setPrompt] = usePhoneDraft<string>(draftKey('prompt'), handoff?.prompt || initialPrompt, freshDraft);
   const [mjOptions, setMjOptions] = usePhoneDraft<HussMjOptions>(draftKey('mjOptions'), {}, freshDraft);
-  const [aspectRatio, setAspectRatio] = usePhoneDraft<string>(draftKey('aspectRatio'), '1:1', freshDraft);
+  const [aspectRatio, setAspectRatio] = usePhoneDraft<string>(draftKey('aspectRatio'), handoff?.aspectRatio || '1:1', freshDraft);
   const [managedQuality, setManagedQuality] = usePhoneDraft<string>(draftKey('managedQuality'), '', freshDraft);
   const [pidoiQuality, setPidoiQuality] = usePhoneDraft<'low' | 'high'>(draftKey('pidoiQuality'), 'high', freshDraft);
   const [mingFeiQuality, setMingFeiQuality] = usePhoneDraft<'low' | 'medium' | 'high'>(draftKey('mingFeiQuality'), 'medium', freshDraft);
   const [mingFeiResolution, setMingFeiResolution] = usePhoneDraft<'1K' | '2K' | '4K'>(draftKey('mingFeiResolution'), '2K', freshDraft);
-  const [imageCount, setImageCount] = usePhoneDraft<number>(draftKey('imageCount'), 1, freshDraft);
+  const [imageCount, setImageCount] = usePhoneDraft<number>(draftKey('imageCount'), handoff?.imageCount || 1, freshDraft);
   const [activeBatches, setActiveBatches] = useState<ActiveImageBatch[]>([]);
   const activeBatchesRef = useRef(activeBatches);
   activeBatchesRef.current = activeBatches;
@@ -315,14 +319,10 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
   const [imageInputs, setImageInputs] = usePhoneDraft<ReferenceInput[]>(
     draftKey('referenceImages'), () => initialImages.map(value => ({ value })), freshDraft);
 
+  const loadedHandoffReference = useRef(false);
   useEffect(() => {
-    const handoff = consumeStudioHandoff('image');
-    if (!handoff) return;
-    if (handoff.prompt) setPrompt(handoff.prompt);
-    if (handoff.aspectRatio) setAspectRatio(handoff.aspectRatio);
-    if (handoff.imageCount) setImageCount(handoff.imageCount);
-    if (handoff.modelId) setSelectedModel(handoff.modelId);
-    if (handoff.referenceUrl) {
+    if (handoff?.referenceUrl && !loadedHandoffReference.current) {
+      loadedHandoffReference.current = true;
       if (handoff.referenceUrl.startsWith('data:')) {
         setImageInputs([{ value: handoff.referenceUrl }]);
       } else {
@@ -420,7 +420,8 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
     fetchImageModels().then((nextModels) => {
       if (cancelled) return;
       setModels(nextModels);
-      setSelectedModel(current => nextModels.some(model => model.id === current) ? current : (nextModels[0]?.id || ''));
+      setSelectedModel(current => (requestedModel && current === requestedModel) || nextModels.some(model => model.id === current)
+        ? current : (nextModels[0]?.id || ''));
     }).catch(() => {});
 
     const refreshPersistedJobs = async (signal: AbortSignal) => {
@@ -574,6 +575,7 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
   const lastSubmission = useRef<{ id: string; at: number; key: string; refs: string[] } | null>(null);
   const handleGenerate = useCallback(async () => {
     if (!prompt.trim()) return;
+    if (requestedModel && requestedModel === selectedModel && !selectedImageModel?.available) return;
     if (referenceImportingRef.current || referenceImporting) return;
     let batchReferences = generationMode === 'image' ? [...referenceImages] : [];
     const missing = missingReferenceError(prompt, batchReferences.length);
@@ -744,7 +746,7 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
       },
     );
     batchControllersRef.current.set(batchId, ctrl);
-  }, [prompt, selectedModel, aspectRatio, pidoiQuality, mingFeiQuality, mingFeiResolution, imageCount, activeBatchCount, referenceImages, guard, managedLimits, managedQuality, generationMode, maxReferenceImages, referenceImporting, mjOptions, draft]);
+  }, [prompt, selectedModel, requestedModel, selectedImageModel?.available, aspectRatio, pidoiQuality, mingFeiQuality, mingFeiResolution, imageCount, activeBatchCount, referenceImages, guard, managedLimits, managedQuality, generationMode, maxReferenceImages, referenceImporting, mjOptions, draft]);
 
   const recoverHistoryImage = useCallback(async (historyItem: GeneratedImage) => {
     const contentId = Number.parseInt(String(historyItem.id).split('_')[0], 10);
@@ -947,6 +949,7 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
           <textarea data-expanded={phone && expanded || undefined} id="ig-prompt" ref={textareaRef} value={prompt} onChange={event => setPrompt(event.target.value)} onKeyDown={handleKeyDown}
             aria-label={generationMode === 'image' ? '修改要求' : '图片描述'} rows={2} placeholder={generationMode === 'image' ? '想修改哪里？' : '描述你想要的画面…'} />
           {!selectedImageModel?.available && selectedImageModel && <p role="status" className="ig-error">{modelAvailabilityMessage(selectedImageModel)}</p>}
+          {missingRequestedModel && models.length > 0 && <p role="status" className="ig-error">指定的图片模型不在当前列表中，请重新选择。</p>}
           {error && <div role="alert" className="ig-error"><AlertCircle size={16} /><span>{generationProblemSummary(error)}</span><button type="button" aria-label="关闭错误提示" onClick={() => setError(null)}><X size={14} /></button></div>}
           {actionNotice && <p className="ig-action-notice" role="status">{actionNotice}</p>}
           {selectedModel === HUSS_MJ_MODEL && <HussMidjourneySettings mjOptions={mjOptions} setMjOptions={setMjOptions} />}
@@ -961,7 +964,10 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
             })}</div>
           </div>}
           <div className="ig-toolbar">
-            <SettingSelect label="生成模型" value={selectedModel} onChange={setSelectedModel} options={models.map(model => ({ value: model.id, label: model.name + (!model.available ? ' · 暂不可用' : imageReferenceLimit(model) === 0 ? ' · 仅文生图' : '') }))} />
+            <SettingSelect label="生成模型" value={selectedModel} onChange={setSelectedModel} options={[
+              ...(missingRequestedModel ? [{ value: selectedModel, label: '请选择模型' }] : []),
+              ...models.map(model => ({ value: model.id, label: model.name + (!model.available ? ' · 暂不可用' : imageReferenceLimit(model) === 0 ? ' · 仅文生图' : '') })),
+            ]} />
             <SettingSelect label="画面比例" value={aspectRatio} onChange={setAspectRatio} options={managedLimits ? managedLimits.ratios.map(ratio => ({ value: ratio, label: ratio })) : ASPECT_RATIOS} />
             {(managedLimits?.outputsPerTask || selectedModel === HUSS_MJ_MODEL) ? <div className="ig-fixed-setting"><span>每次出图</span><strong>{selectedModel === HUSS_MJ_MODEL ? '4 张候选图 · 按次计费' : '按实际结果 · 按次计费'}</strong></div> : <SettingSelect label="生成数量" value={imageCount} onChange={setImageCount} options={managedLimits ? COUNT_OPTIONS.filter(option => option.value <= managedLimits.maxOutputs) : COUNT_OPTIONS} />}
             <details className="ig-advanced"><summary aria-label="画质设置" title="画质设置"><SlidersHorizontal size={17} />{phone && (managedLimits || selectedModel==='gpt-image-2-mingfei' ? managedLimits?.resolutions.length===1 ? managedLimits.resolutions[0] : mingFeiResolution : '画质')}</summary><div className="ig-settings">

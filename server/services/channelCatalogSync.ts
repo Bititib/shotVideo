@@ -1,140 +1,66 @@
-import { eq } from 'drizzle-orm';
-import { db } from '../db/index.js';
-import { channels } from '../db/schema.js';
-import { FUNAI_MODEL_PREFIX, funAiModelKind, funAiModelLimits } from '../../shared/funAi.js';
+import { sqlite } from '../db/index.js';
+import { FUNAI_MODEL_PREFIX, FUNAI_OMNI_FLASH_ENTRY, FUNAI_OMNI_FLASH_11_MODEL, funAiSaleModel, funAiModelKind, funAiModelLimits } from '../../shared/funAi.js';
 import { imageSpecificationId } from '../../shared/modelRouting.js';
-import { BB_25_301010_MODEL } from '../../shared/hussVideo.js';
 import { MJ_FAMILY, MJ_MODEL_ID, MJ_UPSTREAM_MODEL, mjLimits } from '../../shared/mj.js';
 import { fetchFunAiModels, type FunAiChannel } from './funAiAdapter.js';
-import { fetchHussVideoModels, hussBbModelLimits, type HussChannel } from './hussVideoAdapter.js';
 import { fetchMjModels, type MjChannel } from './mjAdapter.js';
-import { registerChannelModels, type ChannelModelRegistrationItem } from './channelModelRegistrationService.js';
+import { channelCatalogBindings } from './channelCatalogBindings.js';
+import { refreshAuthorizedModels, type ChannelModelRegistrationItem } from './channelModelRegistrationService.js';
 
 type BaseChannelMeta = { id: number; name: string; priority: number };
 
 export async function syncFunAiModels(channel: FunAiChannel & BaseChannelMeta) {
-  const discovered = await fetchFunAiModels(channel);
-  const valid = discovered
-    .filter(id => funAiModelKind(id))
-    .map(upstream => ({
-      upstream,
-      execution: FUNAI_MODEL_PREFIX + upstream,
-      kind: funAiModelKind(upstream)!,
-      limits: funAiModelLimits(upstream),
-    }));
-
-  const entries: ChannelModelRegistrationItem[] = valid.flatMap(entry =>
-    (entry.kind === 'image' ? entry.limits.resolutions : ['']).map(resolution => {
-      const saleId = resolution ? imageSpecificationId(entry.execution, resolution) : entry.execution;
-      const limits = { ...structuredClone(entry.limits), ...(resolution ? { resolutions: [resolution] } : {}) };
-      return {
-        modelId: saleId,
-        upstreamModel: entry.upstream,
-        displayName: 'FunAI · ' + entry.upstream + (resolution ? ' · ' + resolution : ''),
-        description: '由 ' + channel.name + ' 同步；请配置售价后启用。',
-        capabilities: [entry.kind],
-        spec: {
-          kind: entry.kind,
-          routeId: 'funai-' + channel.id + '-' + entry.upstream + (resolution ? '-' + resolution.toLowerCase() : ''),
-          limits,
-          ...(resolution ? { imageFamily: entry.execution } : {}),
-        },
-      };
-    }),
-  );
-
-  const result = registerChannelModels({
-    channel: { id: channel.id, name: channel.name, type: 'funai', priority: channel.priority },
-    provider: 'funai',
-    normalizeChannelType: 'funai',
-    entries,
+  let skipped = 0;
+  const result = await refreshAuthorizedModels(channel.id, 'funai', () => fetchFunAiModels(channel), (ids, state) => {
+    const entries: ChannelModelRegistrationItem[] = [];
+    const warnings: string[] = [];
+    // Only refresh availability for products owned by this adapter, never unrelated manual bindings.
+    const unavailable = new Set(channelCatalogBindings(sqlite, state.channel)?.keys());
+    for (const upstream of ids) {
+      const kind = funAiModelKind(upstream);
+      if (!kind || upstream === FUNAI_OMNI_FLASH_ENTRY) { skipped++; continue; }
+      const family = FUNAI_MODEL_PREFIX + funAiSaleModel(upstream);
+      const limits = funAiModelLimits(upstream);
+      for (const resolution of kind === 'image' ? limits.resolutions : ['']) {
+        const modelId = resolution ? imageSpecificationId(family, resolution) : family;
+        unavailable.delete(modelId);
+        const omniUpgrade = upstream === FUNAI_OMNI_FLASH_11_MODEL;
+        if (omniUpgrade && state.mapping[modelId] === FUNAI_OMNI_FLASH_ENTRY) state.mapping[modelId] = upstream;
+        entries.push({
+          modelId, upstreamModel: upstream,
+          displayName: 'FunAI · ' + upstream + (resolution ? ' · ' + resolution : ''),
+          description: '由 ' + channel.name + ' 同步；请配置售价后启用。',
+          capabilities: [kind],
+          spec: {
+            kind, routeId: 'funai-' + channel.id + '-' + upstream + (resolution ? '-' + resolution.toLowerCase() : ''),
+            limits: resolution ? { ...limits, resolutions: [resolution] } : limits,
+            ...(resolution ? { imageFamily: family } : {}),
+            // Migrate only the original Omni contract. Preserve manual overrides, costs and switches.
+            onExistingRoute: omniUpgrade ? spec => ({
+              ...spec, routes: spec.routes.map(route => route.channelId === channel.id && route.executionModel === modelId
+                && route.upstreamModel === FUNAI_OMNI_FLASH_ENTRY ? { ...route, upstreamModel: upstream } : route),
+            }) : undefined,
+          },
+        });
+      }
+    }
+    if (ids.includes(FUNAI_OMNI_FLASH_ENTRY) && !ids.includes(FUNAI_OMNI_FLASH_11_MODEL)) {
+      warnings.push('当前 Key 的模型目录未包含 omniomni-flash-1.1，Omni 入口未加入可用模型；请核对模型授权。');
+    }
+    return { entries, unavailable, warnings };
   });
-
-  return { ...result, skipped: discovered.filter(id => !funAiModelKind(id)).length };
+  return { ...result, skipped };
 }
 
-/** HUSS BB keeps the existing public model ID so API users do not need to migrate. */
-export async function syncHussModels(channel: HussChannel & BaseChannelMeta) {
-  const upstream = await fetchHussVideoModels(channel);
-  const oldChannel = db.select().from(channels).where(eq(channels.id, channel.id)).get();
-  const previousMapping: Record<string, string> = JSON.parse(oldChannel?.modelMapping || '{}');
-
-  const entries: ChannelModelRegistrationItem[] = upstream.map(model => {
-    const limits = hussBbModelLimits();
-    return {
-      modelId: BB_25_301010_MODEL,
-      upstreamModel: model.id,
-      displayName: BB_25_301010_MODEL,
-      description: '由 ' + channel.name + '（HUSS）同步；请配置本站售价后启用。',
-      capabilities: ['video'],
-      spec: {
-        kind: 'video',
-        routeId: 'huss-' + channel.id + '-' + model.id,
-        limits,
-        onExistingRoute: (existingSpec) => ({
-          ...existingSpec,
-          limits: structuredClone(limits),
-          routes: existingSpec.routes.map(route =>
-            route.channelId === channel.id
-              && route.executionModel === BB_25_301010_MODEL
-              && route.upstreamModel === previousMapping[BB_25_301010_MODEL]
-              ? { ...route, upstreamModel: model.id, limits: structuredClone(limits) }
-              : route,
-          ),
-        }),
-        onAppendRoute: (existingSpec, route) => ({
-          ...existingSpec,
-          limits: structuredClone(limits),
-          routes: [...existingSpec.routes, route],
-        }),
-      },
-    };
-  });
-
-  return registerChannelModels({
-    channel: { id: channel.id, name: channel.name, type: 'huss', priority: channel.priority },
-    provider: 'huss',
-    normalizeChannelType: 'huss',
-    entries,
-  });
-}
-
-/** Only the requested MJ model is imported, even when the key exposes other models. */
+/** Only the MJ image contract is supported, regardless of other models exposed by this key. */
 export async function syncMjModels(channel: MjChannel & BaseChannelMeta) {
-  const available = (await fetchMjModels(channel)).includes(MJ_UPSTREAM_MODEL);
-  const entries: ChannelModelRegistrationItem[] = available
-    ? [{
-      modelId: MJ_MODEL_ID,
-      upstreamModel: MJ_UPSTREAM_MODEL,
-      displayName: 'MJ · 1K',
+  return refreshAuthorizedModels(channel.id, 'mj', () => fetchMjModels(channel), ids => {
+    if (!ids.includes(MJ_UPSTREAM_MODEL)) return { entries: [], unavailable: new Set([MJ_MODEL_ID]) };
+    return { entries: [{
+      modelId: MJ_MODEL_ID, upstreamModel: MJ_UPSTREAM_MODEL, displayName: 'MJ · 1K',
       description: 'MJ 图片生成；1K，完整保留上游图片，按次计费，最多 6 张参考图。请配置按次售价后启用。',
       capabilities: ['image'],
-      spec: {
-        kind: 'image',
-        routeId: 'mj-' + channel.id,
-        limits: mjLimits(),
-        imageFamily: MJ_FAMILY,
-        onExistingRoute: (existing) => ({
-          ...existing,
-          limits: { ...existing.limits, maxOutputs: 4, outputsPerTask: 4 },
-          routes: existing.routes.map(route =>
-            route.channelId === channel.id
-              ? { ...route, limits: { ...route.limits, maxOutputs: 4, outputsPerTask: 4 } }
-              : route,
-          ),
-        }),
-        onAppendRoute: (existing, route) => ({
-          ...existing,
-          limits: { ...existing.limits, maxOutputs: 4, outputsPerTask: 4 },
-          routes: [...existing.routes, route],
-        }),
-      },
-    }]
-    : [];
-
-  return registerChannelModels({
-    channel: { id: channel.id, name: channel.name, type: 'mj', priority: channel.priority },
-    provider: 'mj',
-    entries,
+      spec: { kind: 'image', routeId: 'mj-' + channel.id, limits: mjLimits(), imageFamily: MJ_FAMILY },
+    }] };
   });
 }

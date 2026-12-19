@@ -11,6 +11,7 @@ export default function EcommerceHubPage() {
     mountSkill(amzSkill);
     saveStudioHandoff({
       prompt: amzSkill.promptTemplate,
+      modelId: amzSkill.modelId,
       referenceUrl: amzSkill.referenceUrl,
       aspectRatio: amzSkill.aspectRatio,
       mode: 'image',

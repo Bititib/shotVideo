@@ -19,7 +19,7 @@ function buildOpenAiChatUrl(baseUrl: string, channelType?: string): string {
   return `${clean}/v1/chat/completions`;
 }
 
-async function runTextCompletion(options: {
+export async function runTextCompletion(options: {
   modelId: string;
   systemPrompt: string;
   userPrompt: string;
@@ -71,7 +71,7 @@ async function runTextCompletion(options: {
           ? { promptTokens: u.promptTokenCount, completionTokens: u.candidatesTokenCount }
           : undefined;
         return { text, usage };
-      },
+      }, channel,
     );
   }
 

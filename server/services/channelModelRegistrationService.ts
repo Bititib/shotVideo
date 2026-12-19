@@ -2,7 +2,8 @@ import { eq } from 'drizzle-orm';
 import { db, sqlite } from '../db/index.js';
 import { channels, models } from '../db/schema.js';
 import type { ModelRoute, ModelSpecification } from '../../shared/modelRouting.js';
-import { getModelSpecification, saveModelSpecification } from './modelRoutingService.js';
+import { getModelSpecification, getModelSpecifications, saveModelSpecification } from './modelRoutingService.js';
+import { excludedFromCatalog } from './channelModelLifecycle.js';
 
 export interface ChannelModelRegistrationItem {
   /** Public model ID exposed to users & API callers (stored in models.modelId). */
@@ -21,6 +22,7 @@ export interface ChannelModelRegistrationItem {
     routeId: string;
     limits: ModelSpecification['limits'];
     imageFamily?: string;
+    huss?: ModelRoute['huss'];
     /** Optional hook when a route for this channelId already exists in the spec. */
     onExistingRoute?: (existing: ModelSpecification) => ModelSpecification | null;
     /** Optional hook when adding a new route to an existing spec (to update top-level limits, etc.). */
@@ -36,8 +38,8 @@ export interface RegisterChannelModelsOptions {
   provider?: string;
   /** Optional normalized channel.type to persist on the channel row. */
   normalizeChannelType?: string;
-  /** 'replace' overwrites supportedModels & modelMapping; 'merge' unions with existing bindings. */
-  bindingMode?: 'replace' | 'merge';
+  /** A catalog refresh can supply reconciled bindings independently of the new model entries. */
+  bindingMode?: 'replace' | 'merge' | { supportedModels: string[]; modelMapping: Record<string, string> };
   /** Normalized model entries to register and bind. */
   entries: ChannelModelRegistrationItem[];
   /** Optional callback executed inside the same SQLite transaction after models & bindings are saved. */
@@ -124,11 +126,11 @@ export function registerChannelModels(options: RegisterChannelModelsOptions): Re
     const entryModelIds = uniqueEntries.map(e => e.modelId);
     const entryMapping = Object.fromEntries(uniqueEntries.map(e => [e.modelId, e.upstreamModel]));
 
-    const supportedModels = bindingMode === 'merge'
+    const supportedModels = typeof bindingMode === 'object' ? bindingMode.supportedModels : bindingMode === 'merge'
       ? [...new Set([...parseJsonArray(savedChannel?.supportedModels), ...entryModelIds])]
       : entryModelIds;
 
-    const modelMapping = bindingMode === 'merge'
+    const modelMapping = typeof bindingMode === 'object' ? bindingMode.modelMapping : bindingMode === 'merge'
       ? { ...parseJsonRecord(savedChannel?.modelMapping), ...entryMapping }
       : entryMapping;
 
@@ -161,6 +163,7 @@ export function registerChannelModels(options: RegisterChannelModelsOptions): Re
         channelId: channel.id,
         executionModel: entry.modelId,
         upstreamModel: entry.upstreamModel,
+        ...(entry.spec.huss ? { huss: entry.spec.huss } : {}),
         enabled: true,
         limits: structuredClone(entry.spec.limits),
         cost: null,
@@ -194,4 +197,59 @@ export function registerChannelModels(options: RegisterChannelModelsOptions): Re
       models: entryModelIds,
     };
   })();
+}
+
+type CatalogState = {
+  channel: typeof channels.$inferSelect;
+  specs: ModelSpecification[];
+  mapping: Record<string, string>;
+  excluded: Set<string>;
+};
+type CatalogPlan = {
+  entries: ChannelModelRegistrationItem[];
+  // Withdraw authorization without deleting the saved mapping or editing a route.
+  unavailable?: Set<string>;
+  warnings?: string[];
+};
+
+/** Discover without a transaction. Re-read mutable configuration under the write lock. */
+export async function refreshAuthorizedModels<T>(
+  id: number, provider: 'mj' | 'funai' | 'huss', discover: () => Promise<T>,
+  plan: (catalog: T, state: CatalogState) => CatalogPlan,
+) {
+  const read = () => db.select().from(channels).where(eq(channels.id, id)).get();
+  const before = read();
+  if (!before) throw new Error('渠道不存在');
+  const catalog = await discover();
+  return sqlite.transaction(() => {
+    const channel = read();
+    if (!channel || before.apiKey !== channel.apiKey || before.baseUrl !== channel.baseUrl || before.type !== channel.type) {
+      throw Object.assign(new Error('同步期间渠道地址、类型或 Key 已变更，请重新同步'), { status: 409 });
+    }
+    const mapping = JSON.parse(channel.modelMapping || '{}');
+    const supported = JSON.parse(channel.supportedModels || '[]');
+    if (!mapping || typeof mapping !== 'object' || Array.isArray(mapping) || Object.values(mapping).some(v => typeof v !== 'string')
+      || !Array.isArray(supported) || supported.some(v => typeof v !== 'string')) {
+      throw new Error('渠道模型关联格式无效，原配置未修改');
+    }
+    const excluded = excludedFromCatalog(id);
+    const specs = getModelSpecifications();
+    if (!Array.isArray(specs) || specs.some(spec => !Array.isArray(spec?.routes) || !Array.isArray(spec?.aliases))) {
+      throw new Error('模型规格配置格式无效，原配置未修改');
+    }
+    const {entries, unavailable, warnings = []} = plan(catalog, {channel, specs, mapping, excluded});
+    const keep = new Set<string>(supported.filter(key => !excluded.has(key) && !unavailable?.has(key)));
+    for (const key of excluded) delete mapping[key];
+    const eligible = entries.filter(entry => !excluded.has(entry.modelId));
+    for (const entry of eligible) {
+      keep.add(entry.modelId);
+      // Explicit mappings take precedence. Provider-specific legacy upgrades happen in plan().
+      if (!Object.hasOwn(mapping, entry.modelId)) mapping[entry.modelId] = entry.upstreamModel;
+    }
+    const result = registerChannelModels({
+      channel, provider, normalizeChannelType: provider, entries: eligible,
+      bindingMode: {supportedModels: [...keep], modelMapping: mapping},
+    });
+    return warnings.length ? { ...result, warnings } : result;
+  }).immediate();
 }

@@ -9,7 +9,7 @@ import { env } from '../config/env.js';
 import { loadTtsVoiceCatalog } from './ttsCatalogService.js';
 import { ClonedVoiceService } from './clonedVoiceService.js';
 import { ChannelService } from './channelService.js';
-import { resolveGeminiEndpoints, type GeminiEndpoint } from './geminiEndpoint.js';
+import { resolveGeminiEndpoints, type GeminiChannelLike, type GeminiEndpoint } from './geminiEndpoint.js';
 import { getRotatableGeminiKeysForChannel, markGeminiKeyRateLimited } from './geminiKeyPool.js';
 import { generalPrompt, generalSchema } from '../prompts/general.js';
 import { ecommercePrompt, ecommerceSchema } from '../prompts/ecommerce.js';
@@ -44,8 +44,12 @@ function geminiHeaders(apiKey: string, extra: Record<string, string> = {}) {
   return { 'x-goog-api-key': apiKey, 'Authorization': `Bearer ${apiKey}`, ...extra };
 }
 
-export async function withGeminiKeyFailover<T>(modelConfig: Pick<ModelConfig, 'modelId' | 'apiKey'> | undefined, fn: (endpoint: GeminiEndpoint) => Promise<T>): Promise<T> {
-  const candidates = geminiEndpoints(modelConfig);
+export async function withGeminiKeyFailover<T>(modelConfig: Pick<ModelConfig, 'modelId' | 'apiKey'> | undefined,
+  fn: (endpoint: GeminiEndpoint) => Promise<T>, channel?: GeminiChannelLike): Promise<T> {
+  // A model-bound channel must keep its URL, model mapping and key pool together.
+  const candidates = channel
+    ? resolveGeminiEndpoints([channel], {}, undefined, getRotatableGeminiKeysForChannel)
+    : geminiEndpoints(modelConfig);
   let lastError: unknown;
   for (let i = 0; i < candidates.length; i++) {
     const ep = candidates[i];

@@ -20,7 +20,7 @@ import { getZonghengVideoSpec, getZonghengVideoReferenceLimits } from '../../../
 import { getHayaVideoSpec, HAYA_XG_SEEDANCE_20_MODEL } from '../../../../shared/hayaVideo';
 import { getHmStudioAdditionalVideoModel, HM_STUDIO_ADDITIONAL_VIDEO_MODEL_IDS, HM_STUDIO_MINIMAX_H3_MODEL, isHmStudioDefaultV20Model } from '../../../../shared/hmStudioVideo';
 import { isZhiyingVideoModel, zhiyingVideoDisplayName } from '../../../../shared/zhiyingVideo';
-import { consumeStudioHandoff } from '../ExploreHubPage';
+import { useGenerationHandoff } from '../../utils/studioHandoff';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -505,13 +505,16 @@ export default function VideoPage() {
   const [models, setModels] = useState<VideoModel[]>(getCachedVideoModels);
 
   const draftKey = (field: string) => phone && !replicationLoading ? 'video:' + (quoteUser?.id ?? 'guest') + ':' + field : null;
-  const freshDraft = Boolean(searchParams.get('replicate'));
-  const [selectedModel, setSelectedModel] = usePhoneDraft<string>(draftKey('selectedModel'), () => models[0]?.id || '', freshDraft);
+  const { handoff, modelId: requestedModel } = useGenerationHandoff('video', searchParams.get('model'), replicationLoading);
+  const freshDraft = Boolean(searchParams.get('replicate') || handoff);
+  const [selectedModel, setSelectedModel] = usePhoneDraft<string>(draftKey('selectedModel'),
+    () => requestedModel || models[0]?.id || '', freshDraft || Boolean(requestedModel));
   const [expandedModelGroups, setExpandedModelGroups] = useState<Set<string>>(new Set(['Seedance 系列']));
-  const [prompt, setPrompt] = usePhoneDraft<string>(draftKey('prompt'), '', freshDraft);
-  const [aspectRatio, setAspectRatio] = usePhoneDraft<string>(draftKey('aspectRatio'), '16:9', freshDraft);
-  const [duration, setDuration] = usePhoneDraft<number>(draftKey('duration'), () => models[0]?.routingLimits?.defaultSeconds ?? 6, freshDraft);
-  const durationModel = useRef(models[0]?.id);
+  const [prompt, setPrompt] = usePhoneDraft<string>(draftKey('prompt'), handoff?.prompt || '', freshDraft);
+  const [aspectRatio, setAspectRatio] = usePhoneDraft<string>(draftKey('aspectRatio'), handoff?.aspectRatio || '16:9', freshDraft);
+  const [duration, setDuration] = usePhoneDraft<number>(draftKey('duration'),
+    () => handoff?.duration || (models[0]?.routingLimits?.defaultSeconds ?? 6), freshDraft);
+  const durationModel = useRef(handoff?.duration && requestedModel ? requestedModel : models[0]?.id);
   const [resolution, setResolution] = usePhoneDraft<string>(draftKey('resolution'), '720p', freshDraft);
   const modelCards = React.useMemo(() => groupTt25ModelCards(models, selectedModel, resolution), [models, selectedModel, resolution]);
   const groupedModels = React.useMemo(() => {
@@ -524,14 +527,10 @@ export default function VideoPage() {
   const referenceImages = React.useMemo(() => imageInputs.map(item => item.value), [imageInputs]);
   const maxRefs = getMaxReferenceImages(selectedModel, models);
 
+  const loadedHandoffReference = useRef(false);
   useEffect(() => {
-    const handoff = consumeStudioHandoff('video');
-    if (!handoff) return;
-    if (handoff.prompt) setPrompt(handoff.prompt);
-    if (handoff.aspectRatio) setAspectRatio(handoff.aspectRatio);
-    if (handoff.duration) setDuration(handoff.duration);
-    if (handoff.modelId) setSelectedModel(handoff.modelId);
-    if (handoff.referenceUrl) {
+    if (handoff?.referenceUrl && !loadedHandoffReference.current) {
+      loadedHandoffReference.current = true;
       if (handoff.referenceUrl.startsWith('data:')) {
         setImageInputs([{ value: handoff.referenceUrl }]);
       } else {
@@ -969,7 +968,8 @@ export default function VideoPage() {
         if (cancelled) return;
         setModels(nextModels);
         if (nextModels.length > 0) {
-          setSelectedModel(current => searchParams.get('replicate') || (Boolean(replicatedModelRef.current) && replicatedModelRef.current === current) || nextModels.some(model => model.id === current) ? current : nextModels[0].id);
+          setSelectedModel(current => searchParams.get('replicate') || (Boolean(replicatedModelRef.current) && replicatedModelRef.current === current)
+            || (requestedModel && current === requestedModel) || nextModels.some(model => model.id === current) ? current : nextModels[0].id);
         }
       }).catch(() => { });
     };
@@ -1274,6 +1274,7 @@ export default function VideoPage() {
 
   // 当选中模型变化时，动态调整可选时长与分辨率
   const currentModel = models.find(m => m.id === selectedModel);
+  const unavailableRequestedModel = Boolean(requestedModel && requestedModel === selectedModel && !currentModel?.available);
   const hasFrameInputs = currentModel?.routingLimits ? currentModel.routingLimits.firstFrame || currentModel.routingLimits.lastFrame : supportsFrames(selectedModel);
   const [refTab,setRefTab] = useState('all');
   const mobileTab = (refTab==='frames' && !hasFrameInputs) || (refTab==='image' && !maxRefs)
@@ -1722,6 +1723,7 @@ export default function VideoPage() {
     }} />;
   const handleGenerate = useCallback(async () => {
     if (replicationLoading || matchingRef.current) return;
+    if (unavailableRequestedModel) return;
     if (!prompt.trim()) return;
     if (!guard()) return;
     if (loadingReferences.current) { setError('正在读取参考素材，请稍候'); return; }
@@ -1882,7 +1884,7 @@ export default function VideoPage() {
     setAudioInputs([]);
     setFirstFrame(null);
     setLastFrame(null);
-  }, [draft, replicationLoading, prompt, selectedModel, aspectRatio, duration, resolution, referenceImages, referenceVideos, referenceAudios, imageInputs, videoInputs, audioInputs, firstFrame, lastFrame, locallyProcessedImages, complianceEnabled, complianceMode, currentModel, videoQuote.quote, videoQuote.loading, videoQuote.error, videoQuote.refresh]);
+  }, [draft, replicationLoading, unavailableRequestedModel, prompt, selectedModel, aspectRatio, duration, resolution, referenceImages, referenceVideos, referenceAudios, imageInputs, videoInputs, audioInputs, firstFrame, lastFrame, locallyProcessedImages, complianceEnabled, complianceMode, currentModel, videoQuote.quote, videoQuote.loading, videoQuote.error, videoQuote.refresh]);
 
   const handleRemove = (taskId: string) => {
     if (taskId.startsWith('db_')) {
@@ -2314,6 +2316,7 @@ export default function VideoPage() {
           )}
 
           <div ref={composerShellRef} className="px-6 py-4 pointer-events-auto">
+            {unavailableRequestedModel && models.length > 0 && <p role="status" className="text-sm text-amber-500">指定的视频模型当前不可用，请重新选择。</p>}
             <div className="max-w-3xl mx-auto">
               <div ref={composerRef} className={`ph-video-card relative bg-[#0c0c0c] border rounded-2xl transition-all motion-reduce:transition-none shadow-2xl shadow-black/30 flex flex-col ${applyFeedback ? 'border-emerald-400/60 ring-2 ring-emerald-400/20' : 'border-white/[0.08] focus-within:border-indigo-500/30'}`}>
 
@@ -2746,12 +2749,12 @@ export default function VideoPage() {
                   />
 
                   {/* 圆形发送按钮 */}
-                  {!phone && <button onClick={handleGenerate} disabled={matchingAssets || replicationLoading || !prompt.trim() || Boolean(quoteUser && (!videoQuote.quote || videoQuote.loading))}
+                  {!phone && <button onClick={handleGenerate} disabled={matchingAssets || replicationLoading || unavailableRequestedModel || !prompt.trim() || Boolean(quoteUser && (!videoQuote.quote || videoQuote.loading))}
                     className="absolute right-3 bottom-3 w-11 h-11 rounded-full flex items-center justify-center transition-all bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white shadow-lg shadow-indigo-500/20 disabled:opacity-30 disabled:cursor-not-allowed z-10" aria-label="开始生成视频">
                     <Play className="w-4 h-4 ml-0.5" />
                   </button>}
                 </div>
-                {phone && <button className="ph-generate" type="button" aria-label="开始生成视频" disabled={matchingAssets || replicationLoading || !prompt.trim() || Boolean(quoteUser && (!videoQuote.quote || videoQuote.loading))} onClick={handleGenerate}>
+                {phone && <button className="ph-generate" type="button" aria-label="开始生成视频" disabled={matchingAssets || replicationLoading || unavailableRequestedModel || !prompt.trim() || Boolean(quoteUser && (!videoQuote.quote || videoQuote.loading))} onClick={handleGenerate}>
                   <Sparkles size={19}/>生成视频{quoteUser && videoQuote.quote && !videoQuote.loading && ' · ¥'+videoQuote.quote.cost.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:6})}
                 </button>}
                 <div aria-live="polite" className="ph-video-quote flex flex-wrap items-center justify-between gap-2 px-2 pt-2 text-xs text-[#765b47]">

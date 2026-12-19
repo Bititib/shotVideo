@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3';
-import { FUND_ACCOUNTS, FUND_KINDS, type FundEntry, type FundTask } from '../../shared/fundLedger.js';
+import { FUND_ACCOUNTS, FUND_KINDS, fundCallSource, type FundEntry, type FundTask } from '../../shared/fundLedger.js';
 import { beijingDayBounds, beijingDateKey } from '../../shared/time.js';
 
 export function listFundLedger(db: Database.Database, query: Record<string, unknown>) {
@@ -59,14 +59,21 @@ export function listFundLedger(db: Database.Database, query: Record<string, unkn
   const items = db.prepare('SELECT l.*,' + owner + ' AS user_id,u.username AS actor_name,owner.username AS user_name' + from + where
     + ' ORDER BY l.id DESC LIMIT ? OFFSET ?').all(...params, pageSize, (page - 1) * pageSize) as FundEntry[];
   const links = hasLinks ? db.prepare('SELECT content_id FROM fund_ledger_content_links WHERE entry_id=? ORDER BY content_id') : null;
-  const content = hasContents ? db.prepare("SELECT id,user_id,model_id,status,CASE WHEN json_valid(metadata) THEN json_object('videoId',json_extract(metadata,'$.videoId'),'upstreamTaskId',json_extract(metadata,'$.upstreamTaskId'),'taskId',json_extract(metadata,'$.taskId'),'task_id',json_extract(metadata,'$.task_id'),'upstreamTaskIds',json_extract(metadata,'$.upstreamTaskIds')) ELSE '{}' END AS metadata FROM contents WHERE id=?") : null;
+  // Use the same API markers as ContentService. Only the source flag leaves SQLite.
+  const content = hasContents ? db.prepare(`SELECT id,user_id,model_id,status,CASE WHEN json_valid(metadata) THEN json_object(
+    'isApi',json_extract(metadata,'$.source')='api' OR json_extract(metadata,'$.tokenId') IS NOT NULL,
+    'videoId',json_extract(metadata,'$.videoId'),'upstreamTaskId',json_extract(metadata,'$.upstreamTaskId'),
+    'taskId',json_extract(metadata,'$.taskId'),'task_id',json_extract(metadata,'$.task_id'),
+    'upstreamTaskIds',json_extract(metadata,'$.upstreamTaskIds')) ELSE '{}' END AS metadata FROM contents WHERE id=?`) : null;
   const receipt = hasTable('video_submission_receipts') ? db.prepare('SELECT upstream_task_id FROM video_submission_receipts WHERE content_id=?') : null;
   const tasks = new Map<number, FundTask>();
+  const apiTasks = new Set<number>();
   function task(id: number): FundTask {
     if (tasks.has(id)) return tasks.get(id)!;
     const row = content?.get(id) as any;
     let metadata: any = {};
     try { metadata = JSON.parse(row?.metadata || '{}') || {}; } catch {}
+    if (metadata.isApi) apiTasks.add(id);
     const values = [metadata.videoId, metadata.upstreamTaskId, metadata.taskId, metadata.task_id,
       ...(Array.isArray(metadata.upstreamTaskIds) ? metadata.upstreamTaskIds : []),
       (receipt?.get(id) as any)?.upstream_task_id];
@@ -80,6 +87,7 @@ export function listFundLedger(db: Database.Database, query: Record<string, unkn
     if (item.content_id) ids.add(item.content_id);
     for (const link of (links?.all(item.id) || []) as Array<{content_id:number}>) ids.add(link.content_id);
     item.tasks = [...ids].map(task);
+    item.call_source = fundCallSource(item, item.tasks.some(t => apiTasks.has(t.id)));
     if (item.user_id == null) {
       const owners = [...new Set(item.tasks.map(t => t.userId).filter(id => id != null))];
       if (owners.length === 1) {

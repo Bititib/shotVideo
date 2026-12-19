@@ -879,7 +879,7 @@ export class ChannelService {
       return syncFunAiModels(channel);
     }
     if (isHussChannel(channel)) {
-      const { syncHussModels } = await import('./channelCatalogSync.js');
+      const { syncHussModels } = await import('./hussCatalogService.js');
       return syncHussModels(channel);
     }
 

@@ -4,67 +4,12 @@ import { ArrowUp, ChevronDown, Cpu, Heart, Play, Plus, Sparkles, X, Zap } from '
 import { useAuthStore } from '../stores/authStore';
 import { BUILTIN_SKILLS, useSkillStore, type SkillTargetMode, type UserSkill } from '../stores/skillStore';
 import { extractShareUrl } from '../../../shared/videoShareUrl';
-import type { SkillCategory } from '../../../shared/skills';
+import { saveStudioHandoff } from '../utils/studioHandoff';
+export { saveStudioHandoff, consumeStudioHandoff, STUDIO_HANDOFF_KEY, type StudioHandoffPayload } from '../utils/studioHandoff';
 import { showcaseApi, type ShowcaseWork } from '../api/showcase';
 import { fetchVideoModels, getCachedVideoModels, type VideoModel } from '../api/video';
 import { fetchImageModels, getCachedImageModels, imageReferenceLimit, type ImageModel } from '../api/imageGen';
 import DurationRulerPopover from '../components/DurationRulerPopover';
-
-export interface StudioHandoffPayload {
-  prompt: string;
-  referenceUrl?: string;
-  aspectRatio?: string;
-  duration?: number;
-  imageCount?: number;
-  mode: SkillCategory;
-  createdAt: number;
-}
-
-export const STUDIO_HANDOFF_KEY = 'lx_studio_handoff';
-let memoryHandoff: StudioHandoffPayload | null = null;
-
-export function saveStudioHandoff(payload: StudioHandoffPayload) {
-  memoryHandoff = payload;
-  try {
-    // Avoid exceeding sessionStorage ~5MB limit with large base64 data URLs
-    const safePayload =
-      payload.referenceUrl && payload.referenceUrl.length > 500_000
-        ? { ...payload, referenceUrl: undefined }
-        : payload;
-    window.sessionStorage.setItem(STUDIO_HANDOFF_KEY, JSON.stringify(safePayload));
-  } catch {
-    // memoryHandoff still preserves the full payload across SPA navigation
-  }
-}
-
-export function consumeStudioHandoff(expectedMode?: SkillCategory): StudioHandoffPayload | null {
-  if (memoryHandoff) {
-    const candidate = memoryHandoff;
-    if (Date.now() - (candidate.createdAt || 0) > 10 * 60 * 1000) {
-      memoryHandoff = null;
-    } else if (!expectedMode || candidate.mode === expectedMode) {
-      memoryHandoff = null;
-      try {
-        window.sessionStorage.removeItem(STUDIO_HANDOFF_KEY);
-      } catch {}
-      return candidate;
-    }
-  }
-  try {
-    const raw = window.sessionStorage.getItem(STUDIO_HANDOFF_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as StudioHandoffPayload;
-    if (Date.now() - (parsed.createdAt || 0) > 10 * 60 * 1000) {
-      window.sessionStorage.removeItem(STUDIO_HANDOFF_KEY);
-      return null;
-    }
-    if (expectedMode && parsed.mode !== expectedMode) return null;
-    window.sessionStorage.removeItem(STUDIO_HANDOFF_KEY);
-    return parsed;
-  } catch {
-    return null;
-  }
-}
 
 interface GalleryCardItem {
   id: string;
@@ -436,6 +381,8 @@ export default function ExploreHubPage() {
   const handleSelectSkill = (skill: UserSkill) => {
     mountSkill(skill);
     setMode(skill.mode);
+    if (skill.category === 'image' && skill.modelId) setSelectedImageModelId(skill.modelId);
+    if (skill.category === 'video' && skill.modelId) setSelectedVideoModelId(skill.modelId);
     setAspectRatio(skill.aspectRatio || '16:9');
     if (skill.referenceUrl) setReferencePreview(skill.referenceUrl);
     if (!prompt.trim()) setPrompt(skill.promptTemplate);
@@ -490,6 +437,7 @@ export default function ExploreHubPage() {
     const targetRoute = work.modelId ? `${baseRoute}?model=${encodeURIComponent(work.modelId)}` : baseRoute;
     saveStudioHandoff({
       prompt: work.prompt || work.title,
+      modelId: work.modelId,
       aspectRatio: work.aspectRatio || '16:9',
       mode: targetMode,
       createdAt: Date.now(),
@@ -544,16 +492,16 @@ export default function ExploreHubPage() {
 
     const targetMode: SkillTargetMode = mode;
     const baseRoute = targetMode === 'image' ? '/app/image-gen' : '/app/video';
-    const chosenModelId =
-      (targetMode === 'video' ? selectedVideoModelId : selectedImageModelId) ||
-      activeSkill?.modelId ||
-      currentModel?.id;
+    // Send the model actually shown by the picker, even if the selected
+    // skill's model became unavailable or the user changed media type.
+    const chosenModelId = currentModel?.id || (targetMode === 'video' ? selectedVideoModelId : selectedImageModelId);
     const targetRoute = chosenModelId
       ? `${baseRoute}?model=${encodeURIComponent(chosenModelId)}`
       : baseRoute;
 
     saveStudioHandoff({
       prompt: finalPrompt,
+      modelId: chosenModelId,
       referenceUrl: currentModelSupportsRef ? referencePreview || undefined : undefined,
       aspectRatio,
       duration: targetMode === 'video' ? duration : undefined,

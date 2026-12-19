@@ -99,7 +99,7 @@ function ImageWorkspace() {
     // Consume an explicit re-use once. A subsequent Back should open the edited draft.
     if (phone && state?.workPrompt) navigate(pathname + search, {replace:true, state:null});
   }, [phone,state,pathname,search,navigate]);
-  return <ImageGenPage initialImages={Array.isArray(state?.workImages)?state.workImages:[]} initialModel={state?.workModel} initialPrompt={typeof state?.workPrompt==='string' ? state.workPrompt : ''}/>;
+  return <ImageGenPage initialImages={Array.isArray(state?.workImages)?state.workImages:[]} initialModel={state?.workModel} initialPrompt={typeof state?.workPrompt==='string' ? state.workPrompt : ''} routeModel={new URLSearchParams(search).get('model')}/>;
 }
 
 export default function App() {

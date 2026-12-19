@@ -33,10 +33,14 @@ export function parseHussUnifiedLimits(entry:any): ModelInputLimits {
 }
 
 export async function hussAuthorizedCatalog(channel:HussChannel):Promise<ChannelModelCatalogEntry[]> {
-  const ids=[...new Set(await fetchHussModelIds(channel))];
+  return hussCatalogForIds(channel, await fetchHussModelIds(channel));
+}
+
+export async function hussCatalogForIds(channel:HussChannel, ids:string[]):Promise<ChannelModelCatalogEntry[]> {
   let capabilities:any[]=[];let unavailable='此授权型号未出现在统一视频能力目录中；若为其他图片或文本协议，需要单独接入';
   if(ids.some(id=>id!==HUSS_MJ_MODEL))try{
     const raw=await fetchHussUnifiedCapabilities(channel);
+    if (raw?.contract && raw.contract !== 'unified-v1') throw new Error('统一视频能力接口协议不匹配');
     const rows=Array.isArray(raw)?raw:raw?.models??raw?.data;
     if(!Array.isArray(rows))throw new Error('统一视频能力接口未返回有效列表');
     capabilities=rows;

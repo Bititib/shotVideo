@@ -16,6 +16,7 @@ export async function fetchMjModels(channel: MjChannel): Promise<string[]> {
   });
   if (!response.ok) throw new Error(await responseDiagnostic('MJ', '模型查询', response, channel.apiKey));
   const payload = await diagnosticJson('MJ', '模型查询响应', response, channel.apiKey);
+  if (payload?.error) throw new Error(upstreamDiagnostic('MJ', '模型查询', payload, channel.apiKey, response.status));
   const entries = Array.isArray(payload) ? payload : payload?.data;
   if (!Array.isArray(entries)) throw new Error(upstreamDiagnostic('MJ', '模型列表格式无效', payload, channel.apiKey, response.status));
   const ids = entries.map((entry: any) => typeof entry === 'string' ? entry : entry?.id);

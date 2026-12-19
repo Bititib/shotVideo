@@ -375,6 +375,7 @@ export default function SkillsPage() {
     const meta = getSkillCategoryMeta(skill.category);
     saveStudioHandoff({
       prompt: finalPrompt,
+      modelId: skill.modelId,
       referenceUrl: skill.referenceUrls?.[0] || skill.coverUrl,
       aspectRatio: skill.params?.aspectRatio || skill.aspectRatio || '16:9',
       duration: skill.params?.duration,

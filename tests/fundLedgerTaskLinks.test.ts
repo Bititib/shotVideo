@@ -18,7 +18,7 @@ vi.mock('../server/db/index.js', async () => {
   return { sqlite, db: drizzle(sqlite, { schema }) };
 });
 import { sqlite } from '../server/db/index';
-import { ensureFundLedger, captureFundEntries, linkFundEntries } from '../server/db/fundLedger';
+import { ensureFundLedger, captureFundEntries, linkFundEntries, withFundContext } from '../server/db/fundLedger';
 import { reserveCharge, reserveUserCharge, linkReservationContent } from '../server/services/billingReservation';
 import { BalanceService } from '../server/services/balanceService';
 import { TokenService } from '../server/services/tokenService';
@@ -60,6 +60,28 @@ it('links a wallet and unlimited Token charge/refund even when content is create
   expect(text).not.toContain('secret-not-for-ledger'); expect(text).not.toContain('trace-not-task'); expect(text).not.toContain('base64');
   expect(sqlite.prepare('SELECT input_price FROM model_pricing').get()).toEqual({input_price:3.9});
 });
+it.each([{source:'api'}, {tokenId:891236}])('labels API wallet debits and refunds via linked task metadata %j without changing the ledger', marker => {
+  const reservation = reserveUserCharge(1, 3.9, 'generate_video_prededuct');
+  const id = saved(reservation.id);
+  reservation.cancel();
+  sqlite.prepare('UPDATE contents SET metadata=? WHERE id=?').run(JSON.stringify({...marker, prompt:'private-prompt'}), id);
+  const before = sqlite.prepare('SELECT * FROM fund_ledger').all();
+  const result = listFundLedger(sqlite, {scope:'wallet',contentId:id});
+  expect(result.items.map(row => row.call_source)).toEqual(['api', 'api']);
+  expect(JSON.stringify(result)).not.toMatch(/private-prompt|891236|tokenId/);
+  expect(sqlite.prepare('SELECT * FROM fund_ledger').all()).toEqual(before);
+  expect(balance()).toBe(100);
+});
+
+it('distinguishes administrative token adjustments from API usage and system snapshots', () => {
+  sqlite.exec("INSERT INTO api_tokens(id,user_id,name,token_key,balance) VALUES(4,1,'token','key',10)");
+  withFundContext(sqlite, {kind:'adjustment', actorId:1, operation:'admin_token_balance'},
+    () => sqlite.exec('UPDATE api_tokens SET balance=12 WHERE id=4'));
+  TokenService.deductBalance(4, 1);
+  const result = listFundLedger(sqlite, { scope:'quota', accountId:4 });
+  expect(result.items.map(item => item.call_source)).toEqual(['api', 'admin', 'system']);
+});
+
 it('links website precharges exactly and does not match earlier equal-amount charges by timestamp', () => {
   BalanceService.deductWithSource(1,3.9,'old-unlinked');
   const oldId = (sqlite.prepare('SELECT MAX(id) AS id FROM fund_ledger').get() as any).id;
@@ -109,7 +131,7 @@ it('filters an explicitly linked organization payment by its content owner witho
   sqlite.exec("INSERT INTO organizations(id,name,balance) VALUES(5,'组织',100);UPDATE users SET org_id=5 WHERE id=1;");
   const r = reserveLegacyVideo(1,3.9, charge => saved(charge.id));
   const rows = listFundLedger(sqlite,{scope:'wallet',userId:'1',contentId:String(r.contentId)}).items;
-  expect(rows).toHaveLength(1);expect(rows[0]).toMatchObject({account_type:'org',account_id:5,user_id:1});
+  expect(rows).toHaveLength(1);expect(rows[0]).toMatchObject({account_type:'org',account_id:5,user_id:1,call_source:'web'});
   expect(listFundLedger(sqlite,{scope:'wallet',userId:'2',contentId:String(r.contentId)}).total).toBe(0);
   expect(balance()).toBe(100);
 });

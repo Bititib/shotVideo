@@ -160,8 +160,10 @@ export function channelCatalogBindings(sqlite: Database.Database, channel: Chann
   if (channel.type === 'huss') {
     const known = hussConfigurationCatalog();
     for (const spec of loadRoutes(sqlite)) for (const route of spec.routes) {
-      if (route.channelId === channel.id && route.id.startsWith(HUSS_CONFIGURATION_PREFIX)
+      if (route.channelId === channel.id && (route.id.startsWith(HUSS_CONFIGURATION_PREFIX)
+        || route.id.startsWith('huss-' + channel.id + '-') && route.huss?.protocol === 'unified-v1')
         && route.executionModel === spec.modelId && mapping[spec.modelId] === route.upstreamModel
+        && !bbHssKkManaged(sqlite, spec.modelId)
         && (spec.kind==='video'&&route.huss?.protocol==='unified-v1'||known.some(e=>e.id===route.upstreamModel&&e.kind===spec.kind))) bindings.set(spec.modelId,route.upstreamModel);
     }
   }
@@ -243,6 +245,8 @@ export function pruneChannelCatalogBindings(sqlite: Database.Database, channel: 
       // Preserve the operator's Muse setting without authorizing an unverified route.
       // Direct submissions still reject a mismatched ID before charging.
       && (approved ? supportsPair(channel, approved, id, mapping[id])
+        || (isFunAiChannel(channel) && approved.has(id) && Boolean(mapping[id]?.trim()) && mapping[id].trim() !== '*'
+          && retainedRoutes.some(route => route.executionModel === id && route.upstreamModel === mapping[id]))
         || (channel.type === 'snumom' && id === SNUMOM_MUSE_MODEL && approved.has(id)
           && Boolean(mapping[id]?.trim()) && mapping[id].trim() !== '*')
         : id !== '*' && Boolean(mapping[id]?.trim() && mapping[id].trim() !== '*'));

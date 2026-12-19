@@ -83,7 +83,11 @@ export async function fetchHussModelIds(channel: HussChannel): Promise<string[]>
   const raw = await hussRequest(channel, '/models');
   const candidates = Array.isArray(raw) ? raw : raw?.data ?? raw?.models;
   if (!Array.isArray(candidates)) throw new HussApiError('HUSS 模型权限查询未返回有效列表，已保留原配置', 502);
-  return candidates.map((item: any) => typeof item === 'string' ? item : item?.id).filter((id: unknown): id is string => typeof id === 'string' && Boolean(id.trim()));
+  const ids = candidates.map((item: any) => typeof item === 'string' ? item : item?.id);
+  if (ids.some((id: unknown) => typeof id !== 'string' || !id.trim())) {
+    throw new HussApiError('HUSS 模型权限列表格式无效，已保留原配置', 502);
+  }
+  return [...new Set<string>(ids)];
 }
 export async function fetchHussUnifiedCapabilities(channel:HussChannel) {
   return hussRequest(channel,'/videos/models',undefined,undefined,true);
