@@ -1654,10 +1654,8 @@ export async function initDatabase() {
     console.error('⚠️ 初始化 MJNewAPI 渠道出错:', err.message);
   }
 
-  // 15) 保证 julun.cc 渠道存在，并永久绑定 WAN3.0 与 MiniMax H3 768p。
+  // 15) 巨轮采用后台手动配置。启动时只补齐渠道，不覆盖已保存的映射和规格。
   try {
-    const julunModels = ['wan3.0th', JULUN_MINIMAX_H3_MODEL];
-    const julunMapping = Object.fromEntries(julunModels.map(modelId => [modelId, modelId]));
     const julunApiKey = process.env.JULUN_API_KEY?.trim() || '';
     const existingJulun = db.select().from(channels).all().find(channel =>
       channel.name === 'AI开放平台 (julun.cc) 渠道' || channel.baseUrl.includes('julun.cc')
@@ -1668,8 +1666,8 @@ export async function initDatabase() {
         type: 'openai',
         baseUrl: 'https://julun.cc',
         apiKey: julunApiKey,
-        supportedModels: JSON.stringify(julunModels),
-        modelMapping: JSON.stringify(julunMapping),
+        supportedModels: '[]',
+        modelMapping: '{}',
         status: julunApiKey ? 1 : 0,
         priority: 1,
         weight: 1,
@@ -1681,8 +1679,6 @@ export async function initDatabase() {
       db.update(channels)
         .set({
           apiKey: existingJulun.apiKey || julunApiKey,
-          supportedModels: JSON.stringify(julunModels),
-          modelMapping: JSON.stringify(julunMapping),
           updatedAt: new Date().toISOString()
         })
         .where(eq(channels.id, existingJulun.id))

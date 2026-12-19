@@ -12,6 +12,7 @@ import DurationRulerPopover from '../components/DurationRulerPopover';
 
 export interface StudioHandoffPayload {
   prompt: string;
+  modelId?: string;
   referenceUrl?: string;
   aspectRatio?: string;
   duration?: number;
@@ -490,6 +491,7 @@ export default function ExploreHubPage() {
     const targetRoute = work.modelId ? `${baseRoute}?model=${encodeURIComponent(work.modelId)}` : baseRoute;
     saveStudioHandoff({
       prompt: work.prompt || work.title,
+      modelId: work.modelId || undefined,
       aspectRatio: work.aspectRatio || '16:9',
       mode: targetMode,
       createdAt: Date.now(),
@@ -554,6 +556,7 @@ export default function ExploreHubPage() {
 
     saveStudioHandoff({
       prompt: finalPrompt,
+      modelId: chosenModelId || undefined,
       referenceUrl: currentModelSupportsRef ? referencePreview || undefined : undefined,
       aspectRatio,
       duration: targetMode === 'video' ? duration : undefined,

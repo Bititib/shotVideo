@@ -11,6 +11,24 @@ vi.mock('../client/src/api/adminCache', () => ({getAdminCached:()=>undefined}));
 beforeEach(()=>{sessionStorage.clear();localStorage.clear();vi.clearAllMocks();});
 afterEach(cleanup);
 
+it('reopens the existing rule from the model drawer and preserves zero and custom rates', async()=>{
+  vi.mocked(adminApi.getPricing).mockResolvedValue([{id:12,modelPattern:'custom',displayName:'规格视频',category:'video',
+    billingType:'per_call',inputPrice:7,outputPrice:0,extraParams:{category:'video','720P':0,quality:2},
+    resolutionOptions:['720p','1080p'],modelActive:true,configured:true,inherited:false}] as any);
+  vi.mocked(adminApi.updatePricing).mockResolvedValue({} as any);
+  render(<MemoryRouter><PricingPage modelId="custom"/></MemoryRouter>);
+  await screen.findByRole('button',{name:'编辑'});
+  fireEvent.click(screen.getByRole('button',{name:'新增计费规则'}));
+  expect((screen.getByLabelText('720P 单价') as HTMLInputElement).value).toBe('0');
+  fireEvent.change(screen.getByLabelText('1080p 单价'),{target:{value:'8'}});
+  fireEvent.click(screen.getByRole('button',{name:'保存并立即生效'}));
+  await waitFor(()=>expect(adminApi.updatePricing).toHaveBeenCalledExactlyOnceWith(12,{
+    modelPattern:'custom',billingType:'per_call',inputPrice:7,outputPrice:0,
+    extraParams:{category:'video','720P':0,'1080p':8,quality:2}
+  }));
+  expect(adminApi.createPricing).not.toHaveBeenCalled();
+});
+
 it('shows configured custom resolutions without inventing rates and saves independent per-second prices', async () => {
   vi.mocked(adminApi.getPricing).mockResolvedValue([{id:9,modelPattern:'SD-seedance2.5',displayName:'自定义视频',category:'video',billingType:'per_second',
     inputPrice:.4,outputPrice:0,extraParams:{category:'video',quality:2},resolutionOptions:['480p','720p','1080p'],modelActive:true,configured:true,inherited:false}] as any);

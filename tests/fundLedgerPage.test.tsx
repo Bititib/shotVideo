@@ -12,6 +12,7 @@ it('defaults to wallet only, exposes task IDs and keeps repeated real charges vi
   vi.mocked(api.get).mockImplementation(async(url:any)=>({items:String(url).includes('scope=usage')?[usage]:[wallet,{...wallet,id:2,balance_before:96.1,balance_after:92.2}],total:String(url).includes('scope=usage')?1:2}) as any);
   render(<FundLedgerPage/>);
   expect(await screen.findAllByText('-3.90')).toHaveLength(2);
+  expect(screen.getAllByText('网页')).toHaveLength(2);
   expect(screen.queryByText('+3.90')).toBeNull();
   expect(screen.getByRole('tab',{name:'钱包收支'}).getAttribute('aria-selected')).toBe('true');
   expect(vi.mocked(api.get).mock.calls[0][0]).toContain('scope=wallet');
@@ -20,6 +21,7 @@ it('defaults to wallet only, exposes task IDs and keeps repeated real charges vi
   await waitFor(()=>expect(vi.mocked(api.get).mock.lastCall?.[0]).toContain('contentId=14007'));
   fireEvent.click(screen.getByRole('tab',{name:'Token 用量'}));
   expect(await screen.findByText('+3.90')).toBeTruthy();
+  expect(screen.getByText('API')).toBeTruthy();
   expect(screen.queryByText('-3.90')).toBeNull();
   expect(vi.mocked(api.get).mock.lastCall?.[0]).toContain('contentId=14007');
   fireEvent.keyDown(screen.getByRole('tab',{name:'Token 用量'}),{key:'ArrowLeft'});
@@ -41,6 +43,7 @@ it('filters Token usage by owner and distinguishes usage increases/refunds from 
   render(<FundLedgerPage/>);
   fireEvent.click(screen.getByRole('tab',{name:'Token 用量'}));
   expect(await screen.findByText('+3.90')).toBeTruthy();
+  expect(screen.getAllByText('API')).toHaveLength(2);
   expect(screen.getByText('-3.90')).toBeTruthy();
   expect(screen.getByText('用量增加（扣费 / 预扣）')).toBeTruthy();
   expect(screen.getByText('用量减少（退款）')).toBeTruthy();

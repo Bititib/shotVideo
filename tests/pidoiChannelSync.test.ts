@@ -1,3 +1,5 @@
+import { defaultRoutingLimits } from '../shared/modelRouting.js';
+import { saveModelSpecification, getModelSpecification } from '../server/services/modelRoutingService.js';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { db } from '../server/db/index.js';
@@ -55,6 +57,24 @@ describe('Pidoi 图片渠道模型同步', () => {
     expect(upstream).not.toHaveBeenCalled();
   });
 
+  it.each(['{broken', 'null', '{"protected":4}'])('视频映射损坏时重启保留原配置且拒绝同步 %s', async corrupt => {
+    const id = ChannelService.createChannel({
+      name: 'Pidoi 视频映射校验-' + corrupt, type: 'openai', baseUrl: 'https://pidoi.com',
+      apiKey: 'test-only-key', supportedModels: ['protected'],
+    });
+    createdChannelIds.push(id);
+    db.update(channels).set({ modelMapping: corrupt }).where(eq(channels.id, id)).run();
+    const saved = () => db.select().from(channels).where(eq(channels.id, id)).get();
+    const original = { supportedModels: '["protected"]', modelMapping: corrupt };
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ data: [{ id: 'protected', type: 'video' }] }));
+
+    await initDatabase();
+    expect(saved()).toMatchObject(original);
+    await expect(ChannelService.syncModels(id)).rejects.toThrow(corrupt === '{broken' ? SyntaxError : '渠道模型关联格式无效');
+    expect(saved()).toMatchObject(original);
+    expect(db.select().from(models).where(eq(models.modelId, 'protected')).get()).toBeUndefined();
+  });
+
   it('同域名的 Pidoi 视频渠道只同步明确配置的型号', async () => {
     const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const modelId = `pidoi-video-${suffix}`;
@@ -63,14 +83,29 @@ describe('Pidoi 图片渠道模型同步', () => {
       type: 'openai',
       baseUrl: 'https://pidoi.com',
       apiKey: 'test-only-key',
-      supportedModels: [modelId],
+      supportedModels: [modelId, 'catalog-only', 'unverified'],
+      modelMapping: { [modelId]: 'authorized-video', unverified: 'unverified' },
     });
     createdChannelIds.push(id);
     createdModelIds.push(modelId);
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ data: [{ id: modelId, type: 'video' }] }));
+    const limits = defaultRoutingLimits();
+    db.insert(models).values({ modelId, displayName: modelId, provider: 'openai', capabilities: '["video"]', isActive: 0 }).run();
+    saveModelSpecification({ modelId, enabled: false, kind: 'video', limits, aliases: [], routes: [{
+      id: 'saved-video-' + id, channelId: id, executionModel: modelId, upstreamModel: 'authorized-video',
+      limits, enabled: true, cost: null, costUnit: 'unknown', resolutionCosts: {}, priority: 0,
+    }] });
+    // Reconstruct only the missing registry row. The domain also advertises unrelated models.
+    db.delete(models).where(eq(models.modelId, modelId)).run();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ data:
+      ['authorized-video', 'catalog-only', 'unverified'].map(id => ({id, type:'video'})) }));
 
     await expect(ChannelService.syncModels(id)).resolves.toMatchObject({ count: 1, added: 1, models: [modelId] });
     const saved = db.select().from(channels).where(eq(channels.id, id)).get()!;
     expect(JSON.parse(saved.supportedModels)).toEqual([modelId]);
+    expect(JSON.parse(saved.modelMapping)).toEqual({[modelId]: 'authorized-video'});
+    expect(db.select().from(models).where(eq(models.modelId, modelId)).get()).toMatchObject({isActive: 0, capabilities: '["video"]'});
+    expect(db.select().from(models).where(eq(models.modelId, 'authorized-video')).get()).toBeUndefined();
+    await expect(ChannelService.syncModels(id)).resolves.toMatchObject({count: 1, added: 0, models: [modelId]});
+    expect(getModelSpecification(modelId)?.routes).toMatchObject([{channelId: id, upstreamModel: 'authorized-video'}]);
   });
 });

@@ -2,6 +2,8 @@ import React, { lazy, Suspense, useEffect, useState } from 'react';
 import AdminDrawer from '../../components/AdminDrawer';
 import AdminCollection from '../../components/AdminCollection';
 import AdminBatch from '../../components/AdminBatch';
+import KkVideoRoutingControl from '../../components/KkVideoRoutingControl';
+import { KK_VIDEO_MODEL } from '../../../../shared/kkVideoRouting';
 import { useEditDraft } from '../../hooks/useEditDraft';
 import { priceSource, priceSummary } from '../../utils/adminPricing';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -27,6 +29,8 @@ export default function ModelsPage({ channelId, onEditingChange }: { channelId?:
   const priceTarget = priceSearchParams.get('priceModel');
   useEffect(() => { if (!channelId && priceTarget) setPriceModel(priceTarget); }, [channelId, priceTarget]);
   const [priceEditing, setPriceEditing] = useState(false);
+  const [kkRoutingOpen, setKkRoutingOpen] = useState(false);
+  const [kkRoutingBusy, setKkRoutingBusy] = useState(false);
   const [models, setModels] = useState<any[]>(() => getAdminStale<any[]>('/admin/models?view=config') || []);
   const [channels, setChannels] = useState<any[]>(() => getAdminStale<any[]>('/admin/channels') || []);
   const { values, setFilter, reset } = useAdminFilters({ channel: channelId || 'all', capability: 'all', search: '' }, !channelId);
@@ -38,7 +42,7 @@ export default function ModelsPage({ channelId, onEditingChange }: { channelId?:
   const [saving, setSaving] = useState(false);
   const [pendingId, setPendingId] = useState<number | null>(null);
   const { edit, setEdit, close: closeEdit, restore, available } = useEditDraft(`models:${channelId || 'all'}`, saving || batchBusy);
-  useEffect(() => { onEditingChange?.(Boolean(edit) || Boolean(priceModel) || batchBusy); }, [edit, priceModel, batchBusy, onEditingChange]);
+  useEffect(() => { onEditingChange?.(Boolean(edit) || Boolean(priceModel) || kkRoutingOpen || batchBusy); }, [edit, priceModel, kkRoutingOpen, batchBusy, onEditingChange]);
   const [loading, setLoading] = useState(() => !getAdminStale('/admin/models?view=config'));
   useAdminScroll(!loading && !channelId);
 
@@ -159,6 +163,7 @@ export default function ModelsPage({ channelId, onEditingChange }: { channelId?:
 
     return matchesSearch && matchesChannel && matchesCap;
   });
+  const hasKkRouting = filteredModels.some(m => m.modelId === KK_VIDEO_MODEL);
 
   const hasActiveFilter = Boolean(searchQuery.trim() || (!channelId && selectedChannelId !== 'all') || selectedCap !== 'all');
 
@@ -271,6 +276,7 @@ export default function ModelsPage({ channelId, onEditingChange }: { channelId?:
       <AdminCollection<any>
         name={'models-' + (channelId || 'all')}
         items={filteredModels}
+        minTableWidth={hasKkRouting ? 820 : 740}
         id={m => String(m.id)}
         selected={selected}
         onSelect={setSelected}
@@ -390,7 +396,7 @@ export default function ModelsPage({ channelId, onEditingChange }: { channelId?:
           },
           {
             title: '操作',
-            width: '184px',
+            width: hasKkRouting ? '264px' : '184px',
             align: 'right',
             render: m => (
               <div className="inline-flex items-center justify-end gap-0.5 whitespace-nowrap">
@@ -414,11 +420,17 @@ export default function ModelsPage({ channelId, onEditingChange }: { channelId?:
                 <button
                   type="button"
                   disabled={batchBusy}
+                  aria-label="管理价格"
                   onClick={() => { setPriceEditing(false); setPriceModel(m.modelId); }}
                   className="admin-quiet-action admin-action-btn px-2 py-0.5 rounded-md text-xs font-medium"
                 >
                   价格
                 </button>
+                {m.modelId === KK_VIDEO_MODEL && (
+                  <button type="button" disabled={batchBusy} onClick={() => setKkRoutingOpen(true)} className="admin-quiet-action admin-action-btn px-2 py-0.5 rounded-md text-xs font-medium">
+                    分流设置
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={pendingId !== null || batchBusy}
@@ -520,6 +532,9 @@ export default function ModelsPage({ channelId, onEditingChange }: { channelId?:
                     <div className="flex gap-2 w-full">
                       <button type="button" disabled={batchBusy} onClick={() => openEdit(m)} className="admin-btn-ghost admin-compact-btn flex-1 py-1.5 text-xs">编辑</button>
                       <button type="button" disabled={batchBusy} onClick={() => { setPriceEditing(false); setPriceModel(m.modelId); }} className="admin-btn-ghost admin-compact-btn flex-1 py-1.5 text-xs">管理价格</button>
+                      {m.modelId === KK_VIDEO_MODEL && (
+                        <button type="button" disabled={batchBusy} onClick={() => setKkRoutingOpen(true)} className="admin-btn-ghost admin-compact-btn flex-1 py-1.5 text-xs">分流设置</button>
+                      )}
                       <button type="button" disabled={pendingId !== null || batchBusy} onClick={() => handleDelete(m.id)} className="admin-compact-btn py-1.5 px-3 rounded-lg text-xs font-medium bg-red-500/10 text-red-400 border border-red-500/20 hover:bg-red-500/20 transition-colors">删除</button>
                     </div>
                   </div>
@@ -528,6 +543,12 @@ export default function ModelsPage({ channelId, onEditingChange }: { channelId?:
             })}
           </div>
         )}</AdminCollection>
+
+      {kkRoutingOpen && (
+        <AdminDrawer title="KK · 分流设置" blocked={kkRoutingBusy} onClose={() => setKkRoutingOpen(false)}>
+          <KkVideoRoutingControl disabled={batchBusy} onSaved={load} onBusyChange={setKkRoutingBusy} />
+        </AdminDrawer>
+      )}
 
       {priceModel && (
         <AdminDrawer title={priceModel + ' · 价格详情'} blocked={priceEditing} onClose={() => { setPriceModel(null); void loadPrices(); }}>

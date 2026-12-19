@@ -1,3 +1,4 @@
+import { configureVideoBinding } from './helpers/configuredVideo.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { db } from '../server/db/index.js';
@@ -27,7 +28,7 @@ afterAll(() => {
 });
 
 describe('wx-海底月 face_split channel setting', () => {
-  it('seeds a dedicated selectable model with independent per-call pricing', () => {
+  it('preserves explicit dedicated routes and independent per-call pricing across startup', async () => {
     expect(WX_HAIDIYUE_FACE_SPLIT_MODEL).toBe('sd2.5');
     expect(db.select().from(models).where(eq(models.modelId, WX_HAIDIYUE_FACE_SPLIT_MODEL)).get()).toMatchObject({
       displayName: WX_HAIDIYUE_FACE_SPLIT_MODEL_NAME,
@@ -44,6 +45,11 @@ describe('wx-海底月 face_split channel setting', () => {
       rate: 2,
       cost: 2,
     });
+    const seeded = db.select().from(channels).where(eq(channels.type, 'wx-haidiyue')).get()!;
+    expect(JSON.parse(seeded.supportedModels)).toEqual([]);
+    expect(JSON.parse(seeded.modelMapping)).toEqual({});
+    for (const modelId of WX_HAIDIYUE_MODELS) configureVideoBinding(seeded.id, 'wxhaidiyue', modelId);
+    await initDatabase();
     const publicSd25Channels = db.select().from(channels).all().filter(channel => {
       try { return JSON.parse(channel.supportedModels || '[]').includes('sd2.5'); } catch { return false; }
     });

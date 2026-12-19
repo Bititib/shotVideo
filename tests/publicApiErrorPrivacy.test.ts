@@ -61,6 +61,34 @@ describe('public API diagnostic projection', () => {
     expect(publicApiErrorReason('invalid seconds: choose 5 or 10')).toBe('invalid seconds: choose 5 or 10');
   });
 
+  it('keeps only public video input limits on successful model lists and redacts diagnostics everywhere else', () => {
+    const limits = {
+      maxImages: 2, firstFrame: false, maxVideos: { apiKey: 'hidden' },
+      ratios: ['16:9', 'hidden', 'sk-private', { provider: 'hidden' }],
+      duration: { mode: 'range', min: 4, max: 10, step: 1, values: [4, 'hidden'], channelId: 1 },
+      routingAttempts: ['hidden'], upstreamModel: 'hidden', routes: [{ cost: 1 }], apiKey: 'hidden',
+    };
+    const row = { object: 'model', capabilityVersion: 1, routingLimits: limits, routingHealthKey: 'hidden',
+      metadata: { routingLimits: limits, channel: 'hidden' }, routingRouteId: 'hidden' };
+    const send = (path: string, statusCode: number, model: any) => {
+      let sent: any;
+      const res: any = { statusCode, json(value: any) { sent = value; return this; } };
+      publicApiErrorResponse(() => ['hidden'])({ method: 'GET', route: { path } } as any, res, () => {});
+      res.json({ object: 'list', data: [model] });
+      expect(JSON.stringify(sent)).not.toMatch(/hidden|sk-private|routingHealthKey|routingRouteId|channelId|upstreamModel|routes|apiKey/);
+      return sent.data[0];
+    };
+    const visible = send('/models', 200, row);
+    expect(visible.routingLimits).toEqual({ maxImages: 2, firstFrame: false, ratios: ['16:9'],
+      duration: { mode: 'range', min: 4, max: 10, step: 1, values: [4] } });
+    expect(visible.metadata).toEqual({});
+    expect(send('/models', 500, row)).not.toHaveProperty('routingLimits');
+    expect(send('/videos', 200, row)).not.toHaveProperty('routingLimits');
+    expect(send('/models', 200, { ...row, error: { message: 'hidden: invalid resolution' } }))
+      .toEqual({ object: 'model', capabilityVersion: 1, metadata: {}, error: { message: '[服务]: invalid resolution' } });
+    expect(row.routingLimits.apiKey).toBe('hidden');
+  });
+
   it('projects outgoing JSON without mutating admin diagnostics, HTTP status or successful responses', () => {
     const body = { status: 'failed', error: '[上游诊断 funai 提交] HTTP 403：余额不足' };
     let sent: any;

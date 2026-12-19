@@ -1,3 +1,4 @@
+import { configureVideoBinding } from './helpers/configuredVideo.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import type { Server } from 'node:http';
@@ -85,6 +86,7 @@ const latest = () => db.select().from(contents).all().at(-1)!;
 let upstream: (url: string, options: any) => Promise<Response>;
 
 beforeAll(async () => {
+  sqlite.exec('CREATE UNIQUE INDEX IF NOT EXISTS test_mo_settings_key ON settings(key)');
   video = await import('../server/routes/video');
   const v1 = await import('../server/routes/v1');
   const app = express(); app.use(express.json()); app.use('/api/video', video.default); app.use('/v1', v1.default);
@@ -94,6 +96,7 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   sqlite.exec('DROP TABLE IF EXISTS api_video_requests');
+  sqlite.prepare('DELETE FROM settings WHERE key=?').run('model_specification_routes_v1');
   for (const table of ['video_batch_commands', 'video_batch_attempts', 'video_batch_items', 'video_batches']) sqlite.exec('DELETE FROM ' + table);
   if (sqlite.prepare("SELECT name FROM sqlite_master WHERE name='video_submission_receipts'").get()) sqlite.exec('DELETE FROM video_submission_receipts');
   for (const table of ['contents', 'channels', 'models', 'model_pricing', 'users', 'api_logs']) sqlite.exec('DELETE FROM ' + table);
@@ -227,10 +230,12 @@ describe('Haya in both application entry points (isolated in-memory database)', 
     }
   });
   it('syncs the new upstream ID disabled, initializes ¥4 per call and preserves administrator settings', async () => {
+    const id = db.select().from(channels).get()!.id;
+    configureVideoBinding(id, 'haya', xg, upstreamXg);
+    // Simulate an explicitly configured route whose registry and price rows are missing.
     db.delete(models).where(eq(models.modelId, xg)).run();
     db.delete(modelPricing).where(eq(modelPricing.modelPattern, xg)).run();
     upstream = async () => Response.json({ data: [{ id: upstreamXg, name: upstreamXg }] });
-    const id = db.select().from(channels).get()!.id;
     expect(await ChannelService.syncModels(id)).toMatchObject({ models: [xg], added: 1 });
     expect(db.select().from(models).where(eq(models.modelId, xg)).get()).toMatchObject({ modelId: 'Seedance-2.0-720', displayName: 'Seedance-2.0-720', isActive: 0 });
     expect(db.select().from(models).where(eq(models.modelId, upstreamXg)).get()).toBeUndefined();
@@ -324,7 +329,9 @@ describe('Haya in both application entry points (isolated in-memory database)', 
     expect(ChannelService.findChannelForModel(HAYA_MODEL_IDS[0])?.type).toBe('haya');
     expect(PricingService.quote(HAYA_MODEL_IDS[3], { seconds: 30 }, false).cost).toBe(15);
     expect(PricingService.quote(HAYA_MODEL_IDS[4], { seconds: 30 }, false).cost).toBe(13);
-    upstream = async () => Response.json({ data: [{ id: HAYA_MODEL_IDS[0] }, { id: 'text-model' }] });
+    const channelId = db.select().from(channels).get()!.id;
+    for (const modelId of HAYA_MODEL_IDS.slice(0, 2)) configureVideoBinding(channelId, 'haya', modelId);
+    upstream = async () => Response.json({ data: [{ id: HAYA_MODEL_IDS[0] }, { id: HAYA_MODEL_IDS[2] }, { id: 'text-model' }] });
     const result = await ChannelService.syncModels(db.select().from(channels).get()!.id);
     expect(result.models).toEqual([HAYA_MODEL_IDS[0]]);
     expect(ChannelService.findChannelForModel(HAYA_MODEL_IDS[1])?.type).toBe('haya');
@@ -391,7 +398,6 @@ describe('Haya in both application entry points (isolated in-memory database)', 
 describe('BB/HSS replacement with Mo', () => {
   const invalidSeconds = 'invalid_json: json: cannot unmarshal number into Go struct field .Alias.seconds of type string';
   beforeEach(() => {
-    sqlite.exec('CREATE UNIQUE INDEX IF NOT EXISTS test_mo_settings_key ON settings(key)');
     sqlite.exec('DELETE FROM settings; DELETE FROM api_tokens; DROP TABLE IF EXISTS billing_reservations');
     sqlite.prepare("INSERT INTO api_tokens(id,user_id,token_key,balance) VALUES(1,1,'test',-1)").run();
     vi.mocked(setTimeout).mockImplementation(((fn: any, ms: number, ...args: any[]) => nativeSetTimeout(fn, ms >= 1000 && ms <= 300000 ? 5 : ms, ...args)) as any);

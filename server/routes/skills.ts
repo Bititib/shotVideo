@@ -2,11 +2,10 @@ import { Router } from 'express';
 import { authMiddleware, optionalAuthMiddleware, type AuthRequest } from '../middleware/auth.js';
 import { adminMiddleware, isSuperAdmin } from '../middleware/admin.js';
 import { SkillService } from '../services/skillService.js';
-import { AIService } from '../services/aiService.js';
 
 const router = Router();
 
-/** AI 提示词深度润色（优先调用已配置的分析文本模型，未配置时回退至专业导演级模板润色） */
+/** This public endpoint has no model selection, quota or paid reservation. Keep it template-only. */
 router.post('/enhance-prompt', optionalAuthMiddleware, async (req: AuthRequest, res) => {
   const idea = String(req.body?.idea || '').trim();
   const style = String(req.body?.style || '电影大片').trim();
@@ -17,27 +16,9 @@ router.post('/enhance-prompt', optionalAuthMiddleware, async (req: AuthRequest, 
     return res.status(400).json({ error: '请先输入一句画面想法' });
   }
 
-  const fallbackPrompt = `${idea}，${camera}，${style}质感；主体细节与边缘轮廓清晰稳定，层次分明的主逆光与柔和环境反射，浅景深电影级构图，细腻材质与自然动态光影，8K 商业成片画质`;
-
-  try {
-    const instruction = [
-      `你是顶级商业${mode === 'image' ? '平面视觉' : '短视频与广告'}提示词导演。`,
-      '请将用户的简短创意扩写成一段可直接用于 AI 生成的高质感中文提示词（80~140字），不要输出任何解释、标题或引号。',
-      `用户想法：${idea}`,
-      `目标风格：${style}`,
-      mode === 'video' ? `运镜节奏：${camera}` : '构图与光影：突出主体与高转化商业构图',
-    ].join('\n');
-
-    const aiText = await AIService.generateTextPrompt(instruction);
-    const cleaned = String(aiText || '').trim().replace(/^["「『]+|["」』]+$/g, '');
-    if (cleaned.length >= 12) {
-      return res.json({ prompt: cleaned, source: 'ai' });
-    }
-  } catch {
-    // Fallback cleanly when Gemini channel is not configured or temporarily busy
-  }
-
-  return res.json({ prompt: fallbackPrompt, source: 'template' });
+  const framing = mode === 'image' ? '突出主体与构图' : camera;
+  const prompt = `${idea}，${framing}，${style}质感，主体细节与边缘轮廓清晰稳定，层次分明的主逆光与柔和环境反射，浅景深电影级构图，细腻材质与自然动态光影，8K 商业成片画质`;
+  return res.json({ prompt, source: 'template' });
 });
 
 /** 列表：公开广场 + 当前用户的个人 Skill */

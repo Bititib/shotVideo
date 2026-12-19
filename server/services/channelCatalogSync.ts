@@ -1,12 +1,7 @@
-import { eq } from 'drizzle-orm';
-import { db } from '../db/index.js';
-import { channels } from '../db/schema.js';
-import { FUNAI_MODEL_PREFIX, funAiModelKind, funAiModelLimits } from '../../shared/funAi.js';
+import { FUNAI_MODEL_PREFIX, FUNAI_OMNI_FLASH_11_MODEL, FUNAI_OMNI_FLASH_ENTRY, funAiSaleModel, funAiModelKind, funAiModelLimits } from '../../shared/funAi.js';
 import { imageSpecificationId } from '../../shared/modelRouting.js';
-import { BB_25_301010_MODEL } from '../../shared/hussVideo.js';
 import { MJ_FAMILY, MJ_MODEL_ID, MJ_UPSTREAM_MODEL, mjLimits } from '../../shared/mj.js';
 import { fetchFunAiModels, type FunAiChannel } from './funAiAdapter.js';
-import { fetchHussVideoModels, hussBbModelLimits, type HussChannel } from './hussVideoAdapter.js';
 import { fetchMjModels, type MjChannel } from './mjAdapter.js';
 import { registerChannelModels, type ChannelModelRegistrationItem } from './channelModelRegistrationService.js';
 
@@ -15,10 +10,10 @@ type BaseChannelMeta = { id: number; name: string; priority: number };
 export async function syncFunAiModels(channel: FunAiChannel & BaseChannelMeta) {
   const discovered = await fetchFunAiModels(channel);
   const valid = discovered
-    .filter(id => funAiModelKind(id))
+    .filter(id => funAiModelKind(id) && id !== FUNAI_OMNI_FLASH_ENTRY)
     .map(upstream => ({
       upstream,
-      execution: FUNAI_MODEL_PREFIX + upstream,
+      execution: FUNAI_MODEL_PREFIX + funAiSaleModel(upstream),
       kind: funAiModelKind(upstream)!,
       limits: funAiModelLimits(upstream),
     }));
@@ -38,6 +33,18 @@ export async function syncFunAiModels(channel: FunAiChannel & BaseChannelMeta) {
           routeId: 'funai-' + channel.id + '-' + entry.upstream + (resolution ? '-' + resolution.toLowerCase() : ''),
           limits,
           ...(resolution ? { imageFamily: entry.execution } : {}),
+          onExistingRoute: existing => {
+            if (entry.upstream !== FUNAI_OMNI_FLASH_11_MODEL) return null;
+            // Upgrade only the legacy binding. Keep manual overrides and all other routes intact.
+            return {
+              ...existing,
+              routes: existing.routes.map(route =>
+                route.channelId === channel.id && route.upstreamModel === FUNAI_OMNI_FLASH_ENTRY
+                  ? { ...route, upstreamModel: entry.upstream }
+                  : route,
+              ),
+            };
+          },
         },
       };
     }),
@@ -50,54 +57,16 @@ export async function syncFunAiModels(channel: FunAiChannel & BaseChannelMeta) {
     entries,
   });
 
-  return { ...result, skipped: discovered.filter(id => !funAiModelKind(id)).length };
+  const onlyLegacyOmni = discovered.includes(FUNAI_OMNI_FLASH_ENTRY) && !discovered.includes(FUNAI_OMNI_FLASH_11_MODEL);
+  return {
+    ...result,
+    skipped: discovered.length - valid.length,
+    ...(onlyLegacyOmni ? { warnings: ['当前 Key 的模型目录未包含 ' + FUNAI_OMNI_FLASH_11_MODEL + '，Omni 入口未加入可用模型；请核对模型授权。'] } : {}),
+  };
 }
 
-/** HUSS BB keeps the existing public model ID so API users do not need to migrate. */
-export async function syncHussModels(channel: HussChannel & BaseChannelMeta) {
-  const upstream = await fetchHussVideoModels(channel);
-  const oldChannel = db.select().from(channels).where(eq(channels.id, channel.id)).get();
-  const previousMapping: Record<string, string> = JSON.parse(oldChannel?.modelMapping || '{}');
-
-  const entries: ChannelModelRegistrationItem[] = upstream.map(model => {
-    const limits = hussBbModelLimits();
-    return {
-      modelId: BB_25_301010_MODEL,
-      upstreamModel: model.id,
-      displayName: BB_25_301010_MODEL,
-      description: '由 ' + channel.name + '（HUSS）同步；请配置本站售价后启用。',
-      capabilities: ['video'],
-      spec: {
-        kind: 'video',
-        routeId: 'huss-' + channel.id + '-' + model.id,
-        limits,
-        onExistingRoute: (existingSpec) => ({
-          ...existingSpec,
-          limits: structuredClone(limits),
-          routes: existingSpec.routes.map(route =>
-            route.channelId === channel.id
-              && route.executionModel === BB_25_301010_MODEL
-              && route.upstreamModel === previousMapping[BB_25_301010_MODEL]
-              ? { ...route, upstreamModel: model.id, limits: structuredClone(limits) }
-              : route,
-          ),
-        }),
-        onAppendRoute: (existingSpec, route) => ({
-          ...existingSpec,
-          limits: structuredClone(limits),
-          routes: [...existingSpec.routes, route],
-        }),
-      },
-    };
-  });
-
-  return registerChannelModels({
-    channel: { id: channel.id, name: channel.name, type: 'huss', priority: channel.priority },
-    provider: 'huss',
-    normalizeChannelType: 'huss',
-    entries,
-  });
-}
+// Preserve the HUSS-specific public aliases, source selections and deletion rules.
+export { syncHussModels } from './hussCatalogService.js';
 
 /** Only the requested MJ model is imported, even when the key exposes other models. */
 export async function syncMjModels(channel: MjChannel & BaseChannelMeta) {

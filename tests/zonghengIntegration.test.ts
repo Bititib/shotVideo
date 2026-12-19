@@ -1,6 +1,6 @@
 import { migrateZonghengModelPrefix } from '../server/services/zonghengPrefixMigration';
 import { ZONGHENG_VIDEO_MODELS } from '../shared/zonghengVideo';
-import { getPublicDeveloperModels } from '../server/services/developerModelService';
+import { getPublicDeveloperModels, getStandardDeveloperModels } from '../server/services/developerModelService';
 import { V6K_SEEDANCE_20_MODEL, V6K_XX_SEEDANCE_20_MODEL } from '../shared/v6kSeedance2';
 import { getModelSpecification, saveModelSpecification, deleteModelSpecification } from '../server/services/modelRoutingService';
 import { resumeSpecificationTasks } from '../server/services/specificationGenerationService';
@@ -108,6 +108,18 @@ import { VideoRecoveryService as ContentRecoveryService } from '../server/servic
 let video: typeof import('../server/routes/video');
 let server: Server, origin: string;
 const nativeFetch=globalThis.fetch, nativeSetTimeout=globalThis.setTimeout;
+// /models/standard is protected by authMiddleware. Anonymous discovery keeps
+// capabilities but cannot include prices or potentially price-bearing free text.
+function standardModelWithPrivatePricing(id: string) {
+  const model = getStandardDeveloperModels().items.find(item => item.id === id);
+  expect(model).toBeDefined();
+  const anonymous = getPublicDeveloperModels().items.find(item => item.id === id);
+  expect(anonymous).toMatchObject({
+    id, name: model!.name, available: true, endpoints: model!.endpoints, limits: model!.limits,
+    description: '', pricing: null,
+  });
+  return model;
+}
 const intervalSpy=vi.spyOn(globalThis,'setInterval').mockImplementation(()=>({unref(){}}) as any);
 const balance=()=>(sqlite.prepare('SELECT balance FROM users WHERE id=1').get() as any).balance;
 const latest=()=>db.select().from(contents).all().at(-1)!;
@@ -648,7 +660,7 @@ describe('full multimodal 720P entry',()=>{
   it('exposes the requested name, full description, multimodal limits and 5.8 per-call price on website and API catalogs',async()=>{
     await install();const list=await(await nativeFetch(origin+'/api/video/models')).json() as any[];
     expect(list.find(m=>m.id===FULL)).toMatchObject({id:FULL,name:FULL,description:V6K_FULL_720_DESCRIPTION,available:true,billingType:'per_call',rates:{'720p':5.8},routingLimits:{maxImages:30,maxVideos:10,maxAudios:10,resolutions:['720p'],duration:{min:5,max:30,step:1}}});
-    expect(getPublicDeveloperModels().items.find(m=>m.id===FULL)).toMatchObject({id:FULL,name:FULL,description:V6K_FULL_720_DESCRIPTION,available:true,limits:{maxImages:30,maxVideos:10,maxAudios:10},pricing:{billing_type:'per_call',unit:'request',unit_price:5.8}});
+    expect(standardModelWithPrivatePricing(FULL)).toMatchObject({id:FULL,name:FULL,description:V6K_FULL_720_DESCRIPTION,available:true,limits:{maxImages:30,maxVideos:10,maxAudios:10},pricing:{billing_type:'per_call',unit:'request',unit_price:5.8}});
     for(const seconds of [5,30])expect(quoteVideoRequest({model:FULL,resolution:'720p',seconds},1)).toMatchObject({model:FULL,billingType:'per_call',cost:5.8});
   });
   it.each(['/api/video/generate','/v1/videos'])('sends all 30 images, 10 videos and 10 audios to the exact upstream, retaining a flat 5.8 price at %s',async endpoint=>{
@@ -1024,7 +1036,7 @@ describe('independent stable 720P public entry',()=>{
     await install();
     const list=await(await nativeFetch(origin+'/api/video/models')).json() as any[],item=list.find(x=>x.id===WD);
     expect(item).toMatchObject({id:WD,available:true,billingType:'per_call',rates:{'720p':6.5},routingLimits:{maxImages:30,maxAudios:10,maxVideos:10,resolutions:['720p'],duration:{min:5,max:30,step:1}}});
-    expect(getPublicDeveloperModels().items.find(x=>x.id===WD)).toMatchObject({id:WD,available:true,endpoints:['/v1/videos'],pricing:{billing_type:'per_call',unit:'request',unit_price:6.5}});
+    expect(standardModelWithPrivatePricing(WD)).toMatchObject({id:WD,available:true,endpoints:['/v1/videos'],pricing:{billing_type:'per_call',unit:'request',unit_price:6.5}});
     expect(quoteVideoRequest({model:WD,resolution:'720p',seconds:5},1)).toMatchObject({model:WD,cost:6.5,billingType:'per_call'});
     expect(quoteVideoRequest({model:WD,resolution:'720p',seconds:30},1)).toMatchObject({cost:6.5});
   });
@@ -1275,10 +1287,10 @@ describe('new KK 2.5 product, fixed per-task price',()=>{
       expect(sqlite.prepare('SELECT count(*) AS n FROM billing_reservations').get()).toMatchObject({n:1});
     } finally { release?.(); }
   });
-  it('publishes the exact unprefixed ID, native limits and 6.5 per-task price on website and public API catalog',async()=>{
+  it('publishes the unprefixed ID and limits publicly and shows 6.5 per task in the signed-in catalog',async()=>{
     await install();const list=await(await nativeFetch(origin+'/api/video/models')).json() as any[];
     expect(list.find(m=>m.id===id)).toMatchObject({available:true,billingType:'per_call',rates:{'720p':6.5},routingLimits:{maxImages:30,maxVideos:10,maxAudios:10,resolutions:['720p']}});
-    expect(getPublicDeveloperModels().items.find(m=>m.id===id)).toMatchObject({available:true,pricing:{billing_type:'per_call',unit_price:6.5}});
+    expect(standardModelWithPrivatePricing(id)).toMatchObject({available:true,pricing:{billing_type:'per_call',unit_price:6.5}});
   });
   it.each(['/api/video/generate','/v1/videos'])('submits 5 and 30 seconds at the same price with all video/audio references at %s',async endpoint=>{
     await install();vi.stubEnv('BACKEND_URL','https://app.example');let posts=0;
@@ -1321,7 +1333,7 @@ describe('BB and HSS new requests retargeted to KK',()=>{
   it('preserves public IDs, enabled switches and original names, shows both aliases and 6.5 pricing, and cannot sync HUSS back in',async()=>{
     const old=await install();const list=await(await nativeFetch(origin+'/api/video/models')).json() as any[];
     for(const id of BB_HSS_KK_ENTRIES){expect(list.find(m=>m.id===id)).toMatchObject({available:true,billingType:'per_call',rates:{'720p':6.5},routingLimits:bbHssKkLimits()});
-      expect(getPublicDeveloperModels().items.find(m=>m.id===id)).toMatchObject({available:true,pricing:{billing_type:'per_call',unit_price:6.5}});}
+      expect(standardModelWithPrivatePricing(id)).toMatchObject({available:true,pricing:{billing_type:'per_call',unit_price:6.5}});}
     const before=BB_HSS_KK_ENTRIES.map(id=>getModelSpecification(id));
     upstream=async()=>Response.json({data:[{id:'bb-2.5-301010-渠道A'}]});await syncHussModels(ChannelService.getChannelRaw(old)!);
     expect(BB_HSS_KK_ENTRIES.map(id=>getModelSpecification(id))).toEqual(before);expect(()=>switchHssSource('A')).toThrow('来源切换');

@@ -1,3 +1,4 @@
+import { configureVideoBinding } from './helpers/configuredVideo.js';
 /**
  * 认证系统 + API 路由集成测试
  * 测试：注册、登录、JWT验证、权限控制、配额、管理员功能
@@ -211,11 +212,20 @@ describe('种子数据完整性', () => {
     }
   });
 
-  it('巨轮渠道永久绑定 MiniMax H3 768p 并按 ¥0.18/秒计费', () => {
+  it('巨轮手动绑定重启可用且 MiniMax H3 768p 按 ¥0.18/秒计费', async () => {
     const channel = db.select().from(channels).all().find(item => item.baseUrl.includes('julun.cc'));
     expect(channel).toBeDefined();
-    expect(JSON.parse(channel!.supportedModels)).toEqual(['wan3.0th', JULUN_MINIMAX_H3_MODEL]);
-    expect(JSON.parse(channel!.modelMapping)).toMatchObject({
+    expect(JSON.parse(channel!.supportedModels)).toEqual([]);
+    expect(JSON.parse(channel!.modelMapping)).toEqual({});
+    for (const id of ['wan3.0th', JULUN_MINIMAX_H3_MODEL]) configureVideoBinding(channel!.id, 'julun', id);
+    const custom = 'custom-768p';
+    db.insert(models).values({ modelId: custom, displayName: custom, provider: 'julun', capabilities: '["video"]', isActive: 0 }).run();
+    configureVideoBinding(channel!.id, 'julun', custom, 'custom-upstream');
+    await initDatabase();
+    const restored = db.select().from(channels).where(eq(channels.id, channel!.id)).get()!;
+    expect(JSON.parse(restored.supportedModels)).toEqual(['wan3.0th', JULUN_MINIMAX_H3_MODEL, custom]);
+    expect(JSON.parse(restored.modelMapping)).toEqual({
+      [custom]: 'custom-upstream',
       'wan3.0th': 'wan3.0th',
       [JULUN_MINIMAX_H3_MODEL]: JULUN_MINIMAX_H3_MODEL,
     });
