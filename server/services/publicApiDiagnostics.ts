@@ -39,7 +39,7 @@ const INTERNAL_FIELDS = new Set([
   'channel', 'channelId', 'channel_id', 'channelName', 'channel_name', 'channelApiKeyId', 'channel_api_key_id',
   'channel_running', 'channel_limit', 'provider', 'baseUrl', 'base_url', 'apiKey', 'api_key',
   'actualChannel', 'actualModel', 'upstreamModel', 'upstream_model', 'upstream_task_id', 'upstream_status',
-  'routingRouteId', 'routingHealthKey', 'routingAttempts', 'fallbackFrom', 'fallbackReason',
+  'routingRouteId', 'routingHealthKey', 'routingAttempts', 'fallbackFrom', 'fallbackReason', 'imageJobs',
   'upstreamCreateResponse', 'upstreamSubmissionDiagnostics', 'upstreamTransportError',
 ]);
 const ERROR_FIELDS = ['error_message', 'errorMessage', 'failure_reason', 'failureReason', 'error_detail', 'errorDetail', 'detail', 'reason'];
@@ -54,7 +54,7 @@ export function publicApiDiagnostics(body: any, privateNames: readonly string[] 
     .filter((value): value is string => typeof value === 'string')];
   const result = { ...body };
   for (const key of Object.keys(result)) {
-    if (INTERNAL_FIELDS.has(key) || /^(?:channel|upstream|routing|minikey|megaby|huss|zhiying|zongheng|snumom|haya|pidoi)(?:_|[A-Z])/.test(key)) delete result[key];
+    if (INTERNAL_FIELDS.has(key) || /^(?:channel|upstream|routing|funAi|minikey|megaby|huss|zhiying|zongheng|snumom|haya|pidoi)(?:_|[A-Z])/.test(key)) delete result[key];
   }
   const reason = (value: unknown) => publicApiErrorReason(value, names);
   if (result.error) {

@@ -1,6 +1,6 @@
 import { WANFENG_MODEL_ROUTE_PREFIX } from '../../shared/channelModelConfiguration.js';
 import { configuredZhiyingProfile } from './zhiyingModelRegistry.js';
-import { funAiModelKind, funAiModelLimits, FUNAI_MODEL_PREFIX } from '../../shared/funAi.js';
+import { funAiModelKind, funAiModelLimits, funAiSaleModel, FUNAI_MODEL_PREFIX } from '../../shared/funAi.js';
 import { publicApiModelId } from '../../shared/publicApiModelId.js';
 import type { ModelInputLimits, ModelSpecification } from '../../shared/modelRouting.js';
 import { getZonghengVideoSpec } from '../../shared/zonghengVideo.js';
@@ -93,7 +93,8 @@ export function videoCapabilities(modelId: string, specification?: ModelSpecific
     duration: { mode: 'options' as const, values: [...zh.seconds], min: zh.seconds[0], max: zh.seconds.at(-1)!, step: 1 },
   } : limits || undefined;
   // Managed models can use several adapters: only advertise a field every enabled route consumes.
-  const ids = (spec ? spec.routes.filter(r => r.enabled).map(r => r.executionModel) : [modelId]).map(getHmStudioPublicVideoModel);
+  const ids = (spec ? spec.routes.filter(r => r.enabled).map(r => r.funai
+    ? FUNAI_MODEL_PREFIX + funAiSaleModel(r.upstreamModel) : r.executionModel) : [modelId]).map(getHmStudioPublicVideoModel);
   const enabledRoutes = spec?.routes.filter(route => route.enabled);
   const schemas = enabledRoutes?.length && enabledRoutes.every(route => route.id.startsWith(WANFENG_MODEL_ROUTE_PREFIX))
     ? [{ ...emptySchema(), properties: { generate_audio: { type: 'boolean', title: '生成配乐和音效', default: true } as ParameterRule } }]

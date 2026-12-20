@@ -1,6 +1,7 @@
-import { defaultRoutingLimits, type ModelInputLimits } from './modelRouting.js';
+import { allowsDuration, defaultRoutingLimits, type MediaKind, type ModelInputLimits } from './modelRouting.js';
 
 export const FUNAI_BASE_URL = 'https://ztyunjuan.com';
+export type FunAiConfiguration = { protocol: 'images' | 'gemini' | 'videos' };
 export const FUNAI_MODEL_PREFIX = 'funai-';
 export const FUNAI_OMNI_FLASH_11_MODEL = 'omniomni-flash-1.1';
 export const FUNAI_OMNI_FLASH_ENTRY = 'gemini-omni-flash';
@@ -31,6 +32,53 @@ export function funAiModelKind(model: string): 'image' | 'video' | null {
 }
 export function isFunAiGeminiImage(model: string) {
   return funAiModelKind(model) === 'image' && !model.startsWith('gpt-image-');
+}
+
+/** Only explicit admin routes may use a model outside the synchronized catalog. */
+export function validateFunAiConfiguration(model: string, kind: MediaKind, config: FunAiConfiguration | undefined, limits: ModelInputLimits) {
+  const protocol = config?.protocol;
+  const known = funAiModelKind(model);
+  if (kind === 'video' ? protocol !== 'videos' : protocol !== 'images' && protocol !== 'gemini') {
+    throw new Error('请选择与生成类型对应的 FunAI 接口');
+  }
+  if (known && (known !== kind || isFunAiGeminiImage(model) !== (protocol === 'gemini'))) {
+    throw new Error('所选接口与该 FunAI 上游型号的已知协议不符');
+  }
+  if (limits.outputsPerTask !== undefined || limits.maxReferences !== undefined && limits.maxReferences < limits.minImages) {
+    throw new Error('FunAI 每个上游任务只返回一份结果，素材合计上限不能小于最少参考图数');
+  }
+  if (limits.ratios.some(ratio => !/^[1-9]\d{0,3}:[1-9]\d{0,3}$/.test(ratio))) throw new Error('请填写有效画幅，例如 16:9');
+  const supported = known ? funAiModelLimits(model) : undefined;
+  if (kind === 'image') {
+    if (limits.firstFrame || limits.lastFrame || limits.maxVideos || limits.maxAudios || limits.maxOutputs > 4) {
+      throw new Error('FunAI 图片只接受图片参考，最多输出 4 张');
+    }
+    const maxImages = protocol === 'gemini' ? 14 : 16;
+    if (limits.maxImages > maxImages) throw new Error('此图片协议最多支持 ' + maxImages + ' 张参考图');
+    if (limits.resolutions.some(r => !['1K', '2K', '4K'].includes(r))) throw new Error('图片分辨率支持 1K、2K、4K');
+    const qualities = protocol === 'gemini' ? [] : supported?.qualities ?? ['low', 'medium', 'high'];
+    if (limits.qualities.some(q => !qualities.includes(q))) throw new Error('此图片协议不支持所选质量档位');
+  } else {
+    const d = limits.duration;
+    if (limits.maxOutputs !== 1 || limits.qualities.length || ![d.min, d.max, d.step, ...d.values].every(Number.isSafeInteger)) {
+      throw new Error('FunAI 视频每次输出一条，时长须为整数秒，不支持图片质量档位');
+    }
+    if (limits.firstFrame && limits.maxImages < 1 || limits.lastFrame && (!limits.firstFrame || limits.maxImages < 2)) {
+      throw new Error('首帧至少需要 1 张图片额度，尾帧须同时支持首帧且至少有 2 张图片额度');
+    }
+    if (!known && (limits.maxVideos || limits.maxAudios)) throw new Error('通用视频接口仅支持图片参考，音视频参考需使用已适配的专用型号');
+    if (supported) {
+      const seconds = d.mode === 'options' ? d.values : d.mode === 'fixed' ? [d.min]
+        : Array.from({length: Math.floor((d.max - d.min) / d.step) + 1}, (_, i) => d.min + i * d.step);
+      if (seconds.some(n => !allowsDuration(supported.duration, n))) throw new Error('所选时长超出该 FunAI 型号支持的范围');
+    }
+  }
+  if (supported && (limits.minImages < supported.minImages || limits.maxImages > supported.maxImages
+    || limits.maxVideos > supported.maxVideos || limits.maxAudios > supported.maxAudios
+    || limits.firstFrame && !supported.firstFrame || limits.lastFrame && !supported.lastFrame
+    || limits.ratios.some(r => !supported.ratios.includes(r)) || limits.resolutions.some(r => !supported.resolutions.includes(r)))) {
+    throw new Error('画幅、分辨率或素材设置超出该 FunAI 型号支持的范围');
+  }
 }
 /** Public docs checked 2026-10-12; discovery controls availability, never guessed IDs. */
 export function funAiModelLimits(model: string): ModelInputLimits {

@@ -12,6 +12,7 @@ export type ModelInputLimits = {
   firstFrame: boolean; lastFrame: boolean; qualities: string[];
 };
 export type ModelRoute = {
+  funai?: import('./funAi.js').FunAiConfiguration;
   muye?: import('./muye.js').MuyeProfile;
   huss?: { protocol: 'unified-v1' };
   apipath?: { fields: string[]; modes: string[]; checkedAt: string; modeOptional?: boolean; maxPromptChars?: number };

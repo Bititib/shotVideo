@@ -1,3 +1,6 @@
+import { FUNAI_MODEL_ROUTE_PREFIX } from '../../shared/channelModelConfiguration.js';
+import { FUNAI_MODEL_PREFIX, validateFunAiConfiguration } from '../../shared/funAi.js';
+import { buildFunAiImageRequest, buildFunAiVideoPayload } from './funAiAdapter.js';
 import { MUYE_MODEL_ROUTE_PREFIX } from '../../shared/muye.js';
 import { buildMuyeRequest, muyeCatalog } from './muyeAdapter.js';
 import { snumomImageLimits, validateSnumomImage, snumomImagePayload } from '../../shared/snumomImage.js';
@@ -77,7 +80,7 @@ function readConfiguration(channel: Channel) {
   const linkedSpecs = specs.filter(spec => spec.routes.some(route => route.channelId === channel.id));
   const ids = new Set([...supported, ...Object.keys(mapping), ...linkedSpecs.map(spec => spec.modelId)]);
   const protocol = getChannelVideoProtocol(channel);
-  const canAdd = Boolean(channel.type === 'huss' || channel.type === 'apipath' || channel.type === 'image2pro' || channel.type === 'muye' || channel.type === 'pokoo' || channel.type === 'maxforai' || channel.type === 'xdeal' || channel.type === 'hmstudio' || protocol || allowsStandardChannelModelConfiguration(sqlite, channel));
+  const canAdd = Boolean(channel.type === 'funai' || channel.type === 'huss' || channel.type === 'apipath' || channel.type === 'image2pro' || channel.type === 'muye' || channel.type === 'pokoo' || channel.type === 'maxforai' || channel.type === 'xdeal' || channel.type === 'hmstudio' || protocol || allowsStandardChannelModelConfiguration(sqlite, channel));
   const restored = isSnumomReconnectChannel(channel) ? reconnectedSnumomModels(sqlite) : new Set<string>();
   const panel = panelOwnership(channel,specs);
   const manual = manualModels();
@@ -98,7 +101,7 @@ function readConfiguration(channel: Channel) {
     const routes = spec?.routes.filter(route => route.channelId === channel.id) ?? [];
     const capabilities: string[] = JSON.parse(model?.capabilities || '[]');
     const kind = capabilities.includes('video') ? 'video' : capabilities.some(capability => ['image', 'image_gen'].includes(capability)) ? 'image' : null;
-    const editable = Boolean((['image2pro', 'maxforai'].includes(channel.type) && model?.provider === channel.type || canAdd && !protocol && !['huss', 'apipath', 'image2pro', 'muye', 'pokoo', 'maxforai', 'xdeal', 'hmstudio'].includes(channel.type) && model) && capabilities.includes('text') && !spec && typeof mapping[modelId] === 'string') || Boolean(canAdd && model && spec?.routes.length === 1 && (routes[0]?.id.startsWith(CHANNEL_MODEL_ROUTE_PREFIX) || channel.type === 'huss' && routes[0]?.id.startsWith('huss-' + channel.id + '-') || channel.type === 'apipath' && routes[0]?.id.startsWith('apipath-' + channel.id + '-') || channel.type === 'image2pro' && routes[0]?.id.startsWith('image2pro-' + channel.id + '-') || channel.type === 'muye' && routes[0]?.id.startsWith('muye-' + channel.id + '-') || channel.type === 'pokoo' && routes[0]?.id.startsWith('pokoo-' + channel.id + '-') || channel.type === 'maxforai' && routes[0]?.id.startsWith('maxforai-' + channel.id + '-') || channel.type === 'xdeal' && routes[0]?.id.startsWith('xdeal-' + channel.id + '-') || channel.type === 'yinhe' && routes[0]?.id.startsWith('yinhe-' + channel.id + '-'))
+    const editable = Boolean((['image2pro', 'maxforai'].includes(channel.type) && model?.provider === channel.type || canAdd && !protocol && !['funai', 'huss', 'apipath', 'image2pro', 'muye', 'pokoo', 'maxforai', 'xdeal', 'hmstudio'].includes(channel.type) && model) && capabilities.includes('text') && !spec && typeof mapping[modelId] === 'string') || Boolean(canAdd && model && spec?.routes.length === 1 && (routes[0]?.id.startsWith(CHANNEL_MODEL_ROUTE_PREFIX) || channel.type === 'huss' && routes[0]?.id.startsWith('huss-' + channel.id + '-') || channel.type === 'apipath' && routes[0]?.id.startsWith('apipath-' + channel.id + '-') || channel.type === 'image2pro' && routes[0]?.id.startsWith('image2pro-' + channel.id + '-') || channel.type === 'muye' && routes[0]?.id.startsWith('muye-' + channel.id + '-') || channel.type === 'pokoo' && routes[0]?.id.startsWith('pokoo-' + channel.id + '-') || channel.type === 'maxforai' && routes[0]?.id.startsWith('maxforai-' + channel.id + '-') || channel.type === 'xdeal' && routes[0]?.id.startsWith('xdeal-' + channel.id + '-') || channel.type === 'yinhe' && routes[0]?.id.startsWith('yinhe-' + channel.id + '-'))
       && routes[0].executionModel === modelId && allowsChannelModelConfigurationRoute(sqlite, channel, routes[0].id));
     // Before the ownership registry, text drafts had a mapping but no route.
     // Exclude catalog-generated descriptions and MaxForAI's dual-capability imports.
@@ -119,6 +122,7 @@ function readConfiguration(channel: Channel) {
       specificationEnabled: spec?.enabled, routeEnabled: routes.length === 1 ? routes[0].enabled : undefined,
       ...(routes[0]?.id.startsWith(APIPATH_MANUAL_ROUTE_PREFIX) ? { apipathManual: true } : {}),
       ...(routes[0]?.snumom ? { snumom: routes[0].snumom } : {}),
+      ...(routes[0]?.funai ? { funai: routes[0].funai } : {}),
     };
   });
   const version = createHash('sha256').update(JSON.stringify([
@@ -137,6 +141,7 @@ function readConfiguration(channel: Channel) {
   if (channel.type === 'maxforai') result.maxforai = true;
   if (channel.type === 'xdeal') result.xdeal = true;
   if (channel.type === 'hmstudio') result.hmstudio = true;
+  if (channel.type === 'funai') result.funai = true;
   if (!canAdd) result.addUnavailableReason = canSync
     ? '此渠道尚未开放后台新增型号。可同步和查看已接入的型号。'
     : '当前版本未接入此渠道类型的生成协议。可以查看已有配置。';
@@ -301,7 +306,7 @@ export async function listAuthorizedChannelModels(channelId: number) {
   return channel.type === 'image2pro' ? enrichImage2proCatalog(catalog) : catalog;
 }
 
-function validateDraft(draft: ChannelModelDraft, protocol?: ChannelVideoProtocol, image2pro = false, reconnect = false, apipath = false, huss = false, pokoo = false, maxforai = false, xdeal = false, hmstudio = false, muye = false) {
+function validateDraft(draft: ChannelModelDraft, protocol?: ChannelVideoProtocol | 'funai', image2pro = false, reconnect = false, apipath = false, huss = false, pokoo = false, maxforai = false, xdeal = false, hmstudio = false, muye = false) {
   const allowText = image2pro || maxforai || (!protocol && !apipath && !huss && !muye && !pokoo && !xdeal && !hmstudio);
   if (!draft || typeof draft.modelId !== 'string' || (!image2pro && !apipath && !huss && !muye && !pokoo && !maxforai && !xdeal && !hmstudio && !(protocol==='snumom' && snumomImageLimits(draft.modelId)) && !modelIdPattern.test(draft.modelId))
     || typeof draft.displayName !== 'string' || !draft.displayName.trim() || draft.displayName.length > 120
@@ -318,8 +323,18 @@ function validateDraft(draft: ChannelModelDraft, protocol?: ChannelVideoProtocol
       throw fail('重新接入此型号须按秒计费，并开启参考视频计费（音频不计费）');
   }
   if (image2pro && (!draft.modelId.trim() || draft.modelId !== draft.modelId.trim() || draft.modelId.length > 160 || ['*','__proto__','constructor','prototype'].includes(draft.modelId) || /[\x00-\x1f\x7f]/.test(draft.modelId))) throw fail('Image2Pro 本站模型 ID 无效');
+  if (draft.funai !== undefined && protocol !== 'funai') throw fail('FunAI 协议只能用于 FunAI 渠道');
   if (allowText && draft.kind === 'text') return;
   validateLimits(draft.limits);
+  if (protocol === 'funai') {
+    if (draft.kind === 'text' || draft.snumom || draft.apipathManual || Object.hasOwn(Object.prototype, draft.modelId)
+      || [draft.modelId, draft.displayName.trim()].some(value => value.toLowerCase().startsWith(FUNAI_MODEL_PREFIX))) {
+      throw fail('请填写不带 funai- 渠道前缀的图片或视频模型 ID 和名称');
+    }
+    try { validateFunAiConfiguration(draft.upstreamModel, draft.kind, draft.funai, draft.limits); }
+    catch (error: any) { throw fail(error.message); }
+    return;
+  }
   if (huss) {
     if (!draft.modelId.trim() || draft.modelId !== draft.modelId.trim() || draft.modelId.length > 160 || /[\x00-\x1f\x7f*]/.test(draft.modelId) || Object.hasOwn(Object.prototype,draft.modelId)) throw fail('请填写有效的本站模型 ID');
     return;
@@ -408,7 +423,7 @@ function validateDraft(draft: ChannelModelDraft, protocol?: ChannelVideoProtocol
 }
 
 export function previewChannelModelRequest(channelId: number, draft: ChannelModelDraft, sample: V6kRequestSample = {}): ChannelModelRequestPreview {
-  const channel = getChannel(channelId), protocol = getChannelVideoProtocol(channel);
+  const channel = getChannel(channelId), protocol = channel.type === 'funai' ? 'funai' : getChannelVideoProtocol(channel);
   if (!protocol && !allowsStandardChannelModelConfiguration(sqlite, channel)) throw fail('此渠道尚未开放后台新增型号', 409);
   validateDraft(draft, protocol, channel.type === 'image2pro', isSnumomReconnectChannel(channel));
   if (draft.kind === 'text') {
@@ -422,8 +437,9 @@ export function previewChannelModelRequest(channelId: number, draft: ChannelMode
   if (!sample || typeof sample !== 'object' || Array.isArray(sample)) throw fail('预览参数无效');
   const seconds = sample.seconds ?? limits.defaultSeconds ?? (rule.mode === 'options' ? rule.values[0] : rule.min);
   const ratio = sample.ratio ?? limits.ratios[0], resolution = sample.resolution ?? limits.resolutions[0];
-  const images = sample.images ?? limits.minImages, videos = sample.videos ?? 0, audios = sample.audios ?? 0;
-  const firstFrame=protocol==='snumom'?(sample.firstFrame??false):false,lastFrame=protocol==='snumom'?(sample.lastFrame??false):false;
+  const frames = protocol === 'snumom' || protocol === 'funai';
+  const firstFrame = frames ? sample.firstFrame ?? false : false, lastFrame = frames ? sample.lastFrame ?? false : false;
+  const images = sample.images ?? (protocol === 'funai' && firstFrame ? 0 : limits.minImages), videos = sample.videos ?? 0, audios = sample.audios ?? 0;
   if(typeof firstFrame!=='boolean'||typeof lastFrame!=='boolean')throw fail('首尾帧参数无效');
   if(protocol==='snumom' && (lastFrame&&!firstFrame || (firstFrame||lastFrame)&&(images||videos||audios)))throw fail('首尾帧不能和普通素材混用，尾帧需要首帧');
   if (![images, videos, audios].every(count => Number.isSafeInteger(count) && count >= 0) || !Number.isSafeInteger(seconds)
@@ -434,6 +450,18 @@ export function previewChannelModelRequest(channelId: number, draft: ChannelMode
   const model = draft.upstreamModel, prompt = '请求体预览示例';
   const media = { images: urls(images, 'jpg'), videos: urls(videos, 'mp4'), audios: urls(audios, 'wav') };
   const preview = (path: string, body: Record<string, unknown>) => ({ method: 'POST', path, body });
+  if (protocol === 'funai') {
+    const request = { ...media, prompt, publicBaseUrl: '', body: {},
+      input: { images, videos, audios, outputs: 1, seconds, resolution, ratio, firstFrame, lastFrame },
+      firstFrame: firstFrame ? 'https://example.invalid/first.jpg' : '', lastFrame: lastFrame ? 'https://example.invalid/last.jpg' : '' };
+    const config = { funai: draft.funai, limits };
+    try {
+      if (draft.kind === 'video') return preview('/v1/videos', buildFunAiVideoPayload(model, request, config));
+      const inline = media.images.map(() => ({ mimeType: 'image/jpeg', data: '<Base64>' }));
+      const result = buildFunAiImageRequest(model, request, inline, config);
+      return preview(result.path, result.body);
+    } catch (error: any) { throw fail(error.message); }
+  }
   if (protocol === 'snumom' && draft.kind === 'image') return preview('/v1/images', snumomImagePayload(model,prompt,ratio,resolution,media.images));
   if (protocol === 'snumom') return preview('/v1/videos', buildSnumomWanPayload({ model, configured:true, prompt, seconds, resolution, aspectRatio: ratio,
     images: [...media.images.map(url => ({url, role:'reference_image' as const})),...(firstFrame?[{url:'https://example.invalid/first.jpg',role:'first_frame' as const}]:[]),...(lastFrame?[{url:'https://example.invalid/last.jpg',role:'last_frame' as const}]:[])], videos:media.videos.map(url=>({url})), audios:media.audios.map(url=>({url})) }));
@@ -481,11 +509,12 @@ export async function saveChannelModelConfiguration(channelId: number, draft: Ch
   draft = structuredClone(draft);
   const channel = getChannel(channelId);
   const protocol = getChannelVideoProtocol(channel);
-  const reconnect = isSnumomReconnectChannel(channel) && isRetiredVideoModel(draft.modelId);
-  validateDraft(draft, protocol, channel.type === 'image2pro', reconnect, channel.type === 'apipath', channel.type === 'huss', channel.type === 'pokoo', channel.type === 'maxforai', channel.type === 'xdeal', channel.type === 'hmstudio', channel.type === 'muye');
+  const reconnect = isSnumomReconnectChannel(channel) && isRetiredVideoModel(draft?.modelId);
+  validateDraft(draft, channel.type === 'funai' ? 'funai' : protocol, channel.type === 'image2pro', reconnect, channel.type === 'apipath', channel.type === 'huss', channel.type === 'pokoo', channel.type === 'maxforai', channel.type === 'xdeal', channel.type === 'hmstudio', channel.type === 'muye');
   const original = readConfiguration(channel);
   const originalId = channel.type === 'image2pro' ? draft.originalModelId ?? draft.modelId : draft.modelId;
-  if (draft.originalModelId !== undefined && (channel.type !== 'image2pro' || typeof draft.originalModelId !== 'string' || !original.result.models.some(row => row.modelId === originalId))) throw fail('原模型不存在，请重新打开后编辑',409);
+  const editingFunAi = channel.type === 'funai' && draft.originalModelId === draft.modelId;
+  if (draft.originalModelId !== undefined && ((!editingFunAi && channel.type !== 'image2pro') || typeof draft.originalModelId !== 'string' || !original.result.models.some(row => row.modelId === originalId))) throw fail('原模型不存在，请重新打开后编辑',409);
   const assertVersion = (current: typeof original) => {
     if (!current.result.canAdd) throw fail(current.result.addUnavailableReason!, 409);
     if (channel.type === 'huss') {
@@ -494,6 +523,7 @@ export async function saveChannelModelConfiguration(channelId: number, draft: Ch
     }
     if (current.result.version !== version) throw fail('渠道模型配置已变化，请重新打开后保存', 409);
     const existing = current.result.models.find(row => row.modelId === originalId);
+    if (channel.type === 'funai' && existing && !editingFunAi) throw fail('本站模型 ID 已存在，请选择已有模型进行编辑', 409);
 
     if (existing && channel.type === 'apipath' && Boolean(existing.apipathManual) !== Boolean(draft.apipathManual)) throw fail('已有模型须保留原录入方式', 409);
     if (existing && (!existing.editable || channel.type !== 'image2pro' && !existing.capabilities.includes(draft.kind))) throw fail('此模型使用已有接入配置，不能通过通用入口更换协议或能力', 409);
@@ -507,6 +537,9 @@ export async function saveChannelModelConfiguration(channelId: number, draft: Ch
       }
     }
     const occupied = current.savedModels.get(originalId);
+    if (channel.type === 'funai' && current.savedModels.has(FUNAI_MODEL_PREFIX + draft.displayName.trim())) {
+      throw fail('显示名称已被现有模型的公开 ID 占用', 409);
+    }
     const detached = occupied && !existing && manualModels().get(draft.modelId) === occupied.id
       && occupied.provider === channel.type && occupied.isActive === 0
       && JSON.parse(occupied.capabilities).includes(draft.kind)
@@ -527,7 +560,7 @@ export async function saveChannelModelConfiguration(channelId: number, draft: Ch
   assertVersion(original);
   const manual = channel.type === 'apipath' && draft.apipathManual === true;
   const manualProtocol = Boolean(protocol && channelVideoProtocols[protocol].manualOnly);
-  const catalogEntry = channel.type === 'hmstudio' || manualProtocol
+  const catalogEntry = channel.type === 'funai' || channel.type === 'hmstudio' || manualProtocol
     ? { id: draft.upstreamModel, kind: draft.kind as 'video' | 'image', limits: draft.limits }
     : manual ? manualApipathEntry(channelId, draft) : (await fetchCatalog(channel)).find(entry => entry.id === draft.upstreamModel);
   if (!catalogEntry) throw fail('该上游型号未出现在此 Key 的授权目录中，或不支持在此添加', 409);
@@ -575,11 +608,12 @@ export async function saveChannelModelConfiguration(channelId: number, draft: Ch
     const cost = originalRoute?.upstreamModel === draft.upstreamModel ? originalRoute : undefined;
     const { limits } = draft;
     const route: ModelRoute = {
+      ...(live.type === 'funai' ? { funai: { protocol: draft.funai!.protocol } } : {}),
       ...(live.type === 'muye' ? {muye:(catalogEntry as ChannelModelCatalogEntry).muye} : {}),
       ...(live.type==='huss'&&draft.kind==='video'?{huss:{protocol:'unified-v1' as const}}:{}),
       ...(channel.type === 'apipath' && (catalogEntry as ApipathCatalogEntry).apipath ? { apipath: (catalogEntry as ApipathCatalogEntry).apipath } : {}),
       ...(protocol === 'snumom' && draft.kind === 'video' ? { snumom: structuredClone(draft.snumom!) } : {}),
-      id: originalRoute?.id ?? (live.type === 'huss' ? HUSS_CONFIGURATION_PREFIX : manual ? APIPATH_MANUAL_ROUTE_PREFIX : live.type === 'apipath' ? 'admin-channel-model-apipath-' : live.type === 'image2pro' ? 'admin-channel-model-image2pro-' : live.type === 'muye' ? MUYE_MODEL_ROUTE_PREFIX : live.type === 'pokoo' ? POKOO_MODEL_ROUTE_PREFIX : live.type === 'maxforai' ? MAXFORAI_MODEL_ROUTE_PREFIX : live.type === 'xdeal' ? XDEAL_MODEL_ROUTE_PREFIX : live.type === 'hmstudio' ? HM_STUDIO_MODEL_ROUTE_PREFIX : protocol ? channelVideoProtocols[protocol].prefix : CHANNEL_MODEL_ROUTE_PREFIX) + randomUUID(), channelId, executionModel: draft.modelId,
+      id: originalRoute?.id ?? (live.type === 'funai' ? FUNAI_MODEL_ROUTE_PREFIX : live.type === 'huss' ? HUSS_CONFIGURATION_PREFIX : manual ? APIPATH_MANUAL_ROUTE_PREFIX : live.type === 'apipath' ? 'admin-channel-model-apipath-' : live.type === 'image2pro' ? 'admin-channel-model-image2pro-' : live.type === 'muye' ? MUYE_MODEL_ROUTE_PREFIX : live.type === 'pokoo' ? POKOO_MODEL_ROUTE_PREFIX : live.type === 'maxforai' ? MAXFORAI_MODEL_ROUTE_PREFIX : live.type === 'xdeal' ? XDEAL_MODEL_ROUTE_PREFIX : live.type === 'hmstudio' ? HM_STUDIO_MODEL_ROUTE_PREFIX : protocol ? channelVideoProtocols[protocol].prefix : CHANNEL_MODEL_ROUTE_PREFIX) + randomUUID(), channelId, executionModel: draft.modelId,
       upstreamModel: draft.upstreamModel, enabled: draft.routeEnabled ?? originalRoute?.enabled ?? true, limits,
       cost: cost?.cost ?? null, costUnit: cost?.costUnit ?? 'unknown',
       resolutionCosts: cost?.resolutionCosts ?? {}, priority: originalRoute?.priority ?? live.priority,

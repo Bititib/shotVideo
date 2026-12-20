@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { channelVideoProtocols, type ChannelModelCatalogEntry, type ChannelModelConfiguration, type ChannelModelConfigurations,
   type ChannelModelDraft, type ChannelModelRequestPreview } from '../../../shared/channelModelConfiguration';
 import type { V6kRequestSample } from '../../../shared/v6kModelConfiguration';
+import { funAiModelKind, funAiModelLimits, isFunAiGeminiImage } from '../../../shared/funAi';
 import { defaultRoutingLimits, type DurationRule, type MediaKind } from '../../../shared/modelRouting';
 import { adminApi } from '../api/admin';
 import AdminDrawer from './AdminDrawer';
@@ -51,10 +52,14 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
   const [baseline, setBaseline] = useState('');
   const [nextSelection, setNextSelection] = useState<ChannelModelConfiguration | 'new' | 'close' | null>(null);
 
-  const select = useCallback((next: ChannelModelConfiguration | 'new' | null, manual = false) => {
-    const value = next === 'new' ? { ...blank(), ...(manual ? { apipathManual: true } : {}) } : next?.editable && (next.limits || next.capabilities.includes('text'))
+  const select = useCallback((next: ChannelModelConfiguration | 'new' | null, channel?: ChannelModelConfigurations | null) => {
+    const value: ChannelModelDraft | null = next === 'new' ? { ...blank(),
+      ...(channel?.apipath ? { apipathManual: true } : {}),
+      ...(channel?.funai ? { funai: { protocol: 'videos' as const } } : {}),
+    } : next?.editable && (next.limits || next.capabilities.includes('text'))
       ? { modelId: next.modelId, displayName: next.displayName, upstreamModel: next.upstreamModel,
         ...(next.apipathManual ? { apipathManual: true } : {}),
+        ...(next.funai ? { funai: next.funai } : {}),
         kind: next.capabilities.includes('text') ? 'text' as const : next.capabilities.includes('video') ? 'video' as const : 'image' as const, limits: next.limits ?? defaultRoutingLimits(),
         specificationEnabled: next.specificationEnabled, routeEnabled: next.routeEnabled, snumom: next.snumom }
       : null;
@@ -77,16 +82,20 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
     return () => { active = false; };
   }, [channelId, reload, select]);
 
-  const currentValues = draft && {...draftWithFields(draft, resolutions, ratios, seconds), ...(data?.image2pro && selected ? {originalModelId:selected.modelId} : {})};
+  const currentValues = draft && {...draftWithFields(draft, resolutions, ratios, seconds),
+    ...((data?.image2pro || data?.funai) && selected ? { originalModelId: selected.modelId } : {})};
   const serialized = JSON.stringify(currentValues && draftWithFields(draft!, resolutions, ratios, seconds));
   const dirty = currentValues && serialized !== baseline;
-  useEffect(() => { setPreview(null); }, [serialized]);
+  useEffect(() => {
+    setPreview(null);
+    if (data?.funai) setSample({});
+  }, [serialized, data?.funai]);
   const matching = data?.models.filter(model => [model.modelId, model.displayName, model.upstreamModel]
     .some(value => value.toLowerCase().includes(search.trim().toLowerCase()))) ?? [];
 
   function choose(next: ChannelModelConfiguration | 'new' | 'close') {
     if (next === 'close') { onClose(); return; }
-    select(next, data?.apipath === true);
+    select(next, data);
     setNextSelection(null);
     setError('');
     setNotice('');
@@ -168,6 +177,10 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
   async function save(event: FormEvent) {
     event.preventDefault();
     if (!currentValues || !data || busy) return;
+    if (data.funai && !selected && data.models.some(row => row.modelId === currentValues.modelId)) {
+      setError('本站 API 模型 ID 已存在。请使用新的 ID，或在模型列表中查看已有配置。');
+      return;
+    }
     setBusy(true);
     setError('');
     try {
@@ -202,10 +215,30 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
   const maxforai = data?.maxforai === true;
   const xdeal = data?.xdeal === true;
   const hmstudio = data?.hmstudio === true;
-  const manual = (apipath && draft?.apipathManual === true) || hmstudio || Boolean(protocol?.manualOnly);
+  const funai = data?.funai === true;
+  const funAiModel = funai ? draft?.upstreamModel.trim() || '' : '';
+  const presetKind = funAiModel && funAiModelKind(funAiModel);
+  const preset = presetKind ? funAiModelLimits(funAiModel) : null;
+  const funAiVideo = funai && draft?.kind === 'video';
+  const fixedImageResolution = draft?.kind === 'image' && !snumom && !image2pro && !huss && !muye && !pokoo && !maxforai && !xdeal && !hmstudio && !funai;
+  const manual = (apipath && draft?.apipathManual === true) || hmstudio || funai || Boolean(protocol?.manualOnly);
+  const showMediaLimits = Boolean(protocol?.multimedia && draft?.kind === 'video' || huss || image2pro
+    || (muye || pokoo || maxforai || xdeal || hmstudio) && draft?.kind === 'video' || apipath && (!manual || draft?.kind === 'video'));
   const chooseFromCatalog = huss || apipath && !manual || image2pro || muye || pokoo || maxforai || xdeal || wanfeng || yinhe || asyncVideo || data?.protocol === 'megaby' || snumom;
   const upstreamPricing = catalog?.find(entry => entry.id === draft?.upstreamModel)?.upstreamPricing;
   const availableModels = image2pro || apipath || huss || muye || pokoo || maxforai || xdeal || yinhe ? catalog : catalog?.filter(entry => !data?.models.some(row => row.modelId !== selected?.modelId && row.upstreamModel === entry.id));
+
+  function setFunAiKind(kind: MediaKind, usePreset = false) {
+    if (!draft) return;
+    const limits = usePreset && preset ? preset : blank().limits;
+    const protocol = kind === 'video' ? 'videos' : isFunAiGeminiImage(funAiModel) ? 'gemini' : 'images';
+    setDraft({ ...draft, kind, funai: { protocol }, limits });
+    setResolutions(limits.resolutions.join(','));
+    setRatios(limits.ratios.join(','));
+    setSeconds(limits.duration.values.join(','));
+    setError('');
+    setNotice(usePreset ? '已填入该型号的接入协议和规格，请核对后保存。' : '');
+  }
 
   return <AdminDrawer modal panelClassName="v6k-model-dialog" title={channelName + ' · 模型与参数'}
     blocked={busy} onClose={() => navigate('close')}>
@@ -290,13 +323,27 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
                     <option value={selected.upstreamModel}>{selected.upstreamModel}</option>}
                   {availableModels?.map(entry => <option key={entry.id} value={entry.id} disabled={Boolean(entry.unavailableReason) || huss && data?.models.some(row=>row.modelId!==selected?.modelId&&row.upstreamModel===entry.id)}>{entry.id}{entry.unavailableReason ? '（暂不可配置）' : ''}{apipath && !entry.limits ? '（需手填规格）' : ''}</option>)}
                 </select> : <input className={field} value={draft.upstreamModel} required list={catalog ? 'channel-model-catalog' : undefined}
-                  onChange={event => setDraft({ ...draft, upstreamModel: event.target.value })} />}</label>
+                  onChange={event => {
+                    if (funai) setNotice('');
+                    setDraft({ ...draft, upstreamModel: event.target.value });
+                  }} />}</label>
                 {huss || image2pro || muye || pokoo || maxforai || xdeal || apipath && !manual ? <label>模型类型<input className={field} readOnly value={kindLabels[draft.kind]} /></label> : protocol ? <label>接入协议<input className={field} value={snumom && draft.kind==='image' ? 'snumom 图片 JSON · 按次' : protocol.label} readOnly /></label> : <label>生成类型<select className={field} value={draft.kind} disabled={Boolean(selected)}
                   onChange={event => {
                     const nextKind = event.target.value as ChannelModelDraft['kind'];
+                    if (funai && nextKind !== 'text') return setFunAiKind(nextKind);
                     setDraft({ ...draft, kind: nextKind, ...(manual ? { limits: defaultRoutingLimits() } : {}) });
                     setResolutions(nextKind === 'image' ? (manual ? 'default' : '1K') : '');
-                  }}><option value="video">视频</option><option value="image">图片</option>{!apipath && !hmstudio && <option value="text">文本</option>}</select></label>}
+                  }}><option value="video">视频</option><option value="image">图片</option>{!apipath && !hmstudio && !funai && <option value="text">文本</option>}</select></label>}
+                {funai && <label>接入协议{funAiVideo ? <input className={field} readOnly value="异步视频 · /v1/videos" />
+                  : <select className={field} value={draft.funai?.protocol} required onChange={event => {
+                    const protocol = event.target.value === 'gemini' ? 'gemini' : 'images';
+                    setDraft({ ...draft, funai: { protocol }, limits: { ...draft.limits, qualities: [] } });
+                  }}>
+                    <option value="images">OpenAI 异步图片 · /v1/videos</option>
+                    <option value="gemini">Gemini 图片 · generateContent</option>
+                  </select>}</label>}
+                {funai && presetKind && (!selected || presetKind === draft.kind) &&
+                  <div className="self-end"><button type="button" className={button} onClick={() => setFunAiKind(presetKind, true)}>填入该型号规格</button></div>}
               </div>
               {muye && <p className="v6k-field-help">牧野使用 OpenAI 兼容接口。新模型默认停用，请先核对画幅、时长、参考素材上限和本站售价。部分型号会额外收取参考视频时长费用。</p>}
               {image2pro && <p className="v6k-field-help">本站 ID、显示名称和上游均可编辑；模型类型由所选授权上游决定。跨类型保存后会停用，请核对本站计费后重新启用。</p>}
@@ -309,7 +356,9 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
                 </details>}
                 {huss && <p className="v6k-field-help">展示当前 Key 的完整授权列表。视频参数读取实时统一能力目录；未返回可用能力的型号会标注原因。选择后自动填写规格；新模型默认停用，售价另行设置。已删除的本站模型不会被同步恢复。</p>}
                 {wanfeng && <p className="v6k-field-help">公开目录用于配置模型，实际可用型号取决于晚风 Key 的权限。</p>}
-                {manual && <p className="v6k-field-help">填写上游原始型号，按模型说明填写规格。保存后使用渠道 API Key，新模型默认停用。</p>}
+                {funai && <p className="v6k-field-help">本站 ID 不加 funai- 前缀。请按上游说明选择协议并填写规格，保存时不会校验上游授权。多个分辨率和比例用逗号分隔。
+                  {funAiVideo ? '首尾帧计入参考图上限，不能与普通参考图混用。' : '支持 1K、2K、4K。'}</p>}
+                {manual && !funai && <p className="v6k-field-help">填写上游原始型号，按模型说明填写规格。保存后使用渠道 API Key，新模型默认停用。</p>}
                 {apipath && !manual && <p className="v6k-field-help">列出渠道 API Key 返回的全部型号。已核实的规格会自动填入，其余型号可选中后手填图片或视频规格。</p>}
                 {catalog && !manual && <>
                   {!chooseFromCatalog && <datalist id="channel-model-catalog">{availableModels?.map(({ id }) => <option key={id} value={id} />)}</datalist>}
@@ -343,31 +392,41 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
                   {image2pro && draft.kind === 'image' && <p>分辨率和比例可用逗号分隔多个选项，例如 1K,2K 和 1:1,16:9。目录未公布时可按模型说明配置；接口最多接收 16 张参考图，实际支持数量由模型决定。</p>}
                   {asyncVideo && <p>画幅与时长可从授权目录给出的选项中选择，分辨率由上游决定。</p>}</div>
                 <div className="v6k-spec-grid">
-                  {!asyncVideo && <label>{draft.kind === 'image' && !snumom && !image2pro && !huss && !muye && !pokoo && !maxforai && !xdeal && !hmstudio ? '固定分辨率' : '可选分辨率'}<input className={field} value={resolutions} required
-                    readOnly={draft.kind === 'image' && !snumom && !image2pro && !huss && !muye && !pokoo && !maxforai && !xdeal && !hmstudio && !(manual && draft.upstreamModel === 'gpt-image-2-5-sunburst')} placeholder={draft.kind === 'image' ? '2K' : '例如 720p,1080p'}
+                  {!asyncVideo && <label>{fixedImageResolution ? '固定分辨率' : '可选分辨率'}<input className={field} value={resolutions} required
+                    readOnly={fixedImageResolution && !(manual && draft.upstreamModel === 'gpt-image-2-5-sunburst')} placeholder={draft.kind === 'image' ? '2K' : '例如 720p,1080p'}
                     onChange={event => setResolutions(event.target.value)} /></label>}
                   <label>可选比例<input className={field} value={ratios} placeholder="例如 16:9,9:16" required onChange={event => setRatios(event.target.value)} /></label>
                   <label>最多参考图<input className={field} type="number" min="0" value={draft.limits.maxImages}
+                    max={funai ? (funAiVideo ? preset?.maxImages : draft.funai?.protocol === 'gemini' ? 14 : 16) : undefined}
                     onChange={event => setLimits({ maxImages: Number(event.target.value) })} /></label>
                   <label>最少参考图<input className={field} type="number" min="0" max={draft.limits.maxImages} value={draft.limits.minImages}
                     onChange={event => setLimits({ minImages: Number(event.target.value) })} /></label>
-                  {(protocol?.multimedia && draft.kind==='video' || huss || image2pro || (muye || pokoo || maxforai || xdeal || hmstudio) && draft.kind === 'video' || apipath && (!manual || draft.kind === 'video')) && <>
-                    <label>最多参考视频<input className={field} type="number" min="0" max="100" value={draft.limits.maxVideos}
-                      onChange={event => setLimits({ maxVideos: Number(event.target.value) })} /></label>
-                    <label>最多参考音频<input className={field} type="number" min="0" max="100" value={draft.limits.maxAudios}
-                      onChange={event => setLimits({ maxAudios: Number(event.target.value) })} /></label>
+                  {(showMediaLimits || funAiVideo) && <>
+                    {(!funAiVideo || Boolean(preset?.maxVideos || draft.limits.maxVideos)) && <label>最多参考视频<input className={field} type="number" min="0" max={funAiVideo ? preset?.maxVideos ?? 0 : 100}
+                      value={draft.limits.maxVideos} onChange={event => setLimits({ maxVideos: Number(event.target.value) })} /></label>}
+                    {(!funAiVideo || Boolean(preset?.maxAudios || draft.limits.maxAudios)) && <label>最多参考音频<input className={field} type="number" min="0" max={funAiVideo ? preset?.maxAudios ?? 0 : 100}
+                      value={draft.limits.maxAudios} onChange={event => setLimits({ maxAudios: Number(event.target.value) })} /></label>}
                     <label>参考素材合计上限<input className={field} type="number" min="0" max="300" value={draft.limits.maxReferences ?? ''}
                       onChange={event => setLimits({ maxReferences: event.target.value ? Number(event.target.value) : undefined })} /></label>
                   </>}
-                  {(huss || wanfeng || image2pro || snumom && draft.kind === 'video' || (muye || maxforai || xdeal || hmstudio) && draft.kind === 'video' || apipath && (!manual || draft.kind === 'video')) && <>
+                  {(funAiVideo || huss || wanfeng || image2pro || snumom && draft.kind === 'video' || (muye || maxforai || xdeal || hmstudio) && draft.kind === 'video' || apipath && (!manual || draft.kind === 'video')) && <>
                     <label><input type="checkbox" checked={draft.limits.firstFrame}
-                      onChange={event => setLimits({ firstFrame: event.target.checked, ...(snumom && !event.target.checked ? { lastFrame: false } : {}) })} />独立首帧</label>
-                    <label><input type="checkbox" checked={draft.limits.lastFrame} disabled={snumom && !draft.limits.firstFrame}
+                      disabled={funAiVideo && preset?.firstFrame === false && !draft.limits.firstFrame}
+                      onChange={event => setLimits({ firstFrame: event.target.checked, ...((snumom || funAiVideo) && !event.target.checked ? { lastFrame: false } : {}) })} />独立首帧</label>
+                    <label><input type="checkbox" checked={draft.limits.lastFrame}
+                      disabled={(snumom || funAiVideo) && !draft.limits.firstFrame || funAiVideo && preset?.lastFrame === false && !draft.limits.lastFrame}
                       onChange={event => setLimits({ lastFrame: event.target.checked })} />独立尾帧</label>
                   </>}
                   {draft.kind === 'image' && <label>最多输出图片<input className={field} type="number" min="1" max="4" value={draft.limits.maxOutputs} readOnly={apipath || snumom}
                     onChange={event => setLimits({ maxOutputs: Number(event.target.value) })} /></label>}
                 </div>
+                {funai && draft.funai?.protocol === 'images' && <fieldset className="v6k-model-switches">
+                  <legend>可选质量档位</legend>
+                  {['low', 'medium', 'high'].map(quality => <label key={quality}><input type="checkbox" checked={draft.limits.qualities.includes(quality)}
+                    disabled={presetKind === 'image' && !preset?.qualities.includes(quality) && !draft.limits.qualities.includes(quality)}
+                    onChange={event => setLimits({ qualities: event.target.checked ? [...draft.limits.qualities, quality] : draft.limits.qualities.filter(item => item !== quality) })} />
+                    {quality}</label>)}
+                </fieldset>}
                 {snumom && draft.kind==='image' && <p>每次生成 1 张，按次计费。请在“关联型号与价格”设置售价后启用。</p>}
                 {snumom && draft.kind==='video' && <fieldset><legend>snumom 同接口计费规则</legend>
                   <p>仅适用于 /v1/videos JSON 协议。按次/按秒不适用于 Token 计费型号。售价请到“关联型号与价格”单独设置；不会自动修改已有价格。</p>
@@ -380,6 +439,8 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
                     onChange={e=>setLimits({defaultSeconds:e.target.value?Number(e.target.value):undefined})}/></label>
                 </fieldset>}
                 {draft.kind === 'video' && <div className="v6k-duration-toolbar">
+                  {funAiVideo && <label>默认秒数<input className={field} type="number" min="1" placeholder="留空使用首个可选时长"
+                    value={draft.limits.defaultSeconds ?? ''} onChange={event => setLimits({defaultSeconds: event.target.value ? Number(event.target.value) : undefined})} /></label>}
                   <label>时长规则<select className={field} value={draft.limits.duration.mode}
                     onChange={event => setLimits({ duration: { ...draft.limits.duration, mode: event.target.value as DurationRule['mode'] } })}>
                     <option value="range">连续范围</option><option value="options">指定秒数</option><option value="fixed">固定时长</option>
@@ -420,16 +481,19 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
             {draft.kind !== 'text' && <div className="v6k-sample-grid">
               {draft.kind === 'video' && <label>样例时长<input className={field} type="number" min="1" value={sample.seconds ?? ''}
                 onChange={event => { setPreview(null); setSample({ ...sample, seconds: event.target.value ? Number(event.target.value) : undefined }); }} /></label>}
-              {(muye || huss || image2pro || apipath) && draft.kind === 'video' && <>
-                {draft.limits.firstFrame && <label><input type="checkbox" checked={sample.firstFrame??false} onChange={event=>{setPreview(null);setSample({...sample,firstFrame:event.target.checked});}}/>样例首帧</label>}
-                {draft.limits.lastFrame && <label><input type="checkbox" checked={sample.lastFrame??false} onChange={event=>{setPreview(null);setSample({...sample,lastFrame:event.target.checked});}}/>样例尾帧</label>}
+              {(funai || muye || huss || image2pro || apipath) && draft.kind === 'video' && <>
+                {draft.limits.firstFrame && <label><input type="checkbox" checked={sample.firstFrame??false} onChange={event=>{
+                  setPreview(null);
+                  setSample({ ...sample, firstFrame: event.target.checked, ...(funAiVideo && !event.target.checked ? { lastFrame: false } : {}) });
+                }}/>样例首帧</label>}
+                {draft.limits.lastFrame && <label><input type="checkbox" checked={sample.lastFrame??false} disabled={funAiVideo && !sample.firstFrame} onChange={event=>{setPreview(null);setSample({...sample,lastFrame:event.target.checked});}}/>样例尾帧</label>}
               </>}
               {(['ratio', 'resolution'] as const).map(key => <label key={key}>{key === 'ratio' ? '样例比例' : '样例分辨率'}
                 <select className={field} value={sample[key] ?? ''} onChange={event => { setPreview(null); setSample({ ...sample, [key]: event.target.value || undefined }); }}>
                   <option value="">使用规格默认值</option>
                   {split(key === 'ratio' ? ratios : resolutions).map(value => <option key={value}>{value}</option>)}
                 </select></label>)}
-              {(['images', 'videos', 'audios'] as const).filter(key => key === 'images' || (draft.kind === 'video' && (muye || protocol?.multimedia) || huss || image2pro || apipath)).map(key =>
+              {(['images', 'videos', 'audios'] as const).filter(key => key === 'images' || funAiVideo && (key === 'videos' ? draft.limits.maxVideos : draft.limits.maxAudios) > 0 || (draft.kind === 'video' && (muye || protocol?.multimedia) || huss || image2pro || apipath)).map(key =>
                 <label key={key}>{{ images: '样例图片数', videos: '样例视频数', audios: '样例音频数' }[key]}
                   <input className={field} type="number" min="0" max="100" value={sample[key] ?? ''}
                     onChange={event => { setPreview(null); setSample({ ...sample, [key]: event.target.value ? Number(event.target.value) : undefined }); }} /></label>)}

@@ -201,6 +201,8 @@ curl -X POST "https://你的域名/v1/images/generations" \
 }
 ```
 
+部分图片任务已受理但仍在处理时，接口会返回 HTTP 202、`task_id` 和 `status_url`。请使用提交时的 API Key 对 `status_url` 发起 GET 请求，按 `poll_after_ms` 提示的毫秒数继续查询。完成后从 `data[].url` 读取结果。若返回 `requires_review: true`，请保留任务编号并联系管理员核实，避免重新提交生成请求。
+
 ## 5. 图片编辑
 
 ```http

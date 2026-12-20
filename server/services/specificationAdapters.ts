@@ -64,7 +64,7 @@ import { isAsyncVideoChannel, buildAsyncVideoPayload, asyncVideoCreateUrl, pollA
 import fs from 'node:fs';
 import { extractImageUpstreamTaskId, imageResponseEvidence, type ImageResponseEvidence } from './imageTaskMetadataService.js';
 import { isFunAiChannel, funAiBaseUrl, buildFunAiVideoPayload, pollFunAiTask, generateFunAiImage, FunAiApiError } from './funAiAdapter.js';
-import { validateFunAiReferenceMode } from './funAiAdapter.js';
+import { funAiCredential, funAiReceiptId, readFunAiSubmission, normalizeFunAiTask, validateFunAiReferenceMode } from './funAiAdapter.js';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { RouteCandidate } from './modelRoutingService.js';
@@ -153,7 +153,8 @@ export function validateSpecificationVideoParameters(request: SpecificationReque
       }
       if (generateAudio !== undefined && typeof generateAudio !== 'boolean') throw new Error('晚风生成音频参数须为布尔值');
     }
-    if (isFunAiChannel(target.channel)) validateFunAiReferenceMode(target.route.upstreamModel, request);
+    if (target.route.funai) buildFunAiVideoPayload(target.route.upstreamModel, request, target.route, true);
+    else if (isFunAiChannel(target.channel)) validateFunAiReferenceMode(target.route.upstreamModel, request);
     if (target.channel.type === 'hmstudio' && request.body.function_mode !== undefined) {
       const error = validateHmStudioAdditionalVideoInput(getHmStudioPublicVideoModel(target.route.upstreamModel), {
         seconds: request.input.seconds, ratio: request.input.ratio, resolution: request.input.resolution,
@@ -232,6 +233,14 @@ async function post(url: string, channel: any, payload: unknown, onStarting: () 
     throw new SpecificationUpstreamError(transportDiagnostic(channel.type || 'OpenAI-compatible', '提交连接；请核实原请求', e, channel.apiKey), notSent, !notSent);
   }
   onResponse?.(evidenceFor(undefined, response.headers, response.status, 'headers_received'));
+  if (channel.configuredFunAi) {
+    try {
+      return await readFunAiSubmission(response, channel, '视频提交');
+    } catch (error: any) {
+      const rejected = error instanceof FunAiApiError && error.confirmedFailure;
+      throw new SpecificationUpstreamError(error.message, false, !rejected, false, response.status, rejected);
+    }
+  }
   if (!response.ok) {
     let text: string;
     try { text = await response.text(); }
@@ -642,8 +651,21 @@ export async function submitSpecificationVideo(target: RouteCandidate, request: 
     try {
       const refs = (items: string[]) => items.map(s => s.startsWith('data:') ? s : publishSpecificationAsset(s, request.publicBaseUrl));
       payload = buildFunAiVideoPayload(model, { ...request, images: refs(request.images), videos: refs(request.videos), audios: refs(request.audios),
-        firstFrame: request.firstFrame ? refs([request.firstFrame])[0] : '', lastFrame: request.lastFrame ? refs([request.lastFrame])[0] : '' });
+        firstFrame: request.firstFrame ? refs([request.firstFrame])[0] : '', lastFrame: request.lastFrame ? refs([request.lastFrame])[0] : '' }, target.route);
     } catch (error: any) { throw new SpecificationUpstreamError(error.message, true); }
+    if (target.route.funai) {
+      const credential = funAiCredential(c);
+      const job = await post(funAiBaseUrl(c.baseUrl) + '/v1/videos', { ...c, configuredFunAi: true }, payload, () => onStarting({ funAiCredential: credential }));
+      const id = funAiReceiptId(job);
+      onStarting({ videoId: id, upstreamTaskId: id });
+      if (['failed', 'cancelled', 'completed'].includes(job.status)) {
+        let task;
+        try { task = normalizeFunAiTask(job, c, id); }
+        catch { return id; } // If the result URL is malformed, query the persisted task.
+        onStarting({ funAiInitialTask: { ...task, taskId: id } });
+      }
+      return id;
+    }
     const job = await post(funAiBaseUrl(c.baseUrl) + '/v1/videos', c, payload, onStarting);
     if (!['string','number'].includes(typeof job?.id) || !String(job.id).trim()) throw new SpecificationUpstreamError('FunAI 未返回任务 ID，请核实原请求', false, true);
     return String(job.id);
@@ -1124,7 +1146,7 @@ export async function generateSpecificationImage(target: RouteCandidate, request
       const notSent = ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'].includes(e?.cause?.code || e?.code);
       throw new SpecificationUpstreamError(transportDiagnostic(c.type || 'OpenAI-compatible', '图片提交连接失败', e, c.apiKey), notSent, !notSent);
     }
-    if (init?.method?.toUpperCase() === 'POST' && !response.ok && !isPidoiImageChannel(c)) {
+    if (init?.method?.toUpperCase() === 'POST' && !response.ok && !isPidoiImageChannel(c) && !isFunAiChannel(c)) {
       const text = await response.text();
       throw submissionFailure(response.status, c.apiKey ? text.split(c.apiKey).join('[REDACTED]') : text, c, false, response.headers);
     }
@@ -1135,7 +1157,7 @@ export async function generateSpecificationImage(target: RouteCandidate, request
     return response;
   };
   if (isFunAiChannel(c)) {
-    try { return await generateFunAiImage(c, model, request, trackedFetch, onSubmitted); }
+    try { return await generateFunAiImage(c, model, request, trackedFetch, onSubmitted, undefined, target.route); }
     catch (error: any) {
       if (error instanceof SpecificationUpstreamError) throw error;
       if (error instanceof FunAiApiError) throw new SpecificationUpstreamError(error.message, false, error.uncertain, false, error.status, error.confirmedFailure);

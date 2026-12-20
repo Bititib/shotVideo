@@ -670,7 +670,7 @@ export default function ChannelsPage() {
               {edit.type === 'huss' && <p className="text-xs leading-5 text-zinc-400">使用 HUSS API Key，同步该 Key 可用的已接入视频型号与 Midjourney V8.2。Midjourney 支持 1K/2K、一张普通参考图及风格参数；新模型需配置售价后启用。</p>}
               {edit.type === ZHIYING_CHANNEL_TYPE && <p className="text-xs leading-5 text-zinc-400">保存智赢 API Key 后可同步 {ZHIYING_VIDEO_MODELS.map(zhiyingVideoDisplayName).join(' 和 ')}。新模型配置本站售价后可启用。</p>}
               {edit.type === 'mj' && <p className="text-xs leading-5 text-zinc-400">保存密钥后同步 MJ 图片模型，配置按次售价后启用。支持 1K、最多 6 张参考图；一次任务返回 4 张图片，仅收一次费用，结果自动保存到素材库。</p>}
-              {edit.type === 'funai' && <p className="text-xs leading-5 text-zinc-400">保存密钥后同步图片与视频模型。新模型默认停用，配置售价后启用；图片按 1K、2K、4K 分别建立入口。生成结果不确定时保留原任务，避免重复扣费。</p>}
+              {edit.type === 'funai' && <p className="text-xs leading-5 text-zinc-400">保存渠道后，在“模型与参数”中手动添加图片或视频模型，也可以同步已接入的型号。手动添加的图片模型可设多个分辨率。新模型默认停用，请配置售价后启用。</p>}
               {edit.type === 'zongheng-v6k' && <p className="text-xs leading-5 text-zinc-400">填写 V6K 新站令牌并同步当前可用视频模型。新模型默认停用，请核对时长、清晰度及参考素材限制，并配置本站售价后启用；不导入旧站型号和旧站售价。</p>}
               {edit.type === 'wx-haidiyue' && (
                 <section aria-labelledby="haidi-face-split-title" className="rounded-2xl border border-emerald-500/20 bg-emerald-500/[0.04] p-3.5 sm:p-4">

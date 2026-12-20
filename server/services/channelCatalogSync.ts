@@ -15,7 +15,9 @@ export async function syncFunAiModels(channel: FunAiChannel & BaseChannelMeta) {
     const entries: ChannelModelRegistrationItem[] = [];
     const warnings: string[] = [];
     // Only refresh availability for products owned by this adapter, never unrelated manual bindings.
-    const unavailable = new Set(channelCatalogBindings(sqlite, state.channel)?.keys());
+    const unavailable = new Set([...(channelCatalogBindings(sqlite, state.channel)?.keys() ?? [])]
+      .filter(id => id.startsWith(FUNAI_MODEL_PREFIX)));
+    const manualIds = new Set(state.specs.filter(spec => spec.routes.some(route => route.funai)).map(spec => spec.modelId));
     for (const upstream of ids) {
       const kind = funAiModelKind(upstream);
       if (!kind || upstream === FUNAI_OMNI_FLASH_ENTRY) { skipped++; continue; }
@@ -23,6 +25,12 @@ export async function syncFunAiModels(channel: FunAiChannel & BaseChannelMeta) {
       const limits = funAiModelLimits(upstream);
       for (const resolution of kind === 'image' ? limits.resolutions : ['']) {
         const modelId = resolution ? imageSpecificationId(family, resolution) : family;
+        const publicId = modelId.slice(FUNAI_MODEL_PREFIX.length);
+        if (manualIds.has(publicId)) {
+          warnings.push('本站 ID ' + publicId + ' 已由手动配置使用，跳过同名同步型号。');
+          skipped++;
+          continue;
+        }
         unavailable.delete(modelId);
         const omniUpgrade = upstream === FUNAI_OMNI_FLASH_11_MODEL;
         if (omniUpgrade && state.mapping[modelId] === FUNAI_OMNI_FLASH_ENTRY) state.mapping[modelId] = upstream;

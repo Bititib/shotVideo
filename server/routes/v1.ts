@@ -28,7 +28,7 @@ import { isZonghengChannel, zonghengBaseUrl, buildZonghengVideoPayload, validate
 import { prepareZonghengMedia, validateZonghengMedia } from '../services/zonghengMediaService.js';
 import { patchZonghengTask, reviewZonghengTask, zonghengOrder, recordZonghengSubmissionError, acceptZonghengVideoReceipt } from '../services/zonghengTaskService.js';
 import { generateZonghengImages } from '../services/zonghengImageService.js';
-import { handleSpecificationGeneration } from '../services/specificationGenerationService.js';
+import { handleSpecificationGeneration, privateFunAiIdentifiers } from '../services/specificationGenerationService.js';
 import { getModelSpecification } from '../services/modelRoutingService.js';
 import { CHANNEL_MODEL_ROUTE_PREFIX } from '../../shared/channelModelConfiguration.js';
 import { resolveApiModelId } from '../services/publicModelNameService.js';
@@ -1138,7 +1138,7 @@ export async function handleChatCompletion(req: Request, res: Response, website?
 
 router.post('/chat/completions', (req, res) => handleChatCompletion(req, res));
 
-/** Original HUSS image result; exhausted tokens may still retrieve paid tasks. */
+/** Original image results remain available to their issuing token even when exhausted. */
 router.get('/images/tasks/:id', (req: Request, res: Response) => {
   const key = extractToken(req);
   if (!key) return res.status(401).json({error:'Missing API key'});
@@ -1147,11 +1147,11 @@ router.get('/images/tasks/:id', (req: Request, res: Response) => {
   const match = /^task_([1-9][0-9]*)$/.exec(String(req.params.id));
   const row = match ? db.select().from(contents).where(eq(contents.id,Number(match[1]))).get() : undefined;
   const meta = row ? JSON.parse(row.metadata || '{}') : {};
-  if (!row || row.type !== 'image' || (!meta.hussImage && !meta.muyeImageRequest && !meta.snumomImageRequest) || meta.tokenId !== auth.token.id || row.userId !== (auth.token.userId || 0)) return res.status(404).json({error:'Task not found'});
+  if (!row || row.type !== 'image' || (!meta.hussImage && !meta.muyeImageRequest && !meta.snumomImageRequest && !meta.funAiImage) || meta.tokenId !== auth.token.id || row.userId !== (auth.token.userId || 0)) return res.status(404).json({error:'Task not found'});
   return res.json({task_id:req.params.id,status:row.status,
     phase:row.status === 'completed' ? 'completed' : meta.upstreamGenerated ? 'saving' : row.status,
     poll_after_ms:5000, ...(row.status === 'completed' ? {data:(meta.imageUrls || []).map((url:string) => ({url:issueUploadUrl(url,req.protocol+'://'+req.get('host'))}))} : {}),
-    ...(row.status === 'failed' || meta.requiresReview ? {error:publicGenerationError(meta.error || meta.failureReason || '上游未提供具体原因')} : {})});
+    ...(row.status === 'failed' || meta.requiresReview ? {error:publicGenerationError(meta.error || meta.failureReason || '上游未提供具体原因', privateFunAiIdentifiers(meta))} : {})});
 });
 
 /** POST /v1/images/generations — 图片生成代理转发 */

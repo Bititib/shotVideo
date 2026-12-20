@@ -28,7 +28,7 @@ import { isConfiguredZhiyingModel as isZhiyingVideoModel } from '../services/zhi
 import { isChannelSyncDescription, publicApiModelMetadata } from '../services/publicModelMetadataService.js';
 import { handleSpecificationGeneration, isVideoValidationPath, resumeSpecificationTasks, prepareSpecificationReferenceImages } from '../services/specificationGenerationService.js';
 import { getModelSpecification, specificationAvailable, selectModelRoutes } from '../services/modelRoutingService.js';
-import { specificationRequest } from '../services/specificationGenerationService.js';
+import { normalizeConfiguredFunAiBody, specificationRequest } from '../services/specificationGenerationService.js';
 import { protectVideoSource } from '../middleware/uploadAccess.js';
 import { issueUploadUrl, uploadPath } from '../services/uploadAccess.js';
 import { publishReferenceUrl } from '../services/publicReferenceService.js';
@@ -738,6 +738,11 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
   try { req.body=normalizeSnumomNsfwRequestBody(req.body); } catch(error:any) { return res.status(400).json({error:error.message}); }
   if (isVideoValidationPath(req.path) && !isSnumomWanVideoModel(req.body?.model) && getModelSpecification(resolvePublicModelId(req.body?.model || ''))) {
     try { const spec = getModelSpecification(resolvePublicModelId(req.body.model))!;
+      if (spec.routes.some(route => route.funai)) {
+        req.body = { ...req.body };
+        normalizeConfiguredFunAiBody(req.body, 'video');
+        req.body.aspect_ratio ||= req.body.ratio || (spec.limits.ratios.includes('16:9') ? '16:9' : spec.limits.ratios[0]);
+      }
       if(spec.routes.some(r=>r.snumom)) { req.body={...req.body};normalizeConfiguredSnumomBody(req.body); }
       if (isZhiyingVideoModel(spec.modelId)) {
         req.body = { ...req.body, model: spec.modelId };

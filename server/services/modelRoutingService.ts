@@ -2,7 +2,8 @@ import { validateSnumomImage } from '../../shared/snumomImage.js';
 import { validateSnumomConfiguration } from '../../shared/snumomConfiguration.js';
 import { isSiYueTianManagedVideoModel, siYueTianManagedVideoInputErrors } from '../../shared/siYueTianManagedVideo.js';
 import { isSiYueTianVideoHost } from '../../shared/siYueTianMinimax.js';
-import { CHANNEL_MODEL_ROUTE_PREFIX } from '../../shared/channelModelConfiguration.js';
+import { CHANNEL_MODEL_ROUTE_PREFIX, FUNAI_MODEL_ROUTE_PREFIX } from '../../shared/channelModelConfiguration.js';
+import { validateFunAiConfiguration, FUNAI_MODEL_PREFIX } from '../../shared/funAi.js';
 import { KK_VIDEO_MODEL, KK_VIDEO_SOURCES } from '../../shared/kkVideoRouting.js';
 import { HUSS_MJ_MODEL } from '../../shared/hussMidjourney.js';
 import { bbHssKkManaged } from './bbHssKkMigration.js';
@@ -74,7 +75,9 @@ export function saveModelSpecification(value: ModelSpecification): ModelSpecific
   validateLimits(value.limits);
   const multiResolutionSunburst = value.routes?.length > 0 && value.routes.every(route => route.upstreamModel === APIPATH_SUNBURST) && model.provider === 'apipath'
     && value.limits.resolutions.length > 0 && value.limits.resolutions.every(r => ['1K', '2K', '4K'].includes(r));
-  if (value.kind === 'image' && model.provider !== 'muye' && model.provider !== 'image2pro' && model.provider !== 'snumom' && value.limits.resolutions.length !== 1 && !multiResolutionSunburst && !(value.modelId === HUSS_MJ_MODEL && model.provider === 'huss' && value.limits.resolutions.length > 0 && value.limits.resolutions.every(r => ['1K','2K'].includes(r)))) throw error('图片入口必须固定一个输出分辨率，请为不同分辨率分别创建规格');
+  const manualFunAiImage = model.provider === 'funai' && value.routes?.length > 0
+    && value.routes.every(r => r.funai && typeof r.id === 'string' && r.id.startsWith(FUNAI_MODEL_ROUTE_PREFIX));
+  if (value.kind === 'image' && model.provider !== 'muye' && model.provider !== 'image2pro' && model.provider !== 'snumom' && value.limits.resolutions.length !== 1 && !manualFunAiImage && !multiResolutionSunburst && !(value.modelId === HUSS_MJ_MODEL && model.provider === 'huss' && value.limits.resolutions.length > 0 && value.limits.resolutions.every(r => ['1K','2K'].includes(r)))) throw error('图片入口必须固定一个输出分辨率，请为不同分辨率分别创建规格');
   if (value.imageFamily !== undefined && (value.kind !== 'image' || typeof value.imageFamily !== 'string' || !value.imageFamily.trim() || value.imageFamily !== value.imageFamily.trim() || value.imageFamily.length > 100)) throw error('所属图片模型无效');
   if (value.limits.maxOutputs > (value.kind === 'image' ? 4 : 1)) throw error('图片每次最多 4 张，视频每次只支持 1 条');
   if (!Array.isArray(value.aliases) || !value.aliases.every(id => typeof id === 'string' && rows.some(m => m.modelId === id && JSON.parse(m.capabilities).includes(value.kind)))) throw error('关联的旧模型不存在或生成类型不一致');
@@ -89,6 +92,14 @@ export function saveModelSpecification(value: ModelSpecification): ModelSpecific
   const routes = value.routes.map(r => {
     validateLimits(r.limits);
     const ch = channelRows.find(c => c.id === r.channelId);
+    if (r.funai || typeof r.id === 'string' && r.id.startsWith(FUNAI_MODEL_ROUTE_PREFIX)) {
+      if (ch?.type !== 'funai' || !r.funai || typeof r.id !== 'string' || !r.id.startsWith(FUNAI_MODEL_ROUTE_PREFIX)
+        || r.executionModel !== value.modelId || value.modelId.startsWith(FUNAI_MODEL_PREFIX)) throw error('FunAI 模型与渠道线路不匹配');
+      try {
+        validateFunAiConfiguration(r.upstreamModel, value.kind, r.funai, r.limits);
+        if (value.routes.length === 1) validateFunAiConfiguration(r.upstreamModel, value.kind, r.funai, value.limits);
+      } catch (e: any) { throw error(e.message); }
+    }
     if (r.muye && (ch?.type !== 'muye' || !Array.isArray(r.muye.capabilities) || !r.muye.modes || !Array.isArray(r.muye.ratios))) throw error('牧野渠道或规格配置无效');
     if (r.huss && (ch?.type!=='huss'||value.kind!=='video'||r.huss.protocol!=='unified-v1')) throw error('HUSS 统一视频协议配置无效');
     if(r.apipath && (ch?.type!=='apipath'||value.kind!=='video'||!Array.isArray(r.apipath.fields)||!Array.isArray(r.apipath.modes)

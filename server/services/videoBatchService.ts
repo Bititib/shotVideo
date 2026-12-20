@@ -1,4 +1,5 @@
 import { randomBytes } from 'crypto';
+import { FUNAI_MODEL_ROUTE_PREFIX } from '../../shared/channelModelConfiguration.js';
 import { isSnumomWanVideoModel } from '../../shared/snumomWanNsfw.js';
 import { PricingService } from './pricingService.js';
 import jwt from 'jsonwebtoken';
@@ -220,6 +221,7 @@ function reconcile() {
       // Configured V6K routes can change between attempts. Settle the original
       // failure without creating another provider request on the edited route.
       const finishOriginal = Boolean(meta.actualChannel === 'muye' || meta.actualChannel === 'yinhe' || meta.zhiyingOrder
+        || meta.routingRouteId?.startsWith(FUNAI_MODEL_ROUTE_PREFIX)
         || meta.siYueTianRejection?.kind === 'route_not_found' || v6kManualBinding(sqlite, c.model_id));
       batchStore.fail(i.id, meta.error || '上游生成失败', confirmed && !finishOriginal, confirmed && finishOriginal, i);
       const settled = batchStore.item(i.id);

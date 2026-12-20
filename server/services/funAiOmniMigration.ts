@@ -26,18 +26,20 @@ function migrateConfiguration(sqlite: Database.Database) {
     const mapping = JSON.parse(channel.model_mapping || '{}'), supported = JSON.parse(channel.supported_models || '[]');
     if (!mapping || Array.isArray(mapping) || typeof mapping !== 'object' || !Array.isArray(supported)) throw new Error('Omni 模型切换：原渠道映射格式无效，未修改配置');
     let changed = false;
+    const manualIds = new Set(specs.filter(spec => spec.routes?.some((route: any) =>
+      route.channelId === channel.id && route.funai && route.executionModel === spec.modelId)).map(spec => spec.modelId));
     for (const [key, value] of Object.entries(mapping)) {
-      if (value === FUNAI_OMNI_FLASH_ENTRY) { mapping[key] = FUNAI_OMNI_FLASH_11_MODEL; changed = true; }
+      if (!manualIds.has(key) && value === FUNAI_OMNI_FLASH_ENTRY) { mapping[key] = FUNAI_OMNI_FLASH_11_MODEL; changed = true; }
     }
     for (const entry of supported) {
-      if (oldEntries.has(entry) && !mapping[entry]) { mapping[entry] = FUNAI_OMNI_FLASH_11_MODEL; changed = true; }
+      if (!manualIds.has(entry) && oldEntries.has(entry) && !mapping[entry]) { mapping[entry] = FUNAI_OMNI_FLASH_11_MODEL; changed = true; }
     }
     if (changed) changedChannels.push({ id: channel.id, mapping: JSON.stringify(mapping) });
   }
   const ids = new Set(relevant.map(channel => channel.id));
   let routesChanged = false;
   for (const spec of specs) for (const route of spec.routes || []) {
-    if (ids.has(route.channelId) && route.upstreamModel === FUNAI_OMNI_FLASH_ENTRY) {
+    if (!route.funai && ids.has(route.channelId) && route.upstreamModel === FUNAI_OMNI_FLASH_ENTRY) {
       route.upstreamModel = FUNAI_OMNI_FLASH_11_MODEL; routesChanged = true;
     }
   }

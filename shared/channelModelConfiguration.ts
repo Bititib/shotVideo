@@ -1,6 +1,7 @@
 import type { MediaKind, ModelInputLimits } from './modelRouting.js';
 
 export const CHANNEL_MODEL_ROUTE_PREFIX = 'admin-channel-model-';
+export const FUNAI_MODEL_ROUTE_PREFIX = CHANNEL_MODEL_ROUTE_PREFIX + 'funai-';
 export const ASYNC_VIDEO_MODEL_ROUTE_PREFIX = CHANNEL_MODEL_ROUTE_PREFIX + 'async-video-';
 export const MJ_NEW_API_MODEL_ROUTE_PREFIX = CHANNEL_MODEL_ROUTE_PREFIX + 'mjnewapi-';
 export const NEW_TOKEN_MODEL_ROUTE_PREFIX = CHANNEL_MODEL_ROUTE_PREFIX + 'newtoken-';
@@ -36,6 +37,7 @@ export const STANDARD_CHANNEL_VIDEO_RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4
 export const APIPATH_MANUAL_ROUTE_PREFIX = 'admin-channel-model-apipath-manual-';
 
 export type ChannelModelDraft = {
+  funai?: import('./funAi.js').FunAiConfiguration;
   originalModelId?: string;
   apipathManual?: boolean;
   snumom?: { billingType: 'per_call' | 'per_second'; referenceVideoBilling: boolean };
@@ -49,6 +51,7 @@ export type ChannelModelDraft = {
 };
 
 export type ChannelModelConfiguration = {
+  funai?: ChannelModelDraft['funai'];
   apipathManual?: boolean;
   snumom?: ChannelModelDraft['snumom'];
   modelId: string;
@@ -65,6 +68,7 @@ export type ChannelModelConfiguration = {
 };
 
 export type ChannelModelConfigurations = {
+  funai?: boolean;
   models: ChannelModelConfiguration[];
   canAdd: boolean;
   huss?: boolean;
