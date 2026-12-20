@@ -1255,12 +1255,22 @@ export default function VideoPage() {
   };
 
   const matchingRef = useRef(false);
+  const matching = useDraftMatching();
+  const addedReferences = useRef(false);
   const loadingReferences = useRef(0);
   const readFiles = (read: (files: FileList | null) => Promise<void>) => async (files: FileList | null) => {
     if (matchingRef.current) { setError('正在匹配素材，请稍后再添加'); return; }
     loadingReferences.current++;
     try { await read(files); }
-    finally { loadingReferences.current--; }
+    finally {
+      loadingReferences.current--;
+      // A mixed drop reads the three media types concurrently. Wait until all
+      // arrays have settled before assigning numbers. Frames are independent.
+      if (!loadingReferences.current && addedReferences.current) {
+        addedReferences.current = false;
+        matching.attached();
+      }
+    }
   };
 
   const uploadFrame = (which: 'first' | 'last') => readFiles(async files => {
@@ -1305,6 +1315,7 @@ export default function VideoPage() {
         name: f.name
       })));
       setImageInputs(prev => [...prev, ...compressed.map(c => ({ value: c.url, title: c.name }))]);
+      addedReferences.current = true;
       setError(null);
 
       // 保存到本地持久化资产库
@@ -1370,6 +1381,7 @@ export default function VideoPage() {
       try {
         const dataUrl = await readReferenceData(f);
         setVideoInputs(prev => prev.length < maxRefVideos ? [...prev, { value: dataUrl, title: f.name }] : prev);
+        addedReferences.current = true;
         const newAsset: Asset = { id: `vid_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`, name: f.name, ownerId: quoteUser?.id, dataUrl, type: 'video', createdAt: Date.now() };
         saveAsset(newAsset).then(() => setLocalAssets(prev => [newAsset, ...prev])).catch(() => {});
       } catch (error) { setError((error as Error).message); }
@@ -1406,6 +1418,7 @@ export default function VideoPage() {
       try {
         const dataUrl = await readReferenceData(file);
         setAudioInputs(prev => prev.length < maxRefAudios ? [...prev, { value: dataUrl, title: file.name }] : prev);
+        addedReferences.current = true;
       } catch (error) { setError((error as Error).message); }
     }
   });
@@ -1552,7 +1565,6 @@ export default function VideoPage() {
     aspectRatio, duration, resolution, complianceEnabled, complianceMode]);
   const latestDraft = useRef(draft);
   latestDraft.current = draft;
-  const matching = useDraftMatching();
   const smartReference = <SmartReference {...matching.props} modelId={selectedModel} prompt={prompt} current={currentAssets} limits={limits} compact={phone} paused={showAssetPicker}
     disabled={replicationLoading || optimizingPrompt || !currentModel?.available || matchingAssets}
     onApply={async result => {
@@ -2600,7 +2612,7 @@ export default function VideoPage() {
                         });
                       } else {
                         setPrompt(val);
-                        matching.edited();
+                        matching.edited(e.nativeEvent);
                         // 用户正常打字时重置或更新 cursor
                         setCursorPos(e.target.selectionStart || null);
                       }

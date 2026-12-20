@@ -39,7 +39,7 @@ import { formatBeijingTime } from '../../../shared/time';
 
 type Props = { key?: string; initial: CanvasDocument; projects: CanvasDocument[]; status: string; onSync?: () => void; onImportGuest?: () => Promise<void>; onPersist?: () => Promise<void>; onChange: (doc: CanvasDocument) => void; onSwitch: (id: string) => void; onCreate: (doc: CanvasDocument) => void };
 // A prospective generator lives only in the picker until valid inputs have been selected.
-type AssetIntent = { id: string; mode: 'fill' | 'reference'; pending?: {
+type AssetIntent = { id: string; mode: 'fill' | 'reference'; viaMention?: boolean; pending?: {
   target: CanvasNode & { kind: GenerationDraft['kind'] }; inputs: CanvasNode[]; draftKey: string;
 } };
 type Gesture = { kind: 'pan' | 'move' | 'box' | 'resize' | 'section-draw' | 'section-move' | 'section-resize'; pointer: number; start: Point; last: Point; doc: CanvasDocument; originals: Map<string, CanvasNode>; origSection?: CanvasSection; additive: boolean; checkpointed: boolean; altClone?: boolean; blankDeselect?: boolean; shiftToggleOff?: string };
@@ -122,6 +122,19 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
   const active = selection.length === 1 ? selection[0] : undefined;
   const running = useMemo(() => doc.nodes.some(n => n.job?.status === 'running'), [doc.nodes]);
   const smartEdits = useRef(new WeakMap<Snapshot, { id: string; before?: GenerationDraft; prompt: string }>());
+  // A new connection may target a closed panel. Remember only explicit user
+  // additions until that panel first sees them, never in the saved document.
+  const manualLinks = useRef(new Map<string, Set<string>>());
+  const markLink = (from: string, to: string) => {
+    const pending = manualLinks.current.get(to) ?? new Set<string>();
+    pending.add(from);
+    manualLinks.current.set(to, pending);
+  };
+  const takeManualLinks = (to: string) => {
+    const pending = manualLinks.current.get(to);
+    manualLinks.current.delete(to);
+    return pending;
+  };
   const selectedHasEdges = useMemo(() => active && doc.edges.some(e => e.from === active.id || e.to === active.id), [active, doc.edges]);
   const connectableVideos = useMemo(() => selection.length > 1 ? doc.nodes.filter(n => n.kind === 'video') : [], [doc.nodes, selection.length]);
 
@@ -246,6 +259,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
   });
   const undo = (direction: 'undo' | 'redo') => {
     if (running) { setNotice('生成过程中可以继续编辑；任务完成后可撤销或重做。'); return; }
+    manualLinks.current.clear();
     const result = stepHistory(historyRef.current, docRef.current, direction);
     const latestNodes = new Map<string, CanvasNode>(docRef.current.nodes.map(node => [node.id, node]));
     const nodes = result.snapshot.nodes.map(node => {
@@ -426,6 +440,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
     if (!connecting) { setConnecting(id); setNotice('再点击另一张卡片的连接点，将它们关联。'); return; }
     if (!canConnect(docRef.current.edges, connecting, id)) { setNotice('不能重复连接、连接自身或形成循环。'); setConnecting(null); return; }
     const error = linkError(connecting, id); if (error) { setNotice(error); setConnecting(null); return; }
+    markLink(connecting, id);
     commit(d => ({ ...d, edges: [...d.edges, { id: uid(), from: connecting, to: id }] })); setConnecting(null); setNotice('已连接为参考，请在目标节点中查看素材。');
   };
   const connectSelectionToVideo = (targetId: string) => {
@@ -439,6 +454,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
       if (source.job?.status === 'running' || (source.kind === 'text' ? !source.text.trim() : !source.src)
         || connectionError(source, target) || !canConnect(edges, source.id, targetId)) { skipped++; continue; }
       edges.push({ id: uid(), from: source.id, to: targetId }); added++;
+      markLink(source.id, targetId);
     }
     if (added) commit(d => ({ ...d, edges }));
     setConnecting(null);
@@ -637,6 +653,9 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
         attached.push(node);
         if(!existing)next.nodes.push(node);
         next.edges.push({id:uid(),from:node.id,to:target.id});
+      }
+      if (focus && !intent.viaMention) {
+        for (const node of attached.slice(-eligible.length)) markLink(node.id, target.id);
       }
       commit(()=>next);
     }
@@ -980,6 +999,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
       }
       if (from && to && linkError(from, to)) { setNotice(linkError(from, to)); return; }
       if (from && to && canConnect(docRef.current.edges, from, to)) {
+        markLink(from, to);
         commit(d => ({ ...d, edges: [...d.edges, { id: uid(), from, to }] }));
         setNotice('已连接，参考素材会用于下一步创作。');
       } else if (target) setNotice('不能重复连接或形成循环，请选择其他节点。');
@@ -1497,6 +1517,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
         </div>
       {active && mjImages.length === 4 && <MjImagePicker key={active.id + ':' + mjImages[0].id} node={active} versions={mjImages} view={doc.view} viewport={size} onSelect={version => selectImageVersion(active.id, version)} />}
       {panel && <div ref={composerElement} className="studio-composer-anchor" data-canvas-ui style={composerStyle}><GeneratorPanel onPreviewReference={setPreview} document={doc} projects={projects}
+      takeManualLinks={takeManualLinks}
       onSmartReferences={(draft, result, limits) => {
         const current = docRef.current;
         const plan = planSmartReferences(current, projects, active, references, draft, result, limits, center());
@@ -1508,7 +1529,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
       }}
       onMentionReference={(source,draft,start,end) => {
         const intent = referenceIntent(draft.kind);
-        const nodes = applyAssets([source], intent);
+        const nodes = applyAssets([source], { ...intent, viaMention: true });
         const picked=nodes?.at(-1);
         if(!picked) return;
         const bindings=bindReferences(draft.referenceBindings,nodes);

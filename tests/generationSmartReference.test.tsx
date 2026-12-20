@@ -187,6 +187,67 @@ it('requires a choice when two library portraits share a name and uses only the 
   expect(mocks.images).not.toHaveBeenCalled();
 });
 
+it.each([false,true])('binds an upload to existing text without opening the picker or scanning the library again (phone=%s)', async phone => {
+  mocks.phone = phone;
+  render(<MemoryRouter><ImageGenPage /></MemoryRouter>);
+  fireEvent.click(screen.getByRole('button', { name: '图生图 / 改图' }));
+  const prompt = screen.getByRole('textbox', { name: '修改要求' });
+  fireEvent.input(prompt, { target: { value: '远山变成水墨画' }, inputType: 'insertFromPaste' });
+  await waitFor(() => expect(mocks.library).toHaveBeenCalledOnce());
+  upload('image', '远山.jpg', 'image/jpeg');
+  await waitFor(() => expect(prompt).toHaveValue('远山 @Image1 变成水墨画'));
+  expect(mocks.library).toHaveBeenCalledOnce();
+  expect(mocks.reference).not.toHaveBeenCalled();
+  expect(mocks.images).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '开始改图' }));
+  await waitFor(() => expect(mocks.images).toHaveBeenCalledOnce());
+  expect(mocks.images.mock.calls[0][0]).toMatchObject({prompt:'远山 @Image1 变成水墨画',reference_images:['data:image/jpeg;base64,远山.jpg']});
+});
+
+it.each([false,true])('recognizes all three types added after the prompt without manual matching (phone=%s)', async phone => {
+  mocks.phone = phone;
+  render(<MemoryRouter><VideoPage /></MemoryRouter>);
+  await screen.findByRole('button', { name: '上传参考音频，最多 10 段' });
+  const prompt = screen.getByPlaceholderText(/描述你想生成的视频/);
+  fireEvent.input(prompt,{inputType:'insertFromPaste', target:{value:'张三说：“你好”，参考跑步动作。'}});
+  await waitFor(()=>expect(mocks.library).toHaveBeenCalledOnce());
+  upload('image', '张三.png', 'image/png');
+  upload('audio', '张三.wav', 'audio/wav');
+  upload('video', '跑步.mp4', 'video/mp4');
+  const text = '张三 @Audio1 @Image1 说：“你好”，参考跑步 @Video1 动作。';
+  await waitFor(()=>expect(prompt).toHaveValue(text));
+  expect(mocks.videos).not.toHaveBeenCalled();
+  expect(mocks.reference).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name:'开始生成视频' }));
+  await waitFor(()=>expect(mocks.videos).toHaveBeenCalledOnce());
+  expect(mocks.videos.mock.calls[0][0]).toMatchObject({
+    prompt:text, reference_images:['data:image/jpeg;base64,张三.png'],
+    reference_videos:[expect.stringMatching(/^data:video\/mp4/)],audio_urls:[expect.stringMatching(/^data:audio\/wav/)],
+  });
+});
+
+it('binds the unambiguous part of a paste while blocking generation until a duplicate is resolved', async () => {
+  mocks.library.mockResolvedValue({ entries: [scene, portrait, { ...portrait, id: 'p2', src:'/api/media/other', projectTitle:'定稿' }], warning:'' });
+  render(<MemoryRouter><ImageGenPage /></MemoryRouter>);
+  const prompt = screen.getByRole('textbox', { name: '图片描述' });
+  fireEvent.input(prompt,{ target: { value: '小红走进院子' }, inputType:'insertFromPaste' });
+  await waitFor(() => expect(prompt).toHaveValue('小红走进院子 @Image1'));
+  expect(screen.getByRole('button',{name:'智能引用'})).toHaveTextContent('待确认');
+  expect(screen.getByRole('button',{name:'开始改图'})).toBeDisabled();
+  fireEvent.keyDown(prompt,{key:'Enter'});
+  expect(mocks.images).not.toHaveBeenCalled();
+  await match();
+  fireEvent.click(await screen.findByRole('button',{name:/小红.*定稿/}));
+  fireEvent.click(screen.getByRole('button',{name:'确认引用'}));
+  await waitFor(()=>expect(prompt).toHaveValue('小红 @Image2 走进院子 @Image1'));
+  expect(mocks.images).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button',{name:'开始改图'}));
+  await waitFor(()=>expect(mocks.images).toHaveBeenCalledOnce());
+  expect(mocks.images.mock.calls[0][0]).toMatchObject({
+    prompt:'小红 @Image2 走进院子 @Image1',reference_images:['data:image/png;base64,scene','data:image/png;base64,other'],
+  });
+});
+
 it('enables automatic matching by default and does not submit when it matches on mobile', async () => {
   mocks.phone = true;
   render(<MemoryRouter><ImageGenPage /></MemoryRouter>);

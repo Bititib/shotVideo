@@ -1142,6 +1142,61 @@ describe('project library folders', () => {
 
 
 describe('smart canvas references', () => {
+  it('treats a pasted @name in Chinese prose as a script, while typed @ still opens search', async () => {
+    const photo = {...newNode('image',{x:0,y:0}),title:'小红.png',src:'/red.png'};
+    const target = {...newNode('image',{x:400,y:0}),title:'画面',generator:true};
+    const board = mount({...newDocument(),nodes:[photo,target]});
+    fireEvent.doubleClick(screen.getByRole('article',{name:target.title}));
+    const input = screen.getByLabelText('你想创作什么？') as HTMLTextAreaElement;
+    fireEvent.input(input,{inputType:'insertFromPaste',target:{value:'@小红走路'}});
+    expect(screen.queryByRole('listbox',{name:'可引用素材'})).toBeNull();
+    await waitFor(()=>expect(input.value).toContain('@Image1'));
+    expect(board.current().edges).toMatchObject([{from:photo.id,to:target.id}]);
+    fireEvent.input(input,{inputType:'insertText',target:{value:input.value+' @'}});
+    expect(screen.getByRole('listbox',{name:'可引用素材'})).toBeTruthy();
+    expect(streamGeneration).not.toHaveBeenCalled();
+  });
+
+  it.each([false,true])('matches a finished prompt when adding video and audio without an extra click, phone=%s', async phone => {
+    vi.stubGlobal('matchMedia', () => ({ matches:phone, addEventListener() {}, removeEventListener() {} }));
+    const target = {...newNode('video',{x:400,y:0}),title:'画面',generator:true};
+    const board = mount({...newDocument(),nodes:[target]});
+    fireEvent.doubleClick(screen.getByRole('article',{name:target.title}));
+    const input = screen.getByLabelText('你想创作什么？') as HTMLTextAreaElement;
+    await waitFor(()=>expect(screen.getByLabelText('智能引用').hasAttribute('disabled')).toBe(false));
+    fireEvent.change(input,{target:{value:'小红说话，参考慢跑动作。'}});
+    await act(async()=>{await new Promise(r=>setTimeout(r,500));});
+    expect(board.current().edges).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button',{name:'上传参考图片 / 视频 / 音频'}));
+    fireEvent.change(screen.getByLabelText('上传节点参考素材'),{target:{files:[
+      new File(['run'],'慢跑.mp4',{type:'video/mp4'}),new File(['voice'],'小红.wav',{type:'audio/wav'}),
+    ]}});
+    await waitFor(()=>expect(input.value).toBe('小红 @Audio1 说话，参考慢跑 @Video1 动作。'));
+    const {edges, drafts} = board.current();
+    expect(edges).toHaveLength(2);
+    expect(drafts?.[target.id].referenceBindings).toMatchObject({视频1:edges[0].from,音频1:edges[1].from});
+    expect(streamGeneration).not.toHaveBeenCalled();
+  });
+
+  it('consumes a link made with the panel closed only once and does not re-apply it on undo', async () => {
+    const photo = {...newNode('image',{x:0,y:0}),title:'船',src:'/boat.png'};
+    const other = {...newNode('image',{x:0,y:300}),title:'海',src:'/sea.png'};
+    const target = {...newNode('image',{x:400,y:0}),title:'画面',generator:true};
+    const draft = {kind:'image' as const,prompt:'船在海上',model:'test-image',ratio:'16:9',resolution:'1K',seconds:5};
+    const board = mount({...newDocument(),nodes:[photo,other,target],drafts:{[target.id]:draft}});
+    fireEvent.click(screen.getByRole('button',{name:'从 船 连接'}));
+    fireEvent.click(screen.getByRole('button',{name:'连接到 画面'}));
+    fireEvent.doubleClick(screen.getByRole('article',{name:target.title}));
+    await waitFor(()=>expect(board.current().drafts?.[target.id].prompt).toBe('船 @Image1 在海上'));
+    expect(board.current().edges).toMatchObject([{from:photo.id,to:target.id}]);
+    fireEvent.click(screen.getByRole('button',{name:'撤销',exact:true}));
+    fireEvent.doubleClick(screen.getByRole('article',{name:target.title}));
+    await act(async()=>{await new Promise(r=>setTimeout(r,500));});
+    expect(board.current().drafts?.[target.id].prompt).toBe(draft.prompt);
+    expect(board.current().edges).toHaveLength(1);
+    expect(streamGeneration).not.toHaveBeenCalled();
+  });
+
   it('leaves a restored draft untouched, then imports a local named asset once and reuses its edge', async () => {
     vi.stubGlobal('indexedDB',{});
     const src = 'data:image/png;base64,aGVsbG8=';
@@ -2001,6 +2056,21 @@ describe.each([false, true])('reference and section workflows on phone=%s', phon
     await waitFor(() => expect(screen.getByLabelText('生成模型').getAttribute('disabled')).toBeNull());
     return {board, source, other};
   }
+
+  it('matches the added asset after the upload creates a new generator for an existing image', async () => {
+    const {board, source} = await openSource();
+    fireEvent.change(screen.getByLabelText('创作类型'), {target:{value:'video'}});
+    fireEvent.change(screen.getByLabelText('你想创作什么？'), {target:{value:'使用小青的声音。'}});
+    click('上传参考图片 / 视频 / 音频');
+    fireEvent.change(screen.getByLabelText('上传节点参考素材'), {target:{files:[new File(['voice'],'小青.wav',{type:'audio/wav'})]}});
+    await waitFor(()=>expect(screen.getByLabelText('你想创作什么？')).toHaveProperty('value','使用小青 @Audio1 的声音。'));
+    const [photo, voice] = board.current().edges;
+    expect(photo.from).toBe(source.id);
+    expect(voice.to).toBe(photo.to);
+    expect(board.current().drafts?.[photo.to].referenceBindings).toMatchObject({图片1:source.id,音频1:voice.from});
+    expect(board.current().nodes[0]).toMatchObject(source);
+    expect(streamGeneration).not.toHaveBeenCalled();
+  });
 
   it.each(['library','upload','mention'])('keeps the original in the submitted request when adding by %s', async how => {
     const {board, source, other} = await openSource();

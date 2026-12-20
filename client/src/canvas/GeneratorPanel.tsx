@@ -34,8 +34,9 @@ const EMPTY_MODELS: CanvasModel[] = [];
 type Props = { onPreviewReference?: (node: CanvasNode) => void; document?: CanvasDocument; projects?: CanvasDocument[]; onMentionReference?: (node: CanvasNode, draft: GenerationDraft, start: number, end: number) => {prompt: string; caret: number; bindings: ReferenceBindings} | {error: string} | undefined; onPickReferences?: (kind: GenerationDraft['kind']) => void; onFocus?: () => void; onReorderReference?: (id: string, direction: number) => void; onUploadReferences?: (kind: GenerationDraft['kind']) => void; onDropReferences?: (kind: GenerationDraft['kind'], files: File[]) => void; importing?: boolean; key?: string; draft?: GenerationDraft; onDraft?: (draft: GenerationDraft) => void; references: CanvasNode[]; selected?: CanvasNode; busy: boolean; onClose: () => void; onGenerate: (options: GenerateOptions) => void; onConnect: () => void; onRemoveReference?: (id: string) => void };
 type SmartProps = {
   onSmartReferences?: (draft: GenerationDraft, result: SmartReferenceResult, limits: CanvasSmartLimits) => GenerationDraft;
+  takeManualLinks?: (target: string) => Set<string> | undefined;
 };
-export default function GeneratorPanel({ onSmartReferences, onPreviewReference, document: canvasDocument, projects, onMentionReference, onPickReferences, onFocus, onReorderReference, draft, onDraft, references, selected, busy, onClose, onGenerate, onRemoveReference, onUploadReferences, onDropReferences, importing }: Props & SmartProps) {
+export default function GeneratorPanel({ onSmartReferences, takeManualLinks, onPreviewReference, document: canvasDocument, projects, onMentionReference, onPickReferences, onFocus, onReorderReference, draft, onDraft, references, selected, busy, onClose, onGenerate, onRemoveReference, onUploadReferences, onDropReferences, importing }: Props & SmartProps) {
   const [menu, setMenu] = useState<'models' | 'params' | null>(null);
   const [search, setSearch] = useState('');
   const modelTrigger = useRef<HTMLButtonElement>(null);
@@ -88,7 +89,7 @@ export default function GeneratorPanel({ onSmartReferences, onPreviewReference, 
   const [kind, setKind] = useState<GenerationDraft['kind']>(draft?.kind ?? (selected?.kind === 'video' ? 'video' : selected?.kind === 'audio' ? 'audio' : 'image'));
   const [prompt, setPrompt] = useState(draft?.prompt ?? selected?.text ?? '');
   const matching = useDraftMatching();
-  const editPrompt = (value: string) => { setPrompt(value); matching.edited(); };
+  const editPrompt = (value: string, event?: Event) => { setPrompt(value); if (event) matching.edited(event); };
   const checking = useRef(false);
   const [savedBindings, setBindings] = useState<ReferenceBindings>(draft?.referenceBindings ?? {});
   const bindings = useMemo(() => bindReferences(savedBindings, references), [savedBindings, references]);
@@ -143,6 +144,12 @@ export default function GeneratorPanel({ onSmartReferences, onPreviewReference, 
   const current = useMemo(() => currentAssets(
     frameReferences({kind, videoMode, firstFrameId, lastFrameId}, references), bindings, canvasDocument?.id),
     [references, bindings, canvasDocument?.id, kind, videoMode, firstFrameId, lastFrameId]);
+  useLayoutEffect(() => {
+    // The target can have just been created by the upload. Signal only once
+    // and only if an added node is an active input (including frame roles).
+    const linked = targetId && takeManualLinks?.(targetId);
+    if (linked && current.some(asset => linked.has(asset.id))) matching.attached();
+  }, [targetId, canvasDocument?.edges]);
   const video = kind === 'video' ? videos.find(m => m.id === model) : undefined;
   const managedLimits = (activeModel as ImageModel | VideoModel | undefined)?.routingLimits;
   const allowedImageCounts = [1, 2, 4].filter(n => isMj ? n === 1 : managedLimits?.outputsPerTask ? n === managedLimits.outputsPerTask : !managedLimits || n <= managedLimits.maxOutputs);
@@ -401,7 +408,7 @@ export default function GeneratorPanel({ onSmartReferences, onPreviewReference, 
             result = {...insertReference(prompt,start,end,referenceLabel(next,source.id)!),bindings:next};
           } else result = onMentionReference?.(source,{mjOptions,kind,prompt,model,ratio,resolution,seconds,count,videoMode,firstFrameId,lastFrameId,voice,referenceBindings:bindings},start,end);
           if (!result || 'error' in result) return result;
-          editPrompt(result.prompt);setBindings(result.bindings);return result.caret;
+          setPrompt(result.prompt);setBindings(result.bindings);return result.caret;
         }} placeholder={kind === 'image' ? '描述主体、场景、光线和你想要的感觉…' : kind === 'audio' ? '输入希望朗读的文字…' : videoMode === 'edit' ? '描述想修改的部分，以及需要保留的主体与动作…' : '描述主体动作、镜头运动和画面变化…'}/>
     <div className="studio-composer-tools">
       {!phone && typeSelect}

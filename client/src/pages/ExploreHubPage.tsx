@@ -445,6 +445,7 @@ export default function ExploreHubPage() {
       const images = await Promise.all(files.map(async file => ({ value: await readHomeImage(file), title: file.name })));
       if (latestDraft.current?.media !== media || latestDraft.current.owner !== user?.id) return;
       setMedia({ ...media, image: [...media.image, ...images] });
+      matching.attached();
     } catch (error) {
       showToast(error instanceof Error ? error.message : '图片读取失败');
     } finally {
@@ -636,7 +637,7 @@ export default function ExploreHubPage() {
                 ref={promptInputRef}
                 type="text"
                 value={prompt}
-                onChange={(e) => { setPrompt(e.target.value); matching.edited(); }}
+                onChange={(e) => { setPrompt(e.target.value); matching.edited(e.nativeEvent); }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey && !e.repeat && !e.nativeEvent.isComposing) {
                     e.preventDefault();

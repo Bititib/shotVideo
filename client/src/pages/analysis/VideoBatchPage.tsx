@@ -12,6 +12,7 @@ import { api } from '../../api/client';
 import { fetchVideoModels, type VideoModel } from '../../api/video';
 import { useAuthStore } from '../../stores/authStore';
 import { useAuthGuard } from '../../hooks/useAuthGuard';
+import { promptEditKind } from '../../hooks/useDraftMatching';
 import { formatBeijingTime, parseUtcTimestamp } from '../../../../shared/time';
 import type { VideoBatchInput, VideoBatchDetail, VideoBatchItem, BatchItemStatus } from '../../../../shared/videoBatch';
 import './VideoBatchPage.css';
@@ -21,11 +22,13 @@ import { isOmniVideoEditModel, WX_HAIDIYUE_MULTIMODAL_MODEL } from '../../utils/
 // Keep file names and library identities local. Batch validation accepts only
 // prompt/count and the three ordered media arrays for each creative.
 type BatchAsset = { asset: SmartAsset; value: string };
-type Creative = { key: string; prompt: string; promptRevision: number; count: number; images: BatchAsset[]; links: BatchAsset[];
+type Creative = { key: string; prompt: string; promptRevision: number; fastEdit: boolean; attachmentRevision: number;
+  count: number; images: BatchAsset[]; links: BatchAsset[];
   reference_videos: string[]; audio_urls: string[] };
 type Draft = Omit<VideoBatchInput, 'creatives'> & { creatives: Creative[] };
 type LinkField = 'reference_videos' | 'audio_urls';
-const emptyCreative = (): Creative => ({ key: uid(), prompt: '', promptRevision: 0, count: 10, images: [], links: [], reference_videos: [], audio_urls: [] });
+const emptyCreative = (): Creative => ({ key: uid(), prompt: '', promptRevision: 0, fastEdit: false, attachmentRevision: 0,
+  count: 10, images: [], links: [], reference_videos: [], audio_urls: [] });
 const cleanLinks = (lines: string[]) => lines.map(url => url.trim()).filter(Boolean);
 
 /** Preserve each surviving URL by occurrence, even when equal URLs appear twice.
@@ -61,18 +64,20 @@ function referenceLimits(model?: VideoModel) {
   };
 }
 
+function linkTitle(src: string) {
+  try {
+    if (/^(?:https?:\/\/|\/(?:api\/)?uploads\/)/i.test(src)) {
+      return decodeURIComponent(new URL(src, window.location.origin).pathname.split('/').pop() || '');
+    }
+  } catch { /* An incomplete URL can still be edited in the original text area. */ }
+  return '';
+}
+
 function linkAsset(c: Creative, kind: 'audio' | 'video', src: string, index: number): SmartAsset {
   const saved = c.links.find(link => link.value === src && link.asset.kind === kind);
   const id = c.key + '-' + kind + '-' + index;
   // A single library entry can occupy multiple submitted slots.
-  if (saved) return { ...saved.asset, id };
-  let title = '';
-  try {
-    if (/^(?:https?:\/\/|\/(?:api\/)?uploads\/)/i.test(src)) {
-      title = decodeURIComponent(new URL(src, window.location.origin).pathname.split('/').pop() || '');
-    }
-  } catch { /* An incomplete URL can still be edited in the original text area. */ }
-  return { id, kind, src, title };
+  return saved ? { ...saved.asset, id } : { id, kind, src, title: linkTitle(src) };
 }
 
 async function batchAsset(asset: SmartAsset, maxMB: number): Promise<BatchAsset> {
@@ -112,7 +117,8 @@ function CreativeReferences({ creative: c, modelId, limits, disabled, onApply, c
     ...cleanLinks(c.audio_urls).map((url, i) => linkAsset(c, 'audio', url, i)),
   ], [c.key, c.images, c.links, c.reference_videos, c.audio_urls]);
   // Renumbering markers on deletion or reorder isn't a fresh prompt edit.
-  return <SmartReference compact inlineNotice draftKey={c.key} autoEditKey={c.promptRevision} modelId={modelId} prompt={c.prompt} current={current} limits={limits}
+  return <SmartReference compact inlineNotice draftKey={c.key} autoEditKey={c.promptRevision} fastEdit={c.fastEdit}
+    attachmentEditKey={c.attachmentRevision} modelId={modelId} prompt={c.prompt} current={current} limits={limits}
     disabled={disabled} onApply={onApply} beforeSubmitRef={check} onPendingChange={pending} />;
 }
 function BatchCountdown({detail,undo,busy}:{detail:VideoBatchDetail;undo:()=>void;busy:boolean}){
@@ -248,7 +254,7 @@ export default function VideoBatchPage() {
   function creativeEdit(c: Creative, patch: Partial<Creative>) {
     edit(old => ({ creatives: old.creatives.map(item => item.key === c.key ? { ...item, ...patch } : item) }));
   }
-  function editLinks(c: Creative, field: LinkField, lines: string[], removedIndex?: number) {
+  function editLinks(c: Creative, field: LinkField, lines: string[], removedIndex?: number, event?: Event) {
     // Cut and paste are separate input events. Use the original bindings
     // throughout this edit, unless another action has changed the draft.
     const session = editingLinks.current;
@@ -257,9 +263,18 @@ export default function VideoBatchPage() {
     const before = cleanLinks(original[field]), after = cleanLinks(lines);
     const kind = field === 'audio_urls' ? 'audio' : 'video';
     const prompt = remapVideoPromptReferences(original.prompt, kind === 'audio' ? '音频' : '视频', linkPositions(before, after, removedIndex));
+    // Compare with both the start and the latest state of this edit. Moving
+    // a URL by cutting and pasting, or refreshing its signature, isn't an add.
+    const previousNames = new Set([...before, ...cleanLinks(c[field])].map(linkTitle));
+    const suffix = kind === 'audio' ? /\.(?:wav|mp3|m4a|aac|ogg|flac|opus)$/i : /\.(?:mp4|mov|m4v|mkv|webm|avi)$/i;
+    const added = removedIndex == null && promptEditKind(event) !== 'history' && after.some(url => {
+      const name = linkTitle(url);
+      return suffix.test(name) && !previousNames.has(name);
+    });
     if (session) editingLinks.current = { original, field, lastLines: lines, lastPrompt: prompt };
     creativeEdit(c, {
       [field]: lines, prompt,
+      attachmentRevision: c.attachmentRevision + Number(added),
       links: original.links.filter(link => link.asset.kind !== kind || after.includes(link.value)),
     });
   }
@@ -297,7 +312,7 @@ export default function VideoBatchPage() {
         const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = () => reject(new Error('图片读取失败')); reader.readAsDataURL(f);
       })));
       const added = urls.map((value, i): BatchAsset => ({ value, asset: { id: uid(), src: value, title: files[i].name, kind: 'image' } }));
-      creativeEdit(c, { images: [...c.images, ...added] });
+      creativeEdit(c, { images: [...c.images, ...added], attachmentRevision: c.attachmentRevision + 1 });
     } catch (e: any) { setError(e.message); } finally { setBusy(false); }
   }
   const submissionInput = (): VideoBatchInput => ({...input, creatives:input.creatives.map(c => ({
@@ -402,7 +417,10 @@ export default function VideoBatchPage() {
               <CreativeReferences creative={c} modelId={input.model} limits={limits} disabled={busy || !model?.available}
                 checks={matchChecks.current} onPending={markPending} onApply={result => applyReferences(c, result)} />
             </div>
-            <textarea id={'vb-prompt-' + c.key} rows={5} value={c.prompt} placeholder="粘贴你的完整提示词。该组每一条视频均使用此提示词与参考素材。" onChange={e => creativeEdit(c, { prompt: e.target.value, promptRevision: c.promptRevision + 1 })} />
+            <textarea id={'vb-prompt-' + c.key} rows={5} value={c.prompt} placeholder="粘贴你的完整提示词。该组每一条视频均使用此提示词与参考素材。" onChange={e => {
+              const kind = promptEditKind(e.nativeEvent);
+              creativeEdit(c, { prompt: e.target.value, promptRevision: c.promptRevision + Number(kind !== 'history'), fastEdit: kind === 'immediate' });
+            }} />
             <div className="vb-row"><span className="vb-help">{c.prompt.length} 字符</span><label className="vb-count">生成 <input type="number" min={1} max={100} value={c.count} onChange={e => creativeEdit(c, { count: Number(e.target.value) })} /> 条</label></div>
             <div className="vb-images">{c.images.map(({value, asset}, i) => <div key={asset.id} title={asset.title}>
               <img src={value} alt={`创意 ${index + 1} 参考图 ${i + 1}`} /><span>@Image{i + 1}</span>
@@ -429,7 +447,7 @@ export default function VideoBatchPage() {
                 <textarea rows={2} value={c[field].join('\n')}
                   onFocus={() => { editingLinks.current = { original: c, field, lastLines: c[field], lastPrompt: c.prompt }; }}
                   onBlur={() => { editingLinks.current = undefined; }}
-                  onChange={e => editLinks(c, field, e.target.value.split('\n'))} />
+                  onChange={e => editLinks(c, field, e.target.value.split('\n'), undefined, e.nativeEvent)} />
               </label>)}
               <p className="vb-help">仅支持模型允许的素材类型；提交前会校验。</p>
             </details>

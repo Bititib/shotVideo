@@ -209,6 +209,23 @@ it.each([false,true])('keeps manual matching and the setting across the home-to-
   expect(mocks.images.mock.calls[0][0]).toMatchObject({ prompt:'花园 里有小雪 @Image1。', reference_images:[library[0].src] });
 });
 
+it.each([false,true])('handles text first and files second on the home page (phone=%s)', async phone => {
+  const input = homeEditor(phone);
+  fireEvent.input(input, {inputType:'insertFromPaste', target:{value:'花园里的小雪'}});
+  await waitFor(()=>expect(mocks.library).toHaveBeenCalledOnce());
+  const upload = document.querySelector('.lx-composer input[type=file]')!;
+  fireEvent.change(upload, {target:{files:[new File(['a'],'小雪.png',{type:'image/png'}),new File(['b'],'花园.png',{type:'image/png'})]}});
+  await waitFor(()=>expect(input).toHaveValue('花园 @Image2 里的小雪 @Image1'));
+  expect(mocks.videos).not.toHaveBeenCalled();
+  expect(mocks.library).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole('button',{name:'开始生成'}));
+  fireEvent.click(await screen.findByRole('button',{name:'开始生成视频'}));
+  await waitFor(()=>expect(mocks.videos).toHaveBeenCalledOnce());
+  expect(mocks.videos.mock.calls[0][0]).toMatchObject({
+    prompt:'花园 @Image2 里的小雪 @Image1', reference_images:['data:image/png;base64,YQ==','data:image/png;base64,Yg=='],
+  });
+});
+
 it('keeps incompatible attachments visible and blocks a silent loss on mode change', async () => {
   mocks.library.mockResolvedValue({entries:library,warning:''});
   const input = homeEditor();

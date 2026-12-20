@@ -4,12 +4,13 @@ import { createPortal } from 'react-dom';
 import { type CanvasDocument, type CanvasNode } from './model';
 import { cyclicReferenceIds, referenceKinds, referenceLabel, type ReferenceBindings } from './referenceMentions';
 import { connectionError } from './videoInputs';
+import { promptEditKind } from '../hooks/useDraftMatching';
 import { MEDIA_REFERENCE_NAMES, mediaLiteralRanges, parseMediaReferences } from '../../../shared/mediaReferences';
 import type { CSSProperties, ReactNode } from 'react';
 import { AudioLines, Maximize2, Video } from 'lucide-react';
 
 type Props = {
-  value: string; onChange: (value: string) => void; placeholder: string;
+  value: string; onChange: (value: string, event?: Event) => void; placeholder: string;
   references: CanvasNode[]; bindings: ReferenceBindings; document?: CanvasDocument;
   projects?: CanvasDocument[]; target?: CanvasNode; kind: 'image' | 'video' | 'audio';
   onPick: (node: CanvasNode, start: number, end: number) => number | {error: string} | undefined;
@@ -259,7 +260,13 @@ export default function ReferencePrompt(props: Props) {
       onCompositionStart={() => { composing.current = true; if (mirror.current) mirror.current.hidden = true; }}
       aria-autocomplete="list" aria-controls={query ? 'reference-mention-list' : undefined}
       aria-activedescendant={query && nodes[activeIndex] ? `reference-mention-${activeIndex}` : undefined}
-      onChange={e => {props.onChange(e.target.value); inspect(e.target.value,e.target.selectionStart);}}
+      onChange={e => {
+        props.onChange(e.target.value, e.nativeEvent);
+        // A pasted script may end with “@小红走路”. Only direct typing
+        // starts the interactive @ picker and pauses automatic matching.
+        if (promptEditKind(e.nativeEvent) === 'typing') inspect(e.target.value,e.target.selectionStart);
+        else setQuery(null);
+      }}
       onCompositionEnd={e => {composing.current = false; syncMirror(); inspect(e.currentTarget.value, e.currentTarget.selectionStart);}}
       onClick={e => inspect(e.currentTarget.value,e.currentTarget.selectionStart)}
       onBlur={e => {composing.current = false; if (mirror.current) mirror.current.hidden = false; if (!menuPointer.current && !(e.relatedTarget as HTMLElement | null)?.closest('.studio-mention-menu')) setQuery(null);}}

@@ -124,6 +124,27 @@ it('flushes once on an immediate submit, lets an unmatched prompt through and pa
   expect(library).toHaveBeenCalledOnce();
 });
 
+it('handles paste on the next task, coalesces ordinary typing and ignores attachments when switched off', async () => {
+  const { props, apply }=fixture();
+  const page=render(<SmartReference {...props} autoEditKey={0} attachmentEditKey={0}/>);
+  page.rerender(<SmartReference {...props} autoEditKey={1} attachmentEditKey={0} prompt="小"/>);
+  await tick(250);
+  expect(library).not.toHaveBeenCalled();
+  page.rerender(<SmartReference {...props} autoEditKey={2} attachmentEditKey={0} prompt="小红"/>);
+  await tick(349);
+  expect(apply).not.toHaveBeenCalled();
+  await tick(1);
+  expect(apply).toHaveBeenCalledOnce();
+  page.rerender(<SmartReference {...props} autoEditKey={3} attachmentEditKey={0} fastEdit prompt="小红回家"/>);
+  await tick(0);
+  expect(apply).toHaveBeenCalledTimes(2);
+  fireEvent.click(toggle());
+  page.rerender(<SmartReference {...props} autoEditKey={3} attachmentEditKey={1} current={[portrait]} prompt="小红回家"/>);
+  await tick();
+  expect(apply).toHaveBeenCalledTimes(2);
+  expect(library).toHaveBeenCalledOnce();
+});
+
 it('restores the selection in a homepage text input and does not scan its newly inserted marker', async () => {
   const { props, guard } = fixture();
   function Editor() {

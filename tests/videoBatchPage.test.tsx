@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 
 const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), profile: vi.fn(), library: vi.fn(), readImage: vi.fn(), models: vi.fn() }));
@@ -34,6 +34,95 @@ describe('smart batch references', () => {
   beforeEach(() => {
     mocks.models.mockResolvedValue([{ ...model, routingLimits: limits }]);
     mocks.post.mockResolvedValue(quote);
+  });
+  it('automatically binds named files and URLs added after the prompt in just that group, without quoting', async () => {
+    render(<VideoBatchPage />);
+    await screen.findByText(model.name);
+    fireEvent.click(screen.getByRole('button', { name: /添加一组创意/ }));
+    const [first, second] = screen.getAllByLabelText('原始提示词');
+    const text = '小红和张三，起跳动作，阿青的声音。';
+    for (const prompt of [first, second]) fireEvent.input(prompt, { inputType: 'insertFromPaste', target: { value: text } });
+    await waitFor(() => expect(mocks.library).toHaveBeenCalled());
+    const files = [new File(['a'], '张三.png', { type: 'image/png' }), new File(['b'], '小红.png', { type: 'image/png' })];
+    fireEvent.change(creative(1).getByLabelText('添加参考图片'), { target: { files } });
+    await waitFor(() => expect(second).toHaveValue('小红 @Image2 和张三 @Image1，起跳动作，阿青的声音。'));
+    const voice = 'https://example.test/' + encodeURIComponent('阿青') + '.wav?signature=x';
+    const motion = 'https://example.test/起跳.mp4';
+    fireEvent.input(creative(1).getByLabelText(/参考音频链接/), { inputType: 'insertFromPaste', target: { value: voice } });
+    await waitFor(() => expect(second).toHaveValue('小红 @Image2 和张三 @Image1，起跳动作，阿青 @Audio1 的声音。'));
+    fireEvent.input(creative(1).getByLabelText(/参考视频链接/), { inputType: 'insertFromPaste', target: { value: motion } });
+    const expected = '小红 @Image2 和张三 @Image1，起跳 @Video1 动作，阿青 @Audio1 的声音。';
+    await waitFor(() => expect(second).toHaveValue(expected));
+    expect(first).toHaveValue(text);
+    expect(mocks.readImage).not.toHaveBeenCalled();
+    expect(mocks.post).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /校验并预估/ }));
+    await screen.findByRole('button', { name: /确认预扣/ });
+    expect(mocks.post.mock.calls[0][1].creatives).toEqual([
+      { prompt: text, count: 10, reference_images: [], reference_videos: [], audio_urls: [] },
+      { prompt: expected, count: 10, reference_images: [data, 'data:image/png;base64,Yg=='], reference_videos: [motion], audio_urls: [voice] },
+    ]);
+  });
+  it('keeps unresolved library names blocking checkout after a new named audio URL is attached', async () => {
+    mocks.library.mockResolvedValue({ entries: [
+      { kind: 'image', id: 'day', title: '古城', src: '/uploads/day.png' },
+      { kind: 'image', id: 'night', title: '古城', src: '/uploads/night.png' },
+    ], warning: '' });
+    render(<VideoBatchPage />);
+    await screen.findByText(model.name);
+    const prompt = screen.getByLabelText('原始提示词');
+    fireEvent.input(prompt, { inputType: 'insertFromPaste', target: { value: '古城，张三的声音。' } });
+    await creative().findByText('待确认');
+    const audios = screen.getByLabelText(/参考音频链接/);
+    fireEvent.input(audios, { inputType: 'insertFromPaste', target: { value: 'https://example.test/张三.wav' } });
+    await waitFor(() => expect(prompt).toHaveValue('古城，张三 @Audio1 的声音。'));
+    expect(creative().getByText('待确认')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /正在准备参考素材/ })).toBeDisabled();
+    expect(mocks.readImage).not.toHaveBeenCalled();
+    expect(mocks.post).not.toHaveBeenCalled();
+  });
+  it('matches pasted and dropped prompts immediately but does not rewrite undo or redo', async () => {
+    mocks.library.mockResolvedValue({ entries: [{ kind: 'image', id: 'a', title: '古城', src: '/uploads/a.png' }], warning: '' });
+    render(<VideoBatchPage />);
+    await screen.findByText(model.name);
+    const prompt = screen.getByLabelText('原始提示词');
+    vi.useFakeTimers();
+    try {
+      for (const inputType of ['historyUndo', 'historyRedo']) {
+        const value = inputType + '，古城';
+        fireEvent.input(prompt, { inputType, target: { value } });
+        await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
+        expect(prompt).toHaveValue(value);
+      }
+      expect(mocks.library).not.toHaveBeenCalled();
+      for (const inputType of ['insertFromPaste', 'insertFromDrop']) {
+        const value = inputType + '，古城';
+        fireEvent.input(prompt, { inputType, target: { value } });
+        await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+        expect(prompt).toHaveValue(value + ' @Image1');
+      }
+      expect(mocks.readImage).toHaveBeenCalledTimes(1);
+      expect(mocks.post).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
+  it('does not restore intentionally removed voice markers on URL reorder, signature refresh or deletion', async () => {
+    render(<VideoBatchPage />);
+    await screen.findByText(model.name);
+    const prompt = screen.getByLabelText('原始提示词');
+    const audios = screen.getByLabelText(/参考音频链接/);
+    const urls = ['https://example.test/小红.wav', 'https://example.test/小白.wav'];
+    fireEvent.change(audios, { target: { value: urls.join('\n') } });
+    const text = '小红的声音，小白的声音。';
+    fireEvent.input(prompt, { inputType: 'historyUndo', target: { value: text } });
+    vi.useFakeTimers();
+    try {
+      for (const value of [urls.slice().reverse().join('\n'), urls.slice().reverse().join('\n') + '?sig=x', urls[0]]) {
+        fireEvent.input(audios, { inputType: 'insertFromPaste', target: { value } });
+        await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
+        expect(prompt).toHaveValue(text);
+      }
+      expect(mocks.library).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
   });
   it('keeps voices and actions bound through pasted reorder, insertion, replacement, quote and actual submit', async () => {
     mocks.models.mockResolvedValue([{ ...model, routingLimits: { ...limits, maxVideos: 2, maxAudios: 3 } }]);

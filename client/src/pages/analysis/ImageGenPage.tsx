@@ -548,6 +548,7 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
     try {
       const inputs = await Promise.all(validFiles.map(async file => ({ value: await readFileAsDataURL(file), title: file.name })));
       setImageInputs(prev => [...prev, ...inputs]);
+      matching.attached();
       setGenerationMode('image');
       setReferenceNotice('');
     }
@@ -948,7 +949,7 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
             : <span>修改要求</span>}
             <button type="button" aria-label={expanded?'收起输入框':'展开输入框'} aria-expanded={expanded} onClick={()=>setExpanded(v=>!v)}><Maximize2 size={16}/></button></div>}
           {phone && <div className="ig-smart-reference">{smartReference}</div>}
-          <textarea data-expanded={phone && expanded || undefined} id="ig-prompt" ref={textareaRef} value={prompt} onChange={event => { setPrompt(event.target.value); matching.edited(); }} onKeyDown={handleKeyDown}
+          <textarea data-expanded={phone && expanded || undefined} id="ig-prompt" ref={textareaRef} value={prompt} onChange={event => { setPrompt(event.target.value); matching.edited(event.nativeEvent); }} onKeyDown={handleKeyDown}
             aria-label={generationMode === 'image' ? '修改要求' : '图片描述'} rows={2} placeholder={generationMode === 'image' ? '想修改哪里？' : '描述你想要的画面…'} />
           {!selectedImageModel?.available && selectedImageModel && <p role="status" className="ig-error">{modelAvailabilityMessage(selectedImageModel)}</p>}
           {missingRequestedModel && models.length > 0 && <p role="status" className="ig-error">指定的图片模型不在当前列表中，请重新选择。</p>}

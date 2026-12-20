@@ -30,6 +30,9 @@ type Props = {
   draftKey?: string;
   /** Optional edit counter. A history restore is not a new edit. */
   autoEditKey?: string | number;
+  fastEdit?: boolean;
+  /** A user attached named files or connected an existing canvas node. */
+  attachmentEditKey?: string | number;
   onPendingChange?: (pending:boolean) => void;
   /** Flush a pending scan on submit. Only a current, unchanged draft can continue. */
   beforeSubmitRef?: MutableRefObject<(() => Promise<boolean>) | null>;
@@ -72,7 +75,7 @@ async function readLibrary(owner:number|undefined, session:Session, automatic:bo
 
 function sameDraft(a: Props,b: Props) {
   return a.prompt===b.prompt && a.modelId===b.modelId && a.excludeNodeId===b.excludeNodeId && a.document?.id===b.document?.id
-    && a.draftKey===b.draftKey && a.autoEditKey===b.autoEditKey
+    && a.draftKey===b.draftKey && a.autoEditKey===b.autoEditKey && a.attachmentEditKey===b.attachmentEditKey
     && a.current.length===b.current.length && a.current.every((item,i)=>{
       const other = b.current[i];
       return item.id===other.id && item.src===other.src && item.kind===other.kind && item.title===other.title && item.label===other.label;
@@ -138,11 +141,13 @@ export default function SmartReference(props:Props) {
   const revision=useRef(0);
   const enableHere=useRef(false);
   const deferred=useRef(false);
+  const attachmentsOnly=useRef(false);
   const scheduled=useRef<(() => void) | null>(null);
   const library=useRef<{owner?:number; board?:string; time:number; session:Session; data:SmartLibrary} | undefined>(undefined);
   const ownerRef=useRef(owner);
   const autoRef=useRef(auto);
   const appliedPrompt=useRef<string | undefined>(undefined);
+  const unresolved=useRef(false);
   const restoreSelection=useRef<(() => void) | undefined>(undefined);
   const composing=useRef(false);
   useLayoutEffect(()=>{ownerRef.current=owner;autoRef.current=auto;},[owner,auto]);
@@ -204,11 +209,12 @@ export default function SmartReference(props:Props) {
     return own ? {entries:[...own,...data.entries],warning:data.warning} : data;
   }
 
-  async function apply(selection:Preview, submitted?: () => boolean) {
+  async function apply(selection:Preview, submitted?: () => boolean, needsChoice=false) {
     if (!selection.isCurrent() || latest.current.disabled) throw new Error('提示词或素材已变化，请重新匹配');
     const attempt=revision.current;
     const result=prepareSelection(selection.plan,selection.choices,selection.isCurrent,(text,offset)=>{
       appliedPrompt.current=text;
+      unresolved.current=needsChoice;
       const input=document.activeElement;
       if (!(input instanceof HTMLTextAreaElement || input instanceof HTMLInputElement) || input.value!==selection.plan.prompt) return;
       const {selectionStart,selectionEnd,selectionDirection,scrollTop,scrollLeft}=input;
@@ -226,12 +232,12 @@ export default function SmartReference(props:Props) {
     await latest.current.onApply(result);
     if (live.current && revision.current===attempt) {
       setPreview(undefined);
-      const review = submitted?.() ? '，请核对后再次点击' : '';
+      const review = needsChoice ? '，重名素材请点击待确认' : submitted?.() ? '，请核对后再次点击' : '';
       setNotice('已引用 '+result.matched.length+' 项素材'+review+(selection.warning?' · '+selection.warning:''));
     }
   }
 
-  const run = async (automatic=false, selection?:Preview, submitted?: () => boolean):Promise<boolean> => {
+  const run = async (automatic=false, selection?:Preview, submitted?: () => boolean, attached=false):Promise<boolean> => {
     const snapshot=latest.current;
     if (working.current || snapshot.disabled || (automatic && (snapshot.paused || !autoRef.current || composing.current))) return false;
     if (!snapshot.prompt.trim()) { if(!automatic)setNotice('先输入提示词，使用素材名称即可匹配'); return false; }
@@ -244,7 +250,9 @@ export default function SmartReference(props:Props) {
       const session=getAuthSession();
       const isCurrent=()=>live.current && revision.current===attempt && owner===ownerRef.current && (!automatic || (autoRef.current && !latest.current.paused && !composing.current))
         && isCurrentAuthSession(session) && sameDraft(snapshot,latest.current);
-      const source=await assets(snapshot,automatic,session);
+      // Adding a file to an existing prompt should only name the connected
+      // slots. Don't pull back removed assets or scan unrelated projects.
+      const source: SmartLibrary = attached ? { entries:[], warning:'' } : await assets(snapshot,automatic,session);
       if (!isCurrent() || latest.current.disabled) return false;
       const available=snapshot.accept?source.entries.filter(snapshot.accept):source.entries;
       const plan=matchAssets(snapshot.prompt,snapshot.current,available,snapshot.limits);
@@ -257,7 +265,14 @@ export default function SmartReference(props:Props) {
       const next={plan,choices,isCurrent,warning};
       const selected=prepareSelection(plan,choices);
       const overflow=selectionError(plan.current,selected.additions,snapshot.limits,snapshot.modelId,selected.matched);
-      if (choices.includes(undefined) || overflow || warning) {
+      const ambiguous=choices.includes(undefined);
+      if (automatic && !overflow && selected.matched.length && !source.warning) {
+        // Unclear names must not prevent binding the independent, unique ones.
+        // Keep the draft blocked for review until the remaining names are resolved.
+        await apply(next,submitted,ambiguous);
+        return false;
+      }
+      if (ambiguous || overflow || warning) {
         if (automatic) setPending(true); else setPreview(next);
         return false;
       }
@@ -287,10 +302,11 @@ export default function SmartReference(props:Props) {
     const switched=owner!==previousOwner || prev.draftKey!==props.draftKey ||
       prev.document?.id!==props.document?.id || prev.excludeNodeId!==props.excludeNodeId;
     const edited=props.autoEditKey===undefined ? prev.prompt!==props.prompt : prev.autoEditKey!==props.autoEditKey;
+    const attached=prev.attachmentEditKey!==props.attachmentEditKey;
     const applied=appliedPrompt.current===props.prompt;
     const enabled=enableHere.current;
     enableHere.current=false;
-    const changed=switched || edited || props.prompt!==prev.prompt || props.modelId!==prev.modelId ||
+    const changed=switched || edited || attached || props.prompt!==prev.prompt || props.modelId!==prev.modelId ||
       prev.current.length!==props.current.length || auto!==previousAuto || props.paused!==prev.paused;
     // Importing the matched assets may temporarily disable the parent editor.
     if (!changed && phase==='apply') return;
@@ -302,14 +318,24 @@ export default function SmartReference(props:Props) {
       revision.current++;
       working.current=false;
       setPhase(undefined);
-      setPending(false);
+      // Canvas connections can render before their user-action signal arrives.
+      // A growing list alone does not resolve a pending duplicate.
+      const keepConflict=pending && prev.prompt===props.prompt && prev.modelId===props.modelId
+        && (attached || props.current.length>prev.current.length);
+      setPending(!switched && auto && (applied ? unresolved.current : keepConflict));
+      unresolved.current=false;
       setPreview(undefined);
       if (switched) setNotice('');
     }
     deferred.current=false;
     if (switched || !auto || applied || prev.current.length>props.current.length || !props.prompt.trim()) return;
     // A pending edit must never spill over into a programmatic history restore.
-    if (!edited && !enabled && (!waiting || props.prompt!==prev.prompt)) return;
+    const resumed=waiting && prev.paused && !props.paused;
+    if (!edited && !enabled && !attached && !resumed && (!waiting || props.prompt!==prev.prompt)) return;
+    // A new file cannot silently clear a previous name conflict. In that
+    // case the whole plan needs rechecking, including candidates in the library.
+    const onlyCurrent=!edited && !enabled && !pending && (waiting ? attachmentsOnly.current : attached);
+    attachmentsOnly.current=onlyCurrent;
     if (props.paused || props.disabled) {
       deferred.current=true;
       return;
@@ -334,7 +360,7 @@ export default function SmartReference(props:Props) {
         timer=setTimeout(scan,250);
         return Promise.resolve(false);
       }
-      result ??= runRef.current(true, undefined, () => submitted).finally(close);
+      result ??= runRef.current(true, undefined, () => submitted, onlyCurrent).finally(close);
       return result;
     }
     async function flush() {
@@ -345,8 +371,8 @@ export default function SmartReference(props:Props) {
     }
     scheduled.current=close;
     if (guard) guard.current=flush;
-    timer=setTimeout(scan,900);
-  },[props.prompt,props.current.length,props.paused,props.disabled,props.autoEditKey,props.draftKey,
+    timer=setTimeout(scan,props.fastEdit || onlyCurrent || enabled ? 0 : 350);
+  },[props.prompt,props.current.length,props.paused,props.disabled,props.autoEditKey,props.attachmentEditKey,props.draftKey,
      props.excludeNodeId,props.document?.id,props.modelId,auto,owner]);
   const disabled=props.disabled || busy;
   const chosen=preview && prepareSelection(preview.plan,preview.choices);
