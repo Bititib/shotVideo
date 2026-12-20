@@ -275,8 +275,8 @@ export default function PricingPage({ modelId, onEditingChange }: { modelId?: st
           id={rule => rule.modelPattern}
           selected={selected}
           onSelect={modelId ? undefined : setSelected}
-          rowHeight={56}
-          minTableWidth={modelId ? 480 : 720}
+          rowHeight={60}
+          minTableWidth={modelId ? 560 : 880}
           toolbarStart={!modelId ? (
             <>
               <div className="relative flex-1 min-w-[180px] max-w-[260px]">
@@ -351,13 +351,13 @@ export default function PricingPage({ modelId, onEditingChange }: { modelId?: st
             },
             {
               title: '来源',
-              width: '100px',
+              width: '116px',
               sort: rule => priceSource(rule),
               render: rule => <span className="text-xs text-[var(--lx-muted)] whitespace-nowrap">{priceSource(rule)}</span>,
             },
             {
               title: '操作',
-              width: '132px',
+              width: '144px',
               align: 'right',
               render: rule => (
                 <div className="inline-flex items-center justify-end gap-0.5 whitespace-nowrap">

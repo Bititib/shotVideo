@@ -5,7 +5,7 @@ export interface CollectionColumn<T> { title: string; width?: string; align?: 'l
 export default function AdminCollection<T>({
   name, items, id, columns, children, listItem, listHeader,
   selected = [], onSelect, selectable = () => true,
-  toolbarStart, emptyState, rowHeight = 58, minTableWidth = 740,
+  toolbarStart, emptyState, rowHeight = 62, minTableWidth = 960,
 }: {
   name: string; items: T[]; id: (item: T) => string; columns: CollectionColumn<T>[];
   children?: (items: T[]) => ReactNode; listItem?: (item: T) => ReactNode; listHeader?: ReactNode;
@@ -104,7 +104,7 @@ export default function AdminCollection<T>({
                     <th
                       key={index}
                       style={column.width ? { width: column.width } : undefined}
-                      className={`px-3 py-2.5 text-[11px] font-semibold tracking-wide whitespace-nowrap ${column.align === 'right' ? 'text-right' : column.align === 'center' ? 'text-center' : 'text-left'}`}
+                      className={`px-3.5 py-2.5 text-xs font-semibold tracking-wide whitespace-nowrap ${column.align === 'right' ? 'text-right' : column.align === 'center' ? 'text-center' : 'text-left'}`}
                     >
                       {column.title}
                     </th>
@@ -128,7 +128,7 @@ export default function AdminCollection<T>({
                       </td>
                     )}
                     {columns.map((column, columnIndex) => (
-                      <td key={columnIndex} className={`px-3 py-1.5 align-middle ${column.align === 'right' ? 'text-right' : column.align === 'center' ? 'text-center' : 'text-left'}`}>
+                      <td key={columnIndex} className={`px-3.5 py-2 align-middle overflow-hidden ${column.align === 'right' ? 'text-right' : column.align === 'center' ? 'text-center' : 'text-left'}`}>
                         {column.render(item)}
                       </td>
                     ))}

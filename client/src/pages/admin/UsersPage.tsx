@@ -118,16 +118,16 @@ export default function UsersPage() {
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-xs text-left">
+          <table className="w-full min-w-[880px] text-xs text-left">
             <thead className="admin-table-head">
               <tr>
-                <th className="px-3.5 py-2.5 w-14">ID</th>
-                <th className="px-3 py-2.5">邮箱 / 用户名</th>
+                <th className="px-3.5 py-2.5 w-16">ID</th>
+                <th className="px-3 py-2.5 min-w-[220px]">邮箱 / 用户名</th>
                 <th className="px-3 py-2.5 w-28">等级</th>
                 <th className="px-3 py-2.5 w-28 text-right">余额</th>
-                <th className="px-3 py-2.5 w-24 text-right">今日视频</th>
-                <th className="px-3 py-2.5 w-20">状态</th>
-                <th className="px-3.5 py-2.5 w-44 text-right">操作</th>
+                <th className="px-3 py-2.5 w-28 text-right">今日视频</th>
+                <th className="px-3 py-2.5 w-24">状态</th>
+                <th className="px-3.5 py-2.5 w-52 text-right">操作</th>
               </tr>
             </thead>
             <tbody>

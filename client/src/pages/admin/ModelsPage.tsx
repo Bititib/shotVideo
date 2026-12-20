@@ -274,7 +274,8 @@ export default function ModelsPage({ channelId, onEditingChange }: { channelId?:
         id={m => String(m.id)}
         selected={selected}
         onSelect={setSelected}
-        rowHeight={58}
+        rowHeight={62}
+        minTableWidth={980}
         toolbarStart={
           <>
             <div className="relative flex-1 min-w-[180px] max-w-[300px]">
@@ -348,7 +349,7 @@ export default function ModelsPage({ channelId, onEditingChange }: { channelId?:
           },
           {
             title: '渠道',
-            width: '132px',
+            width: '148px',
             render: m => {
               const names = channels.filter(c => getChannelModels(c).includes(m.modelId)).map(c => c.name);
               const text = names.join('、') || '独立配置';
@@ -357,7 +358,7 @@ export default function ModelsPage({ channelId, onEditingChange }: { channelId?:
           },
           {
             title: '价格 / 来源',
-            width: '152px',
+            width: '168px',
             sort: m => prices.find(p => p.modelPattern === m.modelId)?.inputPrice ?? -1,
             render: m => {
               const rule = prices.find(p => p.modelPattern === m.modelId);
@@ -371,7 +372,7 @@ export default function ModelsPage({ channelId, onEditingChange }: { channelId?:
           },
           {
             title: '状态 / 统计',
-            width: '120px',
+            width: '136px',
             sort: m => Number(Boolean(m.isActive)),
             render: m => {
               const hasCalls = typeof m.totalCalls === 'number';
@@ -390,7 +391,7 @@ export default function ModelsPage({ channelId, onEditingChange }: { channelId?:
           },
           {
             title: '操作',
-            width: '184px',
+            width: '196px',
             align: 'right',
             render: m => (
               <div className="inline-flex items-center justify-end gap-0.5 whitespace-nowrap">

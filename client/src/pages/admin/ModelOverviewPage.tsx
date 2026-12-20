@@ -370,13 +370,13 @@ export default function ModelOverviewPage() {
         </div>
 
         <div className="overflow-x-auto">
-        <table className="w-full text-[12px] text-left table-fixed">
-          <thead className="admin-table-head text-[11px] font-medium sticky top-0 z-10">
+        <table className="w-full min-w-[1060px] text-[13px] text-left table-fixed">
+          <thead className="admin-table-head text-xs font-medium sticky top-0 z-10">
             <tr>
               <th className="px-3.5 py-2.5 w-[28%]">模型 / 规格</th>
-              <th className="px-2.5 py-2.5 w-[16%] whitespace-nowrap">上架状态</th>
+              <th className="px-2.5 py-2.5 w-[17%] whitespace-nowrap">上架状态</th>
               <th className="px-2.5 py-2.5 w-[15%]">渠道</th>
-              <th className="px-2.5 py-2.5 w-[14%] whitespace-nowrap">售价</th>
+              <th className="px-2.5 py-2.5 w-[13%] whitespace-nowrap">售价</th>
               <th className="px-2.5 py-2.5 w-[11%] whitespace-nowrap">等级</th>
               <th className="px-2.5 py-2.5 w-[7%] whitespace-nowrap">24h</th>
               <th className="px-3.5 py-2.5 w-[9%] text-right whitespace-nowrap">操作</th>
@@ -392,7 +392,7 @@ export default function ModelOverviewPage() {
                   : '';
                 return (
                   <tr key={item.id} className="admin-table-row align-middle">
-                    <td className="px-3.5 py-2 min-w-0">
+                    <td className="px-3.5 py-2.5 min-w-0 overflow-hidden">
                       <div className="flex items-center gap-1.5 min-w-0">
                         <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--earth-primary-soft)] text-[var(--earth-primary)] font-medium shrink-0">
                           {KIND_LABELS[item.primaryKind]}
@@ -421,7 +421,7 @@ export default function ModelOverviewPage() {
                       )}
                     </td>
 
-                    <td className="px-2 py-2.5 min-w-0">
+                    <td className="px-2.5 py-2.5 min-w-0 overflow-hidden">
                       <span className={`inline-block px-2 py-0.5 text-[11px] font-medium rounded-full border whitespace-nowrap ${badge.cls}`}>
                         {badge.label}
                       </span>
@@ -453,7 +453,7 @@ export default function ModelOverviewPage() {
                       )}
                     </td>
 
-                    <td className="px-2 py-2.5 text-xs min-w-0">
+                    <td className="px-2.5 py-2.5 text-xs min-w-0 overflow-hidden">
                       {item.channels.length === 0 ? (
                         <span className="text-rose-500 font-medium">未绑定</span>
                       ) : (
@@ -471,7 +471,7 @@ export default function ModelOverviewPage() {
                       )}
                     </td>
 
-                    <td className="px-2 py-2.5 text-xs whitespace-nowrap tabular-nums truncate" title={priceCellText(item)}>
+                    <td className="px-2.5 py-2.5 text-xs whitespace-nowrap tabular-nums truncate overflow-hidden" title={priceCellText(item)}>
                       <span className={
                         item.pricing.status === 'missing'
                           ? 'text-rose-500 font-semibold'

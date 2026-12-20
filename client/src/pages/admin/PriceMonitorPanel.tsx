@@ -556,7 +556,7 @@ export default function PriceMonitorPanel({
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
+              <table className="w-full min-w-[820px] text-left text-xs">
                 <thead>
                   <tr className="border-b border-slate-800/90 text-[11px] font-mono text-slate-400">
                     <th className="py-2.5 pr-4 font-medium">模型 / 渠道</th>
@@ -756,7 +756,7 @@ export default function PriceMonitorPanel({
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
+              <table className="w-full min-w-[820px] text-left text-xs">
                 <thead>
                   <tr className="border-b border-slate-800/90 text-[11px] font-mono text-slate-400">
                     <th className="py-2.5 pr-3 font-medium">时间</th>

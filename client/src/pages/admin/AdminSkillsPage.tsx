@@ -141,7 +141,7 @@ export default function AdminSkillsPage() {
 
       {section === 'showcase' ? (
         <div className="admin-panel overflow-x-auto">
-          <table className="w-full text-left text-xs">
+          <table className="w-full min-w-[900px] text-left text-xs">
             <thead className="admin-table-head">
               <tr>
                 <th className="px-4 py-2.5">成片作品</th>
@@ -183,15 +183,15 @@ export default function AdminSkillsPage() {
                         <div>{w.authorName}</div>
                         {w.modelId && <div className="text-[11px] text-zinc-400">{w.modelId}</div>}
                       </td>
-                      <td className="px-4 py-3">
+                      <td className="px-4 py-3 whitespace-nowrap">
                         <span className={`px-2 py-0.5 rounded-full text-[11px] ${w.reviewStatus === 'approved' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-rose-500/15 text-rose-400'}`}>
                           {w.reviewStatus === 'approved' ? '已展示' : '已下架'}
                         </span>
                       </td>
-                      <td className="px-4 py-3 tabular-nums">
+                      <td className="px-4 py-3 tabular-nums whitespace-nowrap">
                         {w.likesCount} 赞 / {w.remixCount} 同款
                       </td>
-                      <td className="px-4 py-3">
+                      <td className="px-4 py-3 whitespace-nowrap">
                         <div className="flex items-center justify-end gap-1.5">
                           <button
                             type="button"
@@ -276,7 +276,7 @@ export default function AdminSkillsPage() {
       </div>
 
       <div className="admin-panel overflow-x-auto">
-        <table className="w-full text-left text-xs">
+        <table className="w-full min-w-[920px] text-left text-xs">
           <thead className="admin-table-head">
             <tr>
               <th className="px-4 py-2.5">Skill</th>
@@ -316,8 +316,8 @@ export default function AdminSkillsPage() {
                       <div>{cat.label}</div>
                       {sk.modelId && <div className="text-[11px] text-zinc-400 truncate max-w-[160px]">{sk.modelId}</div>}
                     </td>
-                    <td className="px-4 py-3">{sk.authorName}</td>
-                    <td className="px-4 py-3">
+                    <td className="px-4 py-3 whitespace-nowrap">{sk.authorName}</td>
+                    <td className="px-4 py-3 whitespace-nowrap">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/10 text-[11px]">
                           {sk.visibility === 'public' ? <Globe className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
@@ -334,8 +334,8 @@ export default function AdminSkillsPage() {
                         </span>
                       </div>
                     </td>
-                    <td className="px-4 py-3 tabular-nums">{sk.usageCount}</td>
-                    <td className="px-4 py-3">
+                    <td className="px-4 py-3 tabular-nums whitespace-nowrap">{sk.usageCount}</td>
+                    <td className="px-4 py-3 whitespace-nowrap">
                       <div className="flex items-center justify-end gap-1.5">
                         <button
                           type="button"

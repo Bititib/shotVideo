@@ -292,7 +292,7 @@ export default function GeminiKeysPage() {
       {/* Key Table */}
       <div className="admin-panel overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
+          <table className="w-full min-w-[860px] text-left text-xs">
             <thead className="admin-table-head text-[11px]">
               <tr>
                 <th className="px-4 py-2.5 font-medium">掩码 Key</th>
@@ -309,7 +309,7 @@ export default function GeminiKeysPage() {
                 <tr><td colSpan={5} className="px-4 py-10 text-center text-[var(--lx-muted)]">尚未添加任何 Gemini Key，请在上方录入。</td></tr>
               ) : pool.keys.map(k => (
                 <tr key={k.id} className="admin-table-row">
-                  <td className="px-4 py-3 font-mono text-[var(--lx-text)]">{k.maskedKey}</td>
+                  <td className="px-4 py-3 font-mono whitespace-nowrap text-[var(--lx-text)]">{k.maskedKey}</td>
                   <td className="px-4 py-3">
                     {editingLabelId === k.id ? (
                       <div className="flex items-center gap-1.5">
@@ -334,7 +334,7 @@ export default function GeminiKeysPage() {
                       </button>
                     )}
                   </td>
-                  <td className="px-4 py-3">{statusBadge(k)}</td>
+                  <td className="px-4 py-3 whitespace-nowrap">{statusBadge(k)}</td>
                   <td className="px-4 py-3 text-[var(--lx-muted)] max-w-xs truncate" title={k.lastMessage}>
                     {k.lastMessage || '—'}
                   </td>

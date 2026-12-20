@@ -87,7 +87,7 @@ export default function BillingReviewPage({ embedded = false }: { embedded?: boo
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
 
       <div className="admin-panel overflow-x-auto">
-        <table className="w-full text-xs text-left">
+        <table className="w-full min-w-[840px] text-xs text-left">
           <thead className="admin-table-head text-[11px]">
             <tr>
               <th className="px-4 py-2.5 font-medium">任务 / 用户</th>
@@ -108,7 +108,7 @@ export default function BillingReviewPage({ embedded = false }: { embedded?: boo
                 <td className="px-4 py-3 whitespace-nowrap tabular-nums text-[var(--lx-text)]">
                   ¥{Number(item.amount).toFixed(2)} / {item.actual === null ? <span className="text-amber-500">待核对</span> : `¥${Number(item.actual).toFixed(2)}`}
                 </td>
-                <td className="px-4 py-3">
+                <td className="px-4 py-3 whitespace-nowrap">
                   <span className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-medium border ${stateTone[item.state] || 'bg-[var(--lx-pill)] text-[var(--lx-muted)] border-[var(--lx-border)]'}`}>
                     {labels[item.state] || item.state}
                   </span>
