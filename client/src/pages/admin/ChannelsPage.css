@@ -11,7 +11,7 @@
 .channels-page .admin-list-tools button { min-height:34px; color:var(--earth-muted); font-size:12px; }
 .channels-page .admin-list-view { border:1px solid var(--earth-line); border-top:0; border-radius:0 0 16px 16px; background:var(--earth-surface-raised); overflow-x:auto; }
 .channels-page .admin-list-view ul { list-style:none; margin:0; padding:0 20px 8px; }
-.channel-list-header,.channel-list-row { display:grid; grid-template-columns:minmax(180px,1fr) 96px 84px 128px minmax(280px,auto); align-items:center; gap:16px; }
+.channel-list-header,.channel-list-row { display:grid; grid-template-columns:minmax(180px,1fr) 92px 76px 124px minmax(320px,auto); min-width:860px; align-items:center; gap:14px; }
 .channel-list-header { padding:12px 20px; border-block:1px solid var(--earth-line); background:var(--earth-surface-soft); color:var(--earth-subtle); font-size:11px; }
 .channel-list-header > span:last-child { text-align:right; }
 .channel-list-row { min-height:88px; padding:17px 0; border-bottom:1px solid var(--earth-line); transition:background-color .15s; }
@@ -51,7 +51,7 @@
 .channels-page .admin-list-pagination button { min-height:36px; padding:6px 12px; }
 .channels-page button:focus-visible,.channel-list-more summary:focus-visible { outline:2px solid var(--earth-primary); outline-offset:3px; }
 .channels-page .channels-empty { padding:48px 20px; border:1px solid var(--earth-line); border-top:0; border-radius:0 0 16px 16px; text-align:center; color:var(--earth-muted); font-size:13px; }
-@media (min-width:850px) and (max-width:1199px) { .channel-list-header,.channel-list-row { grid-template-columns:minmax(140px,1fr) 86px 68px 112px minmax(256px,auto); gap:12px; }.channel-list-identity { gap:9px; }.channel-list-icon { width:34px; height:34px; } }
+@media (min-width:850px) and (max-width:1199px) { .channel-list-header,.channel-list-row { grid-template-columns:minmax(140px,1fr) 86px 68px 116px minmax(310px,auto); min-width:780px; gap:12px; }.channel-list-identity { gap:9px; }.channel-list-icon { width:34px; height:34px; } }
 @media (max-width:849px) {
   .channels-page { padding:24px 18px; }.channels-page .channels-heading { font-size:21px; }
   .channels-page-header { flex-direction:row; align-items:center; }.channels-page .channels-add { padding-inline:12px; font-size:12px; }
