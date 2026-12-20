@@ -187,6 +187,10 @@ export default function ReferencePrompt(props: Props) {
     const match = /[@＠]([^@＠\s]{0,60})$/.exec(value.slice(Math.max(0, caret - 61), caret));
     if (!match || props.kind === 'audio') {setQuery(null); return;}
     const start = caret - match[0].length;
+    // A pasted or completed @Image2 followed by Chinese prose is a bound
+    // marker, not a still-open picker query consuming the rest of the line.
+    const marker = parseMediaReferences(match[0])[0];
+    if (marker?.start === 0 && marker.numbered) { setQuery(null); return; }
     if (mediaLiteralRanges(value).some(range => start >= range.start && start < range.end)) { setQuery(null); return; }
     setQuery({start, end: caret, text: match[1], value}); setIndex(0);
   };

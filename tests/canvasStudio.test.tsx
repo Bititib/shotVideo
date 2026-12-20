@@ -10,6 +10,7 @@ import { useAuthStore } from '../client/src/stores/authStore';
 import { referenceDataUrl, streamGeneration } from '../client/src/canvas/generation';
 import { prepareMediaSubmission } from '../shared/mediaReferences';
 import { bindReferences } from '../client/src/canvas/referenceMentions';
+import * as localLibrary from '../client/src/utils/idb';
 import { analysisApi } from '../client/src/api/analysis';
 import { cropBounds } from '../client/src/canvas/ImageTools';
 import { readVideoDuration } from '../client/src/canvas/videoInputs';
@@ -1141,6 +1142,62 @@ describe('project library folders', () => {
 
 
 describe('smart canvas references', () => {
+  it('leaves a restored draft untouched, then imports a local named asset once and reuses its edge', async () => {
+    vi.stubGlobal('indexedDB',{});
+    const src = 'data:image/png;base64,aGVsbG8=';
+    const read = vi.spyOn(localLibrary, 'getAssets').mockResolvedValue([
+      {id:'test',ownerId:1,type:'image',name:'白舟.png',dataUrl:src,createdAt:1},
+    ]);
+    try {
+      const target = {...newNode('image',{x:400,y:0}),title:'海报',generator:true};
+      const draft = {kind:'image' as const,prompt:'白舟靠岸',model:'test-image',ratio:'16:9',resolution:'1K',seconds:5};
+      const board = mount({...newDocument(),nodes:[target],drafts:{[target.id]:draft}});
+      fireEvent.doubleClick(screen.getByRole('article',{name:target.title}));
+      const input = screen.getByLabelText('你想创作什么？') as HTMLTextAreaElement;
+      const button = screen.getByRole('button',{name:'生成图像'});
+      await waitFor(()=>expect(button.hasAttribute('disabled')).toBe(false));
+      await act(async()=>{await new Promise(r=>setTimeout(r,1000));});
+      expect(read).not.toHaveBeenCalled();
+      expect(input.value).toBe('白舟靠岸');
+      for (const value of ['白舟靠岸。','白舟出海。']) {
+        fireEvent.change(input,{target:{value}});
+        fireEvent.click(button);
+        await waitFor(()=>expect(input.value).toBe(value.replace('白舟','白舟 @Image1 ')));
+        expect(board.current().edges).toHaveLength(1);
+        expect(board.current().nodes).toHaveLength(2);
+        expect(board.current().nodes.find(node=>node.id===board.current().edges[0].from))
+          .toMatchObject({src,origin:{nodeId:'local-test',title:'本地资产库'}});
+        expect(streamGeneration).not.toHaveBeenCalled();
+      }
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally { read.mockRestore(); }
+  });
+
+  it('discards a pending generate click after a prompt change, then permits an unmatched draft once', async () => {
+    vi.stubGlobal('indexedDB',{});
+    let resolve!: (assets:localLibrary.Asset[])=>void;
+    const read = vi.spyOn(localLibrary, 'getAssets').mockReturnValue(new Promise(done=>{resolve=done;}));
+    try {
+      const target={...newNode('image',{x:400,y:0}),title:'目标',generator:true};
+      mount({...newDocument(),nodes:[target]});
+      fireEvent.doubleClick(screen.getByRole('article',{name:target.title}));
+      const input = screen.getByLabelText('你想创作什么？');
+      const button = screen.getByRole('button',{name:'生成图像'});
+      fireEvent.change(input,{target:{value:'旧文本'}});
+      await waitFor(()=>expect(button.hasAttribute('disabled')).toBe(false));
+      fireEvent.click(button);
+      await waitFor(()=>expect(read).toHaveBeenCalledOnce());
+      fireEvent.change(input,{target:{value:'新文本'}});
+      await act(async()=>{resolve([]);});
+      expect(streamGeneration).not.toHaveBeenCalled();
+      vi.mocked(streamGeneration).mockImplementationOnce(async (_kind,_params,_signal,cb)=>cb({type:'complete',imageUrl:'/result.png'}));
+      fireEvent.click(button);
+      fireEvent.click(button);
+      await waitFor(()=>expect(streamGeneration).toHaveBeenCalledOnce());
+      expect(vi.mocked(streamGeneration).mock.calls[0][1]).toMatchObject({prompt:'新文本'});
+    } finally { read.mockRestore(); }
+  });
+
   it('sends interleaved, reordered references with matching ordinals even when the first image finishes last', async () => {
     const media = (kind:'image'|'video'|'audio', title:string, src:string) => ({...newNode(kind,{x:0,y:0}),title,src});
     const a=media('image','甲','/a.png'), b=media('image','乙','/b.png');
@@ -1180,7 +1237,7 @@ describe('smart canvas references', () => {
     fireEvent.doubleClick(screen.getByRole('article',{name:target.title}));
     const auto=screen.getByRole('switch',{name:'自动匹配素材'});
     await waitFor(()=>expect(auto.hasAttribute('disabled')).toBe(false));
-    fireEvent.click(auto);
+    expect(auto.getAttribute('aria-checked')).toBe('true');
     const input=screen.getByLabelText('你想创作什么？') as HTMLTextAreaElement;
     input.focus();
     fireEvent.change(input,{target:{value:'甲经过@',selectionStart:4}});
@@ -1259,9 +1316,11 @@ describe('smart canvas references', () => {
     const input = screen.getByLabelText('你想创作什么？') as HTMLTextAreaElement;
     const original = '背景 @Image2。张三说：你好。动作参考飞跃，张三。';
     fireEvent.change(input, {target: {value:original}});
-    expect(screen.getByRole('switch',{name:'自动匹配素材'}).getAttribute('aria-checked')).toBe('false');
+    expect(screen.getByRole('switch',{name:'自动匹配素材'}).getAttribute('aria-checked')).toBe('true');
     expect(board.current().edges).toHaveLength(1);
-    fireEvent.click(smart);
+    const quickSubmit = screen.getByRole('button', {name:'生成视频',exact:true});
+    await waitFor(() => expect(quickSubmit.hasAttribute('disabled')).toBe(false));
+    fireEvent.click(quickSubmit);
     await waitFor(() => expect(board.current().edges).toHaveLength(4));
     expect(input.value).toBe('背景 @Image2。张三 @Audio1 @Image3 说：你好。动作参考飞跃 @Video1，张三。');
     expect(board.current().drafts?.[target.id]).toMatchObject({prompt:input.value, videoMode:'multimodal',
@@ -1325,7 +1384,7 @@ describe('smart canvas references', () => {
     const input = screen.getByLabelText('你想创作什么？');
     for (const value of ['普通输入', '场景'.repeat(10000), '星空']) fireEvent.change(input, {target:{value}});
     expect(reads).toBe(0);
-    fireEvent.click(auto);
+    expect(auto.getAttribute('aria-checked')).toBe('true');
     await waitFor(() => expect(onSmartReferences).toHaveBeenCalledOnce(), {timeout:3000});
     expect(onSmartReferences.mock.calls[0][1].additions.map((a:any)=>a.id)).toEqual([unrelated.id]);
     expect((input as HTMLTextAreaElement).value).toBe('星空 @Image1');

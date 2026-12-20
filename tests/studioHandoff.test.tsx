@@ -13,9 +13,10 @@ import { clearPhoneDrafts } from '../client/src/hooks/usePhoneDraft';
 import { defaultRoutingLimits } from '../shared/modelRouting';
 
 const mocks = vi.hoisted(() => ({
-  images: vi.fn(), videos: vi.fn(), cachedImages: vi.fn(), cachedVideos: vi.fn(),
+  library: vi.fn(), images: vi.fn(), videos: vi.fn(), cachedImages: vi.fn(), cachedVideos: vi.fn(),
   fetchImages: vi.fn(), fetchVideos: vi.fn(), quote: vi.fn(), phone: false,
 }));
+vi.mock('../client/src/utils/smartAssetLibrary', () => ({ loadSmartLibrary: mocks.library }));
 vi.mock('../client/src/api/imageGen', async original => ({
   ...await original<any>(), fetchImageModels: mocks.fetchImages, getCachedImageModels: mocks.cachedImages, generateImage: mocks.images,
 }));
@@ -49,6 +50,7 @@ const videos = [
 const auth = useAuthStore.getState();
 beforeEach(() => {
   mocks.phone = false;
+  mocks.library.mockResolvedValue({ entries: [], warning: '' });
   mocks.images.mockReturnValue(new AbortController());
   mocks.videos.mockReturnValue(new AbortController());
   mocks.cachedVideos.mockReturnValue(videos);
@@ -60,7 +62,7 @@ beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
 });
 afterEach(() => {
-  cleanup(); consumeStudioHandoff(); sessionStorage.clear(); clearPhoneDrafts();
+  cleanup(); consumeStudioHandoff(); sessionStorage.clear(); localStorage.clear(); clearPhoneDrafts();
   vi.resetAllMocks(); vi.unstubAllGlobals(); useAuthStore.setState(auth);
 });
 
@@ -143,4 +145,91 @@ it.each(['image','video'] as const)('does not silently substitute another model 
   }
   expect(mocks.images).not.toHaveBeenCalled();
   expect(mocks.videos).not.toHaveBeenCalled();
+});
+
+function homeEditor(phone = false) {
+  mocks.phone = phone;
+  const catalog = [{ ...videos[1], routingLimits: { ...defaultRoutingLimits(), maxImages: 3, maxVideos: 2, maxAudios: 2 } }];
+  mocks.cachedVideos.mockReturnValue(catalog);
+  mocks.fetchVideos.mockResolvedValue(catalog);
+  render(<MemoryRouter><Routes>
+    <Route path="/" element={<ExploreHubPage/>}/>
+    <Route path="/app/video" element={<VideoPage/>}/>
+    <Route path="/app/image-gen" element={<ImageGenPage/>}/>
+  </Routes></MemoryRouter>);
+  return screen.getByPlaceholderText(/描述画面（支持上传参考图/);
+}
+const library = [
+  { kind:'image', id:'portrait', title:'小雪.png', src:'data:image/png;base64,QQ==' },
+  { kind:'video', id:'walk', title:'散步.mp4', src:'/api/media/walk' },
+  { kind:'audio', id:'alto', title:'低声.wav', src:'/api/media/alto' },
+  { kind:'image', id:'garden', title:'花园.png', src:'data:image/png;base64,Qg==' },
+  { kind:'video', id:'run', title:'快跑.mp4', src:'/api/media/run' },
+  { kind:'audio', id:'high', title:'高声.wav', src:'/api/media/high' },
+];
+
+it.each([false, true])('flushes a fast Enter, confirms the exact mixed order and never submits from home (phone=%s)', async phone => {
+  mocks.library.mockResolvedValue({entries:library, warning:''});
+  const input = homeEditor(phone);
+  expect(screen.getByRole('switch', {name:'自动匹配素材'})).toHaveAttribute('aria-checked','true');
+  fireEvent.change(input,{target:{value:'花园里小雪先快跑再散步，从高声到低声。'}});
+  fireEvent.keyDown(input,{key:'Enter'});
+  await screen.findByRole('button',{name:'移除@Audio2'});
+  expect(screen.getByText(/请核对后再次点击/)).toBeInTheDocument();
+  expect(input).toHaveValue('花园 @Image1 里小雪 @Image2 先快跑 @Video1 再散步 @Video2，从高声 @Audio1 到低声 @Audio2。');
+  fireEvent.click(screen.getByRole('button',{name:'移除@Video1'}));
+  expect(input).toHaveValue('花园 @Image1 里小雪 @Image2 先快跑 再散步 @Video1，从高声 @Audio1 到低声 @Audio2。');
+  fireEvent.click(screen.getByRole('button',{name:'开始生成'}));
+  const start = await screen.findByRole('button',{ name:'开始生成视频' });
+  expect(mocks.videos).not.toHaveBeenCalled();
+  expect(mocks.library).toHaveBeenCalledTimes(1);
+  fireEvent.click(start);
+  await waitFor(()=>expect(mocks.videos).toHaveBeenCalledTimes(1));
+  expect(mocks.videos.mock.calls[0][0]).toMatchObject({
+    reference_images:[library[3].src,library[0].src], reference_videos:[library[1].src], audio_urls:[library[5].src,library[2].src],
+    prompt:'花园 @Image1 里小雪 @Image2 先快跑 再散步 @Video1，从高声 @Audio1 到低声 @Audio2。',
+  });
+});
+
+it.each([false,true])('keeps manual matching and the setting across the home-to-image handoff (phone=%s)', async phone => {
+  mocks.library.mockResolvedValue({entries:library,warning:''});
+  const input = homeEditor(phone);
+  fireEvent.click(screen.getByRole('switch',{name:'自动匹配素材'}));
+  fireEvent.click(screen.getByTitle('选择生成模式'));
+  fireEvent.click(screen.getByRole('button',{ name:'图片生成' }));
+  fireEvent.change(input,{target:{value:'花园里有小雪。'}});
+  fireEvent.click(screen.getByRole('button',{name:'智能引用'}));
+  await screen.findByRole('button',{name:'移除@Image2'});
+  fireEvent.click(screen.getByRole('button',{name:'移除@Image1'}));
+  fireEvent.click(screen.getByRole('button',{name:'开始生成'}));
+  const send = await screen.findByRole('button',{name:'开始改图'});
+  expect(screen.getByRole('switch',{name:'自动匹配素材'})).toHaveAttribute('aria-checked','false');
+  fireEvent.click(send);
+  await waitFor(()=>expect(mocks.images).toHaveBeenCalledOnce());
+  expect(mocks.images.mock.calls[0][0]).toMatchObject({ prompt:'花园 里有小雪 @Image1。', reference_images:[library[0].src] });
+});
+
+it('keeps incompatible attachments visible and blocks a silent loss on mode change', async () => {
+  mocks.library.mockResolvedValue({entries:library,warning:''});
+  const input = homeEditor();
+  fireEvent.change(input,{target:{value:'低声说话'}});
+  fireEvent.click(screen.getByRole('button',{name:'智能引用'}));
+  await screen.findByRole('button',{name:'移除@Audio1'});
+  fireEvent.click(screen.getByTitle('选择生成模式'));
+  fireEvent.click(screen.getByRole('button',{ name:'图片生成' }));
+  expect(screen.getByRole('alert')).toHaveTextContent('音频');
+  expect(screen.getByRole('button',{name:'开始生成'})).toBeDisabled();
+  fireEvent.click(screen.getByRole('button',{name:'移除@Audio1'}));
+  expect(screen.getByRole('button',{name:'开始生成'})).toBeEnabled();
+  expect((input as HTMLInputElement).value).not.toContain('@Audio');
+});
+
+it('never persists a partial array or transfers a private handoff across accounts', () => {
+  saveStudioHandoff({mode:'image',prompt:'old',createdAt:Date.now()});
+  saveStudioHandoff({mode:'image',ownerId:41,prompt:'别人的 @Image1',createdAt:Date.now(),
+    references:{image:[{value:library[0].src}],video:[],audio:[]}});
+  expect(sessionStorage.getItem(STUDIO_HANDOFF_KEY)).toBeNull();
+  render(<MemoryRouter><ImageGenPage/></MemoryRouter>);
+  expect(screen.getByRole('textbox',{name:'图片描述'})).toHaveValue('');
+  expect(screen.queryByRole('img',{name:'参考图 1'})).toBeNull();
 });

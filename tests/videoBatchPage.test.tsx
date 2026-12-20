@@ -188,6 +188,7 @@ describe('smart batch references', () => {
     mocks.post.mockImplementation(async path => path.endsWith('/link') ? { url: 'https://example.test' + source } : quote);
     render(<VideoBatchPage />);
     await screen.findByText(model.name);
+    fireEvent.click(screen.getByRole('switch', { name: '自动匹配素材' }));
     const prompt = screen.getByLabelText('原始提示词');
     fireEvent.change(prompt, { target: { value: '古城，小红的声音。' } });
     fireEvent.click(screen.getByRole('button', { name: /校验并预估/ }));
@@ -247,10 +248,14 @@ describe('smart batch references', () => {
     expect(mocks.readImage).not.toHaveBeenCalled();
     expect(screen.getByLabelText('原始提示词')).toHaveValue('古城 @Video1');
   });
-  it('keeps auto matching opt-in per group and removes the quote for the pre-match draft', async () => {
+  it('defaults to automatic, shares the saved switch across groups and invalidates a quote on re-enable', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     mocks.library.mockResolvedValue({ entries: [{ kind: 'image', id: 'a', title: '古城', src: '/uploads/a.png' }], warning: '' });
     render(<VideoBatchPage />);
     await screen.findByText(model.name);
+    const toggle = screen.getByRole('switch', { name: '自动匹配素材' });
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(toggle);
     fireEvent.click(screen.getByRole('button', { name: /添加一组创意/ }));
     const [first, second] = screen.getAllByLabelText('原始提示词');
     for (const prompt of [first, second]) fireEvent.change(prompt, { target: { value: '古城' } });
@@ -258,11 +263,81 @@ describe('smart batch references', () => {
     await screen.findByRole('button', { name: /确认预扣/ });
     expect(mocks.library).not.toHaveBeenCalled();
     const switches = screen.getAllByRole('switch', { name: '自动匹配素材' });
-    fireEvent.click(switches[0]);
-    await waitFor(() => expect(first).toHaveValue('古城 @Image1'), { timeout: 3000 });
-    expect(second).toHaveValue('古城');
     expect(switches[1]).toHaveAttribute('aria-checked', 'false');
+    fireEvent.click(switches[1]);
+    expect(switches[0]).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(screen.getByRole('button', { name: /确认预扣/ }));
+    await waitFor(() => expect(second).toHaveValue('古城 @Image1'), { timeout: 3000 });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(mocks.post.mock.calls.map(([path]) => path)).toEqual(['/video-batches/quote']);
+    // Enabling in one group must not rewrite a different untouched draft.
+    expect(first).toHaveValue('古城');
+    fireEvent.change(first, { target: { value: '进入古城' } });
+    await waitFor(() => expect(first).toHaveValue('进入古城 @Image1'), { timeout: 3000 });
     expect(screen.queryByRole('button', { name: /确认预扣/ })).toBeNull();
+  });
+  it('flushes automatic matching before quoting and keeps each group in its own submission order', async () => {
+    const lake = 'data:image/png;base64,Yg==', voice = 'https://example.test/a.wav', clip = 'https://example.test/b.mp4';
+    const existing = 'https://example.test/pre.wav';
+    mocks.library.mockResolvedValue({ entries: [
+      { kind: 'image', id: 'city', title: '古城', src: '/uploads/city.png' },
+      { kind: 'image', id: 'lake', title: '湖面', src: '/uploads/lake.png' },
+      { kind: 'video', id: 'clip', title: '转身.mp4', src: clip },
+      { kind: 'audio', id: 'voice', title: '小红.wav', src: voice },
+    ], warning: '' });
+    let finish!: (value: string) => void;
+    mocks.readImage.mockImplementation(async src => src === '/uploads/city.png' ? data : lake)
+      .mockImplementationOnce(() => new Promise<string>(resolve => { finish = resolve; }));
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(<VideoBatchPage />);
+    await screen.findByText(model.name);
+    fireEvent.click(screen.getByRole('button', { name: /添加一组创意/ }));
+    const [first, second] = screen.getAllByLabelText('原始提示词');
+    fireEvent.change(creative().getByLabelText(/参考音频链接/), { target: { value: existing + '\n ' } });
+    fireEvent.change(first, { target: { value: '湖面，古城，转身动作，小红的声音。' } });
+    fireEvent.change(second, { target: { value: '古城，湖面，小红的声音。' } });
+    fireEvent.click(screen.getByRole('button', { name: /校验并预估/ }));
+    await waitFor(() => expect(second).toHaveValue('古城 @Image1，湖面 @Image2，小红 @Audio1 的声音。'));
+    expect(mocks.library).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: /正在准备参考素材/ })).toBeDisabled();
+    fireEvent.change(creative().getByRole('spinbutton'), { target: { value: '7' } });
+    finish(lake);
+    await waitFor(() => expect(first).toHaveValue('湖面 @Image1，古城 @Image2，转身 @Video1 动作，小红 @Audio2 的声音。'));
+    expect(creative(0).getByRole('status')).toHaveTextContent('已引用 4 项素材');
+    expect(creative(1).getByRole('status')).toHaveTextContent('已引用 3 项素材');
+    expect(mocks.post).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole('button', { name: /校验并预估/ }));
+    const submit = await screen.findByRole('button', { name: /确认预扣/ });
+    mocks.post.mockRejectedValueOnce(new Error('模拟中断'));
+    fireEvent.click(submit);
+    await screen.findByRole('alert');
+    expect(mocks.post.mock.calls.map(([path]) => path)).toEqual(['/video-batches/quote', '/video-batches']);
+    for (const [, body] of mocks.post.mock.calls) expect(body.creatives).toEqual([
+      { count: 7, prompt: (first as HTMLTextAreaElement).value, reference_images: [lake, data], reference_videos: [clip], audio_urls: [existing, voice] },
+      { count: 10, prompt: (second as HTMLTextAreaElement).value, reference_images: [data, lake], reference_videos: [], audio_urls: [voice] },
+    ]);
+  });
+  it('does not quote unresolved names or leave checkout locked after deleting the affected creative', async () => {
+    mocks.library.mockResolvedValue({ entries: [
+      { kind: 'image', id: 'city', title: '古城', src: '/uploads/city.png' },
+      { kind: 'image', id: 'night', title: '古城', src: '/uploads/night.png' },
+    ], warning: '' });
+    render(<VideoBatchPage />);
+    await screen.findByText(model.name);
+    fireEvent.click(screen.getByRole('button', { name: /添加一组创意/ }));
+    const [first, second] = screen.getAllByLabelText('原始提示词');
+    fireEvent.change(first, { target: { value: '古城' } });
+    fireEvent.change(second, { target: { value: '无关词' } });
+    fireEvent.click(screen.getByRole('button', { name: /校验并预估/ }));
+    await creative().findByText('待确认');
+    expect(screen.getByRole('button', { name: /正在准备参考素材/ })).toBeDisabled();
+    expect(mocks.post).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /删除创意 1/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /校验并预估/ }));
+    await screen.findByRole('button', { name: /确认预扣/ });
+    expect(mocks.post.mock.calls[0][1].creatives).toEqual([
+      { count: 10, prompt: '无关词', reference_images: [], reference_videos: [], audio_urls: [] },
+    ]);
   });
   it('requires a same-name choice, appends after the hand-written reference and renumbers on removal', async () => {
     mocks.library.mockResolvedValue({ entries: [
@@ -286,6 +361,11 @@ describe('smart batch references', () => {
     fireEvent.click(screen.getByRole('button', { name: '移除参考图 1' }));
     expect(prompt).toHaveValue('进入古城 @Image1');
     expect(screen.getByAltText('创意 1 参考图 1')).toHaveAttribute('src', data);
+    fireEvent.click(screen.getByRole('button', { name: '移除参考图 1' }));
+    fireEvent.click(screen.getByRole('button', { name: /校验并预估/ }));
+    await screen.findByRole('button', { name: /确认预扣/ });
+    expect(mocks.post.mock.calls[0][1].creatives[0]).toMatchObject({ prompt: '进入古城 ', reference_images: [] });
+    expect(mocks.library).toHaveBeenCalledTimes(1);
   });
   it('applies neither the new prompt nor a partial reference list after an owned audio link fails', async () => {
     mocks.library.mockResolvedValue({ entries: [

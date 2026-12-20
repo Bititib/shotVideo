@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { loadSmartLibrary } from '../client/src/utils/smartAssetLibrary';
+import { loadLocalSmartLibrary, loadSmartLibrary } from '../client/src/utils/smartAssetLibrary';
 import { newDocument, newNode } from '../client/src/canvas/model';
 
 const mocks=vi.hoisted(()=>({load:vi.fn(),get:vi.fn(),local:vi.fn()}));
@@ -33,6 +33,23 @@ it('does not read signed-in media or the shared asset database as a guest',async
   expect(mocks.get).not.toHaveBeenCalled();
   expect(mocks.local).not.toHaveBeenCalled();
   expect(result.entries.map(a=>a.title)).toEqual(['李四.jpg']);
+});
+it('adds only named files from the current account to a live board without reloading any workspace',async()=>{
+  mocks.local.mockResolvedValue([
+    {ownerId:7,id:'image',name:'张三.png',type:'image',dataUrl:'data:image/png;base64,AA=='},
+    {ownerId:7,id:'video',name:'步态.mp4',type:'video',dataUrl:'data:video/mp4;base64,AA=='},
+    {ownerId:7,id:'other',name:'  ',type:'image',dataUrl:'data:image/png;base64,AA=='},
+    {ownerId:8,id:'foreign',name:'张三.png',type:'image',dataUrl:'data:image/png;base64,AA=='},
+    {id:'legacy',name:'张三.png',type:'image',dataUrl:'data:image/png;base64,AA=='},
+  ]);
+  const result=await loadLocalSmartLibrary(7,project.id);
+  expect(result.entries).toMatchObject([
+    {canvasId:project.id,title:'张三.png',node:{id:'local-image',kind:'image'}},
+    {canvasId:project.id,title:'步态.mp4',node:{id:'local-video',kind:'video'}},
+  ]);
+  expect(mocks.local).toHaveBeenCalledTimes(1);
+  expect(mocks.load).not.toHaveBeenCalled();
+  expect(mocks.get).not.toHaveBeenCalled();
 });
 it('preserves offline edits and returns both versions when revisions conflict',async()=>{
   mocks.load.mockResolvedValue({...workspace(b),cloudPending:true,cloudRevision:3});

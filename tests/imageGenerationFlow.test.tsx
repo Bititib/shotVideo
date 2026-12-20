@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import ImageGenPage from '../client/src/pages/analysis/ImageGenPage';
 import { fetchImageModels, generatedImageReference, generateImage, getCachedImageModels } from '../client/src/api/imageGen';
 import { contentApi } from '../client/src/api/content';
@@ -42,7 +42,7 @@ function history() {
 }
 
 describe('图片生成与继续改图', () => {
-  it('suppresses accidental double-clicks and key repeat but permits a different image batch', () => {
+  it('suppresses accidental double-clicks and key repeat but permits a different image batch', async () => {
     render(<ImageGenPage />);
     const prompt = screen.getByRole('textbox');
     const send = screen.getByRole('button', { name: '开始生成图片' });
@@ -50,10 +50,10 @@ describe('图片生成与继续改图', () => {
     fireEvent.keyDown(prompt, { key: 'Enter', repeat: true });
     expect(generateImage).not.toHaveBeenCalled();
     fireEvent.click(send); fireEvent.click(send);
-    expect(generateImage).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(generateImage).toHaveBeenCalledTimes(1));
     fireEvent.change(prompt, { target: { value: 'next' } });
     fireEvent.click(send);
-    expect(generateImage).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(generateImage).toHaveBeenCalledTimes(2));
   });
   it.each([['1K', 1], ['2K', 2], ['4K', 4]] as const)('selects Sunburst %s inside one entry and submits its matching price tier', async (resolution, price) => {
     const spec = APIPATH_MODELS.find(m => m.id === 'gpt-image-2-5-sunburst')!;
@@ -68,6 +68,7 @@ describe('图片生成与继续改图', () => {
     expect(screen.getByTitle('预计费用').textContent).toBe('¥' + price.toFixed(2));
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'sunset' } });
     fireEvent.click(screen.getByRole('button', { name: '开始生成图片' }));
+    await waitFor(() => expect(generateImage).toHaveBeenCalledTimes(1));
     expect(vi.mocked(generateImage).mock.calls[0][0]).toMatchObject({ model: spec.id, resolution, n: 1 });
   });
   it('displays MJ task progress on all pending images without requiring an image index', async () => {
@@ -77,6 +78,7 @@ describe('图片生成与继续改图', () => {
     render(<ImageGenPage />);
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'a paper boat' } });
     fireEvent.click(screen.getByRole('button', { name: '开始生成图片' }));
+    await waitFor(() => expect(generateImage).toHaveBeenCalledTimes(1));
     const emit = vi.mocked(generateImage).mock.calls[0][1];
     await act(async () => { emit({ type: 'progress', progress: 42 }); });
     expect(screen.getAllByText('42%')).toHaveLength(4);
@@ -118,6 +120,7 @@ describe('图片生成与继续改图', () => {
     fireEvent.change(ratio, { target: { value: '1:8' } });
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'a tall tree' } });
     fireEvent.click(screen.getByRole('button', { name: '开始生成图片' }));
+    await waitFor(() => expect(generateImage).toHaveBeenCalledTimes(1));
     expect(screen.getByText('按实际结果 · 按次计费')).toBeTruthy();
     expect(vi.mocked(generateImage).mock.calls[0][0]).toMatchObject({ model: MJ_MODEL_ID, resolution: '1K', aspect_ratio: '1:8', n: 4 });
     expect(vi.mocked(generateImage).mock.calls[0][0].quality).toBeUndefined();
@@ -137,9 +140,11 @@ describe('图片生成与继续改图', () => {
     await upload(5);
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '保留主体，修改背景' } });
     fireEvent.click(screen.getByRole('button', { name: '开始改图' }));
+    await waitFor(() => expect(generateImage).toHaveBeenCalledTimes(1));
     expect(vi.mocked(generateImage).mock.calls[0][0].reference_images).toHaveLength(5);
     fireEvent.click(screen.getByRole('button', { name: '文生图', exact: true }));
     fireEvent.click(screen.getByRole('button', { name: '开始生成图片' }));
+    await waitFor(() => expect(generateImage).toHaveBeenCalledTimes(2));
     expect(vi.mocked(generateImage).mock.calls[1][0].reference_images).toBeUndefined();
     fireEvent.click(screen.getByRole('button', { name: '图生图 / 改图' }));
     expect(screen.getAllByRole('img', { name: /参考图/ })).toHaveLength(5);
@@ -168,6 +173,7 @@ describe('图片生成与继续改图', () => {
     expect(generateImage).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '移除参考图 6' }));
     fireEvent.click(screen.getByRole('button', { name: '开始改图' }));
+    await waitFor(() => expect(generateImage).toHaveBeenCalledTimes(1));
     expect(vi.mocked(generateImage).mock.calls[0][0].reference_images).toHaveLength(5);
   });
 
@@ -182,6 +188,7 @@ describe('图片生成与继续改图', () => {
     expect(generateImage).not.toHaveBeenCalled();
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '把背景改成海边' } });
     fireEvent.click(screen.getByRole('button', { name: '开始改图' }));
+    await waitFor(() => expect(generateImage).toHaveBeenCalledTimes(1));
     expect(vi.mocked(generateImage).mock.calls[0][0]).toMatchObject({ model: 'gpt-image-2', reference_images: ['data:image/png;base64,original'], prompt: '把背景改成海边' });
   });
 
@@ -199,6 +206,7 @@ describe('图片生成与继续改图', () => {
     render(<ImageGenPage />);
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '一只猫' } });
     fireEvent.click(screen.getByRole('button', { name: '开始生成图片' }));
+    await waitFor(() => expect(generateImage).toHaveBeenCalledTimes(1));
     await act(async () => { vi.mocked(generateImage).mock.calls[0][1]({ type: 'complete', imageUrls: ['/api/uploads/new.png'] }); });
     fireEvent.click(screen.getByRole('button', { name: '继续改图' }));
     await screen.findByRole('textbox', { name: '修改要求' });
@@ -249,6 +257,7 @@ it.each([undefined, '0.25', '0.5', '2'])('HUSS MJ submits default 1 or explicit 
   if(quality) fireEvent.change(control,{target:{value:quality}});
   fireEvent.change(screen.getAllByRole('textbox')[0],{target:{value:'castle'}});
   fireEvent.click(screen.getByRole('button',{name:'开始生成图片'}));
+  await waitFor(() => expect(generateImage).toHaveBeenCalledTimes(1));
   expect(vi.mocked(generateImage).mock.calls[0][0]).toMatchObject({model:HUSS_MJ_MODEL,quality:quality || '1'});
 });
 

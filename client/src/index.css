@@ -219,6 +219,10 @@
   transform: translateY(-3px);
   box-shadow: 0 18px 40px rgba(0, 0, 0, 0.26);
 }
+.lx-composer .smart-ref {
+  --s-text: var(--lx-text);
+  --s-border: var(--lx-border-strong);
+}
 .lx-composer {
   background-color: var(--lx-composer);
   border: 1px solid var(--lx-border-strong);

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { newDocument, newNode, parseDocument, type CanvasDocument, type GenerationDraft } from '../client/src/canvas/model';
 import { currentAssets, planSmartReferences, smartLimits } from '../client/src/canvas/smartReferences';
 import { resolveReferenceMentions } from '../client/src/canvas/referenceMentions';
-import { matchAssets, prepareSelection, projectAssets } from '../client/src/utils/smartReferences';
+import { LOCAL_ASSET_PROJECT, matchAssets, prepareSelection, projectAssets } from '../client/src/utils/smartReferences';
 import { defaultRoutingLimits } from '../shared/modelRouting';
 
 const at = { x: 0, y: 0 };
@@ -26,6 +26,17 @@ describe('canvas smart reference planning', () => {
     expect(resolveReferenceMentions(stored.prompt, stored.referenceBindings!, [last, first], stored))
       .toEqual({prompt:'从春天 首帧参考图片 变到冬天 尾帧参考图片。',error:''});
     expect(doc.edges).toEqual([]);
+  });
+
+  it('does not silently turn an unused connected image back into a tail frame when matching', () => {
+    const refs = [last,first];
+    const local = {...doc,edges:refs.map(node=>({id:'edge-'+node.id,from:node.id,to:target.id}))};
+    const d = {...draft, prompt:'春天。', firstFrameId:first.id, lastFrameId:''};
+    const planned = planSmartReferences(local,[],target,refs,d,match(local,d),limits,at);
+    expect(planned.draft).toMatchObject({firstFrameId:first.id,lastFrameId:'',prompt:'春天 @Image2。'});
+    expect(planned.next.edges).toBe(local.edges);
+    const unused = {...d,prompt:'冬天。'};
+    expect(()=>planSmartReferences(local,[],target,refs,unused,match(local,unused),limits,at)).toThrow('首帧或尾帧');
   });
 
   it('validates model limits, total caps and mode-specific media restrictions before modifying the canvas', () => {
@@ -71,6 +82,34 @@ describe('canvas smart reference planning', () => {
     expect(repeated.next.edges).toEqual(planned.next.edges);
     expect(repeated.draft.prompt).toBe('春天 @Image1。');
   });
+  it('reuses the exact unedited local import after cloud sync changes its URL, never a changed copy', () => {
+    const asset = {...first,id:'local-image',src:'data:image/png;base64,AA=='};
+    const source = {...newDocument('本地资产库'),id:LOCAL_ASSET_PROJECT,nodes:[asset]};
+    const copy = {...first,id:'copy',src:'/api/media/9c55effb-8499-4a8b-aa41-65ad53e7b19d',
+      origin:{projectId:source.id,nodeId:asset.id,title:source.title}};
+    const local = {...doc,nodes:[target,copy]};
+    const d: GenerationDraft = {...draft,prompt:'春天。',videoMode:'reference'};
+    const library = projectAssets([source],local,target.id);
+    const plan = matchAssets(d.prompt,[],library,limits);
+    expect(plan.groups[0].candidates.map(a=>a.id)).toEqual([copy.id]);
+    // Even when the current copy is absent from the candidates, the planner
+    // must still detect its existing node before publishing changes.
+    const single = matchAssets(d.prompt,[],library.slice(1),limits);
+    const selected = prepareSelection(single,[single.groups[0].candidates[0]]);
+    const planned = planSmartReferences(local,[],target,[],d,selected,limits,at);
+    expect(planned.next.nodes).toHaveLength(2);
+    expect(planned.next.edges).toMatchObject([{from:copy.id,to:target.id}]);
+    for (const changed of [
+      {...copy,src:'/another.png'},
+      {...copy,origin:{...copy.origin,nodeId:'different'}},
+      {...copy,versions:[{id:'edited',src:copy.src,createdAt:1,prompt:'edit'}]},
+      {...copy,generator:true},
+    ]) {
+      const updated = {...local,nodes:[target,changed]};
+      expect(matchAssets(d.prompt,[],projectAssets([source],updated,target.id),limits).groups[0].candidates).toHaveLength(2);
+    }
+  });
+
   it('keeps a named connected node distinct when two imported copies still have identical media bytes', () => {
     const copy = {...last, src:first.src};
     const refs = [first, copy];

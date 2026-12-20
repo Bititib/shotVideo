@@ -6,7 +6,7 @@ import { canvasVideoReferenceLimits } from '../../../../shared/canvasVideoRefere
 import { generationProblemSummary } from '../../../../shared/generationMessages';
 import { getHayaVideoSpec } from '../../../../shared/hayaVideo';
 import { getHmStudioAdditionalVideoModel } from '../../../../shared/hmStudioVideo';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Layers3, Plus, Trash2, Upload, Loader2, Download, RotateCcw } from 'lucide-react';
 import { api } from '../../api/client';
 import { fetchVideoModels, type VideoModel } from '../../api/video';
@@ -21,11 +21,11 @@ import { isOmniVideoEditModel, WX_HAIDIYUE_MULTIMODAL_MODEL } from '../../utils/
 // Keep file names and library identities local. Batch validation accepts only
 // prompt/count and the three ordered media arrays for each creative.
 type BatchAsset = { asset: SmartAsset; value: string };
-type Creative = { key: string; prompt: string; count: number; images: BatchAsset[]; links: BatchAsset[];
+type Creative = { key: string; prompt: string; promptRevision: number; count: number; images: BatchAsset[]; links: BatchAsset[];
   reference_videos: string[]; audio_urls: string[] };
 type Draft = Omit<VideoBatchInput, 'creatives'> & { creatives: Creative[] };
 type LinkField = 'reference_videos' | 'audio_urls';
-const emptyCreative = (): Creative => ({ key: uid(), prompt: '', count: 10, images: [], links: [], reference_videos: [], audio_urls: [] });
+const emptyCreative = (): Creative => ({ key: uid(), prompt: '', promptRevision: 0, count: 10, images: [], links: [], reference_videos: [], audio_urls: [] });
 const cleanLinks = (lines: string[]) => lines.map(url => url.trim()).filter(Boolean);
 
 /** Preserve each surviving URL by occurrence, even when equal URLs appear twice.
@@ -95,15 +95,25 @@ async function batchAsset(asset: SmartAsset, maxMB: number): Promise<BatchAsset>
   return { value, asset: { id, kind, title, src } };
 }
 
-function CreativeReferences({ creative: c, modelId, limits, disabled, onApply }: {
+type MatchCheck = { current: (() => Promise<boolean>) | null };
+function CreativeReferences({ creative: c, modelId, limits, disabled, onApply, checks, onPending }: {
   creative: Creative; modelId: string; limits: SmartLimits; disabled: boolean; onApply: (result: SmartReferenceResult) => Promise<void>;
+  checks: Map<string, MatchCheck>; onPending: (key: string, pending: boolean) => void;
 }) {
+  const check = useRef<MatchCheck['current']>(null);
+  const pending = useCallback((active: boolean) => onPending(c.key, active), [c.key, onPending]);
+  useLayoutEffect(() => {
+    checks.set(c.key, check);
+    return () => { checks.delete(c.key); pending(false); };
+  }, [c.key, checks, pending]);
   const current = useMemo(() => [
     ...c.images.map(image => image.asset),
     ...cleanLinks(c.reference_videos).map((url, i) => linkAsset(c, 'video', url, i)),
     ...cleanLinks(c.audio_urls).map((url, i) => linkAsset(c, 'audio', url, i)),
   ], [c.key, c.images, c.links, c.reference_videos, c.audio_urls]);
-  return <SmartReference compact modelId={modelId} prompt={c.prompt} current={current} limits={limits} disabled={disabled} onApply={onApply} />;
+  // Renumbering markers on deletion or reorder isn't a fresh prompt edit.
+  return <SmartReference compact inlineNotice draftKey={c.key} autoEditKey={c.promptRevision} modelId={modelId} prompt={c.prompt} current={current} limits={limits}
+    disabled={disabled} onApply={onApply} beforeSubmitRef={check} onPendingChange={pending} />;
 }
 function BatchCountdown({detail,undo,busy}:{detail:VideoBatchDetail;undo:()=>void;busy:boolean}){
   const [clock,setClock]=useState(()=>Date.now());
@@ -139,9 +149,18 @@ export default function VideoBatchPage() {
   const { isAuthenticated, fetchProfile } = useAuthStore();
   const [models, setModels] = useState<VideoModel[]>([]);
   const [input, setInput] = useState<Draft>(() => ({ name: '', model: '', aspect_ratio: '9:16', video_length: 6, resolution: '720p', autoRetry: false, maxRetries: 2, creatives: [emptyCreative()] }));
-  const applying = useRef(new Set<string>());
   const editingLinks = useRef<{ original: Creative; field: LinkField; lastLines: string[]; lastPrompt: string }>();
-  const [matchingCount, setMatchingCount] = useState(0);
+  const matchChecks = useRef(new Map<string, MatchCheck>());
+  const pendingMatches = useRef(new Set<string>());
+  const [pendingKeys, setPendingKeys] = useState<string[]>([]);
+  const [checking, setChecking] = useState<Draft | null>(null);
+  const markPending = useCallback((key: string, pending: boolean) => {
+    const keys = pendingMatches.current;
+    if (keys.has(key) === pending) return;
+    if (pending) keys.add(key);
+    else keys.delete(key);
+    setPendingKeys([...keys]);
+  }, []);
   const currentInput = useRef(input);
   currentInput.current = input;
   const [quote, setQuote] = useState<Quote | null>(null);
@@ -246,30 +265,24 @@ export default function VideoBatchPage() {
   }
   async function applyReferences(c: Creative, { prompt, additions, isCurrent }: SmartReferenceResult) {
     if (prompt === c.prompt && !additions.length) return;
-    if (applying.current.has(c.key)) throw new Error('本组素材正在处理，请稍候');
     if (model?.promptMax && prompt.length > model.promptMax)
       throw new Error(`添加引用后超过模型的 ${model.promptMax} 字符上限，请缩短提示词`);
-    applying.current.add(c.key);
-    setMatchingCount(applying.current.size);
-    try {
-      const assets = await Promise.all(additions.map(asset => batchAsset(asset, maxMB)));
-      if (!isCurrent() || currentInput.current.model !== input.model || !currentInput.current.creatives.includes(c)) {
-        throw new Error('提示词、素材或模型已变化，请重新匹配');
-      }
-      const links = assets.filter(a => a.asset.kind !== 'image');
-      // Other groups may finish matching concurrently. Never restore a stale
-      // batch snapshot or apply an async response to a reindexed creative.
-      edit(old => ({ creatives: old.creatives.map(item => item !== c || old.model !== input.model ? item : {
-        ...item, prompt,
-        images: [...item.images, ...assets.filter(a => a.asset.kind === 'image')],
-        links: [...item.links, ...links],
-        reference_videos: [...item.reference_videos, ...links.filter(a => a.asset.kind === 'video').map(a => a.value)],
-        audio_urls: [...item.audio_urls, ...links.filter(a => a.asset.kind === 'audio').map(a => a.value)],
-      }) }));
-    } finally {
-      applying.current.delete(c.key);
-      setMatchingCount(applying.current.size);
+    const assets = await Promise.all(additions.map(asset => batchAsset(asset, maxMB)));
+    const sameDraft = (item: Creative) => item.key === c.key && item.promptRevision === c.promptRevision
+      && item.prompt === c.prompt && item.images === c.images && item.reference_videos === c.reference_videos && item.audio_urls === c.audio_urls;
+    if (!isCurrent() || currentInput.current.model !== input.model || !currentInput.current.creatives.some(sameDraft)) {
+      throw new Error('提示词、素材或模型已变化，请重新匹配');
     }
+    const links = assets.filter(a => a.asset.kind !== 'image');
+    // Other groups may finish matching concurrently. Never restore a stale
+    // batch snapshot or apply an async response to a reindexed creative.
+    edit(old => ({ creatives: old.creatives.map(item => !sameDraft(item) || old.model !== input.model ? item : {
+      ...item, prompt,
+      images: [...item.images, ...assets.filter(a => a.asset.kind === 'image')],
+      links: [...item.links, ...links],
+      reference_videos: [...item.reference_videos, ...links.filter(a => a.asset.kind === 'video').map(a => a.value)],
+      audio_urls: [...item.audio_urls, ...links.filter(a => a.asset.kind === 'audio').map(a => a.value)],
+    }) }));
   }
   async function upload(c: Creative, files: File[]) {
     if (!files.length) return;
@@ -291,8 +304,21 @@ export default function VideoBatchPage() {
     prompt: restoreVideoPromptRefs(c.prompt), count: c.count, reference_images: c.images.map(image => image.value),
     reference_videos: cleanLinks(c.reference_videos), audio_urls: cleanLinks(c.audio_urls),
   }))});
-  async function estimate() {
-    if (applying.current.size || !guard()) return;
+  async function checkout() {
+    if (busy || checking === input || pendingMatches.current.size || !guard()) return;
+    // Flush each group's debounce together. A changed draft needs review and
+    // a fresh quote, even if other groups have no matching assets.
+    const checks = input.creatives.map(c => matchChecks.current.get(c.key)?.current).filter(check => !!check);
+    if (checks.length) {
+      setChecking(input);
+      try {
+        const ready = await Promise.all(checks.map(check => check()));
+        if (!ready.every(Boolean) || currentInput.current !== input || pendingMatches.current.size) return;
+      } finally {
+        setChecking(old => old === input ? null : old);
+      }
+    }
+    if (quote) return submit(quote);
     setBusy(true); setError(''); setNotice('');
     try {
       const result = await api.post<Quote>('/video-batches/quote', submissionInput());
@@ -301,8 +327,7 @@ export default function VideoBatchPage() {
     catch (e: any) { setError(e.message); }
     finally { setBusy(false); }
   }
-  async function submit() {
-    if (applying.current.size || !quote || !guard()) return;
+  async function submit(quote: Quote) {
     if (!window.confirm(`生成 ${quote.total} 条视频，将预扣 ${money(quote.totalCost)}。自动重试不重复扣费，最终失败退款。是否开始？`)) return;
     setBusy(true); setError('');
     if (!requestKey.current) requestKey.current = crypto.randomUUID();
@@ -375,9 +400,9 @@ export default function VideoBatchPage() {
             <div className="vb-prompt-bar">
               <label htmlFor={'vb-prompt-' + c.key}>原始提示词</label>
               <CreativeReferences creative={c} modelId={input.model} limits={limits} disabled={busy || !model?.available}
-                onApply={result => applyReferences(c, result)} />
+                checks={matchChecks.current} onPending={markPending} onApply={result => applyReferences(c, result)} />
             </div>
-            <textarea id={'vb-prompt-' + c.key} rows={5} value={c.prompt} placeholder="粘贴你的完整提示词。该组每一条视频均使用此提示词与参考素材。" onChange={e => creativeEdit(c, { prompt: e.target.value })} />
+            <textarea id={'vb-prompt-' + c.key} rows={5} value={c.prompt} placeholder="粘贴你的完整提示词。该组每一条视频均使用此提示词与参考素材。" onChange={e => creativeEdit(c, { prompt: e.target.value, promptRevision: c.promptRevision + 1 })} />
             <div className="vb-row"><span className="vb-help">{c.prompt.length} 字符</span><label className="vb-count">生成 <input type="number" min={1} max={100} value={c.count} onChange={e => creativeEdit(c, { count: Number(e.target.value) })} /> 条</label></div>
             <div className="vb-images">{c.images.map(({value, asset}, i) => <div key={asset.id} title={asset.title}>
               <img src={value} alt={`创意 ${index + 1} 参考图 ${i + 1}`} /><span>@Image{i + 1}</span>
@@ -385,7 +410,7 @@ export default function VideoBatchPage() {
                 images: c.images.filter((_, j) => i !== j), prompt: removeVideoPromptReference(c.prompt, '图', i + 1),
               })}>×</button>
             </div>)}</div>
-            <label className="vb-upload"><Upload size={16} /> 添加参考图片<input type="file" disabled={applying.current.has(c.key)} accept="image/*" multiple onChange={e => { void upload(c, Array.from(e.target.files || [])); e.target.value = ''; }} /></label>
+            <label className="vb-upload"><Upload size={16} /> 添加参考图片<input type="file" disabled={pendingKeys.includes(c.key)} accept="image/*" multiple onChange={e => { void upload(c, Array.from(e.target.files || [])); e.target.value = ''; }} /></label>
             <div className="vb-link-list">{(['reference_videos', 'audio_urls'] as const).map(field => {
               const values = cleanLinks(c[field]), video = field === 'reference_videos';
               return values.map((url, i) => {
@@ -412,8 +437,10 @@ export default function VideoBatchPage() {
           <button className="vb-secondary" disabled={input.creatives.length >= 20} onClick={() => { const added = emptyCreative(); edit(old => ({ creatives: [...old.creatives, added] })); }}><Plus size={16} /> 添加一组创意</button>
           <div className="vb-retry"><label className="vb-check"><input type="checkbox" checked={input.autoRetry} onChange={e => edit({ autoRetry: e.target.checked })} /> 确认失败后自动重新生成</label><p className="vb-help">同提示词、同素材、同参数，不重复扣费。审核或参数错误不重试；查询异常只查原任务。</p>{input.autoRetry && <label>每条最多重试<select value={input.maxRetries} onChange={e => edit({ maxRetries: Number(e.target.value) })}>{[1, 2, 3].map(n => <option value={n} key={n}>{n} 次</option>)}</select></label>}</div>
           <div className="vb-checkout"><div className="vb-row"><span>{input.creatives.length} 组创意 · 共 {total} 条</span><strong>{quote ? money(quote.totalCost) : '待预估'}</strong></div><p className="vb-help">单批最多 100 条。整批预扣，最终失败或取消未开始任务时原路退款。预扣尚未结算的任务会单独列出。</p>
-            {matchingCount > 0 ? <button className="vb-primary" disabled><Loader2 size={17} className="animate-spin" /> 正在准备参考素材</button>
-              : quote ? <button className="vb-primary" onClick={submit}>确认预扣 {money(quote.totalCost)} 并开始</button> : <button className="vb-primary" disabled={!input.model || total < 1 || total > 100} onClick={estimate}>{busy ? <Loader2 size={17} className="animate-spin" /> : null} 校验并预估费用</button>}
+            {pendingKeys.length > 0 || checking === input ? <>
+              {pendingKeys.length > 0 && <p className="vb-help" role="status">请查看创意 {input.creatives.flatMap((c, i) => pendingKeys.includes(c.key) ? [String(i + 1).padStart(2, '0')] : []).join('、')} 的智能引用，标有「待确认」时请点击选择或取消。</p>}
+              <button className="vb-primary" disabled>正在准备参考素材</button>
+            </> : quote ? <button className="vb-primary" onClick={checkout}>确认预扣 {money(quote.totalCost)} 并开始</button> : <button className="vb-primary" disabled={!input.model || total < 1 || total > 100} onClick={checkout}>{busy ? <Loader2 size={17} className="animate-spin" /> : null} 校验并预估费用</button>}
           </div>
         </fieldset>
       </section>

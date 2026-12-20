@@ -13,6 +13,17 @@ export type SmartAsset = {
   projectTitle?: string;
 };
 export type SmartLimits = Partial<Record<Kind | 'total', number>>;
+export const LOCAL_ASSET_PROJECT = 'local-asset-library';
+
+// After board sync, an unedited copy of an immutable local file points at
+// private media. Only this exact recorded origin may bypass URL equality.
+export function isImportedSource(copy: CanvasNode, asset: SmartAsset) {
+  if (!copy.origin || copy.kind !== asset.kind || copy.origin.projectId !== asset.projectId ||
+      copy.origin.nodeId !== asset.node?.id) return false;
+  return copy.src === asset.src || (asset.projectId === LOCAL_ASSET_PROJECT &&
+    !copy.job && !copy.generator && !copy.versions?.length &&
+    asset.src.startsWith('data:' + asset.kind + '/') && /^\/api\/media\/[a-f0-9-]{36}$/i.test(copy.src || ''));
+}
 export type SmartReferenceResult = {
   prompt: string;
   additions: SmartAsset[];
@@ -83,7 +94,7 @@ export function matchAssets(prompt: string, current: SmartAsset[], library: Smar
         copies.push(item);
         importedSlots.set(origin, copies);
       } else if (!local) {
-        original = importedSlots.get(key)?.find(copy => copy.kind === item.kind && copy.src === item.src) ?? item;
+        original = importedSlots.get(key)?.find(copy => copy.node && isImportedSource(copy.node, item)) ?? item;
       }
       nodeSlots.set(key, original);
     } else {

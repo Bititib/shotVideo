@@ -5,6 +5,7 @@ import { HUSS_MJ_MODEL, HUSS_MJ_DEFAULT_QUALITY, hussMjOptions, type HussMjOptio
 import { modelAvailabilityMessage } from '../../../shared/upstreamAvailability';
 import { publicCanvasJobMessage } from '../../../shared/generationMessages';
 import { useVideoQuote } from '../hooks/useVideoQuote';
+import { useDraftMatching } from '../hooks/useDraftMatching';
 import type { ModelInputLimits } from '../../../shared/modelRouting';
 import { ttsVoices } from '../../../shared/tts';
 import ReferencePrompt from './ReferencePrompt';
@@ -25,7 +26,7 @@ import { useCanvasModels, type CanvasModel } from './useCanvasModels';
 import { snumomSdMiniSecondsForResolution } from '../utils/videoModelCapabilities';
 import { useAuthStore } from '../stores/authStore';
 import { canvasVideoReferenceLimits } from '../../../shared/canvasVideoReferences';
-import { frameSelection, VIDEO_EDIT_MODEL, videoInputError } from './videoInputs';
+import { frameReferences, frameSelection, VIDEO_EDIT_MODEL, videoInputError } from './videoInputs';
 import type { CanvasDocument, CanvasNode, GenerationDraft } from './model';
 
 export type GenerateOptions = GenerationDraft & { inputPrompt?: string; expectedCost?: number; routingLimits?: ModelInputLimits };
@@ -86,6 +87,9 @@ export default function GeneratorPanel({ onSmartReferences, onPreviewReference, 
   const user = useAuthStore(s => s.user);
   const [kind, setKind] = useState<GenerationDraft['kind']>(draft?.kind ?? (selected?.kind === 'video' ? 'video' : selected?.kind === 'audio' ? 'audio' : 'image'));
   const [prompt, setPrompt] = useState(draft?.prompt ?? selected?.text ?? '');
+  const matching = useDraftMatching();
+  const editPrompt = (value: string) => { setPrompt(value); matching.edited(); };
+  const checking = useRef(false);
   const [savedBindings, setBindings] = useState<ReferenceBindings>(draft?.referenceBindings ?? {});
   const bindings = useMemo(() => bindReferences(savedBindings, references), [savedBindings, references]);
   useEffect(() => { if (bindings !== savedBindings) setBindings(bindings); }, [bindings, savedBindings]);
@@ -136,7 +140,9 @@ export default function GeneratorPanel({ onSmartReferences, onPreviewReference, 
   const targetId = selected?.kind === kind && (!selected.src || selected.generator) ? selected.id : undefined;
   const accept = useMemo(() => candidateFilter(canvasDocument?.id, canvasDocument?.edges, targetId, limits.wavOnly),
     [canvasDocument?.id, canvasDocument?.edges, targetId, limits.wavOnly]);
-  const current = useMemo(() => currentAssets(references, bindings, canvasDocument?.id), [references, bindings, canvasDocument?.id]);
+  const current = useMemo(() => currentAssets(
+    frameReferences({kind, videoMode, firstFrameId, lastFrameId}, references), bindings, canvasDocument?.id),
+    [references, bindings, canvasDocument?.id, kind, videoMode, firstFrameId, lastFrameId]);
   const video = kind === 'video' ? videos.find(m => m.id === model) : undefined;
   const managedLimits = (activeModel as ImageModel | VideoModel | undefined)?.routingLimits;
   const allowedImageCounts = [1, 2, 4].filter(n => isMj ? n === 1 : managedLimits?.outputsPerTask ? n === managedLimits.outputsPerTask : !managedLimits || n <= managedLimits.maxOutputs);
@@ -191,6 +197,29 @@ export default function GeneratorPanel({ onSmartReferences, onPreviewReference, 
     ? references.filter(n => n.kind === 'video' && n.src).map(n => n.src!) : [], [kind, videoMode, references]);
   const videoQuote = useVideoQuote(model, resolution, seconds, Boolean(user && kind === 'video' && video), quoteReferences);
   const videoPrice = videoQuote.quote?.cost;
+  const submissionVersion = useRef(0);
+  useLayoutEffect(() => {
+    // A click may await the pending scan. Never submit an older cost, frame
+    // selection, model or set of inputs if the user changes them meanwhile.
+    return () => { submissionVersion.current++; };
+  }, [user?.id, selected?.id, references, prompt, model, kind, ratio, resolution, seconds, outputCount,
+    videoMode, firstFrameId, lastFrameId, voice, mjOptions, videoPrice, busy, importing]);
+  const submit = async (button: HTMLButtonElement) => {
+    if (checking.current) return;
+    const check = user && kind !== 'audio' && matching.props.beforeSubmitRef.current;
+    if (check) {
+      const version = submissionVersion.current;
+      checking.current = true;
+      try {
+        if (!await check() || version !== submissionVersion.current || !button.isConnected || button.disabled) return;
+      } finally { checking.current = false; }
+    }
+    onGenerate({ ...(isMj ? {mjOptions:hussMjOptions(mjOptions)} : {}),
+      expectedCost: kind === 'video' ? videoPrice : undefined,
+      routingLimits: managedLimits, kind, prompt: mentionResult.prompt, inputPrompt: prompt, referenceBindings: bindings, model, ratio,
+      resolution: kind === 'image' && managedLimits?.resolutions.length === 1 ? managedLimits.resolutions[0] : resolution,
+      seconds, count: outputCount, videoMode, firstFrameId, lastFrameId, voice });
+  };
   const estimatedCost = kind === 'image' && imagePrice != null ? imagePrice * (isMj || managedLimits?.outputsPerTask ? 1 : outputCount) : kind === 'audio' && activeModel?.rate != null ? activeModel.rate * combined.length : videoPrice;
   const phone = usePhoneLayout();
   const inspector = useRef<HTMLElement>(null);
@@ -344,8 +373,9 @@ export default function GeneratorPanel({ onSmartReferences, onPreviewReference, 
   return <aside ref={inspector} className="studio-inspector" aria-label="创作面板">
       {phone && <div aria-hidden="true" className="studio-editor-grip"/>}
       <div className="studio-prompt-label"><label htmlFor="canvas-prompt">你想创作什么？</label></div>
-      <ReferencePrompt value={prompt} onChange={setPrompt} references={references} bindings={bindings} document={canvasDocument} projects={projects} target={selected} kind={kind}
+      <ReferencePrompt value={prompt} onChange={editPrompt} references={references} bindings={bindings} document={canvasDocument} projects={projects} target={selected} kind={kind}
         smartAction={choosingManually => kind !== 'audio' && onSmartReferences && <SmartReference compact prompt={prompt} current={current} limits={limits}
+          {...matching.props} draftKey={JSON.stringify([canvasDocument?.id, selected?.id, kind])}
           modelId={model} paused={choosingManually}
           document={canvasDocument} projects={projects} excludeNodeId={targetId} accept={accept}
           disabled={busy || importing || loading || !activeModel || activeModel.available === false}
@@ -371,7 +401,7 @@ export default function GeneratorPanel({ onSmartReferences, onPreviewReference, 
             result = {...insertReference(prompt,start,end,referenceLabel(next,source.id)!),bindings:next};
           } else result = onMentionReference?.(source,{mjOptions,kind,prompt,model,ratio,resolution,seconds,count,videoMode,firstFrameId,lastFrameId,voice,referenceBindings:bindings},start,end);
           if (!result || 'error' in result) return result;
-          setPrompt(result.prompt);setBindings(result.bindings);return result.caret;
+          editPrompt(result.prompt);setBindings(result.bindings);return result.caret;
         }} placeholder={kind === 'image' ? '描述主体、场景、光线和你想要的感觉…' : kind === 'audio' ? '输入希望朗读的文字…' : videoMode === 'edit' ? '描述想修改的部分，以及需要保留的主体与动作…' : '描述主体动作、镜头运动和画面变化…'}/>
     <div className="studio-composer-tools">
       {!phone && typeSelect}
@@ -387,12 +417,8 @@ export default function GeneratorPanel({ onSmartReferences, onPreviewReference, 
       {kind === 'video' && <label className="studio-field">视频时长<select value={seconds} onChange={e => setSeconds(Number(e.target.value))}>{durations.map(s => <option key={s} value={s}>{s} 秒</option>)}</select></label>}
 {kind === 'video' && videoMode === 'reference' && <small>参考上限：{managedLimits?.maxImages ?? canvasVideoReferenceLimits(model)?.images ?? 10} 张图片</small>}{referenceLimits && <small>参考上限：{referenceLimits.images} 图 / {referenceLimits.videos} 视频 / {referenceLimits.audios} 音频{referenceLimits.wavOnly ? '（仅 WAV）' : ''}</small>}<small>图片 ≤20 MB · 视频 / 音频 ≤40 MB</small></div>, popupHost)}</div>
     <footer className="studio-generate-footer"><button aria-label={busy ? '节点正在生成' : user ? `生成${kind === 'image' ? '图像' : kind === 'audio' ? '音频' : '视频'}` : '登录后生成'} title={user ? '生成' : '登录后生成'} className="studio-generate"
-      disabled={busy || importing || (Boolean(user) && (!activeModel || (activeModel as any).available === false || loading || (kind === 'video' && (!videoQuote.quote || videoQuote.loading)) || (kind === 'audio' && !voices.includes(voice)) || !hasPrompt || Boolean(mjError) || Boolean(mentionResult.error) || Boolean(inputError) || missingRef || frameInvalid || kind === 'video' && videoMode === 'text' && video?.requireRef))}
-      onClick={() => onGenerate({ ...(isMj ? {mjOptions:hussMjOptions(mjOptions)} : {}),
-        expectedCost: kind === 'video' ? videoQuote.quote?.cost : undefined,
-        routingLimits: managedLimits, kind, prompt: mentionResult.prompt, inputPrompt: prompt, referenceBindings: bindings, model, ratio,
-        resolution: kind === 'image' && managedLimits?.resolutions.length === 1 ? managedLimits.resolutions[0] : resolution,
-        seconds, count: outputCount, videoMode, firstFrameId, lastFrameId, voice })}>
+      disabled={busy || importing || (Boolean(user) && (matching.pending || !activeModel || (activeModel as any).available === false || loading || (kind === 'video' && (!videoQuote.quote || videoQuote.loading)) || (kind === 'audio' && !voices.includes(voice)) || !hasPrompt || Boolean(mjError) || Boolean(mentionResult.error) || Boolean(inputError) || missingRef || frameInvalid || kind === 'video' && videoMode === 'text' && video?.requireRef))}
+      onClick={event => void submit(event.currentTarget)}>
       <Sparkles size={17} />{busy ? '节点正在生成' : user ? `生成${kind === 'image' ? '图像' : kind === 'audio' ? '音频' : '视频'}` : '登录后生成'}{price && <span className="studio-button-price">{price}</span>}</button>
       <div className="studio-billing-message">
         <small aria-label="本次生成费用" role="status" aria-live="polite">{quoteLoading ? '正在预估费用…' : quoteError || (price ?

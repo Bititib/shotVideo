@@ -1,5 +1,7 @@
+import { useDraftMatching } from '../../hooks/useDraftMatching';
+import { draftAssets, resolveDraftReferences } from './smartDraftMedia';
 import { mergeDraftMedia, missingReferenceError, restoredImageSources, type ReferenceInput } from './generationDraftReferences';
-import SmartReference, { type SmartAsset } from '../../components/SmartReference';
+import SmartReference from '../../components/SmartReference';
 import { removeVideoPromptReference } from '../../utils/videoPromptRefs';
 import { usePhoneDraft } from '../../hooks/usePhoneDraft';
 import { usePhoneLayout } from '../../hooks/usePhoneLayout';
@@ -288,7 +290,7 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
   }, [selectedImageModel?.retryAt]);
   const managedLimits = selectedImageModel?.routingLimits;
   const maxReferenceImages = imageReferenceLimit(selectedImageModel);
-  const [generationMode, setGenerationMode] = usePhoneDraft<'text' | 'image'>(draftKey('generationMode'), initialImages.length || handoff?.referenceUrl ? 'image' : 'text', freshDraft);
+  const [generationMode, setGenerationMode] = usePhoneDraft<'text' | 'image'>(draftKey('generationMode'), initialImages.length || handoff?.references?.image.length || handoff?.referenceUrl ? 'image' : 'text', freshDraft);
   const [referenceImporting, setReferenceImporting] = useState(false);
   const referenceImportingRef = useRef(false);
   const [referenceNotice, setReferenceNotice] = useState('');
@@ -317,11 +319,11 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
   const [historyLoading, setHistoryLoading] = useState(false);
   // Keep the filename and the original library URL next to the value sent to the API.
   const [imageInputs, setImageInputs] = usePhoneDraft<ReferenceInput[]>(
-    draftKey('referenceImages'), () => initialImages.map(value => ({ value })), freshDraft);
+    draftKey('referenceImages'), () => handoff?.references?.image ?? initialImages.map(value => ({ value })), freshDraft);
 
   const loadedHandoffReference = useRef(false);
   useEffect(() => {
-    if (handoff?.referenceUrl && !loadedHandoffReference.current) {
+    if (!handoff?.references && handoff?.referenceUrl && !loadedHandoffReference.current) {
       loadedHandoffReference.current = true;
       if (handoff.referenceUrl.startsWith('data:')) {
         setImageInputs([{ value: handoff.referenceUrl }]);
@@ -340,15 +342,17 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
     }
   }, []);
   const referenceImages = React.useMemo(() => imageInputs.map(item => item.value), [imageInputs]);
-  const currentAssets = React.useMemo<SmartAsset[]>(() => imageInputs.map((item, i) => ({
-    id: 'image-' + i, kind: 'image', title: item.title || '', src: item.src || item.value,
-  })), [imageInputs]);
+  const currentAssets = React.useMemo(() => draftAssets({ image: imageInputs, video: [], audio: [] }), [imageInputs]);
   const smartLimit = Math.min(maxReferenceImages, managedLimits?.maxReferences ?? maxReferenceImages);
-  const draft = React.useMemo(() => ({ prompt, selectedModel, currentAssets, generationMode, smartLimit, pricingUserId }),
-    [prompt, selectedModel, currentAssets, generationMode, smartLimit, pricingUserId]);
+  const draft = React.useMemo(() => ({
+    prompt, selectedModel, currentAssets, generationMode, smartLimit, pricingUserId,
+    aspectRatio, imageCount, pidoiQuality, managedQuality, mjOptions, mingFeiQuality, mingFeiResolution,
+  }), [prompt, selectedModel, currentAssets, generationMode, smartLimit, pricingUserId,
+    aspectRatio, imageCount, pidoiQuality, managedQuality, mjOptions, mingFeiQuality, mingFeiResolution]);
   const latestDraft = useRef(draft);
   latestDraft.current = draft;
-  const smartReference = <SmartReference compact={phone} modelId={selectedModel} prompt={prompt} current={generationMode === 'image' ? currentAssets : []}
+  const matching = useDraftMatching();
+  const smartReference = <SmartReference {...matching.props} compact={phone} modelId={selectedModel} prompt={prompt} current={generationMode === 'image' ? currentAssets : []}
     disabled={referenceImporting || !selectedImageModel?.available || smartLimit < 1}
     limits={{ image: smartLimit }}
     onApply={async result => {
@@ -361,12 +365,7 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
       referenceImportingRef.current = true;
       if (additions.length) setReferenceImporting(true);
       try {
-        const inputs = await Promise.all(additions.map(async asset => {
-          const value = await generatedImageReference(asset.src);
-          if (!value.startsWith('data:image/') || value.length - value.indexOf(',') - 1 > Math.ceil(20 * 1024 * 1024 / 3) * 4)
-            throw new Error('参考图无效或超过 20 MB，请更换图片');
-          return value;
-        }));
+        const inputs = await resolveDraftReferences(additions, selectedModel);
         if (!isCurrent() || latestDraft.current !== draft) throw new Error('提示词、素材或模型已变化，请重新匹配');
         const merged = mergeDraftMedia(result, { image: imageInputs, video: [], audio: [] }, inputs);
         if (inputs.length) setImageInputs(merged.image);
@@ -574,6 +573,9 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
   }, [selectedModel, managedLimits, mingFeiResolution, aspectRatio, imageCount, managedQuality]);
   const lastSubmission = useRef<{ id: string; at: number; key: string; refs: string[] } | null>(null);
   const handleGenerate = useCallback(async () => {
+    if (matching.pending) return;
+    const finishMatch = matching.props.beforeSubmitRef.current;
+    if (finishMatch && (!await finishMatch() || latestDraft.current !== draft)) return;
     if (!prompt.trim()) return;
     if (requestedModel && requestedModel === selectedModel && !selectedImageModel?.available) return;
     if (referenceImportingRef.current || referenceImporting) return;
@@ -746,7 +748,7 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
       },
     );
     batchControllersRef.current.set(batchId, ctrl);
-  }, [prompt, selectedModel, requestedModel, selectedImageModel?.available, aspectRatio, pidoiQuality, mingFeiQuality, mingFeiResolution, imageCount, activeBatchCount, referenceImages, guard, managedLimits, managedQuality, generationMode, maxReferenceImages, referenceImporting, mjOptions, draft]);
+  }, [prompt, selectedModel, requestedModel, selectedImageModel?.available, aspectRatio, pidoiQuality, mingFeiQuality, mingFeiResolution, imageCount, activeBatchCount, referenceImages, guard, managedLimits, managedQuality, generationMode, maxReferenceImages, referenceImporting, mjOptions, draft, matching.pending]);
 
   const recoverHistoryImage = useCallback(async (historyItem: GeneratedImage) => {
     const contentId = Number.parseInt(String(historyItem.id).split('_')[0], 10);
@@ -882,7 +884,7 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
   const displayRate = Number.isFinite(selectedManagedRate) ? selectedManagedRate
     : selectedModel === 'gpt-image-2-mingfei' && Number.isFinite(selectedMingFeiRate)
       ? selectedMingFeiRate : selectedImageModel?.rate;
-  const canGenerate = Boolean(prompt.trim() && !referenceImporting && activeBatchCount < MAX_CONCURRENT_BATCHES
+  const canGenerate = Boolean(!matching.pending && prompt.trim() && !referenceImporting && activeBatchCount < MAX_CONCURRENT_BATCHES
     && selectedImageModel?.available && (generationMode === 'text' || (maxReferenceImages > 0 && referenceImages.length > 0 && referenceImages.length <= maxReferenceImages)));
 
   return (
@@ -946,7 +948,7 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
             : <span>修改要求</span>}
             <button type="button" aria-label={expanded?'收起输入框':'展开输入框'} aria-expanded={expanded} onClick={()=>setExpanded(v=>!v)}><Maximize2 size={16}/></button></div>}
           {phone && <div className="ig-smart-reference">{smartReference}</div>}
-          <textarea data-expanded={phone && expanded || undefined} id="ig-prompt" ref={textareaRef} value={prompt} onChange={event => setPrompt(event.target.value)} onKeyDown={handleKeyDown}
+          <textarea data-expanded={phone && expanded || undefined} id="ig-prompt" ref={textareaRef} value={prompt} onChange={event => { setPrompt(event.target.value); matching.edited(); }} onKeyDown={handleKeyDown}
             aria-label={generationMode === 'image' ? '修改要求' : '图片描述'} rows={2} placeholder={generationMode === 'image' ? '想修改哪里？' : '描述你想要的画面…'} />
           {!selectedImageModel?.available && selectedImageModel && <p role="status" className="ig-error">{modelAvailabilityMessage(selectedImageModel)}</p>}
           {missingRequestedModel && models.length > 0 && <p role="status" className="ig-error">指定的图片模型不在当前列表中，请重新选择。</p>}

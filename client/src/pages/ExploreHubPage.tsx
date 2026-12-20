@@ -1,6 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { ArrowUp, ChevronDown, Cpu, Heart, Play, Plus, Sparkles, X, Zap } from 'lucide-react';
+import SmartReference from '../components/SmartReference';
+import { useDraftMatching } from '../hooks/useDraftMatching';
+import { MEDIA_REFERENCE_NAMES } from '../../../shared/mediaReferences';
+import { removeVideoPromptReference } from '../utils/videoPromptRefs';
+import { selectionError } from '../utils/smartReferences';
+import { draftAssets, resolveDraftReferences } from './analysis/smartDraftMedia';
+import { mergeDraftMedia, type DraftMedia } from './analysis/generationDraftReferences';
+import { videoDraftLimits } from './analysis/videoDraftLimits';
 import { useAuthStore } from '../stores/authStore';
 import { BUILTIN_SKILLS, useSkillStore, type SkillTargetMode, type UserSkill } from '../stores/skillStore';
 import { extractShareUrl } from '../../../shared/videoShareUrl';
@@ -159,10 +167,27 @@ function getSupportedVideoDurations(model?: VideoModel): number[] {
   return fallback.length ? fallback : [max];
 }
 
+function homeMedia(src?: string): DraftMedia {
+  return { image: src ? [{ value: src }] : [], video: [], audio: [] };
+}
+
+function readHomeImage(file: Blob) {
+  return new Promise<string>((resolve, reject) => {
+    if (!file.type.startsWith('image/') || file.size > 20 * 1024 * 1024) {
+      reject(new Error('请使用 20 MB 以内的图片'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('参考图读取失败，请重新选择'));
+    reader.readAsDataURL(file);
+  });
+}
+
 export default function ExploreHubPage() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { isAuthenticated, openLoginModal } = useAuthStore();
+  const { user, isAuthenticated, openLoginModal } = useAuthStore();
   const { publicSkills, customSkills, activeSkill, mountSkill, fetchSkills, loadedFromServer } = useSkillStore();
 
   const [videoModels, setVideoModels] = useState<VideoModel[]>(() => getCachedVideoModels());
@@ -175,7 +200,18 @@ export default function ExploreHubPage() {
   const [aspectRatio, setAspectRatio] = useState<string>(() => activeSkill?.aspectRatio || '16:9');
   const [duration, setDuration] = useState<number>(() => activeSkill?.params?.duration || 5);
   const [imageCount, setImageCount] = useState<number>(1);
-  const [referencePreview, setReferencePreview] = useState<string | null>(() => activeSkill?.referenceUrl || null);
+  const [media, setMedia] = useState(() => homeMedia(activeSkill?.referenceUrl));
+  const matching = useDraftMatching();
+  const [reading, setReading] = useState(false);
+  const readingRef = useRef(false);
+  const previousOwner = useRef(user?.id);
+  useEffect(() => {
+    if (previousOwner.current && previousOwner.current !== user?.id) {
+      setMedia(homeMedia());
+      setPrompt('');
+    }
+    previousOwner.current = user?.id;
+  }, [user?.id]);
   const [category, setCategory] = useState<'all' | 'community' | 'ecom' | 'drama' | 'skill'>(() => {
     const tab = new URLSearchParams(window.location.search).get('tab');
     return tab === 'community' || tab === 'ecom' || tab === 'drama' || tab === 'skill' ? tab : 'all';
@@ -247,21 +283,19 @@ export default function ExploreHubPage() {
     return Array.from({ length: max }, (_, i) => i + 1);
   }, [currentImageModel]);
 
-  const currentModelMaxRefImages = useMemo(() => {
-    if (mode === 'image') {
-      return currentImageModel ? imageReferenceLimit(currentImageModel) : 1;
-    }
-    if (!currentVideoModel) return 1;
-    if (currentVideoModel.routingLimits) {
-      return Math.max(
-        currentVideoModel.routingLimits.maxImages || 0,
-        currentVideoModel.routingLimits.firstFrame ? 1 : 0,
-      );
-    }
-    return 1;
-  }, [mode, currentImageModel, currentVideoModel]);
-
-  const currentModelSupportsRef = currentModelMaxRefImages > 0;
+  const limits = useMemo(() => mode === 'image'
+    ? { image: currentImageModel ? imageReferenceLimit(currentImageModel) : 1, video: 0, audio: 0, total: currentImageModel?.routingLimits?.maxReferences }
+    : videoDraftLimits(currentVideoModel?.id || '', currentVideoModel), [mode, currentImageModel, currentVideoModel]);
+  const assets = useMemo(() => draftAssets(media), [media]);
+  const referenceIssue = selectionError(assets, [], limits);
+  const canUpload = limits.image > media.image.length && (limits.total == null || assets.length < limits.total);
+  const draft = useMemo(() => ({ prompt, media, mode, currentModel, aspectRatio, duration, imageCount, activeSkill, owner: user?.id }),
+    [prompt, media, mode, currentModel, aspectRatio, duration, imageCount, activeSkill, user?.id]);
+  const latestDraft = useRef<typeof draft | null>(draft);
+  React.useLayoutEffect(() => {
+    latestDraft.current = draft;
+    return () => { latestDraft.current = null; };
+  }, [draft]);
   const isFixedImageCount = Boolean(currentImageModel?.routingLimits?.outputsPerTask);
 
   // Auto-snap aspectRatio when switching model/mode so it is always valid for the selected model
@@ -384,7 +418,9 @@ export default function ExploreHubPage() {
     if (skill.category === 'image' && skill.modelId) setSelectedImageModelId(skill.modelId);
     if (skill.category === 'video' && skill.modelId) setSelectedVideoModelId(skill.modelId);
     setAspectRatio(skill.aspectRatio || '16:9');
-    if (skill.referenceUrl) setReferencePreview(skill.referenceUrl);
+    const src = skill.referenceUrl;
+    if (src && !media.image.some(item => (item.src || item.value) === src))
+      setMedia({ ...media, image: [...media.image, { value: src }] });
     if (!prompt.trim()) setPrompt(skill.promptTemplate);
     setShowSkillMenu(false);
     scrollContainerRef.current?.scrollTo?.({ top: 0, behavior: 'smooth' });
@@ -395,18 +431,26 @@ export default function ExploreHubPage() {
     mountSkill(null);
   };
 
-  const handleUploadFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setReferencePreview(reader.result);
-        showToast('已添加首帧/参考素材');
-      }
-    };
-    reader.readAsDataURL(file);
+  const handleUploadFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from<File>(e.target.files ?? []);
     e.target.value = '';
+    if (!files.length || readingRef.current || matching.pending) return;
+    if (media.image.length + files.length > limits.image || (limits.total != null && assets.length + files.length > limits.total)) {
+      showToast('已超过当前模型的参考素材上限，请减少图片或更换模型');
+      return;
+    }
+    readingRef.current = true;
+    setReading(true);
+    try {
+      const images = await Promise.all(files.map(async file => ({ value: await readHomeImage(file), title: file.name })));
+      if (latestDraft.current?.media !== media || latestDraft.current.owner !== user?.id) return;
+      setMedia({ ...media, image: [...media.image, ...images] });
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '图片读取失败');
+    } finally {
+      readingRef.current = false;
+      setReading(false);
+    }
   };
 
   const handleToggleLike = async (work: ShowcaseWork, e?: React.MouseEvent) => {
@@ -463,12 +507,12 @@ export default function ExploreHubPage() {
     setPrompt(item.prompt);
     setMode(item.mode);
     setAspectRatio(item.aspectRatio);
-    setReferencePreview(item.imageUrl);
+    setMedia(homeMedia(item.imageUrl));
     scrollContainerRef.current?.scrollTo?.({ top: 0, behavior: 'smooth' });
     showToast('已带入同款参考图与提示词');
   };
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     const trimmed = prompt.trim();
     const finalPrompt = trimmed || activeSkill?.promptTemplate || '';
 
@@ -484,12 +528,40 @@ export default function ExploreHubPage() {
       return;
     }
 
-    if (!finalPrompt && !referencePreview) {
+    if (!finalPrompt && !assets.length) {
       showToast('请先输入画面描述、上传参考图，或粘贴爆款视频链接');
       promptInputRef.current?.focus();
       return;
     }
 
+    if (readingRef.current || matching.pending) return;
+    if (referenceIssue) { showToast(referenceIssue); return; }
+    const finishMatch = matching.props.beforeSubmitRef.current;
+    if (finishMatch && (!await finishMatch() || latestDraft.current !== draft)) return;
+
+    // Template images can still be static site URLs. Finish all reads before
+    // leaving the page so a late download cannot overwrite the user's list.
+    let references = assets.length ? media : undefined;
+    if (references && media.image.some(item => !item.value.startsWith('data:image/'))) {
+      readingRef.current = true;
+      setReading(true);
+      try {
+        const image = await Promise.all(media.image.map(async item => {
+          if (item.value.startsWith('data:image/')) return item;
+          const response = await fetch(item.value);
+          if (!response.ok) throw new Error('参考图读取失败，请重新选择');
+          return { ...item, src: item.value, value: await readHomeImage(await response.blob()) };
+        }));
+        if (latestDraft.current !== draft) return;
+        references = { ...media, image };
+      } catch {
+        showToast('参考图读取失败，请重新选择或移除该图片');
+        return;
+      } finally {
+        readingRef.current = false;
+        setReading(false);
+      }
+    }
     const targetMode: SkillTargetMode = mode;
     const baseRoute = targetMode === 'image' ? '/app/image-gen' : '/app/video';
     // Send the model actually shown by the picker, even if the selected
@@ -502,7 +574,7 @@ export default function ExploreHubPage() {
     saveStudioHandoff({
       prompt: finalPrompt,
       modelId: chosenModelId,
-      referenceUrl: currentModelSupportsRef ? referencePreview || undefined : undefined,
+      references, ownerId: user?.id,
       aspectRatio,
       duration: targetMode === 'video' ? duration : undefined,
       imageCount: targetMode === 'image' ? imageCount : undefined,
@@ -542,59 +614,31 @@ export default function ExploreHubPage() {
               </div>
             )}
 
-            {referencePreview && !currentModelSupportsRef && (
-              <div className="px-3 py-1 rounded-full bg-amber-500/15 border border-amber-400/25 text-amber-400 text-[11px] w-fit">
-                当前模型不支持参考图，可切换其他模型或清除参考图
-              </div>
-            )}
+            {referenceIssue && <p role="alert" className="text-xs text-amber-500">{referenceIssue}，请移除多余的素材或切换模型</p>}
 
             <div className="flex items-center gap-3">
               <input
                 ref={fileInputRef}
                 type="file"
                 accept="image/*"
+                multiple
                 onChange={handleUploadFile}
                 className="hidden"
               />
-
-              <div className="relative shrink-0">
-                <button
-                  type="button"
-                  disabled={!currentModelSupportsRef}
-                  onClick={() => {
-                    if (!currentModelSupportsRef) return;
-                    fileInputRef.current?.click();
-                  }}
-                  title={currentModelSupportsRef ? '上传首帧或参考图' : '当前模型不支持上传参考图'}
-                  className={`w-11 h-11 rounded-lg lx-pill overflow-hidden flex items-center justify-center border lx-border ${
-                    currentModelSupportsRef ? 'cursor-pointer' : 'opacity-40 cursor-not-allowed'
-                  }`}
-                >
-                  {referencePreview ? (
-                    <img src={referencePreview} alt="参考素材" className="w-full h-full object-cover" />
-                  ) : (
-                    <Plus className="w-5 h-5" />
-                  )}
-                </button>
-                {referencePreview && (
-                  <button
-                    type="button"
-                    onClick={() => setReferencePreview(null)}
-                    aria-label="清除参考图"
-                    className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-black/80 text-white flex items-center justify-center text-[10px] border border-white/20 cursor-pointer"
-                  >
-                    ✕
-                  </button>
-                )}
-              </div>
+              <button type="button" disabled={!canUpload || reading || matching.pending}
+                onClick={() => fileInputRef.current?.click()}
+                title={canUpload ? '上传首帧或参考图' : limits.image ? '参考素材已达上限' : '当前模型不支持上传参考图'}
+                className="shrink-0 w-11 h-11 rounded-lg lx-pill flex items-center justify-center border lx-border cursor-pointer disabled:opacity-40">
+                <Plus className="w-5 h-5" />
+              </button>
 
               <input
                 ref={promptInputRef}
                 type="text"
                 value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
+                onChange={(e) => { setPrompt(e.target.value); matching.edited(); }}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.repeat && !e.nativeEvent.isComposing) {
                     e.preventDefault();
                     handleSubmit();
                   }
@@ -603,6 +647,39 @@ export default function ExploreHubPage() {
                 className="w-full bg-transparent border-0 outline-none text-sm placeholder:text-[var(--lx-muted)]"
                 style={{ color: 'var(--lx-text)' }}
               />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <SmartReference {...matching.props} compact prompt={prompt} current={assets}
+                modelId={currentModel?.id} limits={limits} draftKey={mode}
+                disabled={!currentModel || reading || !(limits.image || limits.video || limits.audio)}
+                paused={Boolean(extractShareUrl(prompt))}
+                onApply={async result => {
+                  if (readingRef.current) throw new Error('正在读取参考图，请稍候');
+                  const inputs = await resolveDraftReferences(result.additions, currentModel?.id || '');
+                  if (!result.isCurrent() || latestDraft.current !== draft || readingRef.current)
+                    throw new Error('提示词、素材或模型发生变化，请重新匹配');
+                  const { prompt: nextPrompt, ...next } = mergeDraftMedia(result, media, inputs);
+                  if (mode === 'video' && currentVideoModel?.promptMax && nextPrompt.length > currentVideoModel.promptMax)
+                    throw new Error('添加引用后超过模型提示词长度上限，请缩短提示词');
+                  setMedia(next);
+                  setPrompt(nextPrompt);
+                }} />
+              {!!assets.length && <span className="sm:hidden text-xs text-[var(--lx-muted)]">已引用 {assets.length} 项</span>}
+              {!!assets.length && <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-h-28 overflow-auto flex-1 basis-full sm:basis-48 sm:flex-nowrap" aria-label="已引用素材">
+                {(['image', 'video', 'audio'] as const).map(kind => media[kind].map((item, index) => {
+                  const label = '@' + MEDIA_REFERENCE_NAMES[kind] + (index + 1);
+                  return <span key={label} title={item.title} className="lx-pill flex items-center shrink-0 gap-1 rounded-lg pl-1.5 text-xs">
+                    {kind === 'image' && <img className="rounded w-6 h-6 object-cover" src={item.value} alt="" />}
+                    <span>{label}</span>
+                    {item.title && <span className="truncate max-w-20 text-[var(--lx-muted)]">{item.title}</span>}
+                    <button type="button" aria-label={'移除' + label} className="p-2 cursor-pointer" onClick={() => {
+                      setPrompt(removeVideoPromptReference(prompt, kind === 'image' ? '图' : kind === 'video' ? '视频' : '音频', index + 1));
+                      setMedia({ ...media, [kind]: media[kind].filter((_, i) => i !== index) });
+                    }}><X size={14}/></button>
+                  </span>;
+                }))}
+              </div>}
             </div>
 
             <div className="flex items-center justify-between pl-0.5 gap-2">
@@ -940,10 +1017,11 @@ export default function ExploreHubPage() {
 
               <button
                 type="button"
+                disabled={reading || matching.pending || Boolean(referenceIssue)}
                 onClick={handleSubmit}
                 title={mode === 'image' ? '带入参数进入图片工作台生成' : '带入参数进入视频工作台生成'}
                 aria-label="开始生成"
-                className="lx-send-btn h-9 px-3.5 rounded-full flex items-center justify-center gap-1.5 shrink-0 cursor-pointer text-xs font-semibold"
+                className="lx-send-btn disabled:opacity-50 disabled:cursor-not-allowed h-9 px-3.5 rounded-full flex items-center justify-center gap-1.5 shrink-0 cursor-pointer text-xs font-semibold"
               >
                 <span>去生成</span>
                 <ArrowUp className="w-3.5 h-3.5 stroke-[2.4]" />

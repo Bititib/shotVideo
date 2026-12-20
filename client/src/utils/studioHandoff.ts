@@ -1,10 +1,14 @@
 import { useEffect, useState } from 'react';
 import type { SkillCategory } from '../../../shared/skills';
+import type { DraftMedia } from '../pages/analysis/generationDraftReferences';
+import { useAuthStore } from '../stores/authStore';
 
 export interface StudioHandoffPayload {
   prompt: string;
   modelId?: string;
   referenceUrl?: string;
+  references?: DraftMedia;
+  ownerId?: number;
   aspectRatio?: string;
   duration?: number;
   imageCount?: number;
@@ -18,6 +22,12 @@ let memoryHandoff: StudioHandoffPayload | null = null;
 export function saveStudioHandoff(payload: StudioHandoffPayload) {
   memoryHandoff = payload;
   try {
+    // Keep the entire ordered set together for SPA navigation. Never persist
+    // private media (or a partial prompt without its matching files) on disk.
+    if (payload.references) {
+      window.sessionStorage.removeItem(STUDIO_HANDOFF_KEY);
+      return;
+    }
     // Avoid exceeding sessionStorage ~5MB limit with large base64 data URLs
     const safePayload =
       payload.referenceUrl && payload.referenceUrl.length > 500_000
@@ -55,11 +65,13 @@ export function consumeStudioHandoff(expectedMode?: SkillCategory): StudioHandof
 // Read before initializing the phone draft and fetching models. Only consume
 // after mount so StrictMode and interrupted renders cannot lose a handoff.
 export function useGenerationHandoff(mode: 'video' | 'image', routeModel?: string | null, restoring = false) {
+  const owner = useAuthStore(state => state.user?.id);
   const [initial] = useState(() => {
     const pending = readHandoff();
     const requested = routeModel?.trim() || '';
     const payloadModel = typeof pending?.modelId === 'string' ? pending.modelId.trim() : '';
     const handoff = !restoring && pending?.mode === mode && !expired(pending)
+      && (pending.ownerId == null || pending.ownerId === owner)
       && (!requested || !payloadModel || requested === payloadModel) ? pending : null;
     return { handoff, modelId: restoring ? '' : requested || (handoff && payloadModel) || '' };
   });

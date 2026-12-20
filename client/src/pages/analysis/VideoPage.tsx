@@ -1,14 +1,14 @@
+import { useDraftMatching } from '../../hooks/useDraftMatching';
+import { draftAssets, resolveDraftReferences } from './smartDraftMedia';
 import { mergeDraftMedia, missingReferenceError, type ReferenceInput as VideoReferenceInput } from './generationDraftReferences';
 import { parseMediaReferences } from '../../../../shared/mediaReferences';
-import { directVideoReferenceLimits } from '../../../../shared/canvasVideoReferences';
-import SmartReference, { type SmartAsset } from '../../components/SmartReference';
-import { generatedImageReference } from '../../api/imageGen';
+import { isWan30Model, JULUN_MINIMAX_H3_MODEL, videoDraftLimits } from './videoDraftLimits';
+import SmartReference from '../../components/SmartReference';
 import { selectionError } from '../../utils/smartReferences';
 import { usePhoneDraft } from '../../hooks/usePhoneDraft';
 import { getAuthSession } from '../../api/authSession';
 import { isSiYueTianManagedVideoModel, siYueTianManagedVideoInputErrors } from '../../../../shared/siYueTianManagedVideo.js';
 import { videoTaskPhase } from '../../../../shared/videoTaskPhase';
-import { isSnumomWanVideoModel } from '../../../../shared/snumomWanNsfw';
 import { videoReviewLabel, videoReviewMessage } from '../../../../shared/videoReview';
 import { publicGenerationError, generationProblemSummary } from '../../../../shared/generationMessages';
 import { HUSS_BB_PUBLIC_MODEL, HUSS_HSS_MODEL } from '../../../../shared/hussBbVideo';
@@ -18,7 +18,10 @@ import { startPolling } from '../../utils/polling';
 import { videoTaskNeedsReview, shouldPollVideoTask, videoTaskDatabaseId } from '../../utils/videoTaskSync';
 import { getZonghengVideoSpec, getZonghengVideoReferenceLimits } from '../../../../shared/zonghengVideo';
 import { getHayaVideoSpec, HAYA_XG_SEEDANCE_20_MODEL } from '../../../../shared/hayaVideo';
-import { getHmStudioAdditionalVideoModel, HM_STUDIO_ADDITIONAL_VIDEO_MODEL_IDS, HM_STUDIO_MINIMAX_H3_MODEL, isHmStudioDefaultV20Model } from '../../../../shared/hmStudioVideo';
+import {
+  getHmStudioAdditionalVideoModel, HM_STUDIO_ADDITIONAL_VIDEO_MODEL_IDS, HM_STUDIO_MINIMAX_H3_MODEL, isHmStudioDefaultV20Model,
+  HM_STUDIO_SEEDANCE_V20_933_MODEL, HM_STUDIO_SEEDANCE_V25_101010_MODEL, HM_STUDIO_SEEDANCE_V25_301010_MODEL,
+} from '../../../../shared/hmStudioVideo';
 import { isZhiyingVideoModel, zhiyingVideoDisplayName } from '../../../../shared/zhiyingVideo';
 import { useGenerationHandoff } from '../../utils/studioHandoff';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
@@ -89,21 +92,12 @@ function isVideoHistoryRecord(item: any): boolean {
 function isFailedVideoHistoryRecord(item: any): boolean {
   return item?.status === 'failed' || item?.status === 'error';
 }
-const JULUN_MINIMAX_H3_MODEL = 'Minimax-H3-768p-933-10s-15s';
-const HM_STUDIO_SEEDANCE_V20_933_MODEL = 'seedance_v2.0-933';
-const HM_STUDIO_SEEDANCE_V25_101010_MODEL = 'seedance_v2.5-101010';
-const HM_STUDIO_SEEDANCE_V25_301010_MODEL = 'seedance_v2.5-301010';
 const HM_STUDIO_VIDEO_MODEL_IDS = new Set([
   ...HM_STUDIO_ADDITIONAL_VIDEO_MODEL_IDS,
   'seedance_v2.5',
   HM_STUDIO_SEEDANCE_V20_933_MODEL,
   HM_STUDIO_SEEDANCE_V25_101010_MODEL,
   HM_STUDIO_SEEDANCE_V25_301010_MODEL,
-]);
-const SI_YUE_TIAN_SEEDANCE_25_MODELS = new Set([
-  'seedance-2.5-480p',
-  'seedance-2.5-720p',
-  'seedance-2.5-1080p',
 ]);
 const isHmStudioVideoModel = (modelId: string) => HM_STUDIO_VIDEO_MODEL_IDS.has(modelId);
 const supportsHmDedicatedFrames = (modelId: string) => isHmStudioVideoModel(modelId)
@@ -411,57 +405,6 @@ const ALL_DURATIONS = [
   { value: 27, label: '27 秒' }, { value: 28, label: '28 秒' },
   { value: 29, label: '29 秒' }, { value: 30, label: '30 秒' },
 ];
-const isSoraV4Model = (modelId: string) => {
-  return modelId === 'seedance-2.0-fast' || modelId === 'seedance-2.0' || modelId === 'sora-v4-fast' || modelId === 'sora-v4-pro';
-};
-
-const isWan30Model = (modelId: string) => {
-  return modelId === 'wan3.0th' || isSnumomWanVideoModel(modelId);
-};
-
-const getMaxReferenceImages = (modelId: string, models: VideoModel[]) => {
-  const managed = models.find(m => m.id === modelId)?.routingLimits;
-  if (managed) return managed.maxImages;
-  const direct = directVideoReferenceLimits(modelId);
-  if (direct) return direct.images;
-  const zongheng = getZonghengVideoReferenceLimits(modelId);
-  if (zongheng) return zongheng.images;
-  const hmSpec = getHmStudioAdditionalVideoModel(modelId);
-  if (hmSpec) return hmSpec.maxImages;
-  const c2Spec = getSiYueTianC2Model(modelId);
-  if (c2Spec) return c2Spec.images;
-  if (getHayaVideoSpec(modelId)) return getHayaVideoSpec(modelId)!.maxImages;
-  if (SI_YUE_TIAN_SEEDANCE_25_MODELS.has(modelId)) return 30;
-  if (isLongxiaModel(modelId)) return 30;
-  if (modelId === JULUN_MINIMAX_H3_MODEL) return 9;
-  if (isWan30Model(modelId)) return 10;
-  if (isSnumomGrokImagineVideoModel(modelId)) return 7;
-  if (modelId === SNUMOM_SD_MINI_MODEL) return 9;
-  if (modelId === 'seedance_v2.5') return 10;
-  if (modelId === HM_STUDIO_SEEDANCE_V20_933_MODEL) return 9;
-  if (modelId === HM_STUDIO_SEEDANCE_V25_101010_MODEL) return 10;
-  if (modelId === HM_STUDIO_SEEDANCE_V25_301010_MODEL) return 30;
-  if (modelId === 'xd-seedance-2.5-720p') return 9;
-  if (modelId === 'seedance-2.5-c1') return 30;
-  if (modelId === 'seedance-2.5-deal') return 30;
-  if (modelId === 'seedance-2.5-pro') return 30;
-  if (modelId === 'ad-seedance-2.5-480p') return 30;
-  if (modelId === 'td-seedance-2.5-720p') return 30;
-  if (modelId === 'vd-seedance-2.5-480p' || modelId === 'vd-seedance-2.5-720p') return 9;
-  if (modelId === WX_HAIDIYUE_MULTIMODAL_MODEL) return 30;
-  if (modelId === WX_HAIDIYUE_FACE_SPLIT_MODEL) return 9;
-  if (modelId === 'sd2-c7') return 10;
-  if (modelId === 'sd2-c6') return 9;
-  if (modelId === 'tejiasd2' || modelId === 'sd2.0-fast-480p' || modelId.startsWith('sd-') || modelId.startsWith('sd2-') || modelId.startsWith('seedance-') || modelId.includes('sdas-') || modelId.startsWith('lg-')) return 9;
-  if (isSoraV4Model(modelId)) return 4;
-  if (modelId === 'veo-omni-flash') return 6;
-  if (modelId === 'veo-3-1') return 9;
-  const model = models.find(m => m.id === modelId);
-  if (model?.requireRef) return 1;
-  return 5;
-};
-
-
 /** 竖屏比例需要限制卡片最大宽度，避免太高 */
 const isVertical = (ratio?: string) => ['9:16', '3:4', '2:3'].includes(ratio || '');
 
@@ -523,13 +466,13 @@ export default function VideoPage() {
     return groups;
   }, [modelCards]);
   const resolutionFamily = modelCards.find(card => card.resolutionModels && Object.values<VideoModel>(card.resolutionModels).some(model => model.id === selectedModel));
-  const [imageInputs, setImageInputs] = usePhoneDraft<VideoReferenceInput[]>(draftKey('referenceImages'), [], freshDraft);
+  const [imageInputs, setImageInputs] = usePhoneDraft<VideoReferenceInput[]>(draftKey('referenceImages'), () => handoff?.references?.image ?? [], freshDraft);
   const referenceImages = React.useMemo(() => imageInputs.map(item => item.value), [imageInputs]);
-  const maxRefs = getMaxReferenceImages(selectedModel, models);
+  const { image: maxRefs, video: maxRefVideos, audio: maxRefAudios } = videoDraftLimits(selectedModel, models.find(m => m.id === selectedModel));
 
   const loadedHandoffReference = useRef(false);
   useEffect(() => {
-    if (handoff?.referenceUrl && !loadedHandoffReference.current) {
+    if (!handoff?.references && handoff?.referenceUrl && !loadedHandoffReference.current) {
       loadedHandoffReference.current = true;
       if (handoff.referenceUrl.startsWith('data:')) {
         setImageInputs([{ value: handoff.referenceUrl }]);
@@ -568,9 +511,9 @@ export default function VideoPage() {
     });
   };
 
-  const [videoInputs, setVideoInputs] = usePhoneDraft<VideoReferenceInput[]>(draftKey('referenceVideos'), [], freshDraft);
+  const [videoInputs, setVideoInputs] = usePhoneDraft<VideoReferenceInput[]>(draftKey('referenceVideos'), () => handoff?.references?.video ?? [], freshDraft);
   const referenceVideos = React.useMemo(() => videoInputs.map(item => item.value), [videoInputs]);
-  const [audioInputs, setAudioInputs] = usePhoneDraft<VideoReferenceInput[]>(draftKey('referenceAudios'), [], freshDraft);
+  const [audioInputs, setAudioInputs] = usePhoneDraft<VideoReferenceInput[]>(draftKey('referenceAudios'), () => handoff?.references?.audio ?? [], freshDraft);
   const referenceAudios = React.useMemo(() => audioInputs.map(item => item.value), [audioInputs]);
   const referenceAudioNames = React.useMemo(() => audioInputs.map(item => item.title || ''), [audioInputs]);
   const [firstFrame, setFirstFrame] = usePhoneDraft<string | null>(draftKey('firstFrame'), null, freshDraft);
@@ -579,70 +522,6 @@ export default function VideoPage() {
   const videoFileInputRef = useRef<HTMLInputElement>(null);
   const audioFileInputRef = useRef<HTMLInputElement>(null);
 
-  // 各模型的参考视频/音频上限
-  const getMaxRefVideos = (m: string) => {
-    const managed = models.find(model => model.id === m)?.routingLimits; if (managed) return managed.maxVideos;
-    const direct = directVideoReferenceLimits(m);
-    if (direct) return direct.videos;
-    if (m === 'seedance-2.0-fast') return 0;
-    const zongheng = getZonghengVideoReferenceLimits(m); if (zongheng) return zongheng.videos;
-    const hmSpec = getHmStudioAdditionalVideoModel(m);
-    if (hmSpec) return hmSpec.maxVideos;
-    const c2Spec = getSiYueTianC2Model(m);
-    if (c2Spec) return c2Spec.videos;
-    if (getHayaVideoSpec(m)) return getHayaVideoSpec(m)!.maxVideos;
-    if (SI_YUE_TIAN_SEEDANCE_25_MODELS.has(m)) return 0;
-    if (isLongxiaModel(m)) return 0;
-    if (m === SNUMOM_SD_MINI_MODEL) return 3;
-    if (isOmniVideoEditModel(m)) return 1;
-    if (m === JULUN_MINIMAX_H3_MODEL) return 3;
-    if (isWan30Model(m)) return 5;
-    if (m === HM_STUDIO_SEEDANCE_V20_933_MODEL) return 3;
-    if (m === HM_STUDIO_SEEDANCE_V25_101010_MODEL) return 10;
-    if (m === HM_STUDIO_SEEDANCE_V25_301010_MODEL) return 10;
-    if (m === 'seedance-2.5-c1') return 10;
-    if (m === 'seedance-2.5-deal') return 0;
-    if (m === 'seedance-2.5-pro') return 10;
-    if (m === 'ad-seedance-2.5-480p') return 10;
-    if (m === 'td-seedance-2.5-720p') return 10;
-    if (m === 'vd-seedance-2.5-480p' || m === 'vd-seedance-2.5-720p') return 3;
-    if (m === WX_HAIDIYUE_MULTIMODAL_MODEL) return 10;
-    if (m === WX_HAIDIYUE_FACE_SPLIT_MODEL || m === 'sd2-c6' || m === 'sd2-c7') return 0;
-    if (m === 'tejiasd2' || m === 'sd2.0-fast-480p' || m.includes('sdas-') || m.startsWith('sd-') || m.startsWith('sd2-') || m.startsWith('seedance-') || m.startsWith('lg-')) return 3;
-    return 0;
-  };
-  const getMaxRefAudios = (m: string) => {
-    const managed = models.find(model => model.id === m)?.routingLimits; if (managed) return managed.maxAudios;
-    const direct = directVideoReferenceLimits(m);
-    if (direct) return direct.audios;
-    if (m === 'seedance-2.0-fast') return 0;
-    const zongheng = getZonghengVideoReferenceLimits(m); if (zongheng) return zongheng.audios;
-    const hmSpec = getHmStudioAdditionalVideoModel(m);
-    if (hmSpec) return hmSpec.maxAudios;
-    const c2Spec = getSiYueTianC2Model(m);
-    if (c2Spec) return c2Spec.audios;
-    if (getHayaVideoSpec(m)) return getHayaVideoSpec(m)!.maxAudios;
-    if (SI_YUE_TIAN_SEEDANCE_25_MODELS.has(m)) return 10;
-    if (isLongxiaModel(m)) return 10;
-    if (m === SNUMOM_SD_MINI_MODEL) return 3;
-    if (m === JULUN_MINIMAX_H3_MODEL) return 3;
-    if (isWan30Model(m)) return 5;
-    if (m === HM_STUDIO_SEEDANCE_V20_933_MODEL) return 3;
-    if (m === HM_STUDIO_SEEDANCE_V25_101010_MODEL) return 10;
-    if (m === HM_STUDIO_SEEDANCE_V25_301010_MODEL) return 10;
-    if (m === 'seedance-2.5-c1') return 10;
-    if (m === 'seedance-2.5-deal') return 10;
-    if (m === 'seedance-2.5-pro') return 10;
-    if (m === 'ad-seedance-2.5-480p') return 10;
-    if (m === 'td-seedance-2.5-720p') return 10;
-    if (m === 'vd-seedance-2.5-480p' || m === 'vd-seedance-2.5-720p') return 0;
-    if (m === WX_HAIDIYUE_MULTIMODAL_MODEL) return 10;
-    if (m === WX_HAIDIYUE_FACE_SPLIT_MODEL || m === 'sd2-c6' || m === 'sd2-c7') return 0;
-    if (m === 'tejiasd2' || m === 'sd2.0-fast-480p' || m.includes('sdas-') || m.startsWith('sd-') || m.startsWith('sd2-') || m.startsWith('seedance-') || m.startsWith('lg-')) return 3;
-    return 0;
-  };
-  const maxRefVideos = getMaxRefVideos(selectedModel);
-  const maxRefAudios = getMaxRefAudios(selectedModel);
   const exclusiveFrames = (id: string) => id.startsWith('sora-v4-') || isWan30Model(id)
     || isSiYueTianManagedVideoModel(id) || id === HM_STUDIO_MINIMAX_H3_MODEL || isHmStudioDefaultV20Model(id);
   const supportsFrames = (id: string) => id.startsWith('sora-v4-') || id === 'veo-3-1' || supportsHmDedicatedFrames(id) || id === 'wan3.0-video-nsfw';
@@ -660,8 +539,7 @@ export default function VideoPage() {
     if (count && exclusiveFrames(id) && (images || videos || audios)) return mixedFrameError;
     if (first && !(limits ? limits.firstFrame : supportsFrames(id)) || last && !(limits ? limits.lastFrame : supportsFrames(id)))
       return name + ' 不支持已选择的独立首尾帧，请先移除';
-    const maxImages = getMaxReferenceImages(id, models);
-    const maxVideos = getMaxRefVideos(id), maxAudios = getMaxRefAudios(id);
+    const { image: maxImages, video: maxVideos, audio: maxAudios } = videoDraftLimits(id, model);
     if (images + count > maxImages || videos > maxVideos || audios > maxAudios)
       return `${name} 支持 ${maxImages} 张图片、${maxVideos} 段视频和 ${maxAudios} 段音频。请先移除超限素材`;
     if (limits?.maxReferences != null && images + count + videos + audios > limits.maxReferences)
@@ -1658,12 +1536,8 @@ export default function VideoPage() {
 
   const checkingSubmission = useRef(false);
   const [matchingAssets, setMatchingAssets] = useState(false);
-  const currentAssets = React.useMemo<SmartAsset[]>(() => {
-    const list = (kind: SmartAsset['kind'], inputs: VideoReferenceInput[]) => inputs.map((item, i) => ({
-      id: kind + '-' + i, kind, title: item.title || '', src: item.src || item.value,
-    }));
-    return [...list('image', imageInputs), ...list('video', videoInputs), ...list('audio', audioInputs)];
-  }, [imageInputs, videoInputs, audioInputs]);
+  const currentAssets = React.useMemo(() => draftAssets({ image: imageInputs, video: videoInputs, audio: audioInputs }),
+    [imageInputs, videoInputs, audioInputs]);
   // Dedicated first/last frames keep their own fields. They consume model capacity
   // but must never become ordinary image references as a side effect of matching.
   const total = currentModel?.routingLimits?.maxReferences;
@@ -1671,11 +1545,15 @@ export default function VideoPage() {
     image: Math.max(0, maxRefs - frameCount), video: maxRefVideos, audio: maxRefAudios,
     total: total == null ? undefined : Math.max(0, total - frameCount),
   }), [maxRefs, maxRefVideos, maxRefAudios, frameCount, total]);
-  const draft = React.useMemo(() => ({ prompt, currentAssets, selectedModel, limits, firstFrame, lastFrame, userId: quoteUser?.id }),
-    [prompt, currentAssets, selectedModel, limits, firstFrame, lastFrame, quoteUser?.id]);
+  const draft = React.useMemo(() => ({
+    prompt, currentAssets, selectedModel, limits, firstFrame, lastFrame, userId: quoteUser?.id,
+    aspectRatio, duration, resolution, complianceEnabled, complianceMode,
+  }), [prompt, currentAssets, selectedModel, limits, firstFrame, lastFrame, quoteUser?.id,
+    aspectRatio, duration, resolution, complianceEnabled, complianceMode]);
   const latestDraft = useRef(draft);
   latestDraft.current = draft;
-  const smartReference = <SmartReference modelId={selectedModel} prompt={prompt} current={currentAssets} limits={limits} compact={phone}
+  const matching = useDraftMatching();
+  const smartReference = <SmartReference {...matching.props} modelId={selectedModel} prompt={prompt} current={currentAssets} limits={limits} compact={phone} paused={showAssetPicker}
     disabled={replicationLoading || optimizingPrompt || !currentModel?.available || matchingAssets}
     onApply={async result => {
       const { additions, isCurrent } = result;
@@ -1687,22 +1565,7 @@ export default function VideoPage() {
       matchingRef.current = true;
       if (additions.length) setMatchingAssets(true);
       try {
-        const inputs = await Promise.all(additions.map(async asset => {
-          // Private audio/video IDs are resolved and ownership-checked by privateReferences.
-          const value = asset.kind === 'image' ? await generatedImageReference(asset.src) : asset.src;
-          const mb = asset.kind === 'video' && !getHayaVideoSpec(selectedModel) ? 100
-            : asset.kind === 'audio' && isLongxiaModel(selectedModel) ? 15 : 20;
-          if (value.startsWith('data:')) {
-            if (!value.startsWith('data:' + asset.kind + '/')) throw new Error(`素材「${asset.title}」格式不符`);
-            if (value.length - value.indexOf(',') - 1 > Math.ceil(mb * 1024 * 1024 / 3) * 4)
-              throw new Error(`素材「${asset.title}」超过单个文件 ${mb} MB 的上限`);
-            if (asset.kind === 'audio' && isLongxiaModel(selectedModel) && !/^data:audio\/(mpeg|mp3);/i.test(value))
-              throw new Error('当前模型的参考音频仅支持 MP3');
-            if (asset.kind === 'audio' && selectedModel === 'wan3.0th' && !/^data:audio\/(x-)?wav;/i.test(value))
-              throw new Error('当前模型的参考音频仅支持 WAV');
-          }
-          return value;
-        }));
+        const inputs = await resolveDraftReferences(additions, selectedModel);
         if (!isCurrent() || latestDraft.current !== draft) throw new Error('提示词、素材或模型已变化，请重新匹配');
         const merged = mergeDraftMedia(result, { image: imageInputs, video: videoInputs, audio: audioInputs }, inputs);
         if (currentModel?.promptMax && merged.prompt.length > currentModel.promptMax)
@@ -1722,6 +1585,9 @@ export default function VideoPage() {
       }
     }} />;
   const handleGenerate = useCallback(async () => {
+    if (matching.pending) return;
+    const finishMatch = matching.props.beforeSubmitRef.current;
+    if (finishMatch && (!await finishMatch() || latestDraft.current !== draft)) return;
     if (replicationLoading || matchingRef.current) return;
     if (unavailableRequestedModel) return;
     if (!prompt.trim()) return;
@@ -1884,7 +1750,7 @@ export default function VideoPage() {
     setAudioInputs([]);
     setFirstFrame(null);
     setLastFrame(null);
-  }, [draft, replicationLoading, unavailableRequestedModel, prompt, selectedModel, aspectRatio, duration, resolution, referenceImages, referenceVideos, referenceAudios, imageInputs, videoInputs, audioInputs, firstFrame, lastFrame, locallyProcessedImages, complianceEnabled, complianceMode, currentModel, videoQuote.quote, videoQuote.loading, videoQuote.error, videoQuote.refresh]);
+  }, [draft, matching.pending, replicationLoading, unavailableRequestedModel, prompt, selectedModel, aspectRatio, duration, resolution, referenceImages, referenceVideos, referenceAudios, imageInputs, videoInputs, audioInputs, firstFrame, lastFrame, locallyProcessedImages, complianceEnabled, complianceMode, currentModel, videoQuote.quote, videoQuote.loading, videoQuote.error, videoQuote.refresh]);
 
   const handleRemove = (taskId: string) => {
     if (taskId.startsWith('db_')) {
@@ -2734,6 +2600,7 @@ export default function VideoPage() {
                         });
                       } else {
                         setPrompt(val);
+                        matching.edited();
                         // 用户正常打字时重置或更新 cursor
                         setCursorPos(e.target.selectionStart || null);
                       }
@@ -2749,12 +2616,12 @@ export default function VideoPage() {
                   />
 
                   {/* 圆形发送按钮 */}
-                  {!phone && <button onClick={handleGenerate} disabled={matchingAssets || replicationLoading || unavailableRequestedModel || !prompt.trim() || Boolean(quoteUser && (!videoQuote.quote || videoQuote.loading))}
+                  {!phone && <button onClick={handleGenerate} disabled={matching.pending || matchingAssets || replicationLoading || unavailableRequestedModel || !prompt.trim() || Boolean(quoteUser && (!videoQuote.quote || videoQuote.loading))}
                     className="absolute right-3 bottom-3 w-11 h-11 rounded-full flex items-center justify-center transition-all bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white shadow-lg shadow-indigo-500/20 disabled:opacity-30 disabled:cursor-not-allowed z-10" aria-label="开始生成视频">
                     <Play className="w-4 h-4 ml-0.5" />
                   </button>}
                 </div>
-                {phone && <button className="ph-generate" type="button" aria-label="开始生成视频" disabled={matchingAssets || replicationLoading || unavailableRequestedModel || !prompt.trim() || Boolean(quoteUser && (!videoQuote.quote || videoQuote.loading))} onClick={handleGenerate}>
+                {phone && <button className="ph-generate" type="button" aria-label="开始生成视频" disabled={matching.pending || matchingAssets || replicationLoading || unavailableRequestedModel || !prompt.trim() || Boolean(quoteUser && (!videoQuote.quote || videoQuote.loading))} onClick={handleGenerate}>
                   <Sparkles size={19}/>生成视频{quoteUser && videoQuote.quote && !videoQuote.loading && ' · ¥'+videoQuote.quote.cost.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:6})}
                 </button>}
                 <div aria-live="polite" className="ph-video-quote flex flex-wrap items-center justify-between gap-2 px-2 pt-2 text-xs text-[#765b47]">

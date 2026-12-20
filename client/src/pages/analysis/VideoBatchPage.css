@@ -25,6 +25,7 @@
 .video-batch-page .vb-upload{position:relative;display:flex;flex-direction:row;align-items:center;justify-content:center;padding:10px;border:1px dashed var(--earth-line-strong);border-radius:9px;cursor:pointer}.vb-upload input{position:absolute;width:100%;height:100%;opacity:0;cursor:pointer;inset:0}
 .vb-creative details{font-size:12px;color:var(--earth-primary)}.vb-creative details label{margin-top:10px}.vb-creative summary{cursor:pointer}
 .vb-prompt-bar{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;justify-content:space-between;min-width:0}
+.vb-prompt-bar .smart-ref-inline-notice{flex:1 1 100%;min-width:0;overflow-wrap:anywhere;color:var(--earth-primary);font-size:12px;line-height:1.5}
 .vb-prompt-bar+textarea{margin-top:-5px}
 .vb-images>div>span{position:absolute;bottom:2px;left:2px;right:2px;padding:2px;border-radius:5px;background:#000a;color:#fff;text-align:center;font-size:10px;line-height:1.3}
 .vb-link-list{display:flex;flex-wrap:wrap;gap:6px;min-width:0}

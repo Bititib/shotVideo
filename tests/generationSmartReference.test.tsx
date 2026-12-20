@@ -187,15 +187,14 @@ it('requires a choice when two library portraits share a name and uses only the 
   expect(mocks.images).not.toHaveBeenCalled();
 });
 
-it('keeps automatic matching opt-in and does not submit when it matches on mobile', async () => {
+it('enables automatic matching by default and does not submit when it matches on mobile', async () => {
   mocks.phone = true;
   render(<MemoryRouter><ImageGenPage /></MemoryRouter>);
   const prompt = screen.getByRole('textbox', { name: '图片描述' });
   const toggle = screen.getByRole('switch', { name: '自动匹配素材' });
-  expect(toggle).toHaveAttribute('aria-checked','false');
+  expect(toggle).toHaveAttribute('aria-checked','true');
   fireEvent.change(prompt, { target: { value: '院子里的花开了' } });
   expect(mocks.library).not.toHaveBeenCalled();
-  fireEvent.click(toggle);
   prompt.focus();
   (prompt as HTMLTextAreaElement).setSelectionRange(4,5);
   await waitFor(() => expect(prompt).toHaveValue('院子 @Image1 里的花开了'), { timeout: 3000 });

@@ -1,9 +1,10 @@
 import type { SmartAsset, SmartReferenceResult } from '../components/SmartReference';
+import { isImportedSource, LOCAL_ASSET_PROJECT } from '../utils/smartReferences';
 import { canvasVideoReferenceLimits } from '../../../shared/canvasVideoReferences';
 import { imageReferenceLimit } from '../api/imageGen';
 import { newNode, uid, type CanvasDocument, type CanvasNode, type GenerationDraft, type Point } from './model';
 import { bindReferences, cyclicReferenceIds, referenceLabel, resolveReferenceMentions, type ReferenceBindings } from './referenceMentions';
-import { connectionError } from './videoInputs';
+import { connectionError, frameSelection } from './videoInputs';
 import type { CanvasModel } from './useCanvasModels';
 
 export type CanvasSmartLimits = {
@@ -86,6 +87,14 @@ export function planSmartReferences(doc: CanvasDocument, projects: CanvasDocumen
   // Text nodes are prepended at submission. A new edge must not silently fill
   // an unbound hand-written number in a different editor.
   const priorInputs = [...attached.values()];
+  // An unselected image is still connected on the board, but is not an
+  // input. Never make it the tail frame just because another name matched.
+  const frames = draft.kind === 'video' && draft.videoMode === 'frames'
+    ? frameSelection(priorInputs.filter(node => node.kind === 'image'), {
+        firstFrameId: draft.firstFrameId || '', lastFrameId: draft.lastFrameId || '',
+      }) : undefined;
+  const unused = new Set(frames ? priorInputs.filter(node => node.kind === 'image'
+    && node.id !== frames.firstFrameId && node.id !== frames.lastFrameId).map(node => node.id) : []);
   const linkedText = priorInputs.filter(n => n.kind === 'text').map(n => n.text).join('\n\n');
   if (linkedText) {
     const { error } = resolveReferenceMentions(linkedText, bindReferences(draft.referenceBindings, priorInputs),
@@ -94,7 +103,9 @@ export function planSmartReferences(doc: CanvasDocument, projects: CanvasDocumen
   }
   for (const asset of result.additions) {
     const id = asset.node?.id ?? asset.id;
-    const project = asset.projectId === doc.id ? doc : projects.find(p => p.id === asset.projectId);
+    const project = asset.projectId === LOCAL_ASSET_PROJECT && asset.canvasId === doc.id && asset.node
+      ? { id: LOCAL_ASSET_PROJECT, title: '本地资产库', nodes: [asset.node] }
+      : asset.projectId === doc.id ? doc : projects.find(p => p.id === asset.projectId);
     const source = project === doc ? byId.get(id) : project?.nodes.find(node => node.id === id);
     if (!project || !source?.src || source.src !== asset.src || source.title !== asset.title || source.kind !== asset.kind || source.job?.status === 'running')
       throw new Error('素材「' + asset.title + '」已变化，请重新匹配。');
@@ -104,7 +115,7 @@ export function planSmartReferences(doc: CanvasDocument, projects: CanvasDocumen
     if (project !== doc) {
       const key = originKey(project.id, source.id);
       const copy = imported.get(key);
-      if (copy && copy.kind === source.kind && copy.src === source.src) node = copy;
+      if (copy && isImportedSource(copy, asset)) node = copy;
       else {
         node = { ...newNode(source.kind, { x: target.x - 380, y: target.y + copies.length * 310 }),
           title: source.title, src: source.src, text: source.text, model: source.model, ratio: source.ratio,
@@ -119,7 +130,7 @@ export function planSmartReferences(doc: CanvasDocument, projects: CanvasDocumen
   }
 
   const nodes = [...attached.values()];
-  const images = nodes.filter(node => node.kind === 'image');
+  const images = nodes.filter(node => node.kind === 'image' && !unused.has(node.id));
   const videos = nodes.filter(node => node.kind === 'video');
   const audios = nodes.filter(node => node.kind === 'audio');
   if (images.length > limits.image || videos.length > limits.video || audios.length > limits.audio
@@ -129,15 +140,16 @@ export function planSmartReferences(doc: CanvasDocument, projects: CanvasDocumen
   if (Object.keys(bindings).length > 1000) throw new Error('此节点引用编号已满，请新建节点。');
   const prompt = result.render(asset => {
     const id = localIds.get(asset.id);
+    if (id && unused.has(id)) throw new Error('请先将「' + asset.title + '」设为首帧或尾帧。');
     const label = id && referenceLabel(bindings, id);
     if (!label) throw new Error('素材「' + asset.title + '」未能绑定，请重新匹配。');
     return label;
   });
   const nextDraft = { ...draft, prompt, referenceBindings: bindings };
   if (draft.kind === 'video') {
-    if (draft.videoMode === 'frames') {
-      nextDraft.firstFrameId = draft.firstFrameId || images.find(n => n.id !== draft.lastFrameId)?.id;
-      nextDraft.lastFrameId = draft.lastFrameId || images.find(n => n.id !== nextDraft.firstFrameId)?.id || '';
+    if (frames) {
+      nextDraft.firstFrameId = frames.firstFrameId || images.find(n => n.id !== frames.lastFrameId)?.id;
+      nextDraft.lastFrameId = frames.lastFrameId || images.find(n => n.id !== nextDraft.firstFrameId)?.id || '';
       if (!images.some(node => node.id === nextDraft.firstFrameId)
         || nextDraft.lastFrameId && !images.some(node => node.id === nextDraft.lastFrameId)
         || images.some(node => node.id !== nextDraft.firstFrameId && node.id !== nextDraft.lastFrameId))
