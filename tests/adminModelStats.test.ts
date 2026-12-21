@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 
 // An isolated in-memory database: never initialize or migrate the workspace database.
 vi.mock('../server/db/index.js', async () => {
@@ -28,6 +28,7 @@ import { db, sqlite } from '../server/db/index.js';
 import { AdminService } from '../server/services/adminService.js';
 import { PricingService } from '../server/services/pricingService.js';
 afterAll(() => sqlite.close());
+afterEach(() => vi.restoreAllMocks());
 
 describe('batched admin model statistics', () => {
   it('returns configuration without querying historical records', () => {
@@ -41,10 +42,13 @@ describe('batched admin model statistics', () => {
   it('reuses a short-lived statistics snapshot and excludes configuration secrets', () => {
     AdminService.invalidateModelStatistics();
     const select = vi.spyOn(db, 'select');
+    const prepare = vi.spyOn(sqlite, 'prepare');
     const first = AdminService.getModelStatistics();
     expect(first[0].apiKey).toBeUndefined();
     expect(AdminService.getModelStatistics()).toEqual(first);
-    expect(select).toHaveBeenCalledTimes(5);
+    expect(select).toHaveBeenCalledTimes(4);
+    expect(prepare).toHaveBeenCalledTimes(5);
+    expect(prepare.mock.calls.filter(([sql]) => /FROM contents\s+WHERE[\s\S]*GROUP BY model_id/i.test(sql))).toHaveLength(1);
     select.mockRestore();
   });
   it('preserves totals, duration denominator, pending statuses and key masking', () => {
@@ -55,8 +59,11 @@ describe('batched admin model statistics', () => {
   it('uses five queries including archive settings even with many models', () => {
     for (let id = 3; id < 103; id++) sqlite.prepare('INSERT INTO models VALUES (?, ?, ?, ?, NULL, NULL, ?, 1, ?)').run(id, 'test', `model-${id}`, `Model ${id}`, '["text"]', '2026-01-01');
     const select = vi.spyOn(db, 'select');
+    const prepare = vi.spyOn(sqlite, 'prepare');
     expect(AdminService.getModels()).toHaveLength(102);
-    expect(select).toHaveBeenCalledTimes(5);
+    expect(select).toHaveBeenCalledTimes(4);
+    expect(prepare).toHaveBeenCalledTimes(5);
+    expect(prepare.mock.calls.filter(([sql]) => /FROM contents\s+WHERE[\s\S]*GROUP BY model_id/i.test(sql))).toHaveLength(1);
     select.mockRestore();
   });
   it('allows exact price management for a disabled model without adding it to the active pricing list', () => {

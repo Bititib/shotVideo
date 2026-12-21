@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../../api/client';
-import { FUND_ACCOUNTS, FUND_KINDS, type FundEntry, type FundLedgerResult, type FundTask } from '../../../../shared/fundLedger';
+import { fundCallSource, FUND_ACCOUNTS, FUND_KINDS, type FundEntry, type FundLedgerResult, type FundTask } from '../../../../shared/fundLedger';
 import { formatBeijingTime } from '../../../../shared/time';
 
 const initial = { scope: 'wallet', accountType: '', accountId: '', userId: '', contentId: '', kind: '', search: '', from: '', to: '' };
@@ -32,11 +32,7 @@ function kindLabel(item: FundEntry) {
   return FUND_KINDS[item.kind] || item.kind;
 }
 function resolveSourceBadge(item: FundEntry): { label: string; className: string } {
-  const src = item.call_source
-    || (['opening', 'initial', 'usage_opening', 'usage_initial', 'quota_mode'].includes(item.kind) ? 'system'
-      : item.account_type === 'token' || item.account_type === 'token_usage' || (item.operation && ['api_call', 'token_charge', 'token_refund'].includes(item.operation)) ? 'api'
-        : item.actor_id != null || ['recharge', 'adjustment'].includes(item.kind) ? 'admin'
-          : 'web');
+  const src = item.call_source ?? fundCallSource(item);
   if (src === 'api') return { label: 'API', className: 'bg-blue-100 text-blue-800 border-blue-200' };
   if (src === 'web') return { label: '网页', className: 'bg-emerald-100 text-emerald-800 border-emerald-200' };
   if (src === 'admin') return { label: '后台', className: 'bg-amber-100 text-amber-800 border-amber-200' };

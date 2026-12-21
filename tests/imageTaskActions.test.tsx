@@ -48,6 +48,7 @@ describe('图片记录操作', () => {
     expect(generateImage).not.toHaveBeenCalled();
     expect(screen.queryByText(/批进行中/)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '开始生成图片' }));
+    await waitFor(() => expect(generateImage).toHaveBeenCalledTimes(1));
     expect(vi.mocked(generateImage).mock.calls[0][0]).toMatchObject({ prompt: '原图描述', model: 'gpt-image-2', aspect_ratio: '16:9', n: 2, resolution: '4K' });
   });
 
@@ -90,6 +91,7 @@ describe('图片记录操作', () => {
     await screen.findByRole('img', { name: '参考图 1' });
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '修改原图' } });
     fireEvent.click(screen.getByRole('button', { name: '开始改图' }));
+    await waitFor(() => expect(generateImage).toHaveBeenCalledTimes(1));
     await act(async () => { vi.mocked(generateImage).mock.calls[0][1]({ type: 'error', message: '提交失败' }); });
     fireEvent.click(screen.getByRole('button', { name: '文生图', exact: true }));
     fireEvent.click(screen.getAllByRole('button', { name: '重新生成' })[0]);
@@ -97,6 +99,7 @@ describe('图片记录操作', () => {
     expect(screen.getByRole('img', { name: '参考图 1' })).toBeTruthy();
     expect(generateImage).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: '开始改图' }));
+    await waitFor(() => expect(generateImage).toHaveBeenCalledTimes(2));
     expect(vi.mocked(generateImage).mock.calls[1][0].reference_images).toEqual(['data:image/png;base64,original']);
   });
 
@@ -114,6 +117,7 @@ describe('图片记录操作', () => {
     render(<ImageGenPage />);
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '两只猫' } });
     fireEvent.click(screen.getByRole('button', { name: '开始生成图片' }));
+    await waitFor(() => expect(generateImage).toHaveBeenCalledTimes(1));
     await act(async () => { vi.mocked(generateImage).mock.calls[0][1]({ type: 'complete', contentId: 20000,
       imageUrls: ['/api/uploads/cat1.png', '/api/uploads/cat2.png'] }); });
     expect(screen.getAllByRole('button', { name: '重新生成' })).toHaveLength(2);
@@ -184,9 +188,11 @@ describe('统一图片网格', () => {
     render(<ImageGenPage />);
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '先提交' } });
     fireEvent.click(screen.getByRole('button', { name: '开始生成图片' }));
+    await waitFor(() => expect(generateImage).toHaveBeenCalledTimes(1));
     await act(async () => { vi.mocked(generateImage).mock.calls[0][1]({ type: 'status', contentId: 301 }); });
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '后提交' } });
     fireEvent.click(screen.getByRole('button', { name: '开始生成图片' }));
+    await waitFor(() => expect(generateImage).toHaveBeenCalledTimes(2));
     await act(async () => { vi.mocked(generateImage).mock.calls[1][1]({ type: 'status', contentId: 302 }); });
     const before = cards();
     expect(ids()).toEqual(['302', '301']);

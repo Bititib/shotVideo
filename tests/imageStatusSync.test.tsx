@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 const mocks = vi.hoisted(() => ({ poll: undefined as any }));
 vi.mock('../client/src/utils/polling', () => ({ startPolling: vi.fn((callback: any) => {
   mocks.poll = () => callback(new AbortController().signal);
@@ -34,6 +34,8 @@ async function submit() {
   await act(async () => { render(<ImageGenPage />); });
   fireEvent.change(screen.getByRole('textbox'), { target: { value: '测试图片' } });
   fireEvent.click(screen.getByRole('button', { name: '开始生成图片' }));
+  // Wait for the async reference matcher to finish before delivering the SSE event.
+  await waitFor(() => expect(generateImage).toHaveBeenCalledTimes(1));
   const callback = vi.mocked(generateImage).mock.calls[0][1];
   act(() => callback({ type: 'content_id', contentId: 12693 }));
   return callback;

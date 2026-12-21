@@ -81,3 +81,43 @@ it('one-click HSS source switches new routing, survives sync and preserves BB pr
  expect(switchHssSource('A').routes[0]).toMatchObject({enabled:false,upstreamModel:'bb-2.5-301010-渠道A'});
  expect(()=>switchHssSource('invalid')).toThrow('请选择');
 });
+
+it('keeps HUSS image and video mappings distinct through the live channel sync entry', async () => {
+  const { ChannelService } = await import('../server/services/channelService.js');
+  const { HUSS_MJ_MODEL } = await import('../shared/hussMidjourney.js');
+  const { HUSS_BB_A_MODEL, HUSS_HSS_MODEL } = await import('../shared/hussBbVideo.js');
+  db.update(channels).set({ type: 'huss' }).where(eq(channels.id, 1)).run();
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: [{ id: HUSS_MJ_MODEL }, { id: HUSS_BB_A_MODEL }] })));
+  await ChannelService.syncModels(1);
+  expect(JSON.parse(channel().modelMapping)).toEqual({
+    [HUSS_MJ_MODEL]: HUSS_MJ_MODEL,
+    [HUSS_BB_PUBLIC_MODEL]: HUSS_BB_A_MODEL,
+    [HUSS_HSS_MODEL]: HUSS_BB_A_MODEL,
+  });
+  expect(getModelSpecification(HUSS_MJ_MODEL)?.kind).toBe('image');
+  expect(getModelSpecification(HUSS_BB_PUBLIC_MODEL)?.routes[0]).toMatchObject({
+    upstreamModel: HUSS_BB_A_MODEL, cost: 3, enabled: false,
+  });
+});
+
+it('rolls back HUSS sales, bindings and routes when a later route write fails', async () => {
+  const { ChannelService } = await import('../server/services/channelService.js');
+  const { HUSS_MJ_MODEL } = await import('../shared/hussMidjourney.js');
+  const { HUSS_BB_A_MODEL } = await import('../shared/hussBbVideo.js');
+  db.update(channels).set({ type: 'huss' }).where(eq(channels.id, 1)).run();
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: [{ id: HUSS_MJ_MODEL }, { id: HUSS_BB_A_MODEL }] })));
+  const before = channel();
+  const oldSpec = getModelSpecification(HUSS_BB_PUBLIC_MODEL);
+  sqlite.exec(`CREATE TEMP TRIGGER reject_spec_update BEFORE UPDATE ON settings
+    WHEN NEW.key='model_specification_routes_v1' AND instr(NEW.value, 'hss-2.5-301010') > 0
+    BEGIN SELECT RAISE(ABORT, 'test spec write failed'); END`);
+  try {
+    await expect(ChannelService.syncModels(1)).rejects.toThrow('test spec write failed');
+    expect(channel()).toEqual(before);
+    expect(db.select().from(models).all().map(m => m.modelId)).toEqual([HUSS_BB_PUBLIC_MODEL]);
+    expect(getModelSpecification(HUSS_BB_PUBLIC_MODEL)).toEqual(oldSpec);
+    expect(getModelSpecification(HUSS_MJ_MODEL)).toBeUndefined();
+  } finally {
+    sqlite.exec('DROP TRIGGER reject_spec_update');
+  }
+});

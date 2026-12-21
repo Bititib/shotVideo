@@ -7,7 +7,7 @@ import AdminCollection from '../../components/AdminCollection';
 import AdminBatch from '../../components/AdminBatch';
 import { useEditDraft } from '../../hooks/useEditDraft';
 import { priceSource, priceSummary } from '../../utils/adminPricing';
-import { isResolutionPriceKey, pricingResolutionFields } from '../../utils/pricingResolution';
+import { isArchivedResolutionPrice, isResolutionPriceKey, pricingResolutionFields } from '../../utils/pricingResolution';
 import {
   Asterisk,
   AudioLines,
@@ -35,6 +35,7 @@ interface PricingRule {
   inputPrice: number;
   outputPrice: number;
   extraParams: Record<string, any>;
+  resolutionOptions?: string[];
   modelActive: boolean | null;
   configured: boolean;
   inherited: boolean;
@@ -130,21 +131,8 @@ export default function PricingPage({ modelId, onEditingChange }: { modelId?: st
     ? rules.length
     : rules.filter(rule => rule.category === value).length;
 
-  const openNew = () => setEdit({
-    modelPattern: modelId || '',
-    lockedModel: Boolean(modelId),
-    category: 'video',
-    billingType: 'per_call',
-    inputPrice: 0,
-    outputPrice: 0,
-    extraText: '',
-    resolutionKeys: [],
-    resolutionPrices: {},
-    isNew: true,
-  });
-
   const openEdit = (rule: PricingRule) => {
-    const resolutionFields = pricingResolutionFields(rule.modelPattern, rule.extraParams || {});
+    const resolutionFields = pricingResolutionFields(rule.modelPattern, rule.extraParams || {}, rule.resolutionOptions);
     setEdit({
       ...rule,
       extraText: resolutionFields.otherText,
@@ -153,6 +141,29 @@ export default function PricingPage({ modelId, onEditingChange }: { modelId?: st
       isNew: !rule.configured,
       lockedModel: Boolean(modelId) || rule.modelActive === true,
     });
+  };
+
+  const openNew = () => {
+    const rule = rules.find(item => item.modelPattern === modelId);
+    if (rule) return openEdit(rule);
+    setEdit({
+      modelPattern: modelId || '',
+      lockedModel: Boolean(modelId),
+      category: 'video',
+      billingType: 'per_call',
+      inputPrice: 0,
+      outputPrice: 0,
+      extraText: '',
+      resolutionKeys: [],
+      resolutionPrices: {},
+      isNew: true,
+    });
+  };
+
+  const changeModel = (modelPattern: string) => {
+    const rule = rules.find(item => item.modelPattern === modelPattern.trim());
+    const fields = pricingResolutionFields(modelPattern.trim(), edit.resolutionPrices || {}, rule?.resolutionOptions);
+    setEdit({ ...edit, modelPattern, resolutionKeys: fields.keys, resolutionPrices: fields.values });
   };
 
   const handleSave = async () => {
@@ -166,7 +177,12 @@ export default function PricingPage({ modelId, onEditingChange }: { modelId?: st
       return setError('价格必须是大于或等于 0 的有效数字');
     }
 
-    const extraParams: Record<string, any> = { category: edit.category };
+    // The API replaces extraParams entirely. Retired, hidden rates must survive a normal price edit.
+    const extraParams: Record<string, any> = {
+      ...Object.fromEntries(Object.entries(edit.extraParams || {}).filter(([key]) =>
+        isArchivedResolutionPrice(modelPattern, key) && !edit.resolutionKeys?.includes(key))),
+      category: edit.category,
+    };
     for (const rawLine of String(edit.extraText || '').split('\n')) {
       const line = rawLine.trim();
       if (!line) continue;
@@ -361,7 +377,7 @@ export default function PricingPage({ modelId, onEditingChange }: { modelId?: st
               align: 'right',
               render: rule => (
                 <div className="inline-flex items-center justify-end gap-0.5 whitespace-nowrap">
-                  <button type="button" disabled={batchBusy} onClick={() => openEdit(rule)} className="admin-quiet-action admin-action-btn px-2 py-0.5 rounded-md text-xs font-medium">
+                  <button type="button" aria-label={rule.configured ? '编辑' : rule.inherited ? '设置独立价格' : '配置价格'} disabled={batchBusy} onClick={() => openEdit(rule)} className="admin-quiet-action admin-action-btn px-2 py-0.5 rounded-md text-xs font-medium">
                     {rule.configured ? '编辑' : '配置'}
                   </button>
                   {rule.configured && (
@@ -376,7 +392,7 @@ export default function PricingPage({ modelId, onEditingChange }: { modelId?: st
         >{visibleRules => <div className={modelId ? "pricing-card-grid grid grid-cols-1 gap-4" : "pricing-card-grid grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"}>
           {visibleRules.map(rule => {
             const Icon = categoryIcons[rule.category] || Coins;
-            const extraPrices = Object.entries(rule.extraParams || {}).filter(([key]) => key !== 'category');
+            const extraPrices = Object.entries(rule.extraParams || {}).filter(([key]) => key !== 'category' && !isArchivedResolutionPrice(rule.modelPattern, key));
             const hasResolutionPrices = extraPrices.some(([key]) => isResolutionPriceKey(key));
             return (
               <article key={`${rule.modelPattern}-${rule.id ?? 'virtual'}`} className="pricing-rule-card rounded-2xl border p-5 flex flex-col min-h-56">
@@ -451,7 +467,7 @@ export default function PricingPage({ modelId, onEditingChange }: { modelId?: st
             <div className="space-y-4">
               <div>
                 <label htmlFor="pricing-model" className="block text-xs font-semibold text-zinc-400 mb-1.5">模型标识</label>
-                <input id="pricing-model" value={edit.modelPattern} onChange={event => setEdit({ ...edit, modelPattern: event.target.value })} disabled={edit.lockedModel} placeholder="例如：seedance-2.5-c1" className="w-full h-11 rounded-xl border px-4 text-sm font-mono focus:outline-none disabled:opacity-70 disabled:cursor-not-allowed" />
+                <input id="pricing-model" value={edit.modelPattern} onChange={event => changeModel(event.target.value)} disabled={edit.lockedModel} placeholder="例如：seedance-2.5-c1" className="w-full h-11 rounded-xl border px-4 text-sm font-mono focus:outline-none disabled:opacity-70 disabled:cursor-not-allowed" />
                 <p className="text-[10px] text-zinc-500 mt-1.5">必须与模型管理或 API 请求中的 model 完全一致；* 仅作为文本 Token 默认规则。</p>
               </div>
 
@@ -486,7 +502,7 @@ export default function PricingPage({ modelId, onEditingChange }: { modelId?: st
 
               {(edit.resolutionKeys || []).length > 0 && (
                 <fieldset className="rounded-xl border border-white/10 bg-white/[0.02] p-4">
-                  <legend className="px-1 text-xs font-semibold text-zinc-300">分辨率单价</legend>
+                  <legend className="px-1 text-xs font-semibold text-zinc-300">分辨率单价（¥{pricingUnit(edit.billingType, edit.category)}）</legend>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-1">
                     {edit.resolutionKeys.map((resolutionKey: string) => (
                       <div key={resolutionKey}>

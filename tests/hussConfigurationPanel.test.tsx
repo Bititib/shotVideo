@@ -37,7 +37,8 @@ it('shows the full account list including unsupported entries with reasons',asyn
  fireEvent.click(await screen.findByText('添加新模型'));fireEvent.click(screen.getByText('读取已授权的上游型号'));
  expect(await screen.findByRole('option',{name:'authorized-11'})).toBeEnabled();
  expect(screen.getByRole('option',{name:'other-protocol（暂不可配置）'})).toBeDisabled();
- expect(screen.getByRole('listitem')).toHaveTextContent('other-protocol：未返回统一视频能力');
+ const unsupported=screen.getAllByRole('listitem').find(item=>item.textContent?.startsWith('other-protocol：'));
+ expect(unsupported).toHaveTextContent(/^other-protocol：未返回统一视频能力$/);
  expect(screen.getByText('已授权 13 个型号，其中 12 个具备可配置协议。')).toBeInTheDocument();
 });
 

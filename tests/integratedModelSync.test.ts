@@ -1,3 +1,4 @@
+import { configureVideoBinding } from './helpers/configuredVideo.js';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../server/db/index.js', async () => (await import('./helpers/memoryDatabase.js')).createMemoryDatabase());
 vi.mock('../server/config/env.js', () => ({ env: { NODE_ENV: 'test', GEMINI_API_KEY: '', GEMINI_API_BASE_URL: 'https://google.invalid',
@@ -102,6 +103,7 @@ describe('actual admin model sync scope', () => {
       modelMapping: JSON.stringify({ [known]: known, [stale]: stale }) });
     if (type === 'hmstudio') db.insert(channelApiKeys).values({ channelId: c.id, name: 'test', apiKey: 'test' }).run();
     model(stale);
+    if (baseUrl === 'https://julun.cc') configureVideoBinding(c.id, 'julun', known);
     catalog = { data: [known, stale] };
     for (let attempt = 0; attempt < 2; attempt++) {
       expect(await sync(c.id)).toMatchObject({ status: 200, body: { models: [known] } });

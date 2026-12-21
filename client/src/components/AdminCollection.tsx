@@ -62,7 +62,7 @@ export default function AdminCollection<T>({
               {sortableCols.map(({ column, index }) => <option key={index} value={index}>{column.title}</option>)}
             </select>
             <button type="button" title={view.desc ? '当前降序，点击切换升序' : '当前升序，点击切换降序'} onClick={() => updateView({ desc: !view.desc })} className="admin-btn-ghost admin-compact-btn px-2 py-1 text-xs">
-              {view.desc ? '↓ 降序' : '↑ 升序'}
+              <span aria-hidden="true">{view.desc ? '↓' : '↑'}</span> {view.desc ? '降序' : '升序'}
             </button>
           </div>
         )}

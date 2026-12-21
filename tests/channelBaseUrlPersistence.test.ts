@@ -16,7 +16,10 @@ vi.mock('../server/config/env.js', () => ({
     ADMIN_EMAIL: 'url-persistence@test.invalid', ADMIN_PASSWORD: 'test-only-password',
   }, getApiKeys: () => [],
 }));
-import { db } from '../server/db/index';
+import { db, sqlite } from '../server/db/index';
+import { configureVideoBinding } from './helpers/configuredVideo.js';
+import { V6K_SEEDANCE_20_MODEL } from '../shared/v6kSeedance2.js';
+import { V6K_KK25_MODEL } from '../shared/zonghengVideo.js';
 import { PricingService } from '../server/services/pricingService';
 import { channels, models, modelPricing } from '../server/db/schema';
 import { initDatabase } from '../server/db/seed';
@@ -63,6 +66,8 @@ describe('administrator channel URLs survive startup', () => {
     db.update(models).set({isActive:1,displayName:'operator NSFW'}).where(eq(models.modelId,id)).run();
     db.insert(modelPricing).values({modelPattern:id,billingType:'per_second',inputPrice:0.43,outputPrice:0,extraParams:JSON.stringify({'480p':0.41,'720p':0.43,'1080p':0.87})}).run();
     db.update(channels).set({supportedModels:JSON.stringify(['operator-model',id]),modelMapping:JSON.stringify({[id]:'operator-upstream', 'operator-model':'operator-original'})}).where(eq(channels.id,channel.id)).run();
+    db.insert(models).values({modelId:'operator-model',displayName:'Operator',provider:'snumom',capabilities:'["video"]',isActive:0}).run();
+    configureVideoBinding(channel.id, 'snumom', 'operator-model', 'operator-original');
     const price=JSON.stringify(db.select().from(modelPricing).where(eq(modelPricing.modelPattern,id)).get());
     await initDatabase();await initDatabase();
     expect(db.select().from(models).where(eq(models.modelId,id)).get()).toMatchObject({isActive:1,displayName:'operator NSFW'});
@@ -70,7 +75,10 @@ describe('administrator channel URLs survive startup', () => {
     expect(JSON.stringify(db.select({id:users.id,balance:users.balance}).from(users).all())).toBe(balances);
     const after=db.select().from(channels).where(eq(channels.id,channel.id)).get()!;
     expect(JSON.parse(after.supportedModels)).toContain('operator-model');
-    expect(JSON.parse(after.modelMapping)).toMatchObject({[id]:'operator-upstream','operator-model':'operator-original'});
+    expect(JSON.parse(after.modelMapping)).toMatchObject({[id]:id,'operator-model':'operator-original'});
+    // A mismatched built-in ID is archived. Only the administrator's valid route survives.
+    const archive = sqlite.prepare('SELECT value FROM settings WHERE key=?').get('removed_catalog_bindings_' + channel.id) as {value:string};
+    expect(JSON.parse(archive.value)).toContainEqual(expect.objectContaining({ modelMapping: expect.objectContaining({[id]:'operator-upstream'}) }));
   });
   it('still initializes default addresses on a fresh database', () => {
     for (const { type, url } of defaults) expect(originalDefaults.get(type)).toBe(url);
@@ -110,40 +118,33 @@ describe('administrator channel URLs survive startup', () => {
     expect(byName('HM Studio 渠道').id).toBe(channel.id);
   });
 
-  it('does not create an undiscovered MM PRO model or its price', () => {
-    expect(db.select().from(models).where(eq(models.modelId, 'ZH-MMseadanco2.5-PRO')).get()).toBeUndefined();
-    expect(db.select().from(modelPricing).where(eq(modelPricing.modelPattern, 'ZH-MMseadanco2.5-PRO')).get()).toBeUndefined();
-  });
-  it('fills an existing MM PRO model price at 4 per video on upgrade and preserves later admin edits', async () => {
-    const modelId='ZH-MMseadanco2.5-PRO';
-    db.insert(models).values({modelId,displayName:'PRO 自定义名称',provider:'zongheng',capabilities:'["video"]',isActive:0}).run();
-    await initDatabase();
-    const price=db.select().from(modelPricing).where(eq(modelPricing.modelPattern,modelId)).get()!;
-    expect(price).toMatchObject({billingType:'per_call',inputPrice:4,outputPrice:0});
-    expect(JSON.parse(price.extraParams)).toEqual({category:'video','720p':4});
-    for(const seconds of [5,15,30]) expect(PricingService.quote(modelId,{resolution:'720p',seconds},false).cost).toBe(4);
-    expect(db.select().from(models).where(eq(models.modelId,modelId)).get()).toMatchObject({displayName:'PRO 自定义名称',isActive:0});
-    db.update(modelPricing).set({inputPrice:6,extraParams:JSON.stringify({category:'video','720p':6})}).where(eq(modelPricing.id,price.id)).run();
-    await initDatabase();
-    expect(PricingService.quote(modelId,{resolution:'720p',seconds:30},false).cost).toBe(6);
-    db.delete(modelPricing).where(eq(modelPricing.id,price.id)).run();
-    db.delete(models).where(eq(models.modelId,modelId)).run();
+  it.each(['ZH-MMseadanco2.5-PRO', 'ZH-sedanco2.0-300秒必出'])('does not restore retired %s or its price', modelId => {
+    expect(db.select().from(models).where(eq(models.modelId, modelId)).get()).toBeUndefined();
+    expect(db.select().from(modelPricing).where(eq(modelPricing.modelPattern, modelId)).get()).toBeUndefined();
   });
 
-  it('initializes the registered Seedance 2.0 price at 2.5 per video without resetting future edits',async()=>{
-    const modelId='ZH-sedanco2.0-300秒必出';
-    db.insert(models).values({modelId,displayName:'固定15秒自定义名称',provider:'zongheng',capabilities:'["video"]',isActive:0}).run();
+  // Exercise the same upgrade contract on the two currently sold V6K products.
+  it.each([
+    { modelId: V6K_KK25_MODEL, defaults: 6.5, revised: 7, durations: [5, 15, 30] },
+    { modelId: V6K_SEEDANCE_20_MODEL, defaults: 4, revised: 6, durations: [5, 10, 15] },
+  ])('fills a missing per-call price for $modelId and preserves later administrator edits', async ({modelId, defaults, revised, durations}) => {
+    const where = eq(modelPricing.modelPattern, modelId);
+    const original = db.select().from(models).where(eq(models.modelId, modelId)).get()!;
+    expect(original.provider).toBe('zongheng-v6k');
+    db.update(models).set({ displayName: '自定义名称', isActive: 0 }).where(eq(models.id, original.id)).run();
+    db.delete(modelPricing).where(where).run();
     await initDatabase();
-    const price=db.select().from(modelPricing).where(eq(modelPricing.modelPattern,modelId)).get()!;
-    expect(price).toMatchObject({billingType:'per_call',inputPrice:2.5,outputPrice:0});
-    expect(PricingService.quote(modelId,{resolution:'720p',seconds:15},false).cost).toBe(2.5);
-    expect(db.select().from(models).where(eq(models.modelId,modelId)).get()).toMatchObject({displayName:'固定15秒自定义名称',isActive:0});
-    db.update(modelPricing).set({inputPrice:3,extraParams:JSON.stringify({category:'video','720p':3})}).where(eq(modelPricing.id,price.id)).run();
+    const prices = () => db.select().from(modelPricing).where(where).all();
+    expect(prices()).toMatchObject([{ billingType: 'per_call', inputPrice: defaults, outputPrice: 0, extraParams: '{}' }]);
+    for (const seconds of durations) expect(PricingService.quote(modelId, {resolution: '720p', seconds}, false).cost).toBe(defaults);
+    const edits = { inputPrice: revised, extraParams: JSON.stringify({category: 'video', '720p': revised}) };
+    db.update(modelPricing).set(edits).where(where).run();
     await initDatabase();
-    expect(PricingService.quote(modelId,{resolution:'720p',seconds:15},false).cost).toBe(3);
-    db.delete(modelPricing).where(eq(modelPricing.id,price.id)).run();
-    db.delete(models).where(eq(models.modelId,modelId)).run();
+    expect(prices()).toMatchObject([edits]);
+    for (const seconds of durations) expect(PricingService.quote(modelId, {resolution: '720p', seconds}, false).cost).toBe(revised);
+    expect(db.select().from(models).where(eq(models.modelId, modelId)).get()).toMatchObject({id: original.id, displayName: '自定义名称', isActive: 0});
   });
+
   it('does not contact any upstream service during startup regression checks', () => {
     expect(network).not.toHaveBeenCalled();
   });

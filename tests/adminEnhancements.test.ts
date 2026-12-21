@@ -46,8 +46,16 @@ describe('large admin collections', () => {
   it('bounds DOM rows for 2,000 items and shows later rows on scroll', () => {
     const items = Array.from({ length: 2000 }, (_, id) => ({ id, name: `Model ${id}` }));
     render(h(AdminCollection<any>, { name: 'large', items, id: row => String(row.id), columns: [{ title: '名称', sort: row => row.id, render: row => row.name }], children: rows => h('div', null, rows.map(row => h('p', { key: row.id }, row.name))) }));
-    expect(screen.getAllByRole('row').length).toBeLessThan(22);
-    fireEvent.scroll(screen.getByRole('table').parentElement!, { target: { scrollTop: 64000 } });
+    // The virtual window contains 22 data rows and one accessible header.
+    const table = screen.getByRole('table');
+    expect(table.getAttribute('aria-rowcount')).toBe('2001');
+    expect(screen.getAllByRole('row')).toHaveLength(23);
+    expect(screen.queryByText('Model 22')).toBeNull();
+    const height = parseFloat(screen.getAllByRole('row')[1].style.height);
+    expect(height).toBeGreaterThan(0);
+    fireEvent.scroll(table.parentElement!, { target: { scrollTop: 1000 * height } });
+    expect(screen.getAllByRole('row')).toHaveLength(23);
+    expect(screen.queryByText('Model 0')).toBeNull();
     expect(screen.getByText('Model 1000')).toBeTruthy();
     fireEvent.click(screen.getByText('卡片'));
     expect(screen.queryByRole('table')).toBeNull();

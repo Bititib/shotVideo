@@ -190,9 +190,14 @@ describe('reconstruction isolation and real ledger',()=>{
     const offsets: number[]=[];
     const progress: number[]=[];
     const form = new FormData();
-    form.append('file',new File([new Uint8Array(VIDEO_CHUNK_BYTES),'end'],'demo.mp4',{type:'video/mp4'}));
+    // An interrupted earlier run can leave an accepted chunk in the resumable inbox.
+    const firstBlock = new Uint8Array(VIDEO_CHUNK_BYTES);
+    crypto.getRandomValues(firstBlock.subarray(0,16));
+    form.append('file',new File([firstBlock,'end'],'demo.mp4',{type:'video/mp4'}));
     form.append('modelId','sample-text');
-    vi.stubGlobal('localStorage',{getItem:()=>token(1)});
+    // A stored token stays constant even when the upload crosses a JWT iat second.
+    const storedToken = token(1);
+    vi.stubGlobal('localStorage',{getItem:(key:string)=>key === 'token' ? storedToken : null});
     vi.stubGlobal('fetch',async (url:string, init:RequestInit)=>{
       const response = await send(origin+url.replace('/api/video-uploads','/uploads'),init);
       if(url.endsWith('/chunk')){
@@ -211,6 +216,18 @@ describe('reconstruction isolation and real ledger',()=>{
     expect(offsets).toEqual([0,VIDEO_CHUNK_BYTES]);
     expect(progress.at(-1)).toBe(100);
     expect(await (await post('/consume',body)).json()).toEqual({size:VIDEO_CHUNK_BYTES+3,tail:'end'});
+  });
+  it('stops before sending a chunk if the account changes while hashing',async()=>{
+    const form = new FormData();
+    form.append('file',new File([new Uint8Array(VIDEO_CHUNK_BYTES+1)],'demo.mp4',{type:'video/mp4'}));
+    let storedToken = token(1);
+    const send = vi.fn().mockRejectedValue(new Error('Unexpected upload'));
+    vi.stubGlobal('localStorage',{getItem:(key:string)=>key === 'token' ? storedToken : null});
+    vi.stubGlobal('fetch',send);
+    try {
+      await expect(videoBody(form,()=>{ storedToken=token(2); })).rejects.toThrow('登录状态已改变，请重新选择视频');
+      expect(send).not.toHaveBeenCalled();
+    } finally { vi.unstubAllGlobals(); }
   });
   it('accepts the exact 5 GiB declared boundary, resumes by owner, and consumes once',async()=>{
     const uploadId=createHash('sha256').update(crypto.randomUUID()).digest('hex');

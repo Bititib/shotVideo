@@ -109,7 +109,9 @@ describe('LongXia application integration', () => {
     });
     const result = await response.json() as any;
     expect(response.status, JSON.stringify(result)).toBe(200);
-    expect(result.status).toBe('queued');
+    // The accepted receipt precedes our first status query; an unknown percentage is not a queue position.
+    expect(result).toMatchObject({ status: 'processing', phase: 'accepted', progress_known: false, progress: 0 });
+    expect(result).not.toHaveProperty('queue_position');
     expect(upstream).toHaveBeenCalledOnce();
     const [url, options] = upstream.mock.calls[0] as any;
     expect(url).toBe('https://api8.longxiaai.store/v1/videos');

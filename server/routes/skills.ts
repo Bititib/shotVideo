@@ -51,7 +51,8 @@ router.post('/enhance-prompt', optionalAuthMiddleware, enhanceLimiter, async (re
     return res.status(400).json({ error: '画面想法限 6,000 字，风格和运镜各限 200 字' });
   }
 
-  const fallbackPrompt = `${idea}，${camera}，${style}质感；主体细节与边缘轮廓清晰稳定，层次分明的主逆光与柔和环境反射，浅景深电影级构图，细腻材质与自然动态光影，8K 商业成片画质`;
+  const framing = mode === 'image' ? '突出主体与构图' : camera;
+  const fallbackPrompt = `${idea}，${framing}，${style}质感；主体细节与边缘轮廓清晰稳定，层次分明的主逆光与柔和环境反射，浅景深电影级构图，细腻材质与自然动态光影，8K 商业成片画质`;
 
   try {
     const modelId = req.userId && promptModel(req.userId);

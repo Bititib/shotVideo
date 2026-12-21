@@ -119,6 +119,15 @@ function dedicatedBindings(sqlite: Database.Database, c: ChannelBindings): Map<s
   return undefined;
 }
 
+function parseChannelMapping(raw: string): Record<string, string> {
+  const mapping = JSON.parse(raw || '{}');
+  if (!mapping || typeof mapping !== 'object' || Array.isArray(mapping)
+    || Object.values(mapping).some(value => typeof value !== 'string')) {
+    throw new CatalogConfigurationError('渠道模型关联格式无效，未清理配置');
+  }
+  return mapping;
+}
+
 function loadRoutes(sqlite: Database.Database) {
   const row = sqlite.prepare('SELECT value FROM settings WHERE key=?').get(CONFIG) as { value: string } | undefined;
   const specs: ModelSpecification[] = JSON.parse(row?.value || '[]');
@@ -155,7 +164,21 @@ export function getChannelVideoProtocol(channel: ChannelBindings): ChannelVideoP
 export function channelCatalogBindings(sqlite: Database.Database, channel: ChannelBindings) {
   const bindings = dedicatedBindings(sqlite, channel);
   if (!bindings) return undefined;
-  const mapping: Record<string, string> = JSON.parse(channel.modelMapping || '{}');
+  const mapping = parseChannelMapping(channel.modelMapping);
+  if (['openai', 'custom'].includes(channel.type) && isPidoiImageChannel(channel) && !isDedicatedPidoiImageChannel(channel)) {
+    // The dedicated image channel shares this host. Only accept a saved video
+    // route with the same channel, public ID and explicitly mapped upstream ID.
+    for (const spec of loadRoutes(sqlite)) {
+      if (spec.kind !== 'video' || !spec.modelId || spec.modelId === '*' || isRetiredVideoModel(spec.modelId)) continue;
+      const upstream = mapping[spec.modelId];
+      if (!upstream || upstream === '*' || isRetiredVideoModel(upstream)) continue;
+      if (spec.routes.some(route => route.channelId === channel.id
+        && route.executionModel === spec.modelId && route.upstreamModel === upstream)) {
+        bindings.set(spec.modelId, upstream);
+      }
+    }
+    return bindings;
+  }
   const protocol = getChannelVideoProtocol(channel);
   if (channel.type === 'funai') {
     for (const spec of loadRoutes(sqlite)) for (const route of spec.routes) {
@@ -237,9 +260,8 @@ export function pruneChannelCatalogBindings(sqlite: Database.Database, channel: 
   if (isSiYueTianVideoHost(channel.baseUrl) || isZonghengChannel(channel)) return [];
   return sqlite.transaction(() => {
     const supported: string[] = JSON.parse(channel.supportedModels || '[]');
-    const mapping: Record<string, string> = JSON.parse(channel.modelMapping || '{}');
-    if (!Array.isArray(supported) || supported.some(id => typeof id !== 'string')
-      || !mapping || typeof mapping !== 'object' || Array.isArray(mapping) || Object.values(mapping).some(value => typeof value !== 'string')) {
+    const mapping = parseChannelMapping(channel.modelMapping);
+    if (!Array.isArray(supported) || supported.some(id => typeof id !== 'string')) {
       throw new CatalogConfigurationError('渠道模型关联格式无效，未清理配置');
     }
     const approved = channelCatalogBindings(sqlite, channel);
