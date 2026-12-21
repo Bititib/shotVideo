@@ -78,8 +78,15 @@ export default function ZhiyingModelConfigurationPanel({ channelId, onClose, onS
   const profile = options.find(row => row.id === draft.upstreamModel)?.profile;
   function useProfile(id: string) {
     const profile = options.find(row => row.id === id)?.profile;
+    const next = profile && structuredClone(profile.limits);
+    if (selected?.upstreamModel === 'seedance-2.6-line1' && id === 'seedance-2.6-line1-full' && next) {
+      // Do not silently sell higher resolutions at the existing 720p price.
+      next.resolutions = selected.limits.resolutions.filter(r => next.resolutions.includes(r));
+      for (const key of ['maxImages','maxVideos','maxAudios','maxReferences'] as const)
+        next[key] = Math.min(selected.limits[key] ?? Infinity, next[key] ?? Infinity);
+    }
     update({ upstreamModel: id, promptMax: profile?.promptMax, expectedPath: profile?.transport?.createPath,
-      ...(profile ? { limits: structuredClone(profile.limits) } : {}) });
+      ...(next ? { limits: next } : {}) });
   }
   const selectableCount = options.filter(row => row.profile).length;
   const incomplete = !loaded || !draft.modelId.trim() || !draft.upstreamModel.trim();
@@ -134,6 +141,8 @@ export default function ZhiyingModelConfigurationPanel({ channelId, onClose, onS
             {draft.upstreamModel && !options.some(row => row.id === draft.upstreamModel) && <option value={draft.upstreamModel}>{draft.upstreamModel}（当前目录不可用）</option>}
             {options.map(row => <option key={row.id} value={row.id} disabled={!row.profile}>{row.id}{row.reason ? ' · ' + row.reason : ''}</option>)}
           </select></label>}
+          {selected?.upstreamModel === 'seedance-2.6-line1' && draft.upstreamModel === 'seedance-2.6-line1-full' &&
+            <p>已保留原有清晰度范围。新专线的素材合计最多 30 项，视频和音频每段至少 2 秒。请核对上游成本和本站售价后保存，历史任务仍使用原线路。</p>}
           <>
             {profile ? <div className="space-y-2 text-sm">
               {profile.transport && <div className="break-all rounded-lg border p-3">

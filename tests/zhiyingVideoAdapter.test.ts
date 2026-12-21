@@ -1,4 +1,4 @@
-import { decemberRows } from './helpers/zhiyingDecemberModels.js';
+import { decemberRows, full26Row } from './helpers/zhiyingDecemberModels.js';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -28,6 +28,36 @@ const inline = (mime: string, buf: Buffer) => 'data:' + mime + ';base64,' + buf.
 
 beforeEach(() => { vi.resetAllMocks(); vi.stubGlobal('fetch', request); });
 afterEach(() => vi.unstubAllGlobals());
+
+it('uses the 2.6 full file limits, 12 references, native task receipt and original status path', async () => {
+  const profile = zhiyingCatalogProfile(full26Row);
+  expect(profile.fileMaxBytes).toEqual({image:29999999,video:33554432,audio:15000000});
+  expect(profile.limits.maxReferences).toBe(30);
+  const model=full26Row.id, task_id='video_sd26f1_abcdefghijklmnopqrstuvwx';
+  const images=Array.from({length:10},(_,i)=>inline('image/png',Buffer.concat([img,Buffer.from([i])])));
+  const input={images,videos:[inline('video/mp4',video)],audios:[inline('audio/mpeg',Buffer.from('ID3audio'))]};
+  vi.mocked(probeVideoBufferDuration).mockResolvedValue(30);
+  vi.mocked(probeAudioBufferDuration).mockResolvedValue(30);
+  let seq=0;
+  request.mockImplementation(async()=>json({id:'file_abcdefghijklmnop'+ ++seq},201));
+  const payload=await prepareZhiyingVideo(channel,{model,prompt:'sea',input},{profile});
+  expect(payload).toMatchObject({model,resolution:'720p',duration:30,aspect_ratio:'16:9'});
+  expect(payload.reference_images).toHaveLength(10);
+  expect(payload.reference_videos).toEqual(['file_abcdefghijklmnop11']);
+  expect(payload.reference_audios).toEqual(['file_abcdefghijklmnop12']);
+  expect(payload).not.toHaveProperty('reference_video_duration_total');
+  request.mockResolvedValueOnce(json({task_id,status:'queued'},202));
+  const task=await createZhiyingVideo(channel,payload,key,model,profile.transport);
+  expect(task.taskId).toBe(task_id);
+  expect(request.mock.calls.at(-1)![0]).toBe('https://zhiyingai.xyz'+full26Row.create_endpoint);
+  request.mockResolvedValueOnce(json({id:task_id,task_id,status:'succeeded',result_url:cdn}));
+  expect(await pollZhiyingVideo(channel,task.taskId,model,profile.transport)).toMatchObject({status:'completed',resultUrl:cdn});
+  expect(request.mock.calls.at(-1)![0]).toBe('https://zhiyingai.xyz'+full26Row.create_endpoint+'/'+task_id);
+  request.mockResolvedValueOnce(json({id:'another',task_id,status:'queued'},202));
+  await expect(createZhiyingVideo(channel,payload,key,model,profile.transport)).rejects.toMatchObject({uncertain:true});
+  vi.mocked(probeVideoBufferDuration).mockResolvedValue(1.99);
+  await expect(prepareZhiyingVideo(channel,{model,prompt:'sea',input:{videos:input.videos}},{profile})).rejects.toThrow('少于 2 秒');
+});
 
 it.each(novemberZhiyingRows)('uploads and submits $id without unsupported optional fields', async row => {
   const profile = zhiyingCatalogProfile(row);

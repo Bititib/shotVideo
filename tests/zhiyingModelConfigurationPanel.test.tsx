@@ -20,6 +20,24 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+it('keeps the public 720p selection when explicitly replacing the missing 2.6 line', async () => {
+  const modelId='Lx-Seedance2.6', upstreamModel='seedance-2.6-line1-full';
+  const transport={createPath:'/v1/seedance26-line1-full/generations',queryPath:'/v1/seedance26-line1-full/generations/{task_id}',pollMs:8000};
+  api.list.mockResolvedValue([{modelId,upstreamModel:'seedance-2.6-line1',version:'old',editable:true,enabled:true,routeEnabled:true,
+    limits:{...limits,resolutions:['720p'],maxReferences:50}}]);
+  api.catalog.mockResolvedValue({options:[{id:upstreamModel,profile:{transport,promptMax:45000,
+    limits:{...limits,resolutions:['720p','1080p','2k','4k'],maxReferences:30}}}],warnings:[]});
+  render(<ZhiyingModelConfigurationPanel channelId={4} onClose={vi.fn()} onSaved={vi.fn()} />);
+  fireEvent.click(await screen.findByText(modelId));
+  await screen.findByRole('option',{name:upstreamModel});
+  expect(api.save).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText('智赢上游型号'),{target:{value:upstreamModel}});
+  expect(screen.getByText(/已保留原有清晰度范围/)).toBeVisible();
+  fireEvent.click(screen.getByText('校验并保存'));
+  await waitFor(()=>expect(api.save).toHaveBeenCalledWith(4,expect.objectContaining({modelId,upstreamModel,
+    expectedPath:transport.createPath, limits:expect.objectContaining({resolutions:['720p'],maxReferences:30})}),'old'));
+});
+
 it('keeps lengthy catalog diagnostics collapsed with the video selection and add form available', async () => {
   const warnings = Array.from({ length: 12 }, (_, i) => `HTTP 200 request_id=req-${i} 已接入型号 ${i} 暂不可用`);
   api.catalog.mockResolvedValue({ options: [{ id: 'real-upstream', profile: { limits, promptMax: 20000 } }], warnings });

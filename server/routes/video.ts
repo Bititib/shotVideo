@@ -23,7 +23,7 @@ import { patchZonghengTask, reviewZonghengTask, zonghengOrder, recordZonghengSub
 import videoQuotes from './videoQuotes.js';
 import { assertExpectedVideoCost } from '../services/videoQuoteService.js';
 import { resolvePublicModelId } from '../services/publicModelNameService.js';
-import { normalizeZhiyingRequest } from '../services/zhiyingVideoExecution.js';
+import { checkZhiyingLegacyLine, normalizeZhiyingRequest } from '../services/zhiyingVideoExecution.js';
 import { isConfiguredZhiyingModel as isZhiyingVideoModel } from '../services/zhiyingModelRegistry.js';
 import { isChannelSyncDescription, publicApiModelMetadata } from '../services/publicModelMetadataService.js';
 import { handleSpecificationGeneration, isVideoValidationPath, resumeSpecificationTasks, prepareSpecificationReferenceImages } from '../services/specificationGenerationService.js';
@@ -764,6 +764,7 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
       if (v6kBinding && candidates.some(target => target.route.channelId !== v6kBinding.channelId
         || target.route.upstreamModel !== v6kBinding.upstreamModel)) throw Object.assign(new Error('V6K 线路与后台核对的型号不一致'), { status: 503 });
       validateSpecificationVideoParameters(request, candidates);
+      if (isZhiyingVideoModel(spec.modelId)) await checkZhiyingLegacyLine(candidates);
       if ((canonicalSnumomVideoModel(body.model) === SNUMOM_MUSE_MODEL || candidates.some(t=>t.route.upstreamModel === SNUMOM_MUSE_MODEL)) && quote.billingType !== 'per_call') throw new Error('Muse Video 需配置按次售价，本次未扣费');
       if (!quote.billingType) throw Object.assign(new Error('该规格尚未配置用户售价'), { status: 400 });
       if (candidates.some(target => isHmStudioChannel(target.channel))) await prepareSpecificationReferenceImages(request, candidates, [origin]);

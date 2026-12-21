@@ -409,6 +409,39 @@ it('uses the original credential for a legacy API download without a route snaps
   expect(tokenBalance()).toBe(98);
 });
 
+it('rechecks a restored legacy route and hides upstream identity on a catalog error', async () => {
+  const old = { ...manualCatalogRow, id: 'seedance-2.6-line1', create_endpoint: '/v1/seedance26-line1/generations',
+    status_endpoint: '/v1/seedance26-line1/generations/{task_id}' };
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({data:[old]}));
+  await enableManual(old);
+  const input={model:manualId,prompt:'A calm ocean at sunrise.'};
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({error:{code:'unavailable',message:'seedance-2.6-line1 原线路维护'}},{status:503}));
+  const failed=await call('/v1/videos',input);
+  const reason=await failed.text();
+  expect(reason).toContain('原线路维护');
+  expect(reason).not.toContain(old.id);
+  expect(reason).not.toContain('智赢');
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({data:[old]}));
+  expect(await (await call('/api/video/validate',input)).json()).toMatchObject({valid:true});
+  expect(tokenBalance()).toBe(100); expect(created).toHaveLength(0);
+});
+
+it.each(['/api/video/validate','/api/video/generate','/v1/videos','/api/video-batches'])('blocks missing 2.6 line before charging or uploading at %s', async endpoint => {
+  const old = { ...manualCatalogRow, id: 'seedance-2.6-line1', create_endpoint: '/v1/seedance26-line1/generations',
+    status_endpoint: '/v1/seedance26-line1/generations/{task_id}' };
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({data:[old]}));
+  await enableManual(old);
+  const input = { model: manualId, resolution:'720p', aspect_ratio:'16:9', video_length: 5 };
+  const creative = {prompt:'A calm ocean at sunrise.', reference_images:['data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB']};
+  const result = await call(endpoint, endpoint === '/api/video-batches' ? { ...input, name:'old', autoRetry:false, maxRetries:0,
+    creatives:[{...creative,count:1}], requestKey:'missing-line-test', expectedUnitCost:2 } : {...input,...creative});
+  expect(result.ok).toBe(false);
+  expect(await result.text()).toContain('当前目录已无法确认');
+  expect(db.select().from(contents).all()).toHaveLength(0);
+  expect(uploaded).toHaveLength(0); expect(created).toHaveLength(0);
+  expect(accountBalance()).toBe(100); expect(tokenBalance()).toBe(100);
+});
+
 it.each([manualCatalogRow, ...documentedZhiyingRows, ...novemberZhiyingRows, ...decemberRows].flatMap(row => ['/api/video/generate', '/v1/videos'].map(endpoint => ({ row, endpoint }))))
 ('dispatches $row.id through $endpoint with matching public names and the mapped upstream', async ({ row, endpoint }) => {
   const manualUpstream = row.id;

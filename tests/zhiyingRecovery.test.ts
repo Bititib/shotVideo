@@ -155,6 +155,32 @@ function storeAcceptedOriginal(extra: Record<string, unknown> = {}) {
 }
 
 if (mode === 'manual') {
+  it('holds a non-JSON 404 on dedicated creation without replaying or switching the original after remap', async () => {
+    const {listZhiyingModelConfigurations}=await import('../server/services/zhiyingModelConfigurationService.js');
+    const row=decemberRows.find(r=>r.id==='seedance-2.6-line1-full')!;
+    const config=listZhiyingModelConfigurations(channelId)[0];
+    vi.stubGlobal('fetch',vi.fn(async()=>Response.json({data:[row]})));
+    await saveZhiyingModelConfiguration(channelId,{...config,upstreamModel:row.id,expectedPath:row.create_endpoint,
+      limits:zhiyingCatalogProfile(row).limits},config.version);
+    const post=vi.fn(async()=>new Response('<html>Not found</html>',{status:404,headers:{'x-request-id':'req_missing'}}));
+    vi.stubGlobal('fetch',post);
+    await sendOrder();
+    expect(post).toHaveBeenCalledOnce();
+    expect(meta()).toMatchObject({requiresReview:true,zhiyingReplayStopped:true,videoSubmissionState:'unknown',
+      zhiyingTransport:{createPath:row.create_endpoint}});
+    expect(meta().error).toContain('404');
+    expect(meta().error).toContain('req_missing');
+    const current=listZhiyingModelConfigurations(channelId)[0];
+    vi.stubGlobal('fetch',vi.fn(async()=>Response.json({data:[manualCatalogRow]})));
+    await saveZhiyingModelConfiguration(channelId,{...current,upstreamModel:manualCatalogRow.id,expectedPath:manualCatalogRow.create_endpoint,
+      promptMax:undefined,limits:zhiyingCatalogProfile(manualCatalogRow).limits},current.version);
+    vi.stubGlobal('fetch',vi.fn());
+    makeRecoveryDue(); resumeSpecificationTasks(); resumeSpecificationTasks();
+    await new Promise(resolve=>setTimeout(resolve,30));
+    expect(fetch).not.toHaveBeenCalled();
+    expect(balance()).toBe(98);
+    expect(meta().upstreamModel).toBe(row.id);
+  });
   it('reuses a saved result without pretending to have queried again', async () => {
     await loseFirstReceipt();
     const lastQueryAt = '2026-12-01T00:00:00Z';

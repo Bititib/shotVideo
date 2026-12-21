@@ -12,7 +12,7 @@ import { logSiYueTianSettlement, saveSiYueTianTrace } from './siYueTianSubmissio
 import type { SiYueTianSubmissionTrace } from '../../shared/siYueTianSubmissionTrace.js';
 import { CHANNEL_MODEL_ROUTE_PREFIX } from '../../shared/channelModelConfiguration.js';
 import { isConfiguredZhiyingModel as isZhiyingVideoModel } from './zhiyingModelRegistry.js';
-import { normalizeZhiyingRequest, assertZhiyingOriginalChannel, zhiyingPayloadHash } from './zhiyingVideoExecution.js';
+import { checkZhiyingLegacyLine, normalizeZhiyingRequest, assertZhiyingOriginalChannel, zhiyingPayloadHash } from './zhiyingVideoExecution.js';
 import { createZhiyingVideo } from './zhiyingVideoAdapter.js';
 import { findVideoSubmissionReceipt } from './videoSubmissionReceiptService.js';
 import { HUSS_MJ_MODEL, hussMjOptions } from '../../shared/hussMidjourney.js';
@@ -1203,6 +1203,7 @@ export async function handleSpecificationGeneration(req: Request, res: Response,
     if (v6kBinding && candidates.some(target => target.route.channelId !== v6kBinding.channelId
       || target.route.upstreamModel !== v6kBinding.upstreamModel)) throw fail('V6K 线路与后台核对的型号不一致，请重新保存配置', 503);
     if (kind === 'video') { try { validateSpecificationVideoParameters(request, candidates); } catch (error: any) { throw fail(error.message); } }
+    if (kind === 'video' && isZhiyingVideoModel(modelId)) await checkZhiyingLegacyLine(candidates);
     if (kind === 'image') {
       for (const target of candidates) if (target.route.funai) {
         try { validateFunAiImageRequest(target.route.upstreamModel, request, target.route); }

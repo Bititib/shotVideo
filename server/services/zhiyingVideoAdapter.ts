@@ -91,7 +91,10 @@ async function api(channel: Channel, stage: Stage, endpoint: string, init: Reque
   }
   let raw;
   try { raw = await response.json(); }
-  catch { throw failure(channel, stage, response, null, '响应正文不完整或不是 JSON', stage === '上传素材'); }
+  catch {
+    const hint = stage === '创建任务' && response.status === 404 ? '，请核对当前上游目录中的型号和提交路径' : '';
+    throw failure(channel, stage, response, null, '响应正文不完整或不是 JSON' + hint, stage === '上传素材');
+  }
   return { response, raw };
 }
 
@@ -261,7 +264,10 @@ function signedResult(raw: unknown, base: string, taskId: string, transport: Zhi
   } catch { return; }
 }
 function parseTask(channel: Channel, stage: Stage, response: Response, raw: any, expectedId?: string, model?: string, transport = originalZhiyingTransport()): ZhiyingVideoTask {
-  const id = raw?.id;
+  const full26 = transport.createPath === '/v1/seedance26-line1-full/generations';
+  if (full26 && raw?.id != null && raw?.task_id != null && raw.id !== raw.task_id)
+    throw failure(channel, stage, response, raw, '回执 id 与 task_id 冲突，需核实原任务');
+  const id = raw?.id ?? (full26 && /^video_sd26f1_[A-Za-z0-9_-]{24}$/.test(raw?.task_id) ? raw.task_id : undefined);
   const identified = validTaskId(id) && (!expectedId || id === expectedId) && (!raw.object || raw.object === 'video') &&
     (!raw.model || (model ? raw.model === model : isZhiyingVideoModel(raw.model)));
   // An upstream or gateway error may carry a valid task envelope. Retain the receipt and ask

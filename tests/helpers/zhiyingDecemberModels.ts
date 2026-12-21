@@ -1,4 +1,19 @@
 // Public fields from https://zhiyingai.org/api/openapi, x-model-catalog, 2026-12-12.
+// 2026-12-21 catalog. The MP4 URL limit exceeds the limit on an uploaded file ID.
+const fullDurations = Array.from({length: 27}, (_, i) => i + 4);
+export const full26Row = {
+  id: 'seedance-2.6-line1-full', media_type: 'video', status: 'available', available: true,
+  prompt_min: 1, prompt_max: 45000, default_resolution: '720p', default_duration: 30,
+  resolutions: Object.fromEntries(['720p','1080p','2k','4k'].map(r => [r,{durations:fullDurations}])),
+  aspect_ratios: ['21:9','16:9','4:3','1:1','3:4','9:16'],
+  reference_limits: { images: 30, videos: 10, audios: 10, total: 30 },
+  reference_file_max_bytes: 200000000,
+  reference_limits_bytes: { image: 29999999, video: 200000000, audio: 15000000, file_id: 33554432 },
+  reference_input_types: ['file_id','https_url'],
+  create_endpoint: '/v1/seedance26-line1-full/generations',
+  status_endpoint: '/v1/seedance26-line1-full/generations/{task_id}',
+  content_endpoint: '/v1/seedance26-line1-full/generations/{task_id}/content',
+};
 export const decemberRows = [
   {
     id: "sd-2.5-fullblood-line1",
@@ -93,4 +108,5 @@ export const decemberRows = [
     status_endpoint: "/v1/generations/{task_id}",
     content_endpoint: "/v1/generations/{task_id}/content",
   },
+  full26Row,
 ];
