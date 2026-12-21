@@ -169,7 +169,7 @@ function CanvasWorkspace({ owner }: { owner: string; key?: string }) {
   const isDark = typeof localStorage !== 'undefined' && localStorage.getItem('canvas-theme') !== 'light';
   if (!workspace) return <main className={`studio-loading ${isDark ? 'studio-dark' : ''}`}><p role="status">{error || '正在打开创作空间…'}</p>{error && <button onClick={() => setRetry(n => n + 1)}>重新读取</button>}<a href="/">返回首页</a></main>;
   const doc = workspace.projects.find(p => p.id === workspace.activeId) ?? workspace.projects[0];
-  return <CanvasStudio key={doc.id} initial={doc} projects={workspace.projects} status={status} onChange={update} onPersist={() => saveWorkspace(owner, latest.current!)} onSync={retrySave}
+  return <CanvasStudio signedIn={signedIn} key={doc.id} initial={doc} projects={workspace.projects} status={status} onChange={update} onPersist={() => saveWorkspace(owner, latest.current!)} onSync={retrySave}
     onImportGuest={signedIn ? async () => {
       try {
         const guest = await loadWorkspace('guest');

@@ -1,7 +1,7 @@
 import { raw, Router } from 'express';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { REFERENCE_IMAGE_CHUNK_BYTES, REFERENCE_IMAGE_INPUT_BYTES } from '../../shared/referenceImage.js';
+import { REFERENCE_IMAGE_CHUNK_BYTES, REFERENCE_IMAGE_FAST_CHUNK, REFERENCE_IMAGE_INPUT_BYTES } from '../../shared/referenceImage.js';
 import { authMiddleware, type AuthRequest } from '../middleware/auth.js';
 import { compressReferenceImage } from '../services/referenceImageCompression.js';
 
@@ -10,7 +10,7 @@ const inbox = path.resolve('data/reference-image-inbox');
 const expiry = 20 * 60_000;
 const maxUploadsPerUser = 3;
 const inFlight = new Set<string>();
-const chunk = raw({ type: 'application/octet-stream', limit: REFERENCE_IMAGE_CHUNK_BYTES, inflate: false });
+const chunk = raw({ type: 'application/octet-stream', limit: REFERENCE_IMAGE_FAST_CHUNK, inflate: false });
 const numberParam = (value: unknown) => typeof value === 'string' && /^\d{1,10}$/.test(value) ? Number(value) : NaN;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const part = /^\d+-[a-f0-9-]{36}-\d+-\d+-\d+\.part$/;
@@ -35,7 +35,24 @@ function rasterHeader(bytes: Buffer) {
 
 export function referenceImageRoutes(root = inbox) {
   const router = Router();
-  router.post('/chunk', authMiddleware, async (req: AuthRequest, res, next) => {
+  const cancelled = new Set<string>();
+  type Result = Awaited<ReturnType<typeof compressReferenceImage>>;
+  const ready = new Map<string, { result: Result; offset: number; timer: NodeJS.Timeout }>();
+  function remember(file: string, offset: number, result: Result) {
+    const entry = { result, offset, timer: setTimeout(() => ready.delete(file), 120000).unref() };
+    clearTimeout(ready.get(file)?.timer);
+    ready.set(file, entry);
+    let bytes = 0;
+    for (const [key, value] of [...ready].reverse()) {
+      bytes += value.result.data.length;
+      if (bytes > 32 * 1024 ** 2 || ready.size > 128 && key === ready.keys().next().value) {
+        clearTimeout(value.timer);
+        ready.delete(key);
+      }
+    }
+  }
+  router.route('/chunk').post(authMiddleware, handle).delete(authMiddleware, handle);
+  async function handle(req: AuthRequest, res: import('express').Response, next: import('express').NextFunction) {
     res.set('Cache-Control', 'no-store');
     const { uploadId } = req.query;
     const total = numberParam(req.query.total);
@@ -52,10 +69,22 @@ export function referenceImageRoutes(root = inbox) {
       || !(maxDimension >= 1 && maxDimension <= 4096) || !(maxBytes >= 1 && maxBytes <= 10 * 1024 ** 2)) {
       return res.status(400).json({ error: '参考图分片位置或压缩参数无效' });
     }
-    if (!req.is('application/octet-stream')) return res.status(415).json({ error: '请使用二进制图片分片' });
     const owner = req.userId + '-';
     const file = path.join(root, [owner + uploadId.toLowerCase(), total, maxDimension, maxBytes].join('-') + '.part');
-    if (inFlight.has(file)) return res.status(409).json({ error: '此图片分片正在处理，请勿重复上传' });
+    if (req.method === 'DELETE') {
+      clearTimeout(ready.get(file)?.timer);
+      ready.delete(file);
+      if (inFlight.has(file)) cancelled.add(file);
+      else await fs.rm(file, { force: true });
+      return res.sendStatus(204);
+    }
+    if (!req.is('application/octet-stream')) return res.status(415).json({ error: '请使用二进制图片分片' });
+    const size = req.query.fast === '1' ? REFERENCE_IMAGE_FAST_CHUNK : REFERENCE_IMAGE_CHUNK_BYTES;
+    const send = (result: Result) => {
+      res.set({ 'X-Image-Width': String(result.info.width), 'X-Image-Height': String(result.info.height) });
+      res.type('image/jpeg').send(result.data);
+    };
+    if (inFlight.has(file)) return res.status(409).json({ busy: true, error: '此图片分片正在处理，请勿重复上传' });
     if (inFlight.size >= 16 || [...inFlight].filter(name => path.basename(name).startsWith(owner)).length >= maxUploadsPerUser) {
       return res.status(429).json({ error: '同时上传的图片过多，请稍后再试' });
     }
@@ -63,9 +92,11 @@ export function referenceImageRoutes(root = inbox) {
     try {
       await new Promise<void>((resolve, reject) => chunk(req, res, e => e ? reject(e) : resolve()));
       const bytes: Buffer = req.body;
-      if (!Buffer.isBuffer(bytes) || bytes.length !== Math.min(total - offset, REFERENCE_IMAGE_CHUNK_BYTES)) {
+      if (!Buffer.isBuffer(bytes) || bytes.length !== Math.min(total - offset, size)) {
         return res.status(400).json({ error: '参考图分片长度不正确' });
       }
+      const saved = ready.get(file);
+      if (saved && saved.offset === offset && offset + bytes.length === total) return send(saved.result);
       if (offset === 0) {
         if (!rasterHeader(bytes)) return res.status(415).json({ error: '无法识别参考图格式，请选择有效图片' });
         await fs.mkdir(root, { recursive: true, mode: 0o700 });
@@ -90,7 +121,8 @@ export function referenceImageRoutes(root = inbox) {
       const end = offset + bytes.length;
       if (end < total) return res.json({ offset: end });
 
-      let result: Awaited<ReturnType<typeof compressReferenceImage>>;
+      if (cancelled.has(file)) return res.sendStatus(204);
+      let result: Result;
       try {
         result = await compressReferenceImage(file, maxDimension, maxBytes);
       } catch (e) {
@@ -104,13 +136,15 @@ export function referenceImageRoutes(root = inbox) {
       } finally {
         await fs.rm(file, { force: true });
       }
-      res.set({ 'X-Image-Width': String(result.info.width), 'X-Image-Height': String(result.info.height) });
-      res.type('image/jpeg').send(result.data);
+      if (cancelled.has(file)) return res.sendStatus(204);
+      if (req.query.resume === '1') remember(file, offset, result);
+      send(result);
     } catch (e) {
       if (!res.headersSent) next(e);
     } finally {
+      if (cancelled.delete(file)) await fs.rm(file, { force: true }).catch(() => {});
       inFlight.delete(file);
     }
-  });
+  }
   return router;
 }

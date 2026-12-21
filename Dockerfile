@@ -20,7 +20,7 @@ FROM node:22-alpine AS production
 WORKDIR /app
 
 # 安装 better-sqlite3 编译依赖 + FFmpeg（视频转码必需）+ yt-dlp（短视频平台链接解析必需）
-RUN apk add --no-cache python3 make g++ ffmpeg yt-dlp
+RUN apk add --no-cache python3 make g++ ffmpeg yt-dlp libheif-tools
 
 # 仅安装生产依赖（保留 python3 以运行 yt-dlp，仅清理 C/C++ 编译工具）
 COPY package.json package-lock.json ./

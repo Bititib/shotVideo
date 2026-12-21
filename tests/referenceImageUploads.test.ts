@@ -32,15 +32,15 @@ afterAll(async () => {
 });
 
 function post(data: Buffer, options: Partial<{
-  uploadId: string; total: number; offset: number; maxDimension: number; maxBytes: number;
-}> = {}, userId = 1) {
+  fast: number; resume: number; uploadId: string; total: number; offset: number; maxDimension: number; maxBytes: number;
+}> = {}, userId = 1, method = 'POST') {
   const params = new URLSearchParams();
   const settings = { uploadId: randomUUID(), offset: 0, total: data.length, maxDimension: 4096, maxBytes: block, ...options };
   for (const [key, value] of Object.entries(settings)) params.set(key, String(value));
   const headers = new Headers({ 'Content-Type': 'application/octet-stream' });
   if (userId) headers.set('Authorization', 'Bearer ' + jwt.sign({ userId }, 'mock-reference-upload-key'));
   return fetch('http://127.0.0.1:' + (server.address() as AddressInfo).port + '/api/reference-images/chunk?' + params,
-    { method: 'POST', headers, body: new Uint8Array(data) });
+    { method, headers, body: method === 'POST' ? new Uint8Array(data) : undefined });
 }
 
 const photo = await sharp({ create: { width: 160, height: 100, channels: 3, background: '#987654' } })
@@ -129,4 +129,22 @@ describe('authenticated website reference picture normalization', () => {
     expect(sqlite.prepare('SELECT balance FROM users WHERE id = 1').get()).toEqual({ balance: 10 });
     expect(sqlite.prepare('SELECT count(*) AS count FROM contents').get()).toEqual({ count: 0 });
   }, 120_000);
+});
+
+it('replays the compressed final response only to its owner and releases it on DELETE', async () => {
+  const payload = Buffer.alloc(4 * block);
+  photo.copy(payload);
+  const settings = { uploadId: randomUUID(), fast:1, resume:1, total:payload.length + 1 };
+  expect(await (await post(payload, settings)).json()).toEqual({offset:payload.length});
+  const end = { ...settings, offset:payload.length };
+  const tail = Buffer.alloc(1);
+  const original = await post(tail, end);
+  expect(original.status).toBe(200);
+  expect((await post(tail, end, 2)).status).toBe(409);
+  const retry = await post(tail, end);
+  expect(retry.status).toBe(200);
+  expect(Buffer.from(await retry.arrayBuffer())).toEqual(Buffer.from(await original.arrayBuffer()));
+  expect((await post(tail, end, 1, 'DELETE')).status).toBe(204);
+  expect((await post(tail, end)).status).toBe(409);
+  expect(await fs.readdir(root)).toEqual([]);
 });

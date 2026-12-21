@@ -141,6 +141,21 @@ describe('production release safety',()=>{
     expect(r.status).toBe(403);
     expect((await fetch(`${base}/api/admin/billing-reservations`,{headers:headers(3)})).status).toBe(200);
   });
+  it('stores compressed canvas JPEGs without JSON and preserves the exact full image', async () => {
+    const jpeg = await sharp({ create: { width: 1200, height: 800, channels: 3, background: 'blue' } }).jpeg().toBuffer();
+    const endpoint = base + '/api/media/image?filename=photo.jpg';
+    const upload = (authenticated: boolean) => fetch(endpoint, {
+      method: 'POST', body: new Uint8Array(jpeg),
+      headers: { ...(authenticated ? headers() : {}), 'Content-Type': 'image/jpeg' },
+    });
+    expect((await upload(false)).status).toBe(401);
+    const response = await upload(true);
+    expect(response.status).toBe(201);
+    const { url, bytes } = await response.json();
+    expect(bytes).toBe(jpeg.length);
+    expect((await (await upload(true)).json()).url).toBe(url);
+    expect(Buffer.from(await (await fetch(base + url)).arrayBuffer())).toEqual(jpeg);
+  });
   it('publishes media for anonymous reading while retaining owner-only upload management',async()=>{
     const body=JSON.stringify({dataUrl:`data:image/png;base64,${png.toString('base64')}`,filename:'参考.png'});
     const upload=await fetch(`${base}/api/media`,{method:'POST',headers:headers(),body});expect(upload.status).toBe(201);

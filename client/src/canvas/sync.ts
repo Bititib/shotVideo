@@ -12,7 +12,12 @@ export async function saveCloudWorkspace(workspace: Workspace, signal?: AbortSig
     }
   };
   assertActive();
-  const migrated = structuredClone(workspace);
+  // Only src fields change. Keep large immutable strings and unrelated graph data shared.
+  const migrated = { ...workspace, projects: workspace.projects.map(project => ({
+    ...project, nodes: project.nodes.map(node => ({
+      ...node, ...(node.versions && { versions: node.versions.map(version => ({ ...version })) }),
+    })),
+  })) };
   const uploaded = new Map<string,string>();
   const store = async (src: string|undefined, filename: string) => {
     assertActive();

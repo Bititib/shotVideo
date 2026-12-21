@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { raw, Router } from 'express';
 import jwt from 'jsonwebtoken';
 import path from 'node:path';
 import { sqlite } from '../db/index.js';
@@ -19,6 +19,16 @@ export function mediaUser(req: AuthRequest): number | undefined {
     return user?.is_active ? decoded.userId : undefined;
   } catch {return undefined;}
 }
+// Compressed canvas imports only. Never accept the raw 500 MiB original here.
+router.post('/image', authMiddleware, raw({ type: 'image/jpeg', limit: '10mb', inflate: false }), (req: AuthRequest, res) => {
+  if (!Buffer.isBuffer(req.body) || req.body.toString('hex', 0, 3) !== 'ffd8ff') {
+    return res.status(415).json({ error: '画布图片格式无效' });
+  }
+  try {
+    const media = privateMediaStore().put(req.userId!, req.body, 'image/jpeg', String(req.query.filename || 'image.jpg'));
+    res.status(201).json({ url: '/api/media/' + media.id, bytes: media.bytes });
+  } catch (e) { res.status(400).json({ error: (e as Error).message }); }
+});
 router.post('/',authMiddleware,(req:AuthRequest,res,next)=>{
   try {
     const {dataUrl,filename}=req.body;

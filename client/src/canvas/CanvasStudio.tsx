@@ -22,7 +22,7 @@ import { contentApi } from '../api/content';
 import { api } from '../api/client';
 import { analysisApi } from '../api/analysis';
 import { downloadGeneratedImage } from '../api/imageGen';
-import { normalizeImageFile, isSupportedImageFile, referenceImageOptions, REFERENCE_IMAGE_MAX_BYTES } from '../utils/imageNormalization';
+import { blobToDataUrl, normalizeImageFile, isSupportedImageFile, referenceImageOptions, REFERENCE_IMAGE_MAX_BYTES } from '../utils/imageNormalization';
 import { referenceImageBudget } from '../utils/referenceImageBudget';
 import { getAuthSession, isCurrentAuthSession } from '../api/authSession';
 import { startPolling } from '../utils/polling';
@@ -42,7 +42,7 @@ import { arrange, bounds, canConnect, checkpoint, clamp, duplicateSelection, fit
 import type { CanvasDocument, CanvasNode, CanvasSection, CanvasVersion, GenerationDraft, History, NodeKind, Point, Snapshot } from './model';
 import { formatBeijingTime } from '../../../shared/time';
 
-type Props = { key?: string; initial: CanvasDocument; projects: CanvasDocument[]; status: string; onSync?: () => void; onImportGuest?: () => Promise<void>; onPersist?: () => Promise<void>; onChange: (doc: CanvasDocument) => void; onSwitch: (id: string) => void; onCreate: (doc: CanvasDocument) => void };
+type Props = { signedIn?: boolean; key?: string; initial: CanvasDocument; projects: CanvasDocument[]; status: string; onSync?: () => void; onImportGuest?: () => Promise<void>; onPersist?: () => Promise<void>; onChange: (doc: CanvasDocument) => void; onSwitch: (id: string) => void; onCreate: (doc: CanvasDocument) => void };
 // A prospective generator lives only in the picker until valid inputs have been selected.
 type AssetIntent = { id: string; mode: 'fill' | 'reference'; viaMention?: boolean; pending?: {
   target: CanvasNode & { kind: GenerationDraft['kind'] }; inputs: CanvasNode[]; draftKey: string;
@@ -53,7 +53,7 @@ const LARGE_BOARD_SIZE = 60;
 const iconFor = (kind: NodeKind) => kind === 'image' ? ImageIcon : kind === 'video' ? Video : kind === 'audio' ? Music2 : Type;
 const playable = (src: string) => src.startsWith('data:') || src.startsWith('blob:') ? src : `/api/video/play?url=${encodeURIComponent(src)}`;
 
-export default function CanvasStudio({ initial, projects, status, onSync, onImportGuest, onPersist, onChange, onSwitch, onCreate }: Props) {
+export default function CanvasStudio({ signedIn, initial, projects, status, onSync, onImportGuest, onPersist, onChange, onSwitch, onCreate }: Props) {
   const [doc, setDoc] = useState(() => parseDocument(initial));
   const docRef = useRef(doc);
   const [selected, setSelected] = useState<string[]>([]);
@@ -620,13 +620,35 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
         const position = { x: at.x + (i % 3) * 468, y: at.y + Math.floor(i / 3) * 330 };
         if (isSupportedImageFile(file)) {
           if (file.size > REFERENCE_IMAGE_MAX_BYTES) throw new Error('单张原图不能超过 500 MB');
-          const image = await normalizeImageFile(file, referenceImageOptions(selectedModel || undefined));
-          imported.push({ ...studioNode('image', position), title: file.name, generator: false, src: image.dataUrl });
+          const persist = !!(signedIn && session.token);
+          const image = await normalizeImageFile(file, { ...referenceImageOptions(selectedModel || undefined), deferDataUrl: persist });
+          if (!stillCurrent()) break;
+          let src = image.dataUrl;
+          if (persist && image.blob) {
+            try {
+              const response = await fetch('/api/media/image?filename=' + encodeURIComponent(file.name), {
+                method: 'POST', redirect: 'error', body: image.blob, headers: { Authorization: 'Bearer ' + session.token },
+                signal: AbortSignal.timeout(60000),
+              });
+              if (response.ok) {
+                const media = await response.json();
+                if (media.bytes === image.blob.size && /^\/api\/media\/[\w-]+$/.test(media.url)) src = media.url;
+              }
+            } catch { /* Offline edits are persisted by normal canvas sync. */ }
+            if (!stillCurrent()) break;
+            if (!src) src = await blobToDataUrl(image.blob);
+          }
+          imported.push({ ...studioNode('image', position), title: file.name, generator: false, src });
         } else if (['video/mp4', 'video/webm', 'audio/mpeg', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'audio/webm'].includes(file.type) && file.size <= 40 * 1024 * 1024) {
           const src = await new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = () => reject(reader.error); reader.readAsDataURL(file); });
           imported.push({ ...studioNode(file.type.startsWith('audio/') ? 'audio' : 'video', position), title: file.name, src });
         } else throw new Error('请使用常见图片（单张 ≤500 MB）、MP4 / WebM 视频或 MP3 / WAV / OGG 音频（≤40 MB）');
       } catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') {
+          imported.length = 0;
+          failures.push('已取消图片上传');
+          break;
+        }
         failedImage ||= isSupportedImageFile(file);
         failures.push(file.name + '（' + (error instanceof Error ? publicGenerationError(error.message) : '文件读取失败') + '）');
       }

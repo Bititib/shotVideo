@@ -74,3 +74,11 @@ describe('public reference URL pipeline', () => {
     expect(() => publishReferenceUrl('https://user:secret@example.test/a.png', base)).toThrow('账号密码');
   });
 });
+
+it('reissues a readable asset when the cached public copy was truncated', async () => {
+  const url = publishReferenceBytes(png, 'image/png', base);
+  fs.truncateSync(path.join(directory, 'public', path.basename(url)), 1);
+  const repaired = publishReferenceBytes(png, 'image/png', base);
+  expect(repaired).not.toBe(url);
+  expect(Buffer.from(await (await fetch(repaired)).arrayBuffer())).toEqual(png);
+});

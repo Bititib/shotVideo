@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import sharp from 'sharp';
 import { normalizeImageFile, REFERENCE_IMAGE_MAX_BYTES, referenceImageOptions } from '../client/src/utils/imageNormalization';
-import { imageUploadProgress } from '../client/src/api/referenceImageUpload';
+import { cancelImageUpload, imageUploadProgress } from '../client/src/api/referenceImageUpload';
 import { HUSS_MJ_MODEL } from '../shared/hussMidjourney';
 import { REFERENCE_IMAGE_CHUNK_BYTES } from '../shared/referenceImage';
 
@@ -24,7 +24,7 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 function photo(size: number) {
-  const block = new Blob([new Uint8Array(REFERENCE_IMAGE_CHUNK_BYTES)]);
+  const block = new Blob([new Uint8Array(4 * REFERENCE_IMAGE_CHUNK_BYTES)]);
   return { type: 'image/jpeg', name: 'raw.jpg', size,
     slice: (start: number, end: number) => block.slice(0, end - start) } as File;
 }
@@ -44,7 +44,7 @@ describe('website picture picker', () => {
       expect(id).toBe(ids.at(-1));
       expect(offset).toBe(next);
       expect(Number(query.get('maxBytes'))).toBe(3 * MiB);
-      expect((options.body as Blob).size).toBeLessThanOrEqual(MiB);
+      expect((options.body as Blob).size).toBeLessThanOrEqual(4 * MiB);
       next += (options.body as Blob).size;
       if (next < Number(query.get('total'))) return Response.json({ offset: next });
       next = 0;
@@ -54,7 +54,7 @@ describe('website picture picker', () => {
     await expect(normalizeImageFile(photo(REFERENCE_IMAGE_MAX_BYTES + 1))).rejects.toThrow(/500MB/);
     expect(send).not.toHaveBeenCalled();
     const results = await Promise.all([500 * MiB, 21 * MiB + 42].map(size => normalizeImageFile(photo(size))));
-    expect(send).toHaveBeenCalledTimes(522);
+    expect(send).toHaveBeenCalledTimes(147);
     expect(new Set(ids).size).toBe(2);
     expect(results.map(r => r.blob.size)).toEqual([jpeg.length, jpeg.length]);
     expect(imageUploadProgress()).toBeNull();
@@ -92,4 +92,26 @@ describe('website picture picker', () => {
     expect(send.mock.calls[0][0]).toBe(send.mock.calls[1][0]);
     expect(send).toHaveBeenCalledTimes(22);
   });
+});
+
+it('retries a lost final response with the identical upload id and offset', async () => {
+  const send = vi.fn().mockRejectedValueOnce(new TypeError('lost')).mockResolvedValueOnce(reply());
+  vi.stubGlobal('fetch', send);
+  const png = await sharp({create:{width:9000,height:200,channels:3,background:'#fff'}}).png().toBuffer();
+  await normalizeImageFile(new File([png], 'wide.png', { type:'image/png' }));
+  expect(send.mock.calls[0][0]).toBe(send.mock.calls[1][0]);
+});
+
+it('falls back to 1 MiB on proxy rejection and cancels the current upload', async () => {
+  const send = vi.fn().mockResolvedValueOnce(new Response('', {status:413}))
+    .mockImplementationOnce((_url: string, init: RequestInit) => {
+      expect((init.body as Blob).size).toBe(MiB);
+      cancelImageUpload();
+      return Response.json({ offset: MiB });
+    }).mockResolvedValueOnce(new Response(null,{status:204}));
+  vi.stubGlobal('fetch', send);
+  await expect(normalizeImageFile(photo(500 * MiB))).rejects.toMatchObject({ name:'AbortError' });
+  expect(send.mock.calls[2][1].method).toBe('DELETE');
+  expect(send.mock.calls[2][0]).toBe(send.mock.calls[1][0]);
+  expect(imageUploadProgress()).toBeNull();
 });

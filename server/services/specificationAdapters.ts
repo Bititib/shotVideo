@@ -61,11 +61,9 @@ import {
   XdealError,
 } from './xdealAdapter.js';
 import { isAsyncVideoChannel, buildAsyncVideoPayload, asyncVideoCreateUrl, pollAsyncVideo } from './asyncVideoAdapter.js';
-import fs from 'node:fs';
 import { extractImageUpstreamTaskId, imageResponseEvidence, type ImageResponseEvidence } from './imageTaskMetadataService.js';
 import { isFunAiChannel, funAiBaseUrl, buildFunAiVideoPayload, pollFunAiTask, generateFunAiImage, FunAiApiError } from './funAiAdapter.js';
 import { funAiCredential, funAiReceiptId, readFunAiSubmission, normalizeFunAiTask, validateFunAiReferenceMode } from './funAiAdapter.js';
-import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { RouteCandidate } from './modelRoutingService.js';
 import type { RoutingInput } from '../../shared/modelRouting.js';
@@ -89,7 +87,6 @@ import { generateMingFeiImage, isMingFeiImageChannel, mingFeiImageContentUrl } f
 import { generateSiYueTianImage, isSiYueTianImageChannel, siYueTianImageContentUrl } from './siYueTianImageAdapter.js';
 import { publishReferenceUrl } from './publicReferenceService.js';
 import { isHussChannel, submitHussVideo, pollHussVideo, HussApiError, hussVideoParameters } from './hussVideoAdapter.js';
-import { registerUpload } from './uploadAccess.js';
 import { isSnumomSubmissionRejection } from './snumomSubmissionRejection.js';
 import { videoErrorTaskId, videoRequestNotSent, explicitVideoCreateError, isGatewayModelUnavailableRejection } from './videoSubmissionErrors.js';
 import { isVideoQueryErrorPayload } from './videoFailureService.js';
@@ -208,15 +205,9 @@ export function publishSpecificationAsset(source: string, baseUrl: string): stri
   if (!source.startsWith('data:')) return publishReferenceUrl(source, baseUrl);
   const match = source.match(/^data:([\w.+/-]+);base64,([A-Za-z0-9+/=\s]+)$/);
   if (!match || !/^(image|video|audio)\//.test(match[1])) throw new Error('素材格式无效');
-  const buffer = Buffer.from(match[2], 'base64');
-  if (!buffer.length || buffer.length > 100 * 1024 * 1024) throw new Error('素材内容为空或超过 100MB');
   const extensions: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'audio/mpeg': 'mp3', 'audio/mp3': 'mp3', 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'video/mp4': 'mp4', 'video/webm': 'webm' };
   const ext = extensions[match[1]]; if (!ext) throw new Error('不支持的素材格式');
-  const name = 'spec_' + randomUUID() + '.' + ext;
-  fs.mkdirSync(path.resolve('data/uploads'), { recursive: true });
-  fs.writeFileSync(path.resolve('data/uploads', name), buffer);
-  registerUpload(name);
-  return publishReferenceUrl('/uploads/' + name, baseUrl);
+  return publishReferenceUrl(source, baseUrl);
 }
 const apiBase = (url: string) => url.replace(/\/+$/, '').replace(/\/v1$/i, '');
 async function post(url: string, channel: any, payload: unknown, onStarting: () => void, onParsed?: (body: any, headers: Headers) => void, onResponse?: (evidence: ImageResponseEvidence) => void, evidenceFor = imageResponseEvidence) {

@@ -24,6 +24,7 @@ function publicOrigin(base = process.env.BACKEND_URL || ''): string {
 export function publishReferenceBytes(bytes: Buffer, declaredMime: string, base?: string): string {
   const origin = publicOrigin(base);
   let mime = detectedMediaMime(bytes, declaredMime);
+  if (declaredMime.startsWith('image/') && !mime?.startsWith('image/')) throw new Error('参考图无效，内容与图片格式不符');
   if (mime === 'video/mp4' && bytes.subarray(8,12).toString() === 'qt  ') mime = 'video/quicktime';
   if (declaredMime === 'audio/aac' && bytes[0] === 0xff && (bytes[1] & 0xf6) === 0xf0) mime = 'audio/aac';
   if (!mime || !extensions[mime] || !bytes.length || bytes.length > (mime.startsWith('image/') ? 20 : 100) * 1024 * 1024) {
@@ -32,12 +33,21 @@ export function publishReferenceBytes(bytes: Buffer, declaredMime: string, base?
   const root = publicReferenceRoot();
   const key = `${root}:${mime}:${createHash('sha256').update(bytes).digest('hex')}`;
   const cached = published.get(key);
-  if (cached && fs.existsSync(path.join(root, cached))) return `${origin}/reference-assets/${cached}`;
+  if (cached) {
+    const existing = path.join(root, cached);
+    const stat = fs.lstatSync(existing, { throwIfNoEntry: false });
+    if (stat?.isFile() && stat.size === bytes.length) {
+      fs.accessSync(existing, fs.constants.R_OK);
+      return origin + '/reference-assets/' + cached;
+    }
+    published.delete(key);
+  }
   fs.mkdirSync(root, { recursive: true });
   const filename = `${randomUUID()}.${extensions[mime]}`;
   const file = path.join(root, filename), temp = `${file}.part`;
   try { fs.writeFileSync(temp, bytes, { flag: 'wx' }); fs.renameSync(temp, file); }
   finally { fs.rmSync(temp, { force: true }); }
+  fs.accessSync(file, fs.constants.R_OK);
   if (published.size >= 1000) published.delete(published.keys().next().value!);
   published.set(key, filename);
   return `${origin}/reference-assets/${filename}`;

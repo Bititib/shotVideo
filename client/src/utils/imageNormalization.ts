@@ -24,6 +24,7 @@ export interface NormalizeImageOptions {
   maxDimension?: number;
   quality?: number;
   outputType?: NormalizedImageType;
+  deferDataUrl?: boolean;
   maxInputBytes?: number;
   maxOutputBytes?: number;
 }
@@ -153,7 +154,7 @@ function outputExtension(type: NormalizedImageType): string {
   return 'jpg';
 }
 
-function blobToDataUrl(blob: Blob): Promise<string> {
+export function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || ''));
@@ -246,6 +247,27 @@ function largeRaster(view: DataView, edge: number): boolean {
   return false;
 }
 
+async function resizeInBackground(file: File, maxDimension: number, quality: number, outputType: NormalizedImageType, maxBytes: number, heic: boolean) {
+  if (typeof Worker !== 'undefined' && typeof OffscreenCanvas !== 'undefined' && typeof createImageBitmap === 'function') {
+    try {
+      const worker = new Worker(new URL('./referenceImage.worker.ts', import.meta.url), { type: 'module' });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await new Promise<{blob: Blob; width: number; height: number}>((resolve, reject) => {
+          timer = setTimeout(reject, 60000);
+          worker.onerror = worker.onmessageerror = () => reject();
+          worker.onmessage = ({data}) => data?.blob ? resolve(data) : reject();
+          worker.postMessage({ file, maxDimension, quality, outputType, maxBytes });
+        });
+      } finally {
+        clearTimeout(timer);
+        worker.terminate();
+      }
+    } catch { /* Older browsers lack some worker codecs. */ }
+  }
+  return resizeLocally(heic ? await decodeHeic(file, quality) : file, maxDimension, quality, outputType, maxBytes);
+}
+
 async function resizeLocally(source: Blob, maxDimension: number, quality: number, outputType: NormalizedImageType, maxBytes: number) {
   const image = await loadImage(source);
   const w = image.naturalWidth || image.width, h = image.naturalHeight || image.height;
@@ -297,11 +319,13 @@ export async function normalizeImageFile(file: File, options: NormalizeImageOpti
     const limit = Math.min(REFERENCE_IMAGE_MJ_OUTPUT, Math.floor(options.maxOutputBytes ?? REFERENCE_IMAGE_DEFAULT_OUTPUT));
     if (limit < 1) throw new Error('参考素材总大小超限，请减少素材');
     const wasHeic = await isHeicFile(file);
-    const remote = await needsServerDecode(file);
+    const mobile = session.token && !wasHeic && outputType === 'image/jpeg'
+      && (typeof matchMedia === 'function' ? matchMedia('(pointer: coarse)').matches : typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0);
+    const remote = (mobile && file.size > 6 * 1024 ** 2) || await needsServerDecode(file, mobile ? 3072 : 8192);
     const { blob, width, height } = remote && (session.token || file.size > 20 * 1024 * 1024)
       ? await uploadLargeImage(file, edge, limit, session)
-      : await resizeLocally(wasHeic ? await decodeHeic(file, quality) : file, edge, quality, outputType, limit);
-    const dataUrl = await blobToDataUrl(blob);
+      : await resizeInBackground(file, edge, quality, outputType, limit, wasHeic);
+    const dataUrl = options.deferDataUrl ? '' : await blobToDataUrl(blob);
     if (!isCurrentAuthSession(session)) throw new Error('登录状态已改变，请重新选择图片');
     const baseName = (file.name || 'image').replace(/\.[^.]+$/, '') || 'image';
     const type = blob.type as NormalizedImageType;

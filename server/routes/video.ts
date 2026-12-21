@@ -248,6 +248,7 @@ function convertBase64ToPublicUrl(dataUrl: string, prefix: string, requestOrBase
     ? requestOrBaseUrl
     : `${requestOrBaseUrl.headers['x-forwarded-proto'] || requestOrBaseUrl.protocol}://${requestOrBaseUrl.get('host')}`;
   const baseUrl = process.env.BACKEND_URL || requestBaseUrl;
+  if (/^data:image\//i.test(dataUrl)) return publishReferenceUrl(dataUrl, baseUrl);
   if (dataUrl.startsWith('/uploads/')) {
     return baseUrl ? `${baseUrl.replace(/\/+$/, '')}${dataUrl}` : dataUrl;
   }
