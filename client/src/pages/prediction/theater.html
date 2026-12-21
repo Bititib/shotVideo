@@ -1,0 +1,82 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1,viewport-fit=cover">
+<title>光场 · 500 人 3D 试映厅</title><!--The MIT License
+
+Copyright © 2010-2025 three.js authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+-->
+<style>
+*{box-sizing:border-box}body{margin:0;background:#050813;color:#f7f7fa;font:14px/1.5 "Microsoft YaHei",system-ui,sans-serif;overflow:hidden;font-variant-numeric:tabular-nums}
+button{color:inherit;background:none;border:none;cursor:pointer;font:inherit;display:inline-flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap;padding:8px;border-radius:9px}
+button:hover,button:focus-visible{background:#ffffff20;outline-color:#ffc77e}button:disabled{opacity:.5}
+svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+#room{position:fixed;inset:0}canvas{display:block;width:100%;height:100%;cursor:grab;touch-action:none}canvas:active{cursor:grabbing}video{display:none}
+#top,#dock,#badge,#loader,#info,#seat{position:fixed;z-index:2}
+#top{top:0;left:0;right:0;background:linear-gradient(#070b14f2,transparent);padding:22px 3vw 48px;display:flex;align-items:center;justify-content:space-between;pointer-events:none}
+#top>*{pointer-events:auto}.brand,.bar,.switch,.controls,.time,.stats,.stat,nav{display:flex;align-items:center}.brand{gap:12px;font-weight:650;font-size:18px;letter-spacing:1px}.brand svg{color:#f7dba0;width:30px;height:30px}
+.brand small{font-size:10px;letter-spacing:3px;color:#d3bb8b;display:block}
+.switch{gap:2px;padding:4px;border:1px solid #ffffff24;border-radius:12px;background:#101624d9;backdrop-filter:blur(12px)}
+.switch button{font-size:13px;color:#bcc4d2;padding:7px 14px}.switch button.on{background:#f3daa7;color:#231805;font-weight:700}
+nav{gap:12px}#info,#seat{display:none;background:#101621f5;box-shadow:0 22px 72px #0007;border:1px solid #ffffff20;padding:18px 22px;border-radius:16px;right:3vw;top:86px;width:min(370px,94vw);line-height:1.85;color:#d5deee}
+#info.show,#seat.show{display:block}#info strong,#seat strong{color:#f6dba1;font-size:16px}#info p{margin:10px 0 0}#seat{left:3vw;right:auto;width:310px}
+#badge{left:3vw;top:104px;font-size:12px;letter-spacing:1px;padding:8px 14px;background:#070d188a;border-radius:8px;border:1px solid #ffffff1c;color:#e8edf8;pointer-events:none}
+#badge i{display:inline-block;width:7px;height:7px;border-radius:100%;background:#85e9d2;box-shadow:0 0 11px #57fed9;margin-right:8px}
+#loader{inset:0;background:#080e18;display:grid;place-content:center;z-index:5;text-align:center;pointer-events:none}#loader.off{display:none}
+#dock{bottom:0;left:0;right:0;padding:64px 3vw 20px;background:linear-gradient(transparent,#050912e8 42%,#050912 100%);pointer-events:none}
+#dock>*{pointer-events:auto}.bar{justify-content:space-between;gap:10px}.title{font-weight:600;font-size:17px}.sub{color:#9da9ba;font-size:12px;margin-top:4px}
+.stats{gap:24px}.stat{gap:10px;color:#aeb9c9;font-size:12px;white-space:nowrap}.stat b{font:600 26px/1.3 system-ui;color:#ffe2ad}.stat:nth-child(2) b{color:#9ee9dd}
+#track{position:relative;margin:14px 0 8px;height:30px;display:flex;align-items:center}
+#rail{height:4px;background:#ffffff32;border-radius:4px;width:100%;position:relative}#fill{height:100%;width:0;background:#f3d59b;border-radius:4px;position:relative}#fill:after{position:absolute;content:"";width:12px;height:12px;right:-6px;top:-4px;border-radius:50%;background:#fff;box-shadow:0 0 11px #ffd99987}
+input{position:absolute;inset:0;width:100%;height:100%;opacity:0;margin:0;cursor:pointer}
+.pin{position:absolute;width:4px;height:12px;border-radius:2px;top:9px;background:#f7cc8a;transform:translateX(-50%)}
+#play{background:#fae0ae;color:#201805;border-radius:30px;padding:11px 22px;font-weight:700;min-width:112px}#play:hover{background:#fff1cf}
+.controls{gap:10px}.time{font-size:13px;font-family:monospace;gap:9px;margin-left:6px}.time span{color:#96a4b7}
+.jump{color:#dde2ec;font-size:13px;border:1px solid #ffffff26;padding:8px 13px}
+#hint{position:fixed;z-index:4;left:50%;transform:translateX(-50%);display:none;bottom:180px;padding:10px 18px;border-radius:9px;background:#101629de;white-space:nowrap}
+#start{position:fixed;z-index:2;top:56%;left:50%;transform:translate(-50%,-50%);background:#11131bd9;border:1px solid #ffe6ac7d;backdrop-filter:blur(9px);padding:13px 24px;border-radius:30px;color:#ffedc7;box-shadow:0 10px 40px #0007;font-weight:600}
+#start[hidden]{display:none}#start svg{fill:currentColor}
+@media(max-width:760px){.brand{font-size:14px;gap:6px}.brand small,.sub,.stat:last-child,#badge{display:none}.brand svg{width:20px}.switch button{padding:6px 8px;font-size:12px}nav{gap:3px}.stats{gap:11px}.stat{display:block}.stat b{display:block;font-size:19px}.title{font-size:14px}#top{padding-top:14px}#dock{padding-bottom:14px}#play{min-width:46px;padding:11px}#play span,.jump span{display:none}.controls{gap:3px}.time{font-size:11px;gap:4px;margin:0}.jump{padding:7px 8px}#info,#seat{top:67px;max-height:65vh;overflow:auto}#start{top:61%}}
+@media(max-height:550px){#top{padding:8px 2vw 22px}.brand small,.sub,#badge,#start{display:none}#dock{padding:24px 2vw 6px}.stat b{font-size:17px}#track{height:18px;margin:3px 0}.pin{top:3px}#play{padding:7px 14px}.title{font-size:13px}#info,#seat{max-height:66vh;overflow:auto;top:56px}}
+@media(max-width:420px){.brand{font-size:12px;letter-spacing:0}.brand svg{display:none}.switch button{padding:5px 6px;font-size:11px}}
+.late-pin{pointer-events:none;background:#ffda90!important}
+#retention{font-size:13px;border:1px solid #ffffff32;background:#101624dc;border-radius:9px;padding:9px 12px;color:#ffe2ab}
+#curveBox{position:fixed;z-index:4;right:3vw;top:80px;padding:16px;width:min(330px,94vw);max-height:calc(100vh - 105px);overflow:auto;background:#0a111ef5;border:1px solid #ffffff30;border-radius:16px;box-shadow:0 15px 50px #0009}
+#curveBox strong{font-size:15px;color:#ffe2ab}
+#curveBox p{font-size:12px;color:#abb7cc;margin:4px 0 10px}
+#curveBox button{width:100%;display:grid;grid-template-columns:51px 1fr 46px 51px;align-items:center;padding:9px 3px;text-align:right;font-size:12px}
+#curveBox button i{height:5px;background:#263a48;border-radius:5px}
+#curveBox button b{height:100%;display:block;background:#91dfd1;border-radius:5px}
+@media(max-width:760px){#retention{padding:6px 7px;font-size:12px}.brand svg{display:none}.brand{font-size:12px}#curveBox{top:62px}}
+@media(max-width:375px){.brand{display:none}#top{justify-content:center}}
+</style>
+<div id="room"></div><video id="movie" playsinline preload="auto"></video>
+<div id="loader">正在布置 500 个座位…</div>
+<header id="top"><div class="brand"><svg viewBox="0 0 32 32"><path d="M3 10 16 3l13 7v12l-13 7-13-7Z M3 10l13 7 13-7M16 17v12"/><path d="m9 7 13 7v11M10 26V14l12-7"/></svg><div>3D 试映厅<small>SCREEN 01</small></div></div>
+<nav><div class="switch"><button id="tour">巡游</button><button id="wide" class="on">影院</button><button id="above">俯瞰</button><button id="side">侧看</button></div>
+<button id="retention" aria-expanded="false">留存</button><button id="about" title="试映说明" aria-label="试映说明"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7v1"/></svg></button></nav></header>
+<div id="badge"><i></i><span id="state">全员入座</span></div>
+<button id="start"><svg viewBox="0 0 24 24"><path d="M6 3v18l15-9z"/></svg>开始放映</button>
+<div id="info"><strong>本场如何模拟离场</strong><p>本轮使用 500 个模拟画像。每到一个检查点，将累计留存期望四舍五入为人数，按每人该阶段的流失概率加权、不放回抽取离场者。座位和抽取种子固定，重播一致。</p><p id="method"></p><p>结果未经平台校准。选择巡游可自动切换机位。点击观众座位看个人概率，拖动画面改变视角，滚轮缩放。空格播放或暂停，左右键逐秒移动。</p></div>
+<div id="curveBox" hidden></div><div id="seat"></div><div id="hint"></div>
+<footer id="dock">
+<div class="bar"><div><div class="title">AI 视频预测</div><div class="sub" id="scope">AI 模拟</div></div>
+<div class="stats"><div class="stat">2 秒跳出率<b id="r2"></b></div><div class="stat">5 秒留存率<b id="r5"></b></div><div class="stat">已划走<b id="gone">0</b></div></div></div>
+<div id="track"><div id="rail"><div id="fill"></div></div><i class="pin" id="mark2"></i><i class="pin" id="mark5"></i><input id="seek" type="range" min="0" max="5" step="0.01" value="0" aria-label="进度"></div>
+<div class="bar"><div class="controls"><button id="play"></button><button id="reset" title="从头播放" aria-label="从头播放"><svg viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 2 8M4 4v6h6"/></svg></button><button id="sound" title="音量" aria-label="静音切换"></button><div class="time"><b id="elapsed">00:00</b><span id="dur">/ --:--</span></div></div><div class="controls"><button class="jump" id="j2">2s<span>跳出</span></button><button class="jump" id="j5">5s<span>留存</span></button><button id="speed">1×</button><button id="full" title="全屏" aria-label="全屏"><svg viewBox="0 0 24 24"><path d="M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6"/></svg></button></div></div></footer>
+</html>

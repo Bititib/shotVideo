@@ -29,6 +29,7 @@ export interface UserProfile {
   usedToday: number;
   remainingToday: number;
   hasActiveApiKey: boolean;
+  predictionAccess?: boolean;
   balance: number;
   isActive: number;
   createdAt: string;

@@ -17,6 +17,7 @@ const ModelHubPage = lazy(() => import('./pages/ModelHubPage'));
 const LandingPage = lazy(() => import('./pages/LandingPage'));
 const CanvasPage = lazy(() => import('./pages/CanvasPage'));
 const GeneralPage = lazy(() => import('./pages/analysis/GeneralPage'));
+const PredictionPage = lazy(() => import('./pages/prediction/PredictionPage'));
 const ChatPage = lazy(() => import('./pages/ChatPage'));
 const EcommercePage = lazy(() => import('./pages/analysis/EcommercePage'));
 const ImagePage = lazy(() => import('./pages/analysis/ImagePage'));
@@ -130,6 +131,7 @@ export default function App() {
           <Route path="/app/skills" element={<SkillsPage />} />
           <Route path="/app/community" element={<CommunityPage />} />
           <Route path="/app/general" element={<GeneralPage />} />
+          <Route path="/app/predictions" element={<PredictionPage />} />
           <Route path="/app/chat" element={<ChatPage />} />
           <Route path="/app/ecommerce" element={<EcommercePage />} />
           <Route path="/app/image" element={<ImagePage />} />
