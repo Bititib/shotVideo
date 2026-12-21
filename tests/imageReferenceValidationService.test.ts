@@ -5,6 +5,17 @@ import { InvalidImageReferenceError, validateAndNormalizeImageReferences } from 
 describe('image reference validation service', () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it('keeps a verified website JPEG at full detail without a second encode and leaves API normalization unchanged', async () => {
+    const photo = await sharp({ create: { width: 3900, height: 900, channels: 3, background: '#34789a' } }).jpeg().toBuffer();
+    const url = 'data:image/jpeg;base64,' + photo.toString('base64');
+    const web = { websiteBytes: 3 * 1024 ** 2 };
+    expect(await validateAndNormalizeImageReferences([url], web)).toEqual([url]);
+    const [api] = await validateAndNormalizeImageReferences([url]);
+    expect((await sharp(Buffer.from(api.split(',')[1], 'base64')).metadata()).width).toBe(2048);
+    const truncated = 'data:image/jpeg;base64,' + photo.subarray(0, Math.floor(photo.length / 2)).toString('base64');
+    await expect(validateAndNormalizeImageReferences([url, truncated], web)).rejects.toMatchObject({ index: 1 });
+  });
+
   it('decodes and normalizes a valid inline image to JPEG', async () => {
     const png = await sharp({
       create: { width: 4, height: 3, channels: 4, background: { r: 20, g: 40, b: 60, alpha: 1 } },

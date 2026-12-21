@@ -1,3 +1,9 @@
+import { getAuthSession, isCurrentAuthSession } from '../api/authSession';
+import { uploadLargeImage } from '../api/referenceImageUpload';
+import { REFERENCE_IMAGE_INPUT_BYTES, REFERENCE_IMAGE_DEFAULT_OUTPUT, REFERENCE_IMAGE_MJ_OUTPUT } from '../../../shared/referenceImage';
+import { HUSS_MJ_MODEL } from '../../../shared/hussMidjourney';
+
+export const REFERENCE_IMAGE_MAX_BYTES = REFERENCE_IMAGE_INPUT_BYTES;
 export const MOBILE_IMAGE_ACCEPT = [
   'image/jpeg',
   'image/png',
@@ -19,6 +25,16 @@ export interface NormalizeImageOptions {
   quality?: number;
   outputType?: NormalizedImageType;
   maxInputBytes?: number;
+  maxOutputBytes?: number;
+}
+
+export function referenceImageOptions(modelId?: string, maxBytes = Infinity) {
+  // 30 × 3 MiB becomes 120 MiB in JSON. HUSS MJ accepts one 10 MiB file.
+  const limit = modelId === HUSS_MJ_MODEL ? REFERENCE_IMAGE_MJ_OUTPUT : REFERENCE_IMAGE_DEFAULT_OUTPUT;
+  return {
+    maxInputBytes: REFERENCE_IMAGE_MAX_BYTES, maxDimension: 4096, quality: 0.93,
+    outputType: 'image/jpeg' as const, maxOutputBytes: Math.min(limit, Math.floor(maxBytes)),
+  };
 }
 
 export interface NormalizedImage {
@@ -193,55 +209,140 @@ async function decodeHeic(file: File, quality: number): Promise<Blob> {
   }
 }
 
-/**
- * Decode a phone photo, apply its display orientation, resize it and emit a
- * standards-compliant JPEG/PNG/WebP. HEIC support is loaded only when needed.
- */
-export async function normalizeImageFile(
-  file: File,
-  options: NormalizeImageOptions = {},
-): Promise<NormalizedImage> {
-  if (!isSupportedImageFile(file)) throw new Error('仅支持 JPG、JPEG、PNG、WebP、HEIC 或 HEIF 图片');
+/** Check compressed photos before allocating a full-size browser bitmap. */
+async function needsServerDecode(file: Blob, edge = 8192): Promise<boolean> {
+  if (file.size > 20 * 1024 * 1024) return true;
+  if (file.size < 24 || typeof file.slice(0, 1).arrayBuffer !== 'function') return false;
+  const view = new DataView(await file.slice(0, 64 * 1024).arrayBuffer());
+  return /^image\/tiff$/i.test(file.type) || largeRaster(view, edge);
+}
 
-  const maxInputBytes = options.maxInputBytes ?? 20 * 1024 * 1024;
-  if (file.size > maxInputBytes) {
-    throw new Error(`图片超过 ${Math.round(maxInputBytes / 1024 / 1024)}MB 上限`);
+function largeRaster(view: DataView, edge: number): boolean {
+  if (view.byteLength < 24) return false;
+  const large = (width: number, height: number) => width * height > 4096 ** 2 || Math.max(width, height) > edge;
+  if (view.getUint32(0) === 0x89504e47) return large(view.getUint32(16), view.getUint32(20));
+  if (view.getUint16(0) === 0x4749) return large(view.getUint16(6, true), view.getUint16(8, true));
+  if (view.getUint32(8) === 0x57454250 && view.byteLength >= 30) {
+    const type = view.getUint32(12);
+    if (type === 0x56503858) return large((view.getUint32(24, true) & 0xffffff) + 1, (view.getUint32(26, true) >>> 8) + 1);
+    if (type === 0x56503820) return large(view.getUint16(26, true) & 0x3fff, view.getUint16(28, true) & 0x3fff);
+    if (type === 0x5650384c) {
+      const bits = view.getUint32(21, true);
+      return large((bits & 0x3fff) + 1, ((bits >>> 14) & 0x3fff) + 1);
+    }
   }
-
-  const outputType = options.outputType ?? 'image/jpeg';
-  const quality = Math.max(0.1, Math.min(1, options.quality ?? 0.86));
-  const maxDimension = Math.max(1, Math.round(options.maxDimension ?? 2048));
-  const wasHeic = await isHeicFile(file);
-  const decodableBlob = wasHeic ? await decodeHeic(file, quality) : file;
-  const image = await loadImage(decodableBlob);
-
-  let width = image.naturalWidth || image.width;
-  let height = image.naturalHeight || image.height;
-  if (!width || !height) throw new Error('无法获取图片尺寸');
-  if (Math.max(width, height) > maxDimension) {
-    const scale = maxDimension / Math.max(width, height);
-    width = Math.max(1, Math.round(width * scale));
-    height = Math.max(1, Math.round(height * scale));
+  if (view.getUint16(0) === 0xffd8) {
+    for (let i = 2; i + 9 <= view.byteLength && view.getUint8(i) === 0xff;) {
+      const marker = view.getUint8(i + 1);
+      if (marker === 0xff) { i++; continue; }
+      if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker))
+        return large(view.getUint16(i + 5), view.getUint16(i + 7));
+      if (marker === 0xda || marker === 0xd9) break;
+      i += 2 + view.getUint16(i + 2);
+    }
+    // Large EXIF sections can place the size header beyond the prefix.
+    return true;
   }
+  return false;
+}
 
+async function resizeLocally(source: Blob, maxDimension: number, quality: number, outputType: NormalizedImageType, maxBytes: number) {
+  const image = await loadImage(source);
+  const w = image.naturalWidth || image.width, h = image.naturalHeight || image.height;
+  if (!w || !h) throw new Error('无法获取图片尺寸');
+  let scale = Math.min(1, maxDimension / Math.max(w, h));
   const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const context = canvas.getContext('2d');
-  if (!context) throw new Error('浏览器不支持图片转换');
-  if (outputType === 'image/jpeg') {
-    context.fillStyle = '#ffffff';
-    context.fillRect(0, 0, width, height);
+  try {
+    for (let round = 0; round < 6; round++) {
+      const width = canvas.width = Math.max(1, Math.round(w * scale));
+      const height = canvas.height = Math.max(1, Math.round(h * scale));
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('浏览器不支持图片转换');
+      context.imageSmoothingQuality = 'high';
+      if (outputType === 'image/jpeg') {
+        context.fillStyle = '#ffffff';
+        context.fillRect(0, 0, width, height);
+      }
+      context.drawImage(image, 0, 0, width, height);
+      let size = 0;
+      const qualities = outputType === 'image/png' ? [quality] : [quality, ...[0.87, 0.8].filter(q => q < quality)];
+      for (const q of qualities) {
+        const blob = await canvasToBlob(canvas, outputType, q);
+        size = blob.size;
+        if (!size || blob.type !== outputType) throw new Error('图片格式转换失败');
+        if (size <= maxBytes) return { blob, width, height };
+      }
+      scale *= 0.93 * Math.sqrt(maxBytes / size);
+    }
+    throw new Error('图片压缩后仍超出限制，请减少参考素材');
+  } finally {
+    canvas.width = canvas.height = 0;
+    image.removeAttribute('src');
   }
-  context.drawImage(image, 0, 0, width, height);
+}
 
-  const blob = await canvasToBlob(canvas, outputType, quality);
-  const dataUrl = await blobToDataUrl(blob);
-  const baseName = (file.name || 'image').replace(/\.[^.]+$/, '') || 'image';
-  const normalizedFile = new File([blob], `${baseName}.${outputExtension(outputType)}`, {
-    type: outputType,
-    lastModified: file.lastModified || Date.now(),
+// One active file per tab across all pickers, including Promise.all selections.
+let queue = Promise.resolve();
+export async function normalizeImageFile(file: File, options: NormalizeImageOptions = {}): Promise<NormalizedImage> {
+  if (!isSupportedImageFile(file)) throw new Error('仅支持 JPG、JPEG、PNG、WebP、HEIC 或 HEIF 图片');
+  if (!file.size) throw new Error('图片内容为空');
+  const maxInput = Math.min(REFERENCE_IMAGE_MAX_BYTES, options.maxInputBytes ?? REFERENCE_IMAGE_MAX_BYTES);
+  if (file.size > maxInput) throw new Error('图片超过 ' + Math.round(maxInput / 1024 / 1024) + 'MB 上限');
+  const session = getAuthSession();
+  const task = queue.then(async () => {
+    if (!isCurrentAuthSession(session)) throw new Error('登录状态已改变，请重新选择图片');
+    const outputType = options.outputType ?? 'image/jpeg';
+    const quality = Math.max(0.1, Math.min(1, options.quality ?? 0.93));
+    const edge = Math.min(4096, Math.max(1, Math.round(options.maxDimension ?? 4096)));
+    const limit = Math.min(REFERENCE_IMAGE_MJ_OUTPUT, Math.floor(options.maxOutputBytes ?? REFERENCE_IMAGE_DEFAULT_OUTPUT));
+    if (limit < 1) throw new Error('参考素材总大小超限，请减少素材');
+    const wasHeic = await isHeicFile(file);
+    const remote = await needsServerDecode(file);
+    const { blob, width, height } = remote && (session.token || file.size > 20 * 1024 * 1024)
+      ? await uploadLargeImage(file, edge, limit, session)
+      : await resizeLocally(wasHeic ? await decodeHeic(file, quality) : file, edge, quality, outputType, limit);
+    const dataUrl = await blobToDataUrl(blob);
+    if (!isCurrentAuthSession(session)) throw new Error('登录状态已改变，请重新选择图片');
+    const baseName = (file.name || 'image').replace(/\.[^.]+$/, '') || 'image';
+    const type = blob.type as NormalizedImageType;
+    const normalizedFile = new File([blob], baseName + '.' + outputExtension(type), {
+      type, lastModified: file.lastModified || Date.now(),
+    });
+    return { blob, file: normalizedFile, dataUrl, width, height, wasHeic };
   });
+  queue = task.then(() => {}, () => {});
+  return task;
+}
 
-  return { blob, file: normalizedFile, dataUrl, width, height, wasHeic };
+export async function fitReferenceBlob(blob: Blob, modelId?: string, maxBytes?: number): Promise<string> {
+  const options = referenceImageOptions(modelId, maxBytes);
+  if (!blob.size || !(blob instanceof File ? isSupportedImageFile(blob) : blob.type.startsWith('image/')))
+    throw new Error('原图不是有效图片，请重新上传');
+  if (blob.size > REFERENCE_IMAGE_MAX_BYTES) throw new Error('图片超过 500MB 上限');
+  const session = getAuthSession();
+  const fits = blob.size <= options.maxOutputBytes && /^(image\/jpeg|image\/png|image\/webp)$/i.test(blob.type)
+    && !await needsServerDecode(blob, options.maxDimension);
+  if (!isCurrentAuthSession(session)) throw new Error('登录状态已改变，请重新选择图片');
+  if (fits) return blobToDataUrl(blob);
+  return (await normalizeImageFile(blob instanceof File ? blob : new File([blob], 'reference', { type: blob.type }), options)).dataUrl;
+}
+
+export async function fitReferenceDataUrl(value: string, modelId?: string, maxBytes?: number): Promise<string> {
+  if (!value.startsWith('data:image/')) return value;
+  const options = referenceImageOptions(modelId, maxBytes);
+  const start = value.indexOf(',') + 1;
+  const bytes = Math.floor((value.length - start) * 3 / 4) - (value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0);
+  if (bytes > REFERENCE_IMAGE_MAX_BYTES) throw new Error('图片超过 500MB 上限');
+  if (bytes <= options.maxOutputBytes) {
+    // A highly compressible panorama from an older draft can be small on
+    // disk and still exceed the eventual decoder's pixel limits.
+    if (bytes < 24) return value;
+    const prefix = atob(value.slice(start, start + 4096));
+    const header = Uint8Array.from(prefix, c => c.charCodeAt(0));
+    if (!largeRaster(new DataView(header.buffer), options.maxDimension)) return value;
+  }
+  const session = getAuthSession();
+  const blob = await (await fetch(value)).blob();
+  if (!isCurrentAuthSession(session)) throw new Error('登录状态已改变，请重新选择图片');
+  return fitReferenceBlob(blob, modelId, maxBytes);
 }

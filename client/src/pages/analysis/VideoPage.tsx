@@ -48,7 +48,9 @@ import { getSiYueTianC2Model } from '../../../../shared/siYueTianVideoC2';
 import { formatBeijingTime } from '../../../../shared/time';
 import { isOmniVideoEditModel, isSnumomGrokImagineVideoModel, isWxHaidiYueVideoModel, SNUMOM_SD_MINI_MODEL, snumomSdMiniSecondsForResolution, WX_HAIDIYUE_FACE_SPLIT_MODEL, WX_HAIDIYUE_MULTIMODAL_MODEL } from '../../utils/videoModelCapabilities';
 import { getContentFailureInfo } from '../../utils/contentFailure';
-import { findUnreadableImageIndexes, isSupportedImageFile, MOBILE_IMAGE_ACCEPT, normalizeImageFile } from '../../utils/imageNormalization';
+import { findUnreadableImageIndexes, isSupportedImageFile, MOBILE_IMAGE_ACCEPT } from '../../utils/imageNormalization';
+import { useReferenceFiles } from '../useReferenceFiles';
+import { prepareVideoImages, loadHandoffImage } from './referenceImageSubmission';
 import { groupTt25ModelCards, tt25Resolution, type VideoModelCard } from '../../utils/tt25ModelCards';
 import { VIDEO_PROMPT_MODES, type VideoPromptOptimizeMode } from '../../../../shared/studioSkills';
 
@@ -477,16 +479,13 @@ export default function VideoPage() {
       if (handoff.referenceUrl.startsWith('data:')) {
         setImageInputs([{ value: handoff.referenceUrl }]);
       } else {
-        fetch(handoff.referenceUrl)
-          .then(res => res.blob())
-          .then(blob => new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject();
-            reader.onerror = () => reject(reader.error);
-            reader.readAsDataURL(blob);
-          }))
-          .then(dataUrl => setImageInputs([{ value: dataUrl }]))
-          .catch(() => {});
+        loadingReferences.current++;
+        readingImages.current = true;
+        setImportingImages(true);
+        loadHandoffImage(handoff.referenceUrl, selectedModel)
+          .then(dataUrl => setImageInputs(previous => previous.length ? previous : [{ value: dataUrl }]))
+          .catch(error => setError(error?.message || '参考图片读取失败'))
+          .finally(() => { loadingReferences.current--; readingImages.current = false; setImportingImages(false); });
       }
     }
   }, []);
@@ -1243,21 +1242,34 @@ export default function VideoPage() {
 
   }, [selectedModel, resolution, currentModel?.id]);
 
-  /** 标准化手机参考图：HEIC/HEIF 按需解码，其余格式统一缩放为 JPEG。 */
-  const compressImage = async (file: File, maxSize = 768, quality = 0.7): Promise<string> => {
-    const normalized = await normalizeImageFile(file, {
-      maxDimension: maxSize,
-      quality,
-      outputType: 'image/jpeg',
-      maxInputBytes: 20 * 1024 * 1024,
-    });
-    return normalized.dataUrl;
-  };
-
   const matchingRef = useRef(false);
   const matching = useDraftMatching();
   const addedReferences = useRef(false);
   const loadingReferences = useRef(0);
+  const readingImages = useRef(false);
+  const readImages = useReferenceFiles();
+  const [importingImages, setImportingImages] = useState(false);
+  const imageContext = { imageInputs, firstFrame, lastFrame, selectedModel, hasExplicitFrameMention, owner: quoteUser?.id };
+  const latestImages = useRef(imageContext);
+  latestImages.current = imageContext;
+  const compressImages = async (files: File[]) => {
+    if (readingImages.current || checkingSubmission.current) throw new Error('正在处理上一次操作，请稍候');
+    readingImages.current = true;
+    setImportingImages(true);
+    try {
+      return await readImages(files, selectedModel, ({ dataUrl }, file) => {
+        const latest = latestImages.current;
+        if (latest.owner !== imageContext.owner || latest.selectedModel !== selectedModel || latest.imageInputs !== imageInputs
+          || latest.firstFrame !== firstFrame || latest.lastFrame !== lastFrame || latest.hasExplicitFrameMention !== hasExplicitFrameMention) {
+          throw new Error('参考图片、首尾帧或模型已变化，请重新添加');
+        }
+        return { url: dataUrl, name: file.name };
+      });
+    } finally {
+      readingImages.current = false;
+      setImportingImages(false);
+    }
+  };
   const readFiles = (read: (files: FileList | null) => Promise<void>) => async (files: FileList | null) => {
     if (matchingRef.current) { setError('正在匹配素材，请稍后再添加'); return; }
     loadingReferences.current++;
@@ -1281,7 +1293,7 @@ export default function VideoPage() {
       first || !!firstFrame, !first || !!lastFrame);
     if (issue) { setError(issue); return; }
     try {
-      const value = await compressImage(file);
+      const [{ url: value }] = await compressImages([file]);
       if (first && !firstFrame && lastFrame) {
         const oldSlots = [...referenceImages.map((_, i) => i + 1), referenceImages.length + 2];
         setPrompt(previous => remapVideoPromptReferences(previous, '图', oldSlots));
@@ -1308,12 +1320,8 @@ export default function VideoPage() {
     const issue = referenceError(selectedModel, referenceImages.length + valid.length);
     if (issue) { setError(issue); return; }
     if (valid.length === 0) return;
-    if (valid.find(f => f.size > 20 * 1024 * 1024)) { setError('参考图超过 20MB'); return; }
     try {
-      const compressed = await Promise.all(valid.map(async f => ({
-        url: await compressImage(f),
-        name: f.name
-      })));
+      const compressed = await compressImages(valid);
       setImageInputs(prev => [...prev, ...compressed.map(c => ({ value: c.url, title: c.name }))]);
       addedReferences.current = true;
       setError(null);
@@ -1566,7 +1574,7 @@ export default function VideoPage() {
   const latestDraft = useRef(draft);
   latestDraft.current = draft;
   const smartReference = <SmartReference {...matching.props} modelId={selectedModel} prompt={prompt} current={currentAssets} limits={limits} compact={phone} paused={showAssetPicker}
-    disabled={replicationLoading || optimizingPrompt || !currentModel?.available || matchingAssets}
+    disabled={replicationLoading || optimizingPrompt || !currentModel?.available || matchingAssets || importingImages}
     onApply={async result => {
       const { additions, isCurrent } = result;
       if (matchingRef.current || checkingSubmission.current || loadingReferences.current) throw new Error('正在处理上一次操作，请稍候');
@@ -1625,7 +1633,11 @@ export default function VideoPage() {
     if (checkingSubmission.current) return;
     checkingSubmission.current = true;
     let unreadableImageIndexes: number[];
-    try { unreadableImageIndexes = await findUnreadableImageIndexes(referenceImages); }
+    let prepared: Awaited<ReturnType<typeof prepareVideoImages>>;
+    try {
+      prepared = await prepareVideoImages(selectedModel, referenceImages, firstFrame, lastFrame, [...referenceVideos, ...referenceAudios]);
+      unreadableImageIndexes = await findUnreadableImageIndexes(prepared.images);
+    } catch (error: any) { setError(error?.message || '参考图处理失败'); return; }
     finally { checkingSubmission.current = false; }
     if (latestDraft.current !== draft || loadingReferences.current) {
       setError('提示词、素材或模型已变化，请核对后重新提交'); return;
@@ -1691,11 +1703,11 @@ export default function VideoPage() {
         aspect_ratio: aspectRatio,
         video_length: duration,
         resolution,
-        reference_images: referenceImages.length > 0 ? referenceImages : undefined,
+        reference_images: prepared.images.length > 0 ? prepared.images : undefined,
         reference_videos: referenceVideos.length > 0 ? referenceVideos : undefined,
         audio_urls: referenceAudios.length > 0 ? referenceAudios : undefined,
-        first_frame: firstFrame || undefined,
-        last_frame: lastFrame || undefined,
+        first_frame: prepared.first || undefined,
+        last_frame: prepared.last || undefined,
         face_processing: isHmStudioVideoModel(selectedModel) ? false : undefined,
         local_face_processed: isHmStudioVideoModel(selectedModel) ? false : allImagesLocallyProcessed,
         compliance_enabled: ['sd2-c7', 'seedance-2.0-720p', 'seedance-2.0-fast-720p'].includes(selectedModel) ? complianceEnabled : undefined,
@@ -2220,8 +2232,8 @@ export default function VideoPage() {
                     if (variant && !selectModel(variant.id)) return;
                     setResolution(value);
                   }} options={RESOLUTIONS} />
-                  <button aria-label={`上传参考图片，最多 ${maxRefs} 张`} onClick={() => fileInputRef.current?.click()} className="flex items-center gap-1.5 bg-white/[0.04] hover:bg-white/[0.08] rounded-lg px-2.5 py-1.5 text-[11px] text-zinc-300 transition-colors border border-white/5 hover:border-white/10">
-                    <Upload className="w-3 h-3 text-indigo-400" /> 参考图 ({referenceImages.length}/{maxRefs})
+                  <button aria-label={`上传参考图片，最多 ${maxRefs} 张`} title="单张不超过 500 MB，自动压缩" disabled={importingImages} onClick={() => fileInputRef.current?.click()} className="flex items-center gap-1.5 bg-white/[0.04] hover:bg-white/[0.08] rounded-lg px-2.5 py-1.5 text-[11px] text-zinc-300 transition-colors border border-white/5 hover:border-white/10">
+                    <Upload className="w-3 h-3 text-indigo-400" /> {importingImages ? '图片处理中…' : `参考图 (${referenceImages.length}/${maxRefs})`}
                   </button>
                   <div className="group relative flex items-center">
                     <HelpCircle className="w-3.5 h-3.5 text-zinc-500 hover:text-zinc-300 transition-colors cursor-help" />
@@ -2257,11 +2269,11 @@ export default function VideoPage() {
                   )}
                   {hasFrameInputs && (
                     <>
-                      <button data-frame onClick={() => firstFrameInputRef.current?.click()} className="flex items-center gap-1.5 bg-white/[0.04] hover:bg-white/[0.08] rounded-lg px-2.5 py-1.5 text-[11px] text-zinc-300 transition-colors border border-white/5 hover:border-white/10">
+                      <button data-frame disabled={importingImages} title="单张不超过 500 MB，自动压缩" onClick={() => firstFrameInputRef.current?.click()} className="flex items-center gap-1.5 bg-white/[0.04] hover:bg-white/[0.08] rounded-lg px-2.5 py-1.5 text-[11px] text-zinc-300 transition-colors border border-white/5 hover:border-white/10">
                         <Upload className="w-3 h-3 text-emerald-400" /> 首帧 {firstFrame ? '(已上传)' : ''}
                       </button>
                       <input ref={firstFrameInputRef} type="file" accept={MOBILE_IMAGE_ACCEPT} className="hidden" onChange={e => { void uploadFrame('first')(e.target.files); e.target.value = ''; }} />
-                      <button data-frame onClick={() => lastFrameInputRef.current?.click()} className="flex items-center gap-1.5 bg-white/[0.04] hover:bg-white/[0.08] rounded-lg px-2.5 py-1.5 text-[11px] text-zinc-300 transition-colors border border-white/5 hover:border-white/10">
+                      <button data-frame disabled={importingImages} title="单张不超过 500 MB，自动压缩" onClick={() => lastFrameInputRef.current?.click()} className="flex items-center gap-1.5 bg-white/[0.04] hover:bg-white/[0.08] rounded-lg px-2.5 py-1.5 text-[11px] text-zinc-300 transition-colors border border-white/5 hover:border-white/10">
                         <Upload className="w-3 h-3 text-amber-400" /> 尾帧 {lastFrame ? '(已上传)' : ''}
                       </button>
                       <input ref={lastFrameInputRef} type="file" accept={MOBILE_IMAGE_ACCEPT} className="hidden" onChange={e => { void uploadFrame('last')(e.target.files); e.target.value = ''; }} />
@@ -2628,12 +2640,12 @@ export default function VideoPage() {
                   />
 
                   {/* 圆形发送按钮 */}
-                  {!phone && <button onClick={handleGenerate} disabled={matching.pending || matchingAssets || replicationLoading || unavailableRequestedModel || !prompt.trim() || Boolean(quoteUser && (!videoQuote.quote || videoQuote.loading))}
+                  {!phone && <button onClick={handleGenerate} disabled={importingImages || matching.pending || matchingAssets || replicationLoading || unavailableRequestedModel || !prompt.trim() || Boolean(quoteUser && (!videoQuote.quote || videoQuote.loading))}
                     className="absolute right-3 bottom-3 w-11 h-11 rounded-full flex items-center justify-center transition-all bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white shadow-lg shadow-indigo-500/20 disabled:opacity-30 disabled:cursor-not-allowed z-10" aria-label="开始生成视频">
                     <Play className="w-4 h-4 ml-0.5" />
                   </button>}
                 </div>
-                {phone && <button className="ph-generate" type="button" aria-label="开始生成视频" disabled={matching.pending || matchingAssets || replicationLoading || unavailableRequestedModel || !prompt.trim() || Boolean(quoteUser && (!videoQuote.quote || videoQuote.loading))} onClick={handleGenerate}>
+                {phone && <button className="ph-generate" type="button" aria-label="开始生成视频" disabled={importingImages || matching.pending || matchingAssets || replicationLoading || unavailableRequestedModel || !prompt.trim() || Boolean(quoteUser && (!videoQuote.quote || videoQuote.loading))} onClick={handleGenerate}>
                   <Sparkles size={19}/>生成视频{quoteUser && videoQuote.quote && !videoQuote.loading && ' · ¥'+videoQuote.quote.cost.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:6})}
                 </button>}
                 <div aria-live="polite" className="ph-video-quote flex flex-wrap items-center justify-between gap-2 px-2 pt-2 text-xs text-[#765b47]">

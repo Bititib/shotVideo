@@ -5,7 +5,8 @@ import { analysisApi } from '../../api/analysis';
 import { ResultSection, CopyButton, LoadingOverlay } from '../../components/UIComponents';
 import ModelSelector from '../../components/ModelSelector';
 import { useAuthGuard } from '../../hooks/useAuthGuard';
-import { isSupportedImageFile, MOBILE_IMAGE_ACCEPT, normalizeImageFile } from '../../utils/imageNormalization';
+import { isSupportedImageFile, MOBILE_IMAGE_ACCEPT } from '../../utils/imageNormalization';
+import { useReferenceFiles } from '../useReferenceFiles';
 
 export default function AccountPage() {
   const guard = useAuthGuard();
@@ -22,23 +23,24 @@ export default function AccountPage() {
   const [genCoverLoading, setGenCoverLoading] = useState(false);
   const [selectedModel, setSelectedModel] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
+  const [importing, setImporting] = useState(false);
+  const readImages = useReferenceFiles();
 
   const addFiles = async (newFiles: File[]) => {
-    const valid = newFiles.filter(isSupportedImageFile).filter(f => f.size <= 10 * 1024 * 1024).slice(0, 5 - files.length);
+    if (importing || isAnalyzing) return;
+    const valid = newFiles.filter(isSupportedImageFile);
+    if (valid.length + files.length > 5) { setError('最多上传 5 张截图'); return; }
     if (valid.length === 0) return;
+    setImporting(true);
     try {
-      const normalized = await Promise.all(valid.map(file => normalizeImageFile(file, {
-        maxDimension: 2048,
-        quality: 0.9,
-        outputType: 'image/jpeg',
-        maxInputBytes: 10 * 1024 * 1024,
-      })));
-      setFiles(p => [...p, ...normalized.map(item => item.file)].slice(0, 5));
-      setPreviewUrls(p => [...p, ...normalized.map(item => URL.createObjectURL(item.blob))].slice(0, 5));
+      const normalized = await readImages(valid, selectedModel, image => image.file);
+      const previews = normalized.map(file => URL.createObjectURL(file));
+      setFiles(p => [...p, ...normalized]);
+      setPreviewUrls(p => [...p, ...previews]);
       setError(null);
     } catch (error: any) {
       setError(error?.message || '图片读取失败');
-    }
+    } finally { setImporting(false); }
   };
 
   const removeFile = (i: number) => {
@@ -96,9 +98,9 @@ export default function AccountPage() {
             </div>
           </div>
 
-          <input ref={fileRef} type="file" accept={MOBILE_IMAGE_ACCEPT} multiple className="hidden" onChange={e => { if (e.target.files) void addFiles(Array.from(e.target.files)); e.target.value = ''; }} />
+          <input disabled={importing} ref={fileRef} type="file" accept={MOBILE_IMAGE_ACCEPT} multiple className="hidden" onChange={e => { if (e.target.files) void addFiles(Array.from(e.target.files)); e.target.value = ''; }} />
           <div className="mb-4">
-            <label className="block text-xs font-semibold text-zinc-400 mb-2 uppercase tracking-wider">主页截图 (最多5张)</label>
+            <label className="block text-xs font-semibold text-zinc-400 mb-2 uppercase tracking-wider">{importing ? '截图处理中…' : '主页截图（最多 5 张，单张 ≤ 500 MB）'}</label>
             <div className="border border-dashed border-white/10 rounded-2xl p-3 min-h-[120px] hover:border-emerald-500/30 cursor-pointer transition-colors"
               onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); void addFiles(Array.from(e.dataTransfer.files)); }}
               onClick={() => files.length === 0 && fileRef.current?.click()}>
@@ -127,11 +129,11 @@ export default function AccountPage() {
           {error && <div className="mb-4 bg-red-500/10 border border-red-500/20 rounded-xl px-4 py-3 text-sm text-red-400">{generationProblemSummary(error)}</div>}
 
           <div className="flex gap-3 mt-auto">
-            <button onClick={handleAnalyze} disabled={(!handle && files.length === 0) || isAnalyzing} className="flex-1 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-medium py-3 rounded-xl transition-all disabled:opacity-50 flex items-center justify-center gap-2">
+            <button onClick={handleAnalyze} disabled={(!handle && files.length === 0) || isAnalyzing || importing} className="flex-1 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-medium py-3 rounded-xl transition-all disabled:opacity-50 flex items-center justify-center gap-2">
               {isAnalyzing ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Wand2 className="w-4 h-4" />}
               {isAnalyzing ? 'AI 分析中...' : '全方位分析'}
             </button>
-            <button onClick={reset} className="px-4 py-3 bg-white/5 hover:bg-white/10 rounded-xl text-sm transition-colors">重置</button>
+            <button disabled={importing} onClick={reset} className="px-4 py-3 bg-white/5 hover:bg-white/10 rounded-xl text-sm transition-colors">重置</button>
           </div>
         </div>
       </div>

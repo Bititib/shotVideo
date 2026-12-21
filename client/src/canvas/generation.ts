@@ -1,4 +1,5 @@
 import { notifyUndo } from '../api/generationUndo';
+import { generatedImageReference } from '../api/imageGen';
 import { HUSS_MJ_MODEL, hussMjOptions, type HussMjOptions } from '../../../shared/hussMidjourney';
 import { publicGenerationEvent, publicGenerationError } from '../../../shared/generationMessages';
 import { uid, type CanvasNode } from './model';
@@ -60,14 +61,8 @@ export function applyPendingGeneration(node: CanvasNode, data: { status?: string
   if (node.job.progress === progress && node.job.message === message) return node;
   return { ...node, job: { ...node.job, progress, message } };
 }
-export async function referenceDataUrl(src: string): Promise<string> {
-  if (src.startsWith('data:image/')) return src;
-  const response = await fetch(src.startsWith('/api/media/') ? src : `/api/image-gen/download?url=${encodeURIComponent(src)}`, { headers: { Authorization: `Bearer ${localStorage.getItem('token') || ''}` } });
-  if (!response.ok) throw new Error('参考图片读取失败，请重新导入图片后再试');
-  const blob = await response.blob();
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = () => reject(reader.error); reader.readAsDataURL(blob);
-  });
+export function referenceDataUrl(src: string, modelId?: string, maxBytes?: number): Promise<string> {
+  return generatedImageReference(src, modelId, maxBytes);
 }
 
 export function canvasImageParameters(options: {model:string;count?:number;resolution:string;mjOptions?:HussMjOptions;routingLimits?:{qualities:string[]}}) {

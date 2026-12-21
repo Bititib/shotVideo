@@ -8,7 +8,7 @@ import { analysisApi } from '../../api/analysis';
 import { PromptDisplay, ResultSection, TagList, LoadingOverlay } from '../../components/UIComponents';
 import ModelSelector from '../../components/ModelSelector';
 import { useAuthGuard } from '../../hooks/useAuthGuard';
-import { isSupportedImageFile, MOBILE_IMAGE_ACCEPT, normalizeImageFile } from '../../utils/imageNormalization';
+import { isSupportedImageFile, MOBILE_IMAGE_ACCEPT, normalizeImageFile, referenceImageOptions } from '../../utils/imageNormalization';
 
 type ImageImport = { images: string[]; audioUrl?: string; audioTitle?: string };
 
@@ -88,7 +88,7 @@ export default function ImagePage() {
   const handleFile = async (file: File) => {
     reset(); const current = operation.current; setIsFetchingUrl(true);
     try {
-      const normalized = await normalizeImageFile(file, { maxDimension: 2048, quality: 0.9, outputType: 'image/jpeg', maxInputBytes: 10 * 1024 * 1024 });
+      const normalized = await normalizeImageFile(file, referenceImageOptions(selectedModel));
       if (current === operation.current) setSources([{ url: blobUrl(normalized.blob), file: normalized.file }]);
     } catch (e: any) { if (current === operation.current) setError(e.message); }
     finally { if (current === operation.current) setIsFetchingUrl(false); }
@@ -118,9 +118,7 @@ export default function ImagePage() {
         let file = sources[index].file;
         if (!file) {
           const blob = await api.post<Blob>('/proxy/image', { url: sources[index].url }, { responseType: 'blob', timeoutMs: 30000 });
-          file = (await normalizeImageFile(new File([blob], 'image-' + (index + 1) + '.jpg', { type: blob.type }), {
-            maxDimension: 2048, quality: 0.9, outputType: 'image/jpeg', maxInputBytes: 10 * 1024 * 1024,
-          })).file;
+          file = (await normalizeImageFile(new File([blob], 'image-' + (index + 1) + '.jpg', { type: blob.type }), referenceImageOptions(selectedModel))).file;
         }
         if (current !== operation.current) return;
         form.append('files', file);
@@ -169,7 +167,7 @@ export default function ImagePage() {
                 <button disabled={isAnalyzing} onClick={e => { e.stopPropagation(); reset(); }} className="absolute top-2 right-2 bg-red-500/80 p-1.5 rounded-full"><X className="w-3 h-3" /></button>
               </div>
             ) : (
-              <div className="text-center"><UploadCloud className="w-8 h-8 text-zinc-600 mx-auto mb-2" /><p className="text-xs text-zinc-500">拖拽或点击上传图片</p><p className="text-[10px] text-zinc-600 mt-1">支持 JPG/PNG/WebP/HEIC/HEIF，最大10MB</p></div>
+              <div className="text-center"><UploadCloud className="w-8 h-8 text-zinc-600 mx-auto mb-2" /><p className="text-xs text-zinc-500">拖拽或点击上传图片</p><p className="text-[10px] text-zinc-600 mt-1">支持 JPG/PNG/WebP/HEIC/HEIF，最大 500 MB，自动压缩</p></div>
             )}
           </div>
 

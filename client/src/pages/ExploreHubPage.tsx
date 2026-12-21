@@ -18,6 +18,7 @@ import { showcaseApi, type ShowcaseWork } from '../api/showcase';
 import { fetchVideoModels, getCachedVideoModels, type VideoModel } from '../api/video';
 import { fetchImageModels, getCachedImageModels, imageReferenceLimit, type ImageModel } from '../api/imageGen';
 import DurationRulerPopover from '../components/DurationRulerPopover';
+import { fitReferenceBlob, isSupportedImageFile, MOBILE_IMAGE_ACCEPT, REFERENCE_IMAGE_MAX_BYTES } from '../utils/imageNormalization';
 
 interface GalleryCardItem {
   id: string;
@@ -169,19 +170,6 @@ function getSupportedVideoDurations(model?: VideoModel): number[] {
 
 function homeMedia(src?: string): DraftMedia {
   return { image: src ? [{ value: src }] : [], video: [], audio: [] };
-}
-
-function readHomeImage(file: Blob) {
-  return new Promise<string>((resolve, reject) => {
-    if (!file.type.startsWith('image/') || file.size > 20 * 1024 * 1024) {
-      reject(new Error('请使用 20 MB 以内的图片'));
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error('参考图读取失败，请重新选择'));
-    reader.readAsDataURL(file);
-  });
 }
 
 export default function ExploreHubPage() {
@@ -442,7 +430,12 @@ export default function ExploreHubPage() {
     readingRef.current = true;
     setReading(true);
     try {
-      const images = await Promise.all(files.map(async file => ({ value: await readHomeImage(file), title: file.name })));
+      if (files.some(file => !isSupportedImageFile(file) || file.size > REFERENCE_IMAGE_MAX_BYTES))
+        throw new Error('请选择单张 500 MB 以内的图片');
+      const images = [];
+      for (const file of files) {
+        images.push({ value: await fitReferenceBlob(file, currentModel?.id), title: file.name });
+      }
       if (latestDraft.current?.media !== media || latestDraft.current.owner !== user?.id) return;
       setMedia({ ...media, image: [...media.image, ...images] });
       matching.attached();
@@ -551,7 +544,7 @@ export default function ExploreHubPage() {
           if (item.value.startsWith('data:image/')) return item;
           const response = await fetch(item.value);
           if (!response.ok) throw new Error('参考图读取失败，请重新选择');
-          return { ...item, src: item.value, value: await readHomeImage(await response.blob()) };
+          return { ...item, src: item.value, value: await fitReferenceBlob(await response.blob(), currentModel?.id) };
         }));
         if (latestDraft.current !== draft) return;
         references = { ...media, image };
@@ -621,14 +614,14 @@ export default function ExploreHubPage() {
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/*"
+                accept={'image/*,' + MOBILE_IMAGE_ACCEPT}
                 multiple
                 onChange={handleUploadFile}
                 className="hidden"
               />
               <button type="button" disabled={!canUpload || reading || matching.pending}
                 onClick={() => fileInputRef.current?.click()}
-                title={canUpload ? '上传首帧或参考图' : limits.image ? '参考素材已达上限' : '当前模型不支持上传参考图'}
+                title={canUpload ? '上传首帧或参考图，单张 ≤500 MB，自动压缩' : limits.image ? '参考素材已达上限' : '当前模型不支持上传参考图'}
                 className="shrink-0 w-11 h-11 rounded-lg lx-pill flex items-center justify-center border lx-border cursor-pointer disabled:opacity-40">
                 <Plus className="w-5 h-5" />
               </button>

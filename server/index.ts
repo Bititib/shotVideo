@@ -1,6 +1,7 @@
 import { initGenerationUndo } from './services/generationUndo.js';
 import { resumeUndoWindows } from './services/generationUndoRecovery.js';
 import { cleanupVideoUploads } from './routes/videoUploads.js';
+import { cleanupReferenceImageUploads } from './routes/referenceImages.js';
 import { startMusicWorker } from './services/musicGenerationService.js';
 import { startImageAnalysisWorker } from './services/imageAnalysisJobs.js';
 import { startUpstreamPriceMonitorScheduler } from './services/priceMonitorService.js';
@@ -62,6 +63,9 @@ async function main() {
   const cleanInbox = () => cleanupVideoUploads().catch(e => console.error('[upload-cleanup]', e.message));
   void cleanInbox();
   setInterval(cleanInbox, 3600_000).unref();
+  const cleanImages = () => cleanupReferenceImageUploads().catch(e => console.error('[image-upload-cleanup]', e.message));
+  void cleanImages();
+  setInterval(cleanImages, 5 * 60_000).unref();
 }
 
 main().catch(err => {

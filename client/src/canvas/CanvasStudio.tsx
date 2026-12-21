@@ -22,7 +22,9 @@ import { contentApi } from '../api/content';
 import { api } from '../api/client';
 import { analysisApi } from '../api/analysis';
 import { downloadGeneratedImage } from '../api/imageGen';
-import { normalizeImageFile, isSupportedImageFile } from '../utils/imageNormalization';
+import { normalizeImageFile, isSupportedImageFile, referenceImageOptions, REFERENCE_IMAGE_MAX_BYTES } from '../utils/imageNormalization';
+import { referenceImageBudget } from '../utils/referenceImageBudget';
+import { getAuthSession, isCurrentAuthSession } from '../api/authSession';
 import { startPolling } from '../utils/polling';
 import GeneratorPanel from './GeneratorPanel';
 import CanvasNodeCard, { type CanvasNodeActions } from './CanvasNodeCard';
@@ -105,6 +107,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
   const [snap, setSnap] = useState(false);
   const [dark, setDark] = useState(() => localStorage.getItem('canvas-theme') !== 'light');
   const [importing, setImporting] = useState(false);
+  const importLock = useRef(false);
   const surface = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const importAt = useRef<Point | undefined>(undefined);
@@ -594,42 +597,59 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
   }, []);
 
   const importFiles = async (files: File[], at = center(), intent?: AssetIntent | null, folder?: string) => {
-    if (importing || !files.length) return;
+    if (!files.length) return;
+    if (importLock.current) { setNotice('正在导入素材，请等待完成后再添加。'); return; }
     const target = intent && (intent.pending?.target ?? docRef.current.nodes.find(node => node.id === intent.id));
     const selectedModel = target && (docRef.current.drafts?.[intent?.pending?.draftKey ?? target.id]?.model || target.model);
     const registeredModel = getCachedVideoModels().find(m => m.id === selectedModel);
     const importLimit = registeredModel?.strictReferences ? registeredModel.routingLimits?.maxReferences ?? 50 : isZhiyingVideoModel(selectedModel) ? 50 : 20;
     if (files.length > importLimit) { setNotice(`每次最多导入 ${importLimit} 个素材，请分批选择。`); return; }
+    const oversized = intent?.mode === 'reference' && files.find(file => isSupportedImageFile(file) && file.size > REFERENCE_IMAGE_MAX_BYTES);
+    if (oversized) { setNotice(`${oversized.name} 超过 500 MB，本次未添加参考素材，请重新选择。`); return; }
     const selectionAtStart = selectedRef.current.join(',');
+    const projectId = docRef.current.id;
+    const session = getAuthSession();
+    const stillCurrent = () => mounted.current && docRef.current.id === projectId && isCurrentAuthSession(session);
+    importLock.current = true;
     setImporting(true);
     const imported: CanvasNode[] = [], failures: string[] = [];
+    let failedImage = false;
     for (const [i, file] of files.entries()) {
+      if (!stillCurrent()) break;
       try {
         const position = { x: at.x + (i % 3) * 468, y: at.y + Math.floor(i / 3) * 330 };
-        if (isSupportedImageFile(file) || file.type === 'image/gif') {
-          const image = await normalizeImageFile(file, { maxInputBytes: 20 * 1024 * 1024, maxDimension: 2560 });
+        if (isSupportedImageFile(file)) {
+          if (file.size > REFERENCE_IMAGE_MAX_BYTES) throw new Error('单张原图不能超过 500 MB');
+          const image = await normalizeImageFile(file, referenceImageOptions(selectedModel || undefined));
           imported.push({ ...studioNode('image', position), title: file.name, generator: false, src: image.dataUrl });
         } else if (['video/mp4', 'video/webm', 'audio/mpeg', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'audio/webm'].includes(file.type) && file.size <= 40 * 1024 * 1024) {
           const src = await new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = () => reject(reader.error); reader.readAsDataURL(file); });
           imported.push({ ...studioNode(file.type.startsWith('audio/') ? 'audio' : 'video', position), title: file.name, src });
-        } else throw new Error('图片限 20 MB，MP4 / WebM 视频限 40 MB');
-      } catch { failures.push(file.name); }
+        } else throw new Error('请使用常见图片（单张 ≤500 MB）、MP4 / WebM 视频或 MP3 / WAV / OGG 音频（≤40 MB）');
+      } catch (error) {
+        failedImage ||= isSupportedImageFile(file);
+        failures.push(file.name + '（' + (error instanceof Error ? publicGenerationError(error.message) : '文件读取失败') + '）');
+      }
     }
+    importLock.current = false;
     if (!mounted.current) return;
+    setImporting(false);
+    if (!stillCurrent()) { setNotice('画布或登录账号已变化，未导入素材。'); return; }
+    if (failedImage && intent?.mode === 'reference' && imported.length) {
+      // Never shift @Image slots or promote a last frame to first after a failed import.
+      setNotice(`${failures.length} 个文件未能导入，本次未添加参考素材，避免引用错位。请检查 ${failures.join('、')}`);
+      return;
+    }
     if (folder) imported.forEach(n=>{n.assetFolder=folder;});
     const keepFocus = selectedRef.current.join(',') === selectionAtStart;
     if (imported.length && intent) {
       applyAssets(intent.mode === 'fill' ? imported.slice(0, 1) : imported, intent, keepFocus);
     } else if (imported.length) {
       commit(d => ({ ...d, nodes: [...d.nodes, ...imported] }));
-      setSelected(imported.map(n => n.id));
+      if (keepFocus) setSelected(imported.map(n => n.id));
     }
     if (!intent || !imported.length) setNotice(`已导入 ${imported.length} 个素材`);
-    const issues = [
-      failures.length ? `${failures.length} 个文件未能导入（${failures.join('、')}）。支持常见图片（20 MB 内）、MP4 / WebM 视频与 MP3 / WAV / OGG 音频（40 MB 内）。` : '',
-    ].filter(Boolean);
-    if (issues.length) setNotice(message => `${message}；${issues.join(' ')}`);
-    setImporting(false);
+    if (failures.length) setNotice(message => `${message}，${failures.length} 个文件未能导入，${failures.join('、')}`);
   };
   const applyAssets = (assets: CanvasNode[], intent = assetIntent, focus = true) => {
     if (!intent) { addAssets(assets); return; }
@@ -1166,8 +1186,9 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
     return result;
   }, [references, savedBindings, usesIncoming, panel]);
   const generate = async (options: GenerateOptions) => {
-    if (importing) { setNotice('参考素材仍在导入，请稍后再生成。'); return; }
+    if (importLock.current) { setNotice('参考素材仍在导入，请稍后再生成。'); return; }
     if (!guard()) return;
+    const session = getAuthSession();
     if (!options.model || !options.prompt.trim()) { setNotice('请先填写提示词并选择模型。'); return; }
     if (active?.job?.status === 'running') { setNotice('这个节点正在生成，可以在其他节点继续创作。'); return; }
     const inputError = videoInputError(options, references, options.routingLimits);
@@ -1211,8 +1232,23 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
         if (!safeMedia(src)) throw new Error('音频格式暂不支持，请到配音工作台查看');
         patch(n => applyGenerationEvent(n, { type: 'complete', imageUrl: src })); return;
       }
-      const refs = options.kind === 'video' && options.videoMode === 'text' ? [] : await Promise.all(imageRefs.map(n => referenceDataUrl(n.src!)));
+      const refs: string[] = [];
+      if (imageRefs.length && !(options.kind === 'video' && options.videoMode === 'text')) {
+        const otherChars = options.kind === 'video' ? capturedRefs.reduce((size, node) => {
+          const included = (node.kind === 'video' && (options.videoMode === 'edit' || options.videoMode === 'multimodal'))
+            || (node.kind === 'audio' && options.videoMode === 'multimodal');
+          return size + (included ? node.src?.length || 0 : 0);
+        }, 0) : 0;
+        const maxBytes = referenceImageBudget(imageRefs.length, otherChars);
+        // Keep remote downloads bounded and preserve the exact frame / mention order.
+        for (let i = 0; i < imageRefs.length; i += 2) {
+          if (controller.signal.aborted) return;
+          if (!isCurrentAuthSession(session)) throw new Error('登录账号已变化，未提交任务。');
+          refs.push(...await Promise.all(imageRefs.slice(i, i + 2).map(n => referenceDataUrl(n.src!, options.model, maxBytes))));
+        }
+      }
       if (controller.signal.aborted) return;
+      if (!isCurrentAuthSession(session)) throw new Error('登录账号已变化，未提交任务。');
       submitted = true;
       const params = { canvasRequestId: result.job!.requestId, prompt: options.prompt, model: options.model, aspect_ratio: options.ratio, resolution: options.resolution,
         ...(options.kind === 'video' && (options.videoMode === 'edit' || options.videoMode === 'multimodal') ? { reference_videos: capturedRefs.filter(n => n.kind === 'video' && n.src).map(n => n.src!), ...(options.videoMode === 'multimodal' ? { audio_urls: capturedRefs.filter(n => n.kind === 'audio' && n.src).map(n => n.src!) } : {}) } : {}),
@@ -1618,7 +1654,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
         </div>}
         {phone && (library || assistant) && <button type="button" data-canvas-ui className="story-shade" aria-label="收起侧栏" onClick={() => {setLibrary(false); setAssistant(false);}}/>}
         {assistantVisited && <StoryboardAssistant visible={assistant} migration={notifySourceMigration} nodeCount={doc.nodes.length} documentRef={docRef} selection={selected} title={active?.title} actions={assistantActions}/>}
-        {library && <ProjectLibrary document={doc} projects={projects} selected={active} phone={phone} references={references}
+        {library && <ProjectLibrary document={doc} projects={projects} selected={active} phone={phone} references={references} importing={importing}
           targetKind={active && doc.drafts?.[active.id]?.kind} onClose={()=>setLibrary(false)} onFocus={focusNode} onReuse={reuse}
           onReferenceMany={assets => attachLibraryAssets(assets)}
           onReference={(p,n)=>attachLibraryAssets([{...n,origin:{projectId:p.id,nodeId:n.id,title:p.title}}])}

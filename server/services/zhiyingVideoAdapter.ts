@@ -1,4 +1,5 @@
 import { originalZhiyingTransport } from './zhiyingTransport.js';
+import { compressReferenceImage } from './referenceImageCompression.js';
 import type { ZhiyingTransport } from '../../shared/zhiyingModelConfiguration.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -167,7 +168,7 @@ async function readReference(source: string, kind: Kind, limit: number, publicBa
 }
 
 /** Upload only user-authorized bytes. No upstream file ID supplied by a user may cross the shared channel account. */
-export async function prepareZhiyingVideo(channel: Channel, request: Request, options: { userId?: number; profile?: ZhiyingModelProfile } = {}): Promise<Payload> {
+export async function prepareZhiyingVideo(channel: Channel, request: Request, options: { userId?: number; profile?: ZhiyingModelProfile; website?: boolean } = {}): Promise<Payload> {
   const { model, prompt, input } = request;
   if (!options.profile && !isZhiyingVideoModel(model)) throw new Error('智赢未接入该型号');
   const profile = options.profile;
@@ -184,6 +185,15 @@ export async function prepareZhiyingVideo(channel: Channel, request: Request, op
   let videoSeconds = 0, audioSeconds = 0, avSeconds = 0, totalBytes = 0;
   if (profile?.distinctReferences && [images, videos, audios].some(values => new Set(values).size !== values.length))
     throw new Error('同类参考素材不能重复');
+  // Model-specific file caps can be tighter than the site's upload store.
+  // Keep direct processing byte-for-byte when it already fits. Remote media
+  // still passes the original ownership, download and cumulative checks.
+  let remaining = profile?.totalBytes ?? Infinity;
+  if (options.website && images.length && Number.isFinite(remaining)) {
+    for (const src of [...videos, ...audios]) {
+      if (src.startsWith('data:')) remaining -= Buffer.byteLength(src.slice(src.indexOf(',') + 1), 'base64');
+    }
+  }
   for (const [kind, values, field] of [
     ['image', images, 'reference_images'], ['video', videos, 'reference_videos'], ['audio', audios, 'reference_audios'],
   ] as const) {
@@ -192,7 +202,21 @@ export async function prepareZhiyingVideo(channel: Channel, request: Request, op
     const maxBytes = profile?.fileMaxBytes[kind] ?? (kind === 'image' ? 20 * MiB : 100 * MiB);
     for (const [index, source] of values.entries()) {
       try {
-        const { bytes, mime } = await readReference(source, kind, maxBytes, request.publicBaseUrl, options.userId);
+        const fitImage = kind === 'image' && options.website;
+        let { bytes, mime } = await readReference(source, kind, fitImage ? Math.max(maxBytes, 20 * MiB) : maxBytes, request.publicBaseUrl, options.userId);
+        if (fitImage) {
+          const cap = Math.min(maxBytes, Math.floor((remaining - totalBytes) / (images.length - index)));
+          if (cap <= 0) throw new Error('参考素材合计大小超过该型号上限');
+          const allowed = profile?.imageFormats;
+          if (bytes.length > cap || (allowed && !allowed.includes(extensions[mime]))) {
+            const format = (['jpeg', 'webp', 'png'] as const).find(f => !allowed || allowed.includes(extensions['image/' + f]));
+            if (!format) throw new Error('此型号要求参考素材格式为 ' + allowed!.join(' / '));
+            try {
+              bytes = (await compressReferenceImage(bytes, 4096, cap, format)).data;
+              mime = 'image/' + format;
+            } catch { throw new Error('参考图片无法转换为 ' + format + ' 或压缩至该型号限制的 ' + cap + ' 字节以内'); }
+          }
+        }
         totalBytes += bytes.length;
         if (profile?.totalBytes && totalBytes > profile.totalBytes) throw new Error('参考素材合计大小超过该型号上限');
         const formats = kind === 'audio' ? profile?.audioFormats : kind === 'video' ? profile?.videoFormats : profile?.imageFormats;

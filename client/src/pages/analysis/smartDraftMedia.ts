@@ -16,7 +16,7 @@ export function draftAssets(media: DraftMedia): SmartAsset[] {
 export function resolveDraftReferences(additions: SmartAsset[], selectedModel: string) {
   return Promise.all(additions.map(async asset => {
     // Private audio/video IDs are resolved and ownership-checked by privateReferences.
-    const value = asset.kind === 'image' ? await generatedImageReference(asset.src) : asset.src;
+    const value = asset.kind === 'image' ? await generatedImageReference(asset.src, selectedModel) : asset.src;
     if (asset.kind === 'image' && !value.startsWith('data:image/')) throw new Error('参考图无效，请更换图片');
     const mb = asset.kind === 'video' && !getHayaVideoSpec(selectedModel) ? 100
       : asset.kind === 'audio' && isLongxiaModel(selectedModel) ? 15 : 20;

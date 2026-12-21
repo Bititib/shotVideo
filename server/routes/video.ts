@@ -189,6 +189,8 @@ import { downloadAndLocalizeVideo } from '../services/videoLocalizationService.j
 import { prepareVideoForDelivery, cacheVideoForDelivery, videoDeliveryContentType, videoDeliveryExtension } from '../services/videoCompatibilityService.js';
 import { resolveBatchArchiveFile } from '../services/videoBatchArchive.js';
 import { validateAndNormalizeImageReferences } from '../services/imageReferenceValidationService.js';
+import { REFERENCE_IMAGE_DEFAULT_OUTPUT } from '../../shared/referenceImage.js';
+import { longxiaImageBudget } from '../services/longxiaVideoAdapter.js';
 import { validateVideoPrompt } from '../services/videoPromptValidation.js';
 import { parseUtcTimestamp } from '../../shared/time.js';
 export { downloadAndLocalizeVideo } from '../services/videoLocalizationService.js';
@@ -899,6 +901,12 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
 
   if (isLongxiaModel(model)) {
     try {
+      // This legacy route preflights the complete Base64 payload before the
+      // general preparation stage. Fit oversized inline images first.
+      const budget = longxiaImageBudget(reference_images, finalAudios);
+      if (reference_images.some(src => typeof src === 'string' && src.startsWith('data:') && src.length - src.indexOf(',') - 1 > budget / 3 * 4)) {
+        reference_images = await validateAndNormalizeImageReferences(reference_images, { websiteBytes: Math.min(REFERENCE_IMAGE_DEFAULT_OUTPUT, budget) });
+      }
       buildLongxiaVideoPayload({ model, prompt, seconds: Number(video_length), ratio: aspect_ratio, resolution,
         imageUrls: reference_images, videoUrls: finalVideos, audioUrls: finalAudios, firstFrame: first_frame, lastFrame: last_frame });
     } catch (error: any) { return res.status(400).json({ error: error.message }); }
@@ -1202,6 +1210,8 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
       if (first_frame) first_frame = prepared[count];
     } else {
       reference_images = await validateAndNormalizeImageReferences(reference_images, {
+        websiteBytes: isLongxiaChannel(channel)
+          ? Math.min(REFERENCE_IMAGE_DEFAULT_OUTPUT, longxiaImageBudget(reference_images, finalAudios)) : REFERENCE_IMAGE_DEFAULT_OUTPUT,
         trustedOrigins: [requestOrigin, process.env.BACKEND_URL || ''],
         trustedRemoteOrigins: (process.env.REFERENCE_IMAGE_REMOTE_ORIGINS || 'https://filer2.fdai.xyz').split(/[\s,]+/).filter(Boolean),
       });

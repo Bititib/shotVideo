@@ -20,7 +20,7 @@ vi.mock('../client/src/api/imageGen', async original => ({ ...await original<any
   generateImage: vi.fn(() => new AbortController()),
 }));
 vi.mock('../client/src/hooks/useAuthGuard', () => ({ useAuthGuard: () => () => true }));
-vi.mock('../client/src/utils/imageNormalization', () => ({ MOBILE_IMAGE_ACCEPT: 'image/*',
+vi.mock('../client/src/utils/imageNormalization', async original => ({ ...await original<typeof import('../client/src/utils/imageNormalization')>(), MOBILE_IMAGE_ACCEPT: 'image/*',
   isSupportedImageFile: () => true, normalizeImageFile: async () => ({ dataUrl: 'data:image/png;base64,original' }),
 }));
 

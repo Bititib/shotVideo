@@ -3,6 +3,18 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
+import * as normalization from '../client/src/utils/imageNormalization';
+
+// jsdom lacks a raster decoder. Preserve the byte-distinct fixtures used for
+// matching and order assertions while observing the actual picker settings.
+vi.mock('../client/src/utils/imageNormalization', async original => ({
+  ...await original<typeof import('../client/src/utils/imageNormalization')>(),
+  normalizeImageFile: vi.fn(async (file: File) => new Promise(resolve => {
+    const reader = new FileReader();
+    reader.onload = () => resolve({ dataUrl: reader.result });
+    reader.readAsDataURL(file);
+  })),
+}));
 
 const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), profile: vi.fn(), library: vi.fn(), readImage: vi.fn(), models: vi.fn() }));
 vi.mock('../client/src/api/client', () => ({ api: { get: mocks.get, post: mocks.post } }));
@@ -24,6 +36,7 @@ const smart = (index = 0) => fireEvent.click(creative(index).getByRole('button',
 
 beforeEach(() => {
   localStorage.clear();
+  vi.mocked(normalization.normalizeImageFile).mockClear();
   mocks.models.mockReset().mockResolvedValue([model]);
   mocks.library.mockReset().mockResolvedValue({ entries: [], warning: '' });
   mocks.readImage.mockReset().mockResolvedValue(data);
@@ -34,6 +47,68 @@ describe('smart batch references', () => {
   beforeEach(() => {
     mocks.models.mockResolvedValue([{ ...model, routingLimits: limits }]);
     mocks.post.mockResolvedValue(quote);
+  });
+  it('processes 500 MiB originals one by one and uses the identical fitted images for quote and submit', async () => {
+    const normalize = vi.mocked(normalization.normalizeImageFile);
+    const files = ['角色.png', '场景.png'].map(name => Object.defineProperty(
+      new File(['png'], name, { type: 'image/png' }), 'size', { value: 500 * 1024 ** 2 }));
+    let release!: () => void;
+    const second = 'data:image/jpeg;base64,Zm9v';
+    normalize.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve({ dataUrl: data } as normalization.NormalizedImage);
+    })).mockResolvedValueOnce({ dataUrl: second } as normalization.NormalizedImage);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(<VideoBatchPage />);
+    await screen.findByText(model.name);
+    fireEvent.change(screen.getByLabelText('添加参考图片'), { target: { files } });
+    expect(normalize).toHaveBeenCalledExactlyOnceWith(files[0], expect.objectContaining({
+      maxInputBytes: 500 * 1024 ** 2, maxDimension: 4096, maxOutputBytes: 3 * 1024 ** 2,
+    }));
+    expect(screen.getByRole('button', { name: /正在准备参考素材/ })).toBeDisabled();
+    expect(mocks.post).not.toHaveBeenCalled();
+    release();
+    await screen.findByAltText('创意 1 参考图 2');
+    expect(normalize.mock.calls.map(([file]) => file.name)).toEqual(files.map(f => f.name));
+    const fit = vi.spyOn(normalization, 'fitReferenceDataUrl').mockResolvedValueOnce('data:image/jpeg;base64,YQ==');
+    try {
+      fireEvent.click(screen.getByRole('button', { name: /校验并预估/ }));
+      const submit = await screen.findByRole('button', { name: /确认预扣/ });
+      mocks.post.mockRejectedValueOnce(new Error('网络中断'));
+      fireEvent.click(submit);
+      await screen.findByRole('alert');
+      expect(fit).toHaveBeenCalledTimes(2);
+      expect(mocks.post.mock.calls.map(([path]) => path)).toEqual(['/video-batches/quote', '/video-batches']);
+      for (const [, body] of mocks.post.mock.calls) {
+        expect(body.creatives[0].reference_images).toEqual(['data:image/jpeg;base64,YQ==', second]);
+      }
+    } finally { fit.mockRestore(); }
+  });
+  it('rejects an original one byte over the limit before starting any file or updating slots', async () => {
+    render(<VideoBatchPage />);
+    await screen.findByText(model.name);
+    const tooLarge = Object.defineProperty(new File(['x'], 'large.png', { type: 'image/png' }), 'size', { value: 500 * 1024 ** 2 + 1 });
+    fireEvent.change(screen.getByLabelText('添加参考图片'), { target: { files: [new File(['x'], 'a.png', { type: 'image/png' }), tooLarge] } });
+    expect(await screen.findByRole('alert')).toHaveTextContent(/500 MB/);
+    expect(normalization.normalizeImageFile).not.toHaveBeenCalled();
+    expect(screen.queryByAltText('创意 1 参考图 1')).toBeNull();
+    expect(mocks.post).not.toHaveBeenCalled();
+  });
+  it('does not submit a quoted image set under a different login', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    localStorage.setItem('token', 'first-test-session');
+    render(<VideoBatchPage />);
+    await screen.findByText(model.name);
+    const file = new File(['a'], '角色.png', { type: 'image/png' });
+    fireEvent.change(screen.getByLabelText('添加参考图片'), { target: { files: [file] } });
+    await screen.findByAltText('创意 1 参考图 1');
+    fireEvent.click(screen.getByRole('button', { name: /校验并预估/ }));
+    const submit = await screen.findByRole('button', { name: /确认预扣/ });
+    localStorage.setItem('token', 'second-test-session');
+    fireEvent.click(submit);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/登录状态已变化/);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(mocks.post.mock.calls.map(([path]) => path)).toEqual(['/video-batches/quote']);
+    expect(JSON.stringify(mocks.post.mock.calls[0][1])).not.toContain('first-test-session');
   });
   it('automatically binds named files and URLs added after the prompt in just that group, without quoting', async () => {
     render(<VideoBatchPage />);
@@ -446,7 +521,7 @@ describe('smart batch references', () => {
     fireEvent.click(picker.getByRole('button', { name: /夜景/ }));
     fireEvent.click(picker.getByRole('button', { name: '确认引用' }));
     await waitFor(() => expect(prompt).toHaveValue('@Image1 进入古城 @Image2'));
-    expect(mocks.readImage).toHaveBeenCalledWith('/uploads/b.png');
+    expect(mocks.readImage).toHaveBeenCalledWith('/uploads/b.png', model.id, 14 * 1024 ** 2);
     fireEvent.click(screen.getByRole('button', { name: '移除参考图 1' }));
     expect(prompt).toHaveValue('进入古城 @Image1');
     expect(screen.getByAltText('创意 1 参考图 1')).toHaveAttribute('src', data);

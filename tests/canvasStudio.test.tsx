@@ -11,6 +11,7 @@ import { referenceDataUrl, streamGeneration } from '../client/src/canvas/generat
 import { prepareMediaSubmission } from '../shared/mediaReferences';
 import { bindReferences } from '../client/src/canvas/referenceMentions';
 import * as localLibrary from '../client/src/utils/idb';
+import * as normalization from '../client/src/utils/imageNormalization';
 import { analysisApi } from '../client/src/api/analysis';
 import { cropBounds } from '../client/src/canvas/ImageTools';
 import { readVideoDuration } from '../client/src/canvas/videoInputs';
@@ -459,6 +460,51 @@ describe('canvas user workflows', () => {
     await waitFor(()=>expect(board.current().nodes[0].src).toBe('/finished.mp4'));
     expect(board.current().nodes[0].job).toMatchObject({status:'done',progress:100});
     expect(streamGeneration).not.toHaveBeenCalled();
+  });
+  it.each([false, true])('attaches only fitted bytes from two 500 MiB originals in selection order (phone=%s)', async phone => {
+    vi.stubGlobal('matchMedia', () => ({ matches: phone, addEventListener() {}, removeEventListener() {} }));
+    const target = { ...newNode('video', { x: 400, y: 0 }), generator: true, title: '参考图上传目标' };
+    const board = mount({ ...newDocument(), nodes: [target] });
+    const files = ['首帧.png', '尾帧.png'].map(name => Object.defineProperty(
+      new File(['png'], name, { type: 'image/png' }), 'size', { value: 500 * 1024 ** 2 }));
+    const sources = ['data:image/jpeg;base64,YQ==', 'data:image/jpeg;base64,Yg=='];
+    let release!: () => void;
+    const normalize = vi.spyOn(normalization, 'normalizeImageFile').mockImplementationOnce(() =>
+      new Promise(resolve => { release = () => resolve({ dataUrl: sources[0] } as normalization.NormalizedImage); }))
+      .mockResolvedValueOnce({ dataUrl: sources[1] } as normalization.NormalizedImage);
+    try {
+      fireEvent.doubleClick(screen.getByRole('article', { name: target.title }));
+      fireEvent.click(screen.getByRole('button', { name: '上传参考图片 / 视频 / 音频' }));
+      fireEvent.change(screen.getByLabelText('上传节点参考素材'), { target: { files } });
+      expect(normalize).toHaveBeenCalledExactlyOnceWith(files[0], expect.objectContaining({
+        maxInputBytes: 500 * 1024 ** 2, maxDimension: 4096, maxOutputBytes: 3 * 1024 ** 2,
+      }));
+      expect((screen.getByRole('button', { name: '生成视频' }) as HTMLButtonElement).disabled).toBe(true);
+      expect(board.current().edges).toHaveLength(0);
+      release();
+      await waitFor(() => expect(board.current().edges).toHaveLength(2));
+      const attached = board.current().edges.map(edge => board.current().nodes.find(n => n.id === edge.from)!);
+      expect(attached.map(n => n.src)).toEqual(sources);
+      expect(attached.map(n => n.title)).toEqual(files.map(file => file.name));
+      expect(streamGeneration).not.toHaveBeenCalled();
+    } finally { normalize.mockRestore(); }
+  });
+  it('does not silently shift frame slots when an oversized reference precedes a valid image', async () => {
+    const target = { ...newNode('video', { x: 400, y: 0 }), generator: true, title: '首尾帧目标' };
+    const board = mount({ ...newDocument(), nodes: [target] });
+    const first = Object.defineProperty(new File(['x'], 'large.png', { type: 'image/png' }), 'size', { value: 500 * 1024 ** 2 + 1 });
+    const last = new File(['y'], 'last.png', { type: 'image/png' });
+    const normalize = vi.spyOn(normalization, 'normalizeImageFile').mockResolvedValue({ dataUrl: 'data:image/jpeg;base64,Yg==' } as normalization.NormalizedImage);
+    try {
+      fireEvent.doubleClick(screen.getByRole('article', { name: target.title }));
+      fireEvent.click(screen.getByRole('button', { name: '上传参考图片 / 视频 / 音频' }));
+      fireEvent.change(screen.getByLabelText('上传节点参考素材'), { target: { files: [first, last] } });
+      await screen.findByText(/large.png.*500 MB/);
+      expect(normalize).not.toHaveBeenCalled();
+      expect(board.current().nodes).toHaveLength(1);
+      expect(board.current().edges).toHaveLength(0);
+      expect(streamGeneration).not.toHaveBeenCalled();
+    } finally { normalize.mockRestore(); }
   });
   it('keeps audio attached to the original target without stealing selection after an async import', async () => {
     const target={...newNode('video',{x:400,y:0}),generator:true,title:'音频参考目标'};

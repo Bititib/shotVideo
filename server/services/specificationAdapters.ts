@@ -534,7 +534,7 @@ export async function submitSpecificationVideo(target: RouteCandidate, request: 
     let payload: Awaited<ReturnType<typeof prepareZhiyingVideo>>;
     try {
       payload = await prepareZhiyingVideo(c, { model, prompt: request.prompt, input: { ...i, images: request.images, videos: request.videos, audios: request.audios },
-        publicBaseUrl: request.publicBaseUrl }, { userId: request.ownerId, profile });
+        publicBaseUrl: request.publicBaseUrl }, { userId: request.ownerId, profile, website: request.editorReferences });
       if (profile.supportsAudioSwitch && typeof request.body.generate_audio === 'boolean') payload.generate_audio = request.body.generate_audio;
       if (request.body.reference_mode === 'multi_reference') payload.reference_mode = 'multi_reference';
       if (request.body.reference_image_processing === 'direct') payload.reference_image_processing = 'direct';

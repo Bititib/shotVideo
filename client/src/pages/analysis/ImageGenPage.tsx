@@ -19,7 +19,9 @@ import { contentApi } from '../../api/content';
 import { useImageDropPaste } from '../../hooks/useImageDropPaste';
 import { useAuthGuard } from '../../hooks/useAuthGuard';
 import { useAuthStore } from '../../stores/authStore';
-import { isSupportedImageFile, MOBILE_IMAGE_ACCEPT, normalizeImageFile } from '../../utils/imageNormalization';
+import { isSupportedImageFile, MOBILE_IMAGE_ACCEPT } from '../../utils/imageNormalization';
+import { useReferenceFiles } from '../useReferenceFiles';
+import { imageImportPlan, loadHandoffImage } from './referenceImageSubmission';
 import { useGenerationHandoff } from '../../utils/studioHandoff';
 import { formatBeijingTime } from '../../../../shared/time';
 
@@ -328,16 +330,12 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
       if (handoff.referenceUrl.startsWith('data:')) {
         setImageInputs([{ value: handoff.referenceUrl }]);
       } else {
-        fetch(handoff.referenceUrl)
-          .then(res => res.blob())
-          .then(blob => new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject();
-            reader.onerror = () => reject(reader.error);
-            reader.readAsDataURL(blob);
-          }))
-          .then(dataUrl => setImageInputs([{ value: dataUrl }]))
-          .catch(() => {});
+        referenceImportingRef.current = true;
+        setReferenceImporting(true);
+        loadHandoffImage(handoff.referenceUrl, selectedModel)
+          .then(dataUrl => setImageInputs(previous => previous.length ? previous : [{ value: dataUrl }]))
+          .catch(error => setError(error?.message || '参考图片读取失败'))
+          .finally(() => { referenceImportingRef.current = false; setReferenceImporting(false); });
       }
     }
   }, []);
@@ -395,7 +393,7 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
     setLightboxUrl(null);
     setError(null);
     try {
-      const reference = await generatedImageReference(url);
+      const reference = await generatedImageReference(url, target.id);
       setSelectedModel(target.id);
       setImageInputs([{ value: reference, src: url }]);
       setGenerationMode('image');
@@ -521,16 +519,7 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
     }
   };
 
-  const readFileAsDataURL = async (file: File): Promise<string> => {
-    const normalized = await normalizeImageFile(file, {
-      maxDimension: 2048,
-      quality: 0.88,
-      outputType: 'image/jpeg',
-      maxInputBytes: 20 * 1024 * 1024,
-    });
-    return normalized.dataUrl;
-  };
-
+  const readImages = useReferenceFiles();
   const handleFileSelect = async (files: FileList | null) => {
     if (!files) return;
     if (referenceImportingRef.current) return;
@@ -540,13 +529,15 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
     const validFiles = Array.from(files).filter(isSupportedImageFile);
     if (validFiles.length > remaining) { setError('该规格最多 ' + maxReferenceImages + ' 张参考图，请减少选中的图片'); return; }
     if (validFiles.length === 0) return;
-    const oversized = validFiles.find(f => f.size > 20 * 1024 * 1024);
-    if (oversized) { setError(`参考图 "${oversized.name}" 超过 20MB 上限`); return; }
     referenceImportingRef.current = true;
     setReferenceImporting(true);
     setError(null);
     try {
-      const inputs = await Promise.all(validFiles.map(async file => ({ value: await readFileAsDataURL(file), title: file.name })));
+      const inputs = await readImages(validFiles, selectedModel, ({ dataUrl }, file) => {
+        if (latestDraft.current.pricingUserId !== pricingUserId || latestDraft.current.selectedModel !== selectedModel
+          || latestDraft.current.generationMode !== generationMode) throw new Error('账号、模型或模式已切换，请重新添加参考图');
+        return { value: dataUrl, title: file.name };
+      });
       setImageInputs(prev => [...prev, ...inputs]);
       matching.attached();
       setGenerationMode('image');
@@ -595,12 +586,14 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
 
     // Persisted references may be private paths. Reuse the authenticated image
     // reader, preserving slot order and aborting if the user has since edited.
-    const local = (source: string) => /^(?:https?:\/\/[^/]+)?\/(?:api\/)?(?:uploads|media)\//i.test(source);
-    if (batchReferences.some(local)) {
+    const { needsImport, maxOutputBytes } = imageImportPlan(batchReferences, selectedModel);
+    if (batchReferences.some(needsImport)) {
       referenceImportingRef.current = true;
       setReferenceImporting(true);
       try {
-        batchReferences = await Promise.all(batchReferences.map(value => local(value) ? generatedImageReference(value) : value));
+        for (const [index, value] of batchReferences.entries()) {
+          if (needsImport(value)) batchReferences[index] = await generatedImageReference(value, selectedModel, maxOutputBytes);
+        }
         if (draft !== latestDraft.current) throw new Error('提示词、素材或模型已变化，请重新确认后提交');
       } catch (error: any) { setError(error?.message || '参考图片读取失败'); return; }
       finally { referenceImportingRef.current = false; setReferenceImporting(false); }
@@ -939,7 +932,7 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
           {generationMode === 'image' && <section className="ig-original-section" aria-label="原图上传">
             <div className="ig-references">
               {referenceImages.map((image, index) => <div className="ig-reference" key={index}><img src={image} title={imageInputs[index].title} alt={'参考图 ' + (index + 1)} /><span className="ig-reference-number">{index + 1}</span><button type="button" className="ig-reference-remove" aria-label={'移除参考图 ' + (index + 1)} onClick={() => removeRefImage(index)}><X size={12} /></button></div>)}
-              <button type="button" className="ig-upload" aria-label={'上传原图 (' + referenceImages.length + '/' + maxReferenceImages + ')'} title={'最多 ' + maxReferenceImages + ' 张，单张不超过 20 MB'} disabled={maxReferenceImages === 0 || referenceImporting || referenceImages.length >= maxReferenceImages} onClick={() => fileInputRef.current?.click()}><Plus size={20} /><span>{referenceImages.length ? '添加' : '原图'}</span></button>
+              <button type="button" className="ig-upload" aria-label={'上传原图 (' + referenceImages.length + '/' + maxReferenceImages + ')'} title={'最多 ' + maxReferenceImages + ' 张，单张不超过 500 MB，自动压缩'} disabled={maxReferenceImages === 0 || referenceImporting || referenceImages.length >= maxReferenceImages} onClick={() => fileInputRef.current?.click()}><Plus size={20} /><span>{referenceImporting ? '处理中' : referenceImages.length ? '添加' : '原图'}</span></button>
             </div>
             {maxReferenceImages === 0 && <p className="ig-warning" role="status">当前模型仅支持文生图{phone && models.some(m=>m.available && imageReferenceLimit(m)>0) && <button type="button" className="underline ml-2" onClick={()=>setSelectedModel(models.find(m=>m.available && imageReferenceLimit(m)>0)!.id)}>切换至可改图模型</button>}</p>}
             {referenceImages.length > maxReferenceImages && <p className="ig-warning" role="status">当前模型最多支持 {maxReferenceImages} 张参考图，请移除多余图片。</p>}

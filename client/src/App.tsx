@@ -1,4 +1,5 @@
-import { lazy, Suspense, useEffect } from 'react';
+import { lazy, Suspense, useEffect, useSyncExternalStore } from 'react';
+import { imageUploadProgress, subscribeImageUpload } from './api/referenceImageUpload';
 import { Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { ProtectedRoute, ApiKeyRoute, AdminRoute, OrgAdminRoute } from './components/ProtectedRoute';
 import { useAuthStore } from './stores/authStore';
@@ -103,6 +104,15 @@ function ImageWorkspace() {
   return <ImageGenPage initialImages={Array.isArray(state?.workImages)?state.workImages:[]} initialModel={state?.workModel} initialPrompt={typeof state?.workPrompt==='string' ? state.workPrompt : ''} routeModel={new URLSearchParams(search).get('model')}/>;
 }
 
+function ImageUploadStatus() {
+  const percent = useSyncExternalStore(subscribeImageUpload, imageUploadProgress);
+  if (percent == null) return null;
+  return <div role="status" className="fixed left-1/2 -translate-x-1/2 z-[10000] rounded-xl lx-pill px-4 py-2 shadow-lg text-sm whitespace-nowrap pointer-events-none"
+    style={{ top: 'calc(env(safe-area-inset-top, 0px) + 12px)' }}>
+    {percent >= 99 ? '正在处理大图…' : '正在上传参考图 ' + percent + '%'}
+  </div>;
+}
+
 export default function App() {
   const { checkAuth } = useAuthStore();
   const theme = useThemeStore((s) => s.theme);
@@ -115,6 +125,7 @@ export default function App() {
       {/* 全局登录弹窗 */}
       <LoginModal />
       <GenerationUndo />
+      <ImageUploadStatus />
 
       <Suspense fallback={<PageLoading />}>
       <Routes>

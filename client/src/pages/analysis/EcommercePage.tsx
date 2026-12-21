@@ -6,7 +6,7 @@ import { analysisApi } from '../../api/analysis';
 import { PromptDisplay, ResultSection, CopyButton, TagList, LoadingOverlay } from '../../components/UIComponents';
 import ModelSelector from '../../components/ModelSelector';
 import { useAuthGuard } from '../../hooks/useAuthGuard';
-import { MOBILE_IMAGE_ACCEPT, normalizeImageFile } from '../../utils/imageNormalization';
+import { MOBILE_IMAGE_ACCEPT, normalizeImageFile, referenceImageOptions } from '../../utils/imageNormalization';
 
 export default function EcommercePage() {
   const guard = useAuthGuard();
@@ -35,21 +35,21 @@ export default function EcommercePage() {
     setFile(f); setPreviewUrl(URL.createObjectURL(f)); setError(null);
   };
 
+  const [importing, setImporting] = useState(false);
+  const replacementId = useRef(0);
   const handleReplacementFile = async (file: File) => {
+    const id = ++replacementId.current;
+    setImporting(true);
     try {
-      const normalized = await normalizeImageFile(file, {
-        maxDimension: 2048,
-        quality: 0.9,
-        outputType: 'image/jpeg',
-        maxInputBytes: 20 * 1024 * 1024,
-      });
+      const normalized = await normalizeImageFile(file, referenceImageOptions(selectedModel));
+      if (replacementId.current !== id) return;
       if (replacementPreview) URL.revokeObjectURL(replacementPreview);
       setReplacementFile(normalized.file);
       setReplacementPreview(URL.createObjectURL(normalized.blob));
       setModifyError(null);
     } catch (error: any) {
-      setModifyError(error?.message || '图片读取失败');
-    }
+      if (replacementId.current === id) setModifyError(error?.message || '图片读取失败');
+    } finally { if (replacementId.current === id) setImporting(false); }
   };
 
   const handleUrlImport = async () => {
@@ -117,7 +117,7 @@ export default function EcommercePage() {
     } catch (e: any) { setModifyError(e.message); } finally { setIsModifying(false); }
   };
 
-  const reset = () => { if (previewUrl) URL.revokeObjectURL(previewUrl); if (replacementPreview) URL.revokeObjectURL(replacementPreview); setFile(null); setPreviewUrl(null); setTitle(''); setResult(null); setError(null); setReplacementFile(null); setReplacementPreview(null); setProductFrame(null); };
+  const reset = () => { replacementId.current++; setImporting(false); if (previewUrl) URL.revokeObjectURL(previewUrl); if (replacementPreview) URL.revokeObjectURL(replacementPreview); setFile(null); setPreviewUrl(null); setTitle(''); setResult(null); setError(null); setReplacementFile(null); setReplacementPreview(null); setProductFrame(null); };
 
   return (
     <div className="flex flex-col lg:flex-row h-full">
@@ -242,15 +242,15 @@ export default function EcommercePage() {
             <div className="bg-white/[0.02] border border-white/5 rounded-2xl p-5">
               <h3 className="text-sm font-semibold text-white mb-4 flex items-center gap-2"><RefreshCw className="w-4 h-4 text-green-400" /> 一键换品</h3>
               <p className="text-xs text-zinc-500 mb-3">上传新产品图片，AI 保留视频风格和镜头语言，只替换商品。</p>
-              <input ref={replRef} type="file" accept={MOBILE_IMAGE_ACCEPT} className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) void handleReplacementFile(f); e.target.value = ''; }} />
+              <input disabled={importing || isModifying} ref={replRef} type="file" accept={MOBILE_IMAGE_ACCEPT} className="hidden" onChange={e => { const f = e.target.files?.[0]; if (f) void handleReplacementFile(f); e.target.value = ''; }} />
               <div className="flex gap-3 items-center">
                 <div className="w-20 h-20 rounded-xl border border-dashed border-white/10 cursor-pointer flex items-center justify-center overflow-hidden hover:border-green-500/30 transition-colors"
                   onClick={() => replRef.current?.click()}>
                   {replacementPreview ? <img src={replacementPreview} className="w-full h-full object-cover" /> : <UploadCloud className="w-5 h-5 text-zinc-600" />}
                 </div>
-                <button onClick={handleModifyPrompt} disabled={!replacementFile || isModifying} className="px-4 py-2 bg-green-600/80 hover:bg-green-600 text-white text-xs font-medium rounded-xl disabled:opacity-50 flex items-center gap-2">
+                <button onClick={handleModifyPrompt} disabled={!replacementFile || isModifying || importing} className="px-4 py-2 bg-green-600/80 hover:bg-green-600 text-white text-xs font-medium rounded-xl disabled:opacity-50 flex items-center gap-2">
                   {isModifying ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Wand2 className="w-3.5 h-3.5" />}
-                  {isModifying ? '替换中...' : '一键换品'}
+                  {importing ? '图片处理中…' : isModifying ? '替换中...' : '一键换品'}
                 </button>
               </div>
               {modifyError && <p className="text-xs text-red-400 mt-2">{modifyError}</p>}

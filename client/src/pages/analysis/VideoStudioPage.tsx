@@ -11,7 +11,9 @@ import FaceProcessingModal from '../../components/FaceProcessingModal';
 import { useImageDropPaste } from '../../hooks/useImageDropPaste';
 import { useAuthGuard } from '../../hooks/useAuthGuard';
 import { isWxHaidiYueVideoModel, SNUMOM_SD_MINI_MODEL, WX_HAIDIYUE_MULTIMODAL_MODEL } from '../../utils/videoModelCapabilities';
-import { findUnreadableImageIndexes, isSupportedImageFile, MOBILE_IMAGE_ACCEPT, normalizeImageFile } from '../../utils/imageNormalization';
+import { findUnreadableImageIndexes, isSupportedImageFile, MOBILE_IMAGE_ACCEPT } from '../../utils/imageNormalization';
+import { useReferenceFiles } from '../useReferenceFiles';
+import { prepareVideoImages } from './referenceImageSubmission';
 
 interface Segment { id: string; prompt: string; videoUrl: string; duration: number; model: string; lastFrame?: string; }
 interface Project { id: string; name: string; segments: Segment[]; aspectRatio: string; resolution: string; createdAt: number; }
@@ -201,15 +203,13 @@ export default function VideoStudioPage() {
     }
   }, [selectedModel, limits?.defaultSeconds]);
 
-  const readFileAsDataURL = async (file: File): Promise<string> => {
-    const normalized = await normalizeImageFile(file, {
-      maxDimension: 1536,
-      quality: 0.84,
-      outputType: 'image/jpeg',
-      maxInputBytes: 20 * 1024 * 1024,
-    });
-    return normalized.dataUrl;
-  };
+  const pendingImages = useRef(false);
+  const [importing, setImporting] = useState(false);
+  const context = { activeProjectId, selectedModel, referenceImages, prompt, ratio, resolution, duration };
+  const latest = useRef(context);
+  latest.current = context;
+  const imagesChanged = () => activeProjectId !== latest.current.activeProjectId
+    || selectedModel !== latest.current.selectedModel || referenceImages !== latest.current.referenceImages;
 
   const handleConfirmFaceProcessing = (processedUrl: string) => {
     if (faceProcessingImageIndex !== null) {
@@ -226,20 +226,26 @@ export default function VideoStudioPage() {
     setFaceProcessingImageIndex(null);
   };
 
+  const readImages = useReferenceFiles();
   const handleFileSelect = async (files: FileList | null) => {
-    if (!files) return;
+    if (!files || pendingImages.current) return;
     const remaining = maxRefs - referenceImages.length;
     if (remaining <= 0) { setError(`当前模型最多支持 ${maxRefs} 张参考图`); return; }
     const valid = Array.from(files).filter(isSupportedImageFile);
     if (valid.length > remaining) { setError(`当前还可添加 ${remaining} 张参考图，请减少本次选择的数量`); return; }
     if (valid.length === 0) return;
-    if (valid.find(f => f.size > 20 * 1024 * 1024)) { setError('参考图超过 20MB'); return; }
+    pendingImages.current = true;
+    setImporting(true);
     try {
-      const urls = await Promise.all(valid.map(readFileAsDataURL));
+      const urls = await readImages(valid, selectedModel, ({ dataUrl }) => {
+        if (imagesChanged()) throw new Error('分镜项目、模型或参考图已变化，请重新添加');
+        return dataUrl;
+      });
       setReferenceImages(prev => [...prev, ...urls]);
       setError(null);
     }
     catch (error: any) { setError(error?.message || '图片读取失败'); }
+    finally { pendingImages.current = false; setImporting(false); }
   };
 
   // 全局拖拽 + Ctrl+V 粘贴上传参考图
@@ -277,7 +283,7 @@ export default function VideoStudioPage() {
   };
 
   const handleGenerate = useCallback(async () => {
-    if (!prompt.trim() || isGenerating) return;
+    if (!prompt.trim() || isGenerating || pendingImages.current) return;
     if (!guard()) return;
     if (!currentModel?.available) { setError('所选模型当前不可用，请选择可用模型'); return; }
     if (referenceImages.length > maxRefs) { setError(`当前模型最多支持 ${maxRefs} 张参考图，请移除多余图片`); return; }
@@ -286,11 +292,18 @@ export default function VideoStudioPage() {
         audios: 0, outputs: 1, seconds: duration, ratio, resolution, firstFrame: false, lastFrame: false }, currentModel?.promptMax && currentModel.routingLimits ? { limits: currentModel.routingLimits, promptMax: currentModel.promptMax } : undefined);
       if (reasons.length) { setError(reasons.join('；')); return; }
     }
-    const unreadableImageIndexes = await findUnreadableImageIndexes(referenceImages);
-    if (unreadableImageIndexes.length > 0) {
-      setError(`参考图 ${unreadableImageIndexes.map(index => index + 1).join('、')} 已失效或格式损坏，请删除后重新上传`);
-      return;
-    }
+    pendingImages.current = true;
+    let images: string[];
+    try {
+      images = (await prepareVideoImages(selectedModel, referenceImages)).images;
+      const unreadableImageIndexes = await findUnreadableImageIndexes(images);
+      if (imagesChanged() || latest.current.prompt !== prompt || latest.current.ratio !== ratio
+        || latest.current.duration !== duration || latest.current.resolution !== resolution)
+        throw new Error('分镜项目、素材或参数已变化，请核对后重新提交');
+      if (unreadableImageIndexes.length > 0)
+        throw new Error(`参考图 ${unreadableImageIndexes.map(index => index + 1).join('、')} 已失效或格式损坏，请删除后重新上传`);
+    } catch (error: any) { setError(error?.message || '图片读取失败'); return; }
+    finally { pendingImages.current = false; }
     const hasLocallyProcessedImages = referenceImages.some(image => locallyProcessedImages.has(image));
     const allImagesLocallyProcessed = referenceImages.length > 0 && referenceImages.every(image => locallyProcessedImages.has(image));
     if (isWxHaidiYueVideoModel(selectedModel) && hasLocallyProcessedImages && !allImagesLocallyProcessed) {
@@ -300,7 +313,7 @@ export default function VideoStudioPage() {
     if (!activeProjectId) { createProject(); return; }
     setIsGenerating(true); setProgress(0); setError(null); setStatusMsg(isExtendMode ? '续写生成中...' : '生成中...');
     const ctrl = generateVideo(
-      { prompt: prompt.trim(), model: selectedModel, aspect_ratio: ratio, video_length: duration, resolution, reference_images: referenceImages.length > 0 ? referenceImages : undefined, face_processing: isHmStudioVideoModel(selectedModel) ? false : undefined, local_face_processed: isHmStudioVideoModel(selectedModel) ? false : allImagesLocallyProcessed },
+      { prompt: prompt.trim(), model: selectedModel, aspect_ratio: ratio, video_length: duration, resolution, reference_images: images.length > 0 ? images : undefined, face_processing: isHmStudioVideoModel(selectedModel) ? false : undefined, local_face_processed: isHmStudioVideoModel(selectedModel) ? false : allImagesLocallyProcessed },
       (ev: VideoSSEEvent) => {
         switch (ev.type) {
           case 'queue': setStatusMsg(ev.message || `HM Studio 排队中：前方 ${Math.max(0, (ev.position || 1) - 1)} 项`); break;
@@ -527,8 +540,8 @@ export default function VideoStudioPage() {
                 {segments.length ? <span className="text-[11px] text-zinc-300">{ratio}</span>
                   : <CustomSelect value={ratio} onChange={(aspectRatio: string) => updateProject(p => ({ ...p, aspectRatio }))}
                       options={limits.ratios.map(value => ({ value, label: value }))} />}</>}
-              <button onClick={() => fileRef.current?.click()} className="flex items-center gap-1 bg-white/[0.03] hover:bg-white/[0.05] rounded-lg px-2 py-1.5 text-[11px] text-zinc-300 border border-transparent hover:border-white/10">
-                <Upload className="w-3 h-3 text-indigo-400" /> 参考图 ({referenceImages.length}/{maxRefs})
+              <button disabled={importing} title="单张不超过 500 MB，自动压缩" onClick={() => fileRef.current?.click()} className="flex items-center gap-1 bg-white/[0.03] hover:bg-white/[0.05] rounded-lg px-2 py-1.5 text-[11px] text-zinc-300 border border-transparent hover:border-white/10">
+                <Upload className="w-3 h-3 text-indigo-400" /> {importing ? '图片处理中…' : `参考图 (${referenceImages.length}/${maxRefs})`}
               </button>
               {isHmStudioVideoModel(selectedModel) && (
                 <div
@@ -610,7 +623,7 @@ export default function VideoStudioPage() {
                 onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleGenerate(); } }}
                 placeholder={isExtendMode ? '描述下一段动作或场景...' : segments.length > 0 ? '添加下一段分镜...' : '描述第一段分镜...'}
                 rows={2} className="flex-1 bg-white/[0.03] border border-white/5 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:ring-1 focus:ring-indigo-500/30 placeholder:text-zinc-600 resize-none" />
-              <button onClick={isGenerating ? () => { abortRef.current?.abort(); setIsGenerating(false); } : handleGenerate} disabled={!prompt.trim() && !isGenerating}
+              <button onClick={isGenerating ? () => { abortRef.current?.abort(); setIsGenerating(false); } : handleGenerate} disabled={(!prompt.trim() || importing) && !isGenerating}
                 className={`shrink-0 h-[44px] px-5 rounded-xl font-medium text-sm flex items-center gap-2 transition-all ${isGenerating ? 'bg-red-500/20 text-red-300' : 'bg-gradient-to-r from-indigo-600 to-purple-600 text-white disabled:opacity-40'}`}>
                 {isGenerating ? <><Loader2 className="w-4 h-4 animate-spin"/>停止</> : isExtendMode ? <><FastForward className="w-4 h-4"/>续写</> : <><Play className="w-4 h-4"/>生成</>}
               </button>

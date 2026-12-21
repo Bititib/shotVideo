@@ -33,6 +33,7 @@ import { useAuthStore } from '../stores/authStore';
 import { saveStudioHandoff } from './ExploreHubPage';
 import { fetchVideoModels, getCachedVideoModels } from '../api/video';
 import { fetchImageModels, getCachedImageModels } from '../api/imageGen';
+import { useReferenceFiles } from './useReferenceFiles';
 import { analysisApi, getCachedAnalysisModels, getCachedTtsModels } from '../api/analysis';
 
 const DEFAULT_COVERS = [
@@ -106,6 +107,10 @@ export default function SkillsPage() {
   const [visibility, setVisibility] = useState<SkillVisibility>('private');
 
   const imageInputRef = useRef<HTMLInputElement>(null);
+  const [importing, setImporting] = useState(false);
+  const readImages = useReferenceFiles();
+  const latestReferences = useRef(referenceUrls);
+  latestReferences.current = referenceUrls;
   const mdFileInputRef = useRef<HTMLInputElement>(null);
 
   // Runner Modal State
@@ -258,27 +263,30 @@ export default function SkillsPage() {
     e.target.value = '';
   };
 
-  const handleUploadReferenceImages = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = (Array.from(e.target.files ?? []) as File[]).slice(0, 9 - referenceUrls.length);
-    for (const file of files) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === 'string') {
-          const dataUrl = reader.result;
-          setReferenceUrls((prev) => {
-            const next = [...prev, dataUrl].slice(0, 9);
-            if (prev.length === 0) setCoverUrl(dataUrl);
-            return next;
-          });
-        }
-      };
-      reader.readAsDataURL(file);
-    }
+  const handleUploadReferenceImages = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from<File>(e.target.files ?? []);
     e.target.value = '';
+    if (!files.length || importing) return;
+    if (files.length + referenceUrls.length > 9) { setEditorError('最多添加 9 张参考图'); return; }
+    setImporting(true);
+    setEditorError('');
+    try {
+      // Guest and offline drafts store up to nine inline images in localStorage.
+      const local = !isAuthenticated || editingId?.startsWith('custom-');
+      const urls = await readImages(files, modelId, image => {
+        if (latestReferences.current !== referenceUrls) throw new Error('参考图已变化，请重新添加');
+        return image.dataUrl;
+      }, local ? 256 * 1024 : undefined);
+      if (!referenceUrls.length) setCoverUrl(urls[0]);
+      setReferenceUrls([...referenceUrls, ...urls]);
+    } catch (error: any) {
+      if (latestReferences.current === referenceUrls) setEditorError(error?.message || '参考图读取失败');
+    } finally { setImporting(false); }
   };
 
   const handleSaveSkill = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (importing) return;
     setEditorError('');
     const effectiveMarkdown =
       editorTab === 'markdown' && skillMarkdown.trim() ? skillMarkdown.trim() : skillMarkdown.trim();
@@ -979,7 +987,7 @@ export default function SkillsPage() {
                   <div>
                     <div className="flex items-center justify-between mb-1">
                       <label className="lx-muted">封面与多参考图（点击可设为主封面，最多 9 张）</label>
-                      <span className="text-[11px] lx-muted">{referenceUrls.length} / 9</span>
+                      <span className="text-[11px] lx-muted">{importing ? '图片处理中…' : `${referenceUrls.length} / 9`}</span>
                     </div>
                     <div className="flex items-center gap-2 flex-wrap">
                       {referenceUrls.map((url, idx) => (
@@ -1020,9 +1028,10 @@ export default function SkillsPage() {
                           />
                           <button
                             type="button"
+                            disabled={importing}
                             onClick={() => imageInputRef.current?.click()}
                             className="w-12 h-12 rounded-xl border border-dashed lx-border flex flex-col items-center justify-center lx-muted hover:text-current cursor-pointer"
-                            title="上传参考图"
+                            title="上传参考图（单张 ≤ 500 MB，自动压缩）"
                           >
                             <Upload className="w-4 h-4" />
                           </button>
@@ -1241,7 +1250,7 @@ export default function SkillsPage() {
                   </button>
                   <button
                     type="submit"
-                    disabled={saving}
+                    disabled={saving || importing}
                     className="lx-send-btn px-5 py-2 rounded-full text-xs font-semibold cursor-pointer disabled:opacity-50"
                   >
                     {saving ? '保存中…' : editingId ? '保存修改' : visibility === 'public' ? '保存并发布' : '保存 Skill'}

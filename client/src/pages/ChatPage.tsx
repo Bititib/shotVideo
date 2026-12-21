@@ -2,6 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { ArrowUp, ChevronDown, FileText, Image as ImageIcon, MessageCircle, Plus, Sparkles, Trash2, Upload, Video, X } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
 import { chatApi, streamChatTurn } from '../api/chat';
+import { getAuthSession, isCurrentAuthSession } from '../api/authSession';
+import { normalizeImageFile, referenceImageOptions, REFERENCE_IMAGE_MAX_BYTES } from '../utils/imageNormalization';
 import { useAuthStore } from '../stores/authStore';
 import { chatAttachmentAccept, chatAttachmentLimit, chatAttachmentMaxBytes, chatImageExtension, chatVideoExtension, chatVideoMaxBytes, type ChatAttachment, type ChatConversation, type ChatModel, type ChatTurn } from '../../../shared/websiteChat';
 import { EXPERT_CHAT_SKILLS, getExpertChatSkill } from '../../../shared/studioSkills';
@@ -80,6 +82,8 @@ function ChatWorkspace() {
   const activeSkill = useMemo(() => (skillId ? getExpertChatSkill(skillId) : undefined), [skillId]);
   const [input, setInput] = useState('');
   const [files, setFiles] = useState<File[]>([]);
+  const [importing, setImporting] = useState(false);
+  const attachmentJob = useRef<symbol | null>(null);
   const filePicker = useRef<HTMLInputElement>(null);
   const dragDepth = useRef(0);
   const [draggingFiles, setDraggingFiles] = useState(false);
@@ -94,7 +98,7 @@ function ChatWorkspace() {
   const follow = useRef(true);
   const turns = activeId && activeId === view?.id ? view.turns : [];
   const running = turns.some(turn => turn.status === 'running');
-  const attachmentPickerDisabled = sending || deleting || files.length >= chatAttachmentLimit;
+  const attachmentPickerDisabled = importing || sending || deleting || files.length >= chatAttachmentLimit;
   const hasImages = files.some(file => chatImageExtension.test(file.name) || chatVideoExtension.test(file.name)) || turns.some(turn =>
     turn.status === 'complete' && turn.attachments?.some(item => item.kind === 'image' || item.kind === 'video'));
   const modelCannotSeeImages = hasImages && !models?.find(item => item.id === model)?.imageInput;
@@ -145,6 +149,11 @@ function ChatWorkspace() {
   }, [activeId, sending, reload, recovering]);
 
   useEffect(() => () => request.current?.abort(), []);
+  // Also invalidate late results on history navigation or account changes.
+  useLayoutEffect(() => {
+    setImporting(false);
+    return () => { attachmentJob.current = null; };
+  }, [activeId]);
   const scrollToLatest = useCallback(() => {
     const box = transcript.current;
     if (follow.current && box) box.scrollTop = box.scrollHeight;
@@ -152,6 +161,8 @@ function ChatWorkspace() {
   useEffect(() => { scrollToLatest(); }, [view, scrollToLatest]);
 
   function open(id?: string) {
+    attachmentJob.current = null;
+    setImporting(false);
     setError('');
     setRecovering(undefined);
     setTypingTurnId(undefined);
@@ -164,7 +175,7 @@ function ChatWorkspace() {
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const question = input.trim();
-    if ((!question && !files.length) || !model || modelCannotSeeImages || running || request.current || deleting || (activeId && activeId !== view?.id)) return;
+    if (attachmentJob.current || (!question && !files.length) || !model || modelCannotSeeImages || running || request.current || deleting || (activeId && activeId !== view?.id)) return;
 
     const id = activeId || crypto.randomUUID();
     const requestId = crypto.randomUUID();
@@ -209,8 +220,8 @@ function ChatWorkspace() {
     }
   }
 
-  function addFiles(selected: File[]) {
-    if (!selected.length) return;
+  async function addFiles(selected: File[]) {
+    if (!selected.length || attachmentJob.current || request.current || deleting) return;
     const next = [...files, ...selected];
     if (next.length > chatAttachmentLimit) return setError(`每轮最多添加 ${chatAttachmentLimit} 个附件`);
     const invalid = selected.find(file => {
@@ -218,8 +229,34 @@ function ChatWorkspace() {
       return !file.size || !chatAttachmentAccept.split(',').includes(ext);
     });
     if (invalid) return setError(`${invalid.name} · 支持 PNG/JPEG/WebP、MP4/WebM/MOV、PDF/Word 及 TXT/MD/CSV/JSON 文件`);
-    setFiles(next);
+    if (selected.some(file => chatImageExtension.test(file.name) && file.size > REFERENCE_IMAGE_MAX_BYTES)) {
+      return setError('单张参考图不能超过 500 MB');
+    }
     setError('');
+    const options = referenceImageOptions();
+    const needsCompression = (file: File) => chatImageExtension.test(file.name) && file.size > options.maxOutputBytes;
+    if (!selected.some(needsCompression)) { setFiles(next); return; }
+
+    const session = getAuthSession();
+    const job = attachmentJob.current = Symbol();
+    setImporting(true);
+    try {
+      const ready: File[] = [];
+      for (const file of selected) {
+        const result = needsCompression(file) ? (await normalizeImageFile(file, options)).file : file;
+        if (attachmentJob.current !== job) return;
+        if (!isCurrentAuthSession(session)) throw new Error('登录状态已改变，请重新选择附件');
+        ready.push(result);
+      }
+      setFiles(current => [...current, ...ready]);
+    } catch (failure) {
+      if (attachmentJob.current === job) setError((failure as Error).message);
+    } finally {
+      if (attachmentJob.current === job) {
+        attachmentJob.current = null;
+        setImporting(false);
+      }
+    }
   }
 
   function enterFileDropArea(event: DragEvent<HTMLDivElement>) {
@@ -238,7 +275,7 @@ function ChatWorkspace() {
     event.preventDefault();
     dragDepth.current = 0;
     setDraggingFiles(false);
-    if (!sending && !deleting) addFiles(Array.from(event.dataTransfer.files));
+    if (!sending && !deleting) void addFiles(Array.from(event.dataTransfer.files));
   }
 
   async function remove() {
@@ -354,6 +391,7 @@ function ChatWorkspace() {
         </div>
 
         <form onSubmit={send} className="chat-composer">
+          {importing && <p role="status" className="mb-2 text-sm text-[var(--earth-muted)]">正在处理图片…</p>}
           {error && <p role="alert" className="mb-2 text-sm text-[var(--earth-danger)]">{error} <button type="button" className="underline" onClick={() => { setError(''); setReload(value => value + 1); }}>刷新</button></p>}
           {modelCannotSeeImages && <p role="status" className="mb-2 text-sm text-[var(--earth-danger)]">请选择支持看图的模型</p>}
           {files.length > 0 && <ul className="chat-attachment-list" aria-label="待发送的附件">{files.map((file, index) => (
@@ -363,11 +401,11 @@ function ChatWorkspace() {
             </li>
           ))}</ul>}
           <div className="chat-composer-bar">
-            <input ref={filePicker} type="file" hidden multiple accept={chatAttachmentAccept} onChange={event => {
-              addFiles(Array.from(event.currentTarget.files || []));
+            <input ref={filePicker} type="file" hidden multiple disabled={attachmentPickerDisabled} accept={chatAttachmentAccept} onChange={event => {
+              void addFiles(Array.from(event.currentTarget.files || []));
               event.currentTarget.value = '';
             }} />
-            <button type="button" className="chat-composer-attach" aria-label="添加图片或文档" title="添加图片、PDF 或 Word 文档"
+            <button type="button" className="chat-composer-attach" aria-label="添加图片或文档" title="添加图片、PDF 或 Word 文档，单张原图 ≤500 MB，自动压缩"
               disabled={attachmentPickerDisabled} onClick={() => filePicker.current?.click()}><Plus className="size-5" /></button>
             <textarea aria-label="消息" placeholder={activeSkill?.placeholder || '输入消息'} className="chat-composer-input"
               rows={1} value={input} onChange={event => setInput(event.target.value)}
@@ -384,7 +422,7 @@ function ChatWorkspace() {
               <ChevronDown aria-hidden="true" className="size-3.5" />
             </div>
             <button type="submit" aria-label="发送消息" className="chat-composer-send"
-              disabled={!model || (!input.trim() && !files.length) || modelCannotSeeImages || running || sending || deleting || Boolean(activeId && activeId !== view?.id)}><ArrowUp className="size-5" /></button>
+              disabled={importing || !model || (!input.trim() && !files.length) || modelCannotSeeImages || running || sending || deleting || Boolean(activeId && activeId !== view?.id)}><ArrowUp className="size-5" /></button>
           </div>
           <p className="mt-2.5 text-center text-xs text-[var(--earth-muted)]">按 Token 用量计费</p>
         </form>

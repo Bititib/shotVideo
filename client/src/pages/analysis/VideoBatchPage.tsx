@@ -1,6 +1,9 @@
 import { remapVideoPromptReferences, removeVideoPromptReference, restoreVideoPromptRefs } from '../../utils/videoPromptRefs';
 import SmartReference, { type SmartAsset, type SmartLimits, type SmartReferenceResult } from '../../components/SmartReference';
 import { generatedImageReference } from '../../api/imageGen';
+import { fitReferenceDataUrl, isSupportedImageFile, normalizeImageFile, referenceImageOptions, REFERENCE_IMAGE_MAX_BYTES } from '../../utils/imageNormalization';
+import { referenceImageBudget } from '../../utils/referenceImageBudget';
+import { getAuthSession, isCurrentAuthSession } from '../../api/authSession';
 import { uid } from '../../canvas/model';
 import { canvasVideoReferenceLimits } from '../../../../shared/canvasVideoReferences';
 import { generationProblemSummary } from '../../../../shared/generationMessages';
@@ -80,14 +83,15 @@ function linkAsset(c: Creative, kind: 'audio' | 'video', src: string, index: num
   return saved ? { ...saved.asset, id } : { id, kind, src, title: linkTitle(src) };
 }
 
-async function batchAsset(asset: SmartAsset, maxMB: number): Promise<BatchAsset> {
+// /video-batches accepts at most 20,000,000 characters per media entry,
+// including the data URL header and base64 expansion.
+const batchImageLimit = 14 * 1024 * 1024;
+
+async function batchAsset(asset: SmartAsset, model: string): Promise<BatchAsset> {
   let value = asset.src;
   if (asset.kind === 'image') {
-    value = await generatedImageReference(value);
+    value = await generatedImageReference(value, model, batchImageLimit);
     if (!value.startsWith('data:image/')) throw new Error('参考图片读取失败，请更换素材后重试');
-    if (value.length > 20_000_000 || value.length - value.indexOf(',') - 1 > 4 * Math.ceil(maxMB * 1024 * 1024 / 3)) {
-      throw new Error('参考图片过大，请压缩后重试');
-    }
   } else {
     if (value.startsWith('data:' + asset.kind + '/')) {
       value = (await api.post<{url: string}>('/media', { dataUrl: value, filename: asset.title })).url;
@@ -148,6 +152,7 @@ function elapsed(item: VideoBatchItem) {
   return `${Math.floor(seconds / 60)}分${seconds % 60}秒`;
 }
 type Quote = { unitCost: number; total: number; totalCost: number };
+type PreparedQuote = Quote & { payload: VideoBatchInput; session: ReturnType<typeof getAuthSession> };
 type Summary = Pick<VideoBatchDetail, 'id' | 'name' | 'model' | 'total' | 'created_at'>;
 
 export default function VideoBatchPage() {
@@ -169,7 +174,7 @@ export default function VideoBatchPage() {
   }, []);
   const currentInput = useRef(input);
   currentInput.current = input;
-  const [quote, setQuote] = useState<Quote | null>(null);
+  const [quote, setQuote] = useState<PreparedQuote | null>(null);
   const [batches, setBatches] = useState<Summary[]>([]);
   const [selected, setSelected] = useState<number | null>(null);
   const [detail, setDetail] = useState<VideoBatchDetail | null>(null);
@@ -185,7 +190,7 @@ export default function VideoBatchPage() {
   const total = input.creatives.reduce((n, c) => n + c.count, 0);
   const model = models.find(m => m.id === input.model);
   const limits = useMemo(() => referenceLimits(model), [model]);
-  const maxMB = getHayaVideoSpec(input.model) ? 20 : 10;
+  const uploading = useRef(false);
 
   useEffect(() => {
     fetchVideoModels().then(data => {
@@ -282,7 +287,11 @@ export default function VideoBatchPage() {
     if (prompt === c.prompt && !additions.length) return;
     if (model?.promptMax && prompt.length > model.promptMax)
       throw new Error(`添加引用后超过模型的 ${model.promptMax} 字符上限，请缩短提示词`);
-    const assets = await Promise.all(additions.map(asset => batchAsset(asset, maxMB)));
+    const assets: BatchAsset[] = [];
+    for (const asset of additions) {
+      if (!isCurrent()) throw new Error('提示词、素材或模型已变化，请重新匹配');
+      assets.push(await batchAsset(asset, input.model));
+    }
     const sameDraft = (item: Creative) => item.key === c.key && item.promptRevision === c.promptRevision
       && item.prompt === c.prompt && item.images === c.images && item.reference_videos === c.reference_videos && item.audio_urls === c.audio_urls;
     if (!isCurrent() || currentInput.current.model !== input.model || !currentInput.current.creatives.some(sameDraft)) {
@@ -300,27 +309,52 @@ export default function VideoBatchPage() {
     }) }));
   }
   async function upload(c: Creative, files: File[]) {
-    if (!files.length) return;
-    if (files.some(f => !f.type.startsWith('image/') || f.size > maxMB * 1024 * 1024)) { setError('请上传 ' + maxMB + ' MB 以内的图片'); return; }
+    if (!files.length || busy || uploading.current || checking === input || pendingMatches.current.has(c.key)) return;
+    if (files.some(f => !isSupportedImageFile(f))) { setError('请上传支持的图片格式'); return; }
+    if (files.some(f => f.size > REFERENCE_IMAGE_MAX_BYTES)) { setError('单张参考原图不能超过 500 MB'); return; }
     if (c.images.length + files.length > limits.image) { setError('每组最多 ' + limits.image + ' 张参考图'); return; }
     if (limits.total != null && c.images.length + files.length + cleanLinks(c.reference_videos).length + cleanLinks(c.audio_urls).length > limits.total) {
       setError('每组素材合计最多 ' + limits.total + ' 项'); return;
     }
-    setBusy(true);
+    uploading.current = true;
+    setBusy(true); setError('');
+    const session = getAuthSession();
     try {
-      const urls = await Promise.all(files.map(f => new Promise<string>((resolve, reject) => {
-        const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = () => reject(new Error('图片读取失败')); reader.readAsDataURL(f);
-      })));
-      const added = urls.map((value, i): BatchAsset => ({ value, asset: { id: uid(), src: value, title: files[i].name, kind: 'image' } }));
+      const added: BatchAsset[] = [];
+      const options = referenceImageOptions(input.model, batchImageLimit);
+      for (const file of files) {
+        const { dataUrl: value } = await normalizeImageFile(file, options);
+        if (!isCurrentAuthSession(session)) throw new Error('登录账号已变化，请重新添加图片。');
+        added.push({ value, asset: { id: uid(), src: value, title: file.name, kind: 'image' } });
+      }
+      const latest = currentInput.current.creatives.find(item => item.key === c.key);
+      if (!latest || latest.images !== c.images || currentInput.current.model !== input.model) {
+        throw new Error('创意、参考素材或模型已变化，请重新添加图片。');
+      }
       creativeEdit(c, { images: [...c.images, ...added], attachmentRevision: c.attachmentRevision + 1 });
-    } catch (e: any) { setError(e.message); } finally { setBusy(false); }
+    } catch (e: any) { setError(e.message); } finally { uploading.current = false; setBusy(false); }
   }
-  const submissionInput = (): VideoBatchInput => ({...input, creatives:input.creatives.map(c => ({
-    prompt: restoreVideoPromptRefs(c.prompt), count: c.count, reference_images: c.images.map(image => image.value),
-    reference_videos: cleanLinks(c.reference_videos), audio_urls: cleanLinks(c.audio_urls),
-  }))});
+  async function submissionInput(): Promise<VideoBatchInput> {
+    // The model and the combined size may have changed after initial upload.
+    // Fit one copy for the whole batch and reuse it for confirmation and retries.
+    const count = input.creatives.reduce((sum, c) => sum + c.images.length, 0);
+    const otherChars = input.creatives.reduce((sum, c) =>
+      [...c.reference_videos, ...c.audio_urls].reduce((n, url) => n + url.length, sum), 0);
+    const maxBytes = Math.min(referenceImageBudget(count, otherChars), batchImageLimit);
+    const creatives: VideoBatchInput['creatives'] = [];
+    for (const c of input.creatives) {
+      const images: string[] = [];
+      for (const image of c.images) images.push(await fitReferenceDataUrl(image.value, input.model, maxBytes));
+      creatives.push({
+        prompt: restoreVideoPromptRefs(c.prompt), count: c.count, reference_images: images,
+        reference_videos: cleanLinks(c.reference_videos), audio_urls: cleanLinks(c.audio_urls),
+      });
+    }
+    return { ...input, creatives };
+  }
   async function checkout() {
-    if (busy || checking === input || pendingMatches.current.size || !guard()) return;
+    if (busy || uploading.current || checking === input || pendingMatches.current.size || !guard()) return;
+    const session = getAuthSession();
     // Flush each group's debounce together. A changed draft needs review and
     // a fresh quote, even if other groups have no matching assets.
     const checks = input.creatives.map(c => matchChecks.current.get(c.key)?.current).filter(check => !!check);
@@ -328,26 +362,31 @@ export default function VideoBatchPage() {
       setChecking(input);
       try {
         const ready = await Promise.all(checks.map(check => check()));
-        if (!ready.every(Boolean) || currentInput.current !== input || pendingMatches.current.size) return;
+        if (!ready.every(Boolean) || currentInput.current !== input || pendingMatches.current.size || uploading.current) return;
       } finally {
         setChecking(old => old === input ? null : old);
       }
     }
+    if (!isCurrentAuthSession(quote?.session ?? session)) {
+      setQuote(null); setError('登录状态已变化，请核对素材后重新预估。'); return;
+    }
     if (quote) return submit(quote);
     setBusy(true); setError(''); setNotice('');
     try {
-      const result = await api.post<Quote>('/video-batches/quote', submissionInput());
-      if (currentInput.current === input) setQuote(result);
+      const payload = await submissionInput();
+      if (currentInput.current !== input || !isCurrentAuthSession(session)) return;
+      const result = await api.post<Quote>('/video-batches/quote', payload);
+      if (currentInput.current === input && isCurrentAuthSession(session)) setQuote({ ...result, payload, session });
     }
     catch (e: any) { setError(e.message); }
     finally { setBusy(false); }
   }
-  async function submit(quote: Quote) {
+  async function submit(quote: PreparedQuote) {
     if (!window.confirm(`生成 ${quote.total} 条视频，将预扣 ${money(quote.totalCost)}。自动重试不重复扣费，最终失败退款。是否开始？`)) return;
     setBusy(true); setError('');
     if (!requestKey.current) requestKey.current = crypto.randomUUID();
     try {
-      const result = await api.post<VideoBatchDetail>('/video-batches', { ...submissionInput(), expectedUnitCost: quote.unitCost, requestKey: requestKey.current });
+      const result = await api.post<VideoBatchDetail>('/video-batches', { ...quote.payload, expectedUnitCost: quote.unitCost, requestKey: requestKey.current });
       setBatches(old => [result, ...old.filter(b => b.id !== result.id)]);
       setSelected(result.id); setDetail(result); setQuote(null);
       requestKey.current = '';
@@ -423,12 +462,12 @@ export default function VideoBatchPage() {
             }} />
             <div className="vb-row"><span className="vb-help">{c.prompt.length} 字符</span><label className="vb-count">生成 <input type="number" min={1} max={100} value={c.count} onChange={e => creativeEdit(c, { count: Number(e.target.value) })} /> 条</label></div>
             <div className="vb-images">{c.images.map(({value, asset}, i) => <div key={asset.id} title={asset.title}>
-              <img src={value} alt={`创意 ${index + 1} 参考图 ${i + 1}`} /><span>@Image{i + 1}</span>
+              <img src={value} alt={`创意 ${index + 1} 参考图 ${i + 1}`} loading="lazy" decoding="async" /><span>@Image{i + 1}</span>
               <button aria-label={`移除参考图 ${i + 1}`} onClick={() => creativeEdit(c, {
                 images: c.images.filter((_, j) => i !== j), prompt: removeVideoPromptReference(c.prompt, '图', i + 1),
               })}>×</button>
             </div>)}</div>
-            <label className="vb-upload"><Upload size={16} /> 添加参考图片<input type="file" disabled={pendingKeys.includes(c.key)} accept="image/*" multiple onChange={e => { void upload(c, Array.from(e.target.files || [])); e.target.value = ''; }} /></label>
+            <label className="vb-upload" title="单张原图 ≤500 MB，自动压缩"><Upload size={16} /> 添加参考图片<input type="file" disabled={checking === input || pendingKeys.includes(c.key)} accept="image/*,.heic,.heif" multiple onChange={e => { void upload(c, Array.from(e.target.files || [])); e.target.value = ''; }} /></label>
             <div className="vb-link-list">{(['reference_videos', 'audio_urls'] as const).map(field => {
               const values = cleanLinks(c[field]), video = field === 'reference_videos';
               return values.map((url, i) => {
@@ -455,7 +494,7 @@ export default function VideoBatchPage() {
           <button className="vb-secondary" disabled={input.creatives.length >= 20} onClick={() => { const added = emptyCreative(); edit(old => ({ creatives: [...old.creatives, added] })); }}><Plus size={16} /> 添加一组创意</button>
           <div className="vb-retry"><label className="vb-check"><input type="checkbox" checked={input.autoRetry} onChange={e => edit({ autoRetry: e.target.checked })} /> 确认失败后自动重新生成</label><p className="vb-help">同提示词、同素材、同参数，不重复扣费。审核或参数错误不重试；查询异常只查原任务。</p>{input.autoRetry && <label>每条最多重试<select value={input.maxRetries} onChange={e => edit({ maxRetries: Number(e.target.value) })}>{[1, 2, 3].map(n => <option value={n} key={n}>{n} 次</option>)}</select></label>}</div>
           <div className="vb-checkout"><div className="vb-row"><span>{input.creatives.length} 组创意 · 共 {total} 条</span><strong>{quote ? money(quote.totalCost) : '待预估'}</strong></div><p className="vb-help">单批最多 100 条。整批预扣，最终失败或取消未开始任务时原路退款。预扣尚未结算的任务会单独列出。</p>
-            {pendingKeys.length > 0 || checking === input ? <>
+            {uploading.current || pendingKeys.length > 0 || checking === input ? <>
               {pendingKeys.length > 0 && <p className="vb-help" role="status">请查看创意 {input.creatives.flatMap((c, i) => pendingKeys.includes(c.key) ? [String(i + 1).padStart(2, '0')] : []).join('、')} 的智能引用，标有「待确认」时请点击选择或取消。</p>}
               <button className="vb-primary" disabled>正在准备参考素材</button>
             </> : quote ? <button className="vb-primary" onClick={checkout}>确认预扣 {money(quote.totalCost)} 并开始</button> : <button className="vb-primary" disabled={!input.model || total < 1 || total > 100} onClick={checkout}>{busy ? <Loader2 size={17} className="animate-spin" /> : null} 校验并预估费用</button>}

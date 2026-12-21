@@ -1,4 +1,5 @@
 import videoUploads from './routes/videoUploads.js';
+import { referenceImageRoutes } from './routes/referenceImages.js';
 import { sqlite } from './db/index.js';
 import musicAdminRoutes from './routes/musicAdmin.js';
 import musicRoutes from './routes/music.js';
@@ -70,6 +71,7 @@ export async function createApp() {
   // forwards them uncompressed, so doing this here avoids full-size transfers.
   app.use(compression());
   // Body parsing
+  app.use('/api/reference-images', referenceImageRoutes());
   app.use(express.json({ limit: '150mb' }));
   app.get('/api/health', async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');

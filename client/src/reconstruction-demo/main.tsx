@@ -1,5 +1,6 @@
 import { usePhoneLayout } from '../hooks/usePhoneLayout';
 import { videoBody } from '../api/videoUpload';
+import { MOBILE_IMAGE_ACCEPT, normalizeImageFile, referenceImageOptions } from '../utils/imageNormalization';
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Link, useMatch, useNavigate } from 'react-router-dom';
@@ -2316,15 +2317,18 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                       ref={productFileInput}
                       hidden
                       type="file"
-                      accept="image/*"
+                      accept={'image/*,' + MOBILE_IMAGE_ACCEPT}
                       onChange={e => {
                         const f = e.target.files?.[0];
                         if (!f) return;
-                        if (productPreviewUrl) URL.revokeObjectURL(productPreviewUrl);
-                        setProductFile(f);
-                        setProductPreviewUrl(URL.createObjectURL(f));
-                        if (!productName) setProductName(f.name.replace(/\.[^.]+$/, '').slice(0, 30));
                         e.target.value = '';
+                        void run('正在处理商品图', async () => {
+                          const { file } = await normalizeImageFile(f, referenceImageOptions());
+                          if (productPreviewUrl) URL.revokeObjectURL(productPreviewUrl);
+                          setProductFile(file);
+                          setProductPreviewUrl(URL.createObjectURL(file));
+                          if (!productName) setProductName(f.name.replace(/\.[^.]+$/, '').slice(0, 30));
+                        });
                       }}
                     />
                     <div className="upload-product-fields">

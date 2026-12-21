@@ -9,6 +9,7 @@ import { analysisApi, type ComicDramaBlueprint, type ComicDramaEpisodeSummary, t
 import { fetchImageModels, generateImage, type ImageModel } from '../../api/imageGen';
 import { fetchVideoModels, generateVideo, type VideoModel } from '../../api/video';
 import { useAuthGuard } from '../../hooks/useAuthGuard';
+import { MOBILE_IMAGE_ACCEPT, normalizeImageFile, referenceImageOptions } from '../../utils/imageNormalization';
 
 type TaskStatus = 'pending' | 'running' | 'done' | 'error';
 type QualityReport = { score: number; consistencyPassed: boolean; summary: string; issues: string[]; correctedPrompt: string };
@@ -67,6 +68,8 @@ export default function ComicDramaPage() {
   const [assetDraft, setAssetDraft] = useState<AssetTask | null>(null);
   const [editingShot, setEditingShot] = useState<ShotTask | null>(null);
   const assetUploadRef = useRef<HTMLInputElement>(null);
+  const [assetImporting, setAssetImporting] = useState(false);
+  const assetImportId = useRef(0);
   const [exportOpen, setExportOpen] = useState(false);
   const [exportScope, setExportScope] = useState<'current' | 'all'>('current');
   const [exportSummary, setExportSummary] = useState<{ total: number; completed: number; unapproved: number; running: number; missing: number } | null>(null);
@@ -286,6 +289,8 @@ export default function ComicDramaPage() {
   };
 
   const beginEditAsset = (asset: AssetTask) => {
+    assetImportId.current++;
+    setAssetImporting(false);
     setEditingAssetKey(`${asset.kind}:${asset.name}`);
     setAssetDraft({ ...asset, aliases: [...(asset.aliases || [])], variant: asset.variant || '基础造型' });
   };
@@ -306,12 +311,17 @@ export default function ComicDramaPage() {
   };
 
   const uploadAssetImage = async (file?: File) => {
-    if (!file || !assetDraft) return;
+    if (!file || !assetDraft || assetImporting) return;
+    const id = ++assetImportId.current;
+    setAssetImporting(true);
     setError('');
     try {
-      const result = await analysisApi.uploadComicDramaAsset(file);
-      setAssetDraft({ ...assetDraft, url: result.url, status: 'done' });
-    } catch (e: any) { setError(e.message || '资产图片上传失败'); }
+      const normalized = await normalizeImageFile(file, referenceImageOptions(imageModel));
+      if (id !== assetImportId.current) return;
+      const result = await analysisApi.uploadComicDramaAsset(normalized.file);
+      if (id === assetImportId.current) setAssetDraft(current => current && { ...current, url: result.url, status: 'done' });
+    } catch (e: any) { if (id === assetImportId.current) setError(e.message || '资产图片上传失败'); }
+    finally { if (id === assetImportId.current) setAssetImporting(false); }
   };
 
   const addShot = (sceneNumber: number, sceneTitle: string) => {
@@ -649,7 +659,7 @@ export default function ComicDramaPage() {
           <section className="rounded-2xl border border-white/10 bg-[#101318] p-5">
             <div className="mb-4 flex items-center justify-between"><div><div className="flex items-center gap-2"><h2 className="text-sm font-semibold">全剧共享资产库</h2><span className="rounded-full bg-cyan-400/10 px-2 py-0.5 text-[9px] text-cyan-300">项目级</span></div><p className="mt-1 text-xs text-zinc-600">定稿、锁定或替换一次，所有剧集同步引用</p></div><span className="text-xs text-zinc-500">{sharedAssets.filter(asset => asset.url).length}/{sharedAssets.length}</span></div>
             <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{sharedAssets.map(asset => <button type="button" onClick={() => beginEditAsset(asset)} key={`${asset.kind}:${asset.name}`} className="overflow-hidden rounded-xl border border-white/10 bg-black/20 text-left transition hover:border-cyan-400/30"><div className="relative aspect-[4/3] bg-white/[0.02]">{asset.url ? <img src={asset.url} className="h-full w-full object-cover" /> : <div className="flex h-full items-center justify-center"><ImageIcon className="h-7 w-7 text-zinc-800" /></div>}<span className="absolute right-2 top-2 rounded-lg bg-black/70 p-1.5 text-zinc-300">{asset.locked ? <Lock className="h-3.5 w-3.5" /> : <Pencil className="h-3.5 w-3.5" />}</span></div><div className="p-3"><div className="flex items-center justify-between gap-2"><div><span className="mr-2 text-[10px] text-cyan-400">{asset.kind}</span><span className="text-xs text-zinc-200">{asset.name}</span></div><TaskBadge status={asset.status} /></div><p className="mt-1 text-[10px] text-zinc-600">{asset.variant || '基础造型'}{asset.aliases?.length ? ` · 别名 ${asset.aliases.join('、')}` : ''}</p></div></button>)}</div>
-            {assetDraft && <div className="mt-4 rounded-xl border border-cyan-400/20 bg-cyan-400/[0.03] p-4"><div className="mb-4 flex items-center justify-between"><div><p className="text-sm font-medium">编辑 {assetDraft.kind} · {assetDraft.name}</p><p className="mt-1 text-[10px] text-zinc-600">修改后应用到整部剧</p></div><button onClick={() => { setAssetDraft(null); setEditingAssetKey(''); }} className="p-1 text-zinc-500"><X className="h-4 w-4" /></button></div><div className="grid gap-3 md:grid-cols-2"><label className="text-[10px] text-zinc-500">造型版本<input value={assetDraft.variant || ''} onChange={e => setAssetDraft({...assetDraft, variant:e.target.value})} className="mt-1 w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-xs text-zinc-200 outline-none" placeholder="基础造型 / 战损 / 夜行服" /></label><label className="text-[10px] text-zinc-500">角色别名<input value={(assetDraft.aliases || []).join('，')} onChange={e => setAssetDraft({...assetDraft, aliases:e.target.value.split(/[，,]/).map(x => x.trim()).filter(Boolean)})} className="mt-1 w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-xs text-zinc-200 outline-none" placeholder="晚晚，女主" /></label></div><label className="mt-3 block text-[10px] text-zinc-500">统一资产提示词<textarea value={assetDraft.prompt} onChange={e => setAssetDraft({...assetDraft,prompt:e.target.value})} className="mt-1 min-h-24 w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-xs leading-5 text-zinc-200 outline-none" /></label><div className="mt-3 flex flex-wrap items-center gap-2"><button onClick={() => setAssetDraft({...assetDraft,locked:!assetDraft.locked})} className="flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-2 text-xs text-zinc-300">{assetDraft.locked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}{assetDraft.locked ? '已锁定形象' : '锁定形象'}</button><button onClick={() => assetUploadRef.current?.click()} className="flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-2 text-xs text-zinc-300"><Upload className="h-3.5 w-3.5" />上传定稿图</button><input ref={assetUploadRef} type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={e => { uploadAssetImage(e.target.files?.[0]); e.target.value=''; }} /><button onClick={saveAssetDraft} className="ml-auto flex items-center gap-1.5 rounded-lg bg-cyan-400 px-4 py-2 text-xs font-semibold text-zinc-950"><Save className="h-3.5 w-3.5" />保存到全剧</button></div></div>}
+            {assetDraft && <div className="mt-4 rounded-xl border border-cyan-400/20 bg-cyan-400/[0.03] p-4"><div className="mb-4 flex items-center justify-between"><div><p className="text-sm font-medium">编辑 {assetDraft.kind} · {assetDraft.name}</p><p className="mt-1 text-[10px] text-zinc-600">修改后应用到整部剧</p></div><button onClick={() => { assetImportId.current++; setAssetDraft(null); setEditingAssetKey(''); }} className="p-1 text-zinc-500"><X className="h-4 w-4" /></button></div><div className="grid gap-3 md:grid-cols-2"><label className="text-[10px] text-zinc-500">造型版本<input value={assetDraft.variant || ''} onChange={e => setAssetDraft({...assetDraft, variant:e.target.value})} className="mt-1 w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-xs text-zinc-200 outline-none" placeholder="基础造型 / 战损 / 夜行服" /></label><label className="text-[10px] text-zinc-500">角色别名<input value={(assetDraft.aliases || []).join('，')} onChange={e => setAssetDraft({...assetDraft, aliases:e.target.value.split(/[，,]/).map(x => x.trim()).filter(Boolean)})} className="mt-1 w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-xs text-zinc-200 outline-none" placeholder="晚晚，女主" /></label></div><label className="mt-3 block text-[10px] text-zinc-500">统一资产提示词<textarea value={assetDraft.prompt} onChange={e => setAssetDraft({...assetDraft,prompt:e.target.value})} className="mt-1 min-h-24 w-full rounded-lg border border-white/10 bg-black/30 px-3 py-2 text-xs leading-5 text-zinc-200 outline-none" /></label><div className="mt-3 flex flex-wrap items-center gap-2"><button onClick={() => setAssetDraft({...assetDraft,locked:!assetDraft.locked})} className="flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-2 text-xs text-zinc-300">{assetDraft.locked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}{assetDraft.locked ? '已锁定形象' : '锁定形象'}</button><button disabled={assetImporting} onClick={() => assetUploadRef.current?.click()} className="flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-2 text-xs text-zinc-300"><Upload className="h-3.5 w-3.5" />{assetImporting ? '图片处理中…' : '上传定稿图'}</button><input ref={assetUploadRef} type="file" accept={MOBILE_IMAGE_ACCEPT} className="hidden" onChange={e => { uploadAssetImage(e.target.files?.[0]); e.target.value=''; }} /><button disabled={assetImporting} onClick={saveAssetDraft} className="ml-auto flex items-center gap-1.5 rounded-lg bg-cyan-400 px-4 py-2 text-xs font-semibold text-zinc-950"><Save className="h-3.5 w-3.5" />保存到全剧</button></div></div>}
           </section>
           <section className="rounded-2xl border border-white/10 bg-[#101318] p-5">
             <div className="mb-4"><h2 className="text-sm font-semibold">分镜导演台</h2><p className="mt-1 text-xs text-zinc-600">可编辑、增删和排序镜头；修改会同步到托管任务</p></div>

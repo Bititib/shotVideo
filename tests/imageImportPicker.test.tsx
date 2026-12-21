@@ -8,7 +8,7 @@ vi.mock('../client/src/api/client', () => ({ api: mocks }));
 vi.mock('../client/src/stores/authStore', () => ({ useAuthStore: (selector: any) => selector({ user: { id: 7 } }) }));
 vi.mock('../client/src/hooks/useAuthGuard', () => ({ useAuthGuard: () => () => true }));
 vi.mock('../client/src/components/ModelSelector', () => ({ default: ({onChange}: any) => <button onClick={() => onChange('gemini-2.5-flash')}>选模型</button> }));
-vi.mock('../client/src/utils/imageNormalization', () => ({ MOBILE_IMAGE_ACCEPT: 'image/*', isSupportedImageFile: () => true,
+vi.mock('../client/src/utils/imageNormalization', async original => ({ ...await original<typeof import('../client/src/utils/imageNormalization')>(), MOBILE_IMAGE_ACCEPT: 'image/*', isSupportedImageFile: () => true,
   normalizeImageFile: async (file: File) => ({ file, blob: file }) }));
 import ImagePage from '../client/src/pages/analysis/ImagePage';
 const gallery = { images: ['https://example.com/1.jpg', 'https://example.com/2.jpg'], audioTitle: '原声', audioUrl: 'https://example.com/a.mp3' };

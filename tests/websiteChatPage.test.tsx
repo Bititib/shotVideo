@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import ChatPage from '../client/src/pages/ChatPage';
 import { useAuthStore } from '../client/src/stores/authStore';
 import type { ChatTurn } from '../shared/websiteChat';
+import * as normalization from '../client/src/utils/imageNormalization';
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.clear(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); });
 
 it('opens the login modal from the chat page', () => {
   useAuthStore.setState({ user: null, isAuthenticated: false, isLoading: false, showLoginModal: false });
@@ -98,7 +99,68 @@ it('queues picked or dropped attachments and sends a dropped PDF without a text 
   expect(screen.queryByText('松开鼠标添加附件')).toBeNull();
   expect(screen.getByText('notes.pdf')).toBeTruthy();
   expect(uploaded).toBeUndefined();
-  fireEvent.click(screen.getByRole('button', { name: '发送消息' }));
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '发送消息' })); });
   expect(uploaded?.get('question')).toBe('');
   expect((uploaded?.get('attachments') as File).name).toBe('notes.pdf');
+});
+
+async function imageChat() {
+  localStorage.setItem('token', 'chat-session');
+  const profile = { id: 1, username: 'test' } as NonNullable<ReturnType<typeof useAuthStore.getState>['user']>;
+  useAuthStore.setState({ user: profile, isAuthenticated: true, isLoading: false });
+  const sent: FormData[] = [];
+  vi.stubGlobal('fetch', async (path: string, options?: RequestInit) => {
+    if (path === '/api/chat/models') return Response.json([{ id: 'vision', name: 'vision', imageInput: true }]);
+    if (path === '/api/auth/me') return Response.json(profile);
+    if (options?.method === 'POST') {
+      const payload = options.body as FormData;
+      sent.push(payload);
+      return Response.json({ id: payload.get('requestId'), model: 'vision', question: '', answer: 'ok', status: 'complete' });
+    }
+    return Response.json([]);
+  });
+  const { container } = render(<MemoryRouter><ChatPage /></MemoryRouter>);
+  await screen.findByRole('option', { name: 'vision' });
+  const picker = container.querySelector<HTMLInputElement>('input[type=file]')!;
+  const source = new File(['original'], 'original.png', { type: 'image/png' });
+  Object.defineProperty(source, 'size', { value: 500 * 1024 ** 2 });
+  const jpg = new File(['jpeg'], 'original.jpg', { type: 'image/jpeg' });
+  let done!: () => void;
+  const compress = vi.spyOn(normalization, 'normalizeImageFile').mockImplementation(() => new Promise(resolve => {
+    done = () => resolve({ blob: jpg, file: jpg, dataUrl: '', width: 2560, height: 1920, wasHeic: false });
+  }));
+  return { picker, sent, source, compress, finish: () => act(async () => done()) };
+}
+
+it('waits for large chat pictures and preserves mixed attachment order, small images and documents', async () => {
+  const { picker, source, sent, compress, finish } = await imageChat();
+  const small = new File(['small'], 'small.webp', { type: 'image/webp' });
+  const pdf = new File(['document'], 'notes.pdf', { type: 'application/pdf' });
+  fireEvent.change(screen.getByRole('textbox', { name: '消息' }), { target: { value: '看图' } });
+  fireEvent.change(picker, { target: { files: [small, source, pdf] } });
+  expect(compress).toHaveBeenCalledTimes(1);
+  expect(compress).toHaveBeenCalledWith(source, normalization.referenceImageOptions());
+  expect(picker.disabled).toBe(true);
+  fireEvent.submit(picker.form!);
+  expect(sent).toHaveLength(0);
+  await finish();
+  expect(picker.disabled).toBe(false);
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '发送消息' })); });
+  expect(sent[0].getAll('attachments').map(file => (file as File).name)).toEqual(['small.webp', 'original.jpg', 'notes.pdf']);
+});
+
+it('rejects oversized chat pictures before decoding and never attaches a late upload to a new conversation', async () => {
+  const { picker, source, compress, finish } = await imageChat();
+  const tooLarge = new File(['large'], 'too-large.png', { type: 'image/png' });
+  Object.defineProperty(tooLarge, 'size', { value: source.size + 1 });
+  const chat = screen.getByRole('region', { name: '聊天区' });
+  fireEvent.drop(chat, { dataTransfer: { types: ['Files'], files: [source, tooLarge] } });
+  expect(compress).not.toHaveBeenCalled();
+  expect(screen.getByRole('alert').textContent).toContain('500 MB');
+  fireEvent.drop(chat, { dataTransfer: { types: ['Files'], files: [source] } });
+  expect(compress).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: '新对话' }));
+  expect(picker.disabled).toBe(false);
+  await finish();
+  expect(screen.queryByText('original.jpg')).toBeNull();
 });

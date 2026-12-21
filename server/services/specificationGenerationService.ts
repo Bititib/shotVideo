@@ -69,6 +69,8 @@ import { withFundContext } from '../db/fundLedger.js';
 import { getModelSpecification, specificationAvailability, selectModelRoutes, routeStillEnabled, routeUnavailableReason, claimRouteProbe, noteRouteResult, type RouteCandidate } from './modelRoutingService.js';
 import { submitSpecificationVideo, pollSpecificationVideo, pollSpecificationImage, pollMjSpecificationImage, generateSpecificationImage, SpecificationUpstreamError, type SpecificationRequest } from './specificationAdapters.js';
 import { validateAndNormalizeImageReferences } from './imageReferenceValidationService.js';
+import { REFERENCE_IMAGE_DEFAULT_OUTPUT, REFERENCE_IMAGE_MJ_OUTPUT } from '../../shared/referenceImage.js';
+import { isLongxiaChannel, longxiaImageBudget } from './longxiaVideoAdapter.js';
 import { prepareHmReferenceImages } from './hmStudioReferenceService.js';
 import { isHmStudioChannel } from './hmStudioAdapter.js';
 import { hmStudioQueue, hmStudioPoolKey, HmStudioQueueFullError } from './hmStudioQueueService.js';
@@ -197,9 +199,17 @@ export async function prepareSpecificationReferenceImages(request: Specification
   }
   const count = request.images.length;
   const sources = [...request.images, ...(request.firstFrame ? [request.firstFrame] : []), ...(request.lastFrame ? [request.lastFrame] : [])];
+  let websiteBytes: number | undefined;
+  if (request.editorReferences) {
+    websiteBytes = request.body.model === HUSS_MJ_MODEL ? REFERENCE_IMAGE_MJ_OUTPUT : REFERENCE_IMAGE_DEFAULT_OUTPUT;
+    if (candidates.some(target => isLongxiaChannel(target.channel))) {
+      try { websiteBytes = Math.min(websiteBytes, longxiaImageBudget(sources, request.audios)); }
+      catch (error: any) { throw fail(error.message); }
+    }
+  }
   const normalized = candidates.some(target => isHmStudioChannel(target.channel))
     ? await prepareHmReferenceImages(sources, request.publicBaseUrl, trustedOrigins)
-    : await validateAndNormalizeImageReferences(sources, { trustedOrigins,
+    : await validateAndNormalizeImageReferences(sources, { trustedOrigins, websiteBytes,
       trustedRemoteOrigins: (process.env.REFERENCE_IMAGE_REMOTE_ORIGINS || 'https://filer2.fdai.xyz').split(/[\s,]+/).filter(Boolean) });
   if (normalized.length !== count + Number(!!request.firstFrame) + Number(!!request.lastFrame) || normalized.some(src=>!src))
     throw fail('参考图处理后与原素材数量不一致，请重新选择素材');

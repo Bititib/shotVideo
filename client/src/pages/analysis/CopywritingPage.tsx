@@ -9,7 +9,8 @@ import { ResultSection, CopyButton, LoadingOverlay } from '../../components/UICo
 import CopywritingDetail from '../../components/CopywritingDetail';
 import ModelSelector from '../../components/ModelSelector';
 import { useAuthGuard } from '../../hooks/useAuthGuard';
-import { isSupportedImageFile, MOBILE_IMAGE_ACCEPT, normalizeImageFile } from '../../utils/imageNormalization';
+import { isSupportedImageFile, MOBILE_IMAGE_ACCEPT } from '../../utils/imageNormalization';
+import { useReferenceFiles } from '../useReferenceFiles';
 import { copywritingLanguages, copywritingPlatforms, defaultCopywritingOptions, formatProductDetail, isProductDetailCopy, parseCopywritingOptions, type CopywritingOptions, type ProductDetailCopy } from '../../../../shared/copywriting';
 import './CopywritingPage.css';
 
@@ -84,15 +85,17 @@ export default function CopywritingPage() {
     return () => controller.abort();
   }, [historyId]);
 
+  const readImages = useReferenceFiles();
   const addFiles = async (incoming: File[]) => {
     if (uploadingRef.current || isAnalyzing || loadingHistory || saving) return;
     if (incoming.length + files.length > 10) { setError('最多上传 10 个产品素材'); return; }
     if (incoming.some(file => !isSupportedImageFile(file) && !file.type.startsWith('video/'))) { setError('请上传产品图片或视频'); return; }
-    if (incoming.some(file => file.size > 150 * 1024 * 1024)) { setError('素材文件过大'); return; }
+    if (incoming.some(file => !isSupportedImageFile(file) && file.size > 150 * 1024 * 1024)) { setError('单个视频不能超过 150 MB'); return; }
     uploadingRef.current = true; setUploading(true); setError(null);
     try {
-      const prepared = await Promise.all(incoming.map(async file => isSupportedImageFile(file)
-        ? (await normalizeImageFile(file, { maxDimension: 2048, quality: 0.9, outputType: 'image/jpeg', maxInputBytes: 20 * 1024 * 1024 })).file : file));
+      const images = await readImages(incoming.filter(isSupportedImageFile), selectedModel, image => image.file);
+      let index = 0;
+      const prepared = incoming.map(file => isSupportedImageFile(file) ? images[index++] : file);
       if (!mountedRef.current) return;
       setFiles(previous => [...previous, ...prepared]);
       setPreviewUrls(previous => [...previous, ...prepared.map(file => URL.createObjectURL(file))]);

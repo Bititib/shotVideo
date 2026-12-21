@@ -1,5 +1,7 @@
 import { decemberRows, full26Row } from './helpers/zhiyingDecemberModels.js';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
+import sharp from 'sharp';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -28,6 +30,34 @@ const inline = (mime: string, buf: Buffer) => 'data:' + mime + ';base64,' + buf.
 
 beforeEach(() => { vi.resetAllMocks(); vi.stubGlobal('fetch', request); });
 afterEach(() => vi.unstubAllGlobals());
+
+it('fits website images to the live catalog before /files and keeps the same ordered file IDs', async () => {
+  const profile = zhiyingCatalogProfile(full26Row);
+  profile.fileMaxBytes.image = 16_384;
+  profile.imageFormats = ['webp'];
+  profile.totalBytes = 24_576;
+  const images = await Promise.all([256, 128].map(async width => inline('image/png',
+    await sharp(randomBytes(width * 180 * 3), { raw: { width, height: 180, channels: 3 } }).png().toBuffer())));
+  const data = { model: full26Row.id, prompt: '海浪', input: { images } };
+  await expect(prepareZhiyingVideo(channel, data, { profile })).rejects.toThrow(/超过大小限制/);
+  expect(request).not.toHaveBeenCalled();
+  const files: File[] = [];
+  request.mockImplementation(async (url, init) => {
+    expect(url).toBe('https://zhiyingai.xyz/v1/files');
+    files.push((init!.body as FormData).get('file') as File);
+    return json({ id: 'file_abcdefghijklmnop' + files.length }, 201);
+  });
+  const payload = await prepareZhiyingVideo(channel, data, { profile, website: true });
+  expect(payload.reference_images).toEqual(['file_abcdefghijklmnop1', 'file_abcdefghijklmnop2']);
+  expect(files[0].size + files[1].size).toBeLessThanOrEqual(24576);
+  for (const [i, file] of files.entries()) {
+    expect(file.size).toBeLessThanOrEqual(16384);
+    expect(file.type).toBe('image/webp');
+    const meta = await sharp(Buffer.from(await file.arrayBuffer())).metadata();
+    expect(meta.format).toBe('webp');
+    expect(meta.width! > meta.height!).toBe(i === 0);
+  }
+});
 
 it('uses the 2.6 full file limits, 12 references, native task receipt and original status path', async () => {
   const profile = zhiyingCatalogProfile(full26Row);

@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import sharp from 'sharp';
+import { compressReferenceImage } from './referenceImageCompression.js';
 
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_IMAGE_PIXELS = 40_000_000;
@@ -44,10 +45,23 @@ function resolveLocalUpload(source: string, trustedOrigins: Set<string>): string
   return candidatePath;
 }
 
-async function normalizeBuffer(buffer: Buffer): Promise<string> {
+async function normalizeBuffer(buffer: Buffer, websiteBytes?: number): Promise<string> {
   const image = sharp(buffer, { failOn: 'error', limitInputPixels: MAX_IMAGE_PIXELS });
   const metadata = await image.metadata();
   if (!metadata.width || !metadata.height || !metadata.format) throw new Error('不是有效图片');
+
+  if (websiteBytes !== undefined) {
+    // The web picker has already rotated, stripped and resized these JPEGs.
+    // Fully decode to verify the input, without a second lossy encoding.
+    if (metadata.format === 'jpeg' && !metadata.exif && !metadata.xmp && !metadata.iptc
+        && metadata.space === 'srgb' && Math.max(metadata.width, metadata.height) <= 4096
+        && buffer.length <= websiteBytes) {
+      await image.resize(1, 1, { fit: 'fill' }).raw().toBuffer();
+      return 'data:image/jpeg;base64,' + buffer.toString('base64');
+    }
+    const { data } = await compressReferenceImage(buffer, 4096, websiteBytes);
+    return 'data:image/jpeg;base64,' + data.toString('base64');
+  }
 
   const normalized = await image
     .rotate()
@@ -105,7 +119,7 @@ async function downloadTrustedRemoteImage(source: string, allowedOrigins: Set<st
 
 export async function validateAndNormalizeImageReferences(
   sources: unknown[],
-  options: { trustedOrigins?: string[]; trustedRemoteOrigins?: string[] } = {},
+  options: { trustedOrigins?: string[]; trustedRemoteOrigins?: string[]; websiteBytes?: number } = {},
 ): Promise<string[]> {
   const trustedOrigins = new Set(
     (options.trustedOrigins || []).flatMap(value => {
@@ -128,7 +142,7 @@ export async function validateAndNormalizeImageReferences(
 
     try {
       if (source.startsWith('data:')) {
-        normalized.push(await normalizeBuffer(decodeDataUrl(source)));
+        normalized.push(await normalizeBuffer(decodeDataUrl(source), options.websiteBytes));
         continue;
       }
 
@@ -138,7 +152,7 @@ export async function validateAndNormalizeImageReferences(
         const stat = fs.statSync(localPath);
         if (stat.size === 0) throw new Error('服务器中的图片文件为空');
         if (stat.size > MAX_IMAGE_BYTES) throw new Error('图片超过 20MB 上限');
-        normalized.push(await normalizeBuffer(fs.readFileSync(localPath)));
+        normalized.push(await normalizeBuffer(fs.readFileSync(localPath), options.websiteBytes));
         continue;
       }
 
@@ -148,7 +162,7 @@ export async function validateAndNormalizeImageReferences(
           // Trusted temporary upload hosts are copied immediately. Video queues
           // may outlive their URLs, so deferring this download causes batches of
           // otherwise valid HM tasks to fail with HTTP 404.
-          normalized.push(await normalizeBuffer(await downloadTrustedRemoteImage(source, trustedRemoteOrigins)));
+          normalized.push(await normalizeBuffer(await downloadTrustedRemoteImage(source, trustedRemoteOrigins), options.websiteBytes));
           continue;
         }
         // Unknown external hosts remain URLs to avoid turning this endpoint

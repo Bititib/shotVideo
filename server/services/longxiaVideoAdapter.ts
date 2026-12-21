@@ -3,6 +3,17 @@ import { isLongxiaModel, longxiaResolution, LONGXIA_RATIOS } from '../../shared/
 export { isLongxiaModel, longxiaResolution, longxiaRate, LONGXIA_MODELS, LONGXIA_SECONDS } from '../../shared/longxiaVideo.js';
 
 export const LONGXIA_BASE_URL = 'https://api8.longxiaai.store';
+const LONGXIA_INLINE_CHARS = 40 * 1024 ** 2;
+/** Reserve audio first. The upstream limit counts encoded characters without the data URL header. */
+export function longxiaImageBudget(images: string[], audios: string[]) {
+  const available = LONGXIA_INLINE_CHARS - audios.reduce((sum, src) =>
+    typeof src === 'string' && src.startsWith('data:') ? sum + src.length - src.indexOf(',') - 1 : sum, 0);
+  const count = images.filter(src => typeof src === 'string' && !/^https:\/\//i.test(src)).length;
+  if (!count) return Infinity;
+  const bytes = Math.floor(available / (4 * count)) * 3;
+  if (bytes < 1024) throw new Error('LongXia Base64 素材合计不得超过 40 MiB，音频占用过多，请改用 HTTPS URL');
+  return bytes;
+}
 export function isLongxiaChannel(channel: { type?: string; baseUrl?: string } | null | undefined): boolean {
   if (channel?.type === 'longxia') return true;
   try { return new URL(channel?.baseUrl || '').hostname === 'api8.longxiaai.store'; } catch { return false; }
@@ -83,7 +94,7 @@ export function buildLongxiaVideoPayload(input: LongxiaVideoInput) {
   if (images.length > 30 || audios.length > 10) throw new Error('LongXia 最多支持 30 张图片和 10 段音频参考');
   const assets = [...images.map(s => asset('image', s)), ...audios.map(s => asset('audio', s))];
   const base64Size = assets.reduce((total, item) => total + (item.data_base64?.length || 0), 0);
-  if (base64Size > 40 * 1024 ** 2) throw new Error('LongXia Base64 素材合计不得超过 40 MiB，请改用 HTTPS URL');
+  if (base64Size > LONGXIA_INLINE_CHARS) throw new Error('LongXia Base64 素材合计不得超过 40 MiB，请改用 HTTPS URL');
   const prompt = referencePrompt(input.prompt.trim(), { image: images.length, video: videos.length, audio: audios.length });
   return { model: input.model, prompt, duration: input.seconds, size: input.ratio, ...(assets.length ? { assets } : {}) };
 }

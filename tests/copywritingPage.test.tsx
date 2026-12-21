@@ -12,7 +12,7 @@ vi.mock('../client/src/api/analysis', () => ({ analysisApi: { analyzeCopywriting
 vi.mock('../client/src/api/content', () => ({ contentApi: { getById: vi.fn(), update: vi.fn() } }));
 vi.mock('../client/src/hooks/useAuthGuard', () => ({ useAuthGuard: () => () => true }));
 vi.mock('../client/src/components/ModelSelector', () => ({ default: ({ value, onChange }: any) => <select aria-label="分析模型" value={value} onChange={event => onChange(event.target.value)}><option value="">默认模型</option><option value="gemini-selected">选定模型</option></select> }));
-vi.mock('../client/src/utils/imageNormalization', () => ({ MOBILE_IMAGE_ACCEPT: 'image/*', isSupportedImageFile: (file: File) => file.type.startsWith('image/'), normalizeImageFile: async (file: File) => ({ file, blob: file }) }));
+vi.mock('../client/src/utils/imageNormalization', async original => ({ ...await original<typeof import('../client/src/utils/imageNormalization')>(), MOBILE_IMAGE_ACCEPT: 'image/*', isSupportedImageFile: (file: File) => file.type.startsWith('image/'), normalizeImageFile: async (file: File) => ({ file, blob: file }) }));
 
 const detail = () => ({ title: '通勤随行杯', subtitle: '日常出发，从容随行', sections: Array.from({ length: 3 }, (_, i) => ({ heading: '分屏 ' + (i + 1), body: '清晰的产品介绍', bullets: ['外观简洁'] })), specifications: [{ name: '颜色', value: '绿色' }], faqs: [], factsToConfirm: ['容量待确认'] });
 const clipboard = { writeText: vi.fn().mockResolvedValue(undefined) };

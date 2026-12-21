@@ -13,7 +13,7 @@ import VideoPage from '../client/src/pages/analysis/VideoPage';
 
 const mocks = vi.hoisted(() => ({
   images: vi.fn(), videos: vi.fn(), reference: vi.fn(), library: vi.fn(), save: vi.fn(), assets: vi.fn(),
-  videoModels: vi.fn(), phone: false, works: vi.fn(), detail: vi.fn(),
+  videoModels: vi.fn(), phone: false, works: vi.fn(), detail: vi.fn(), normalize: vi.fn(),
 }));
 vi.mock('../client/src/api/imageGen', async original => ({
   ...await original<any>(),
@@ -37,7 +37,7 @@ vi.mock('../client/src/utils/idb', () => ({ getAssets: mocks.assets, saveAsset: 
 vi.mock('../client/src/utils/smartAssetLibrary', () => ({ loadSmartLibrary: mocks.library }));
 vi.mock('../client/src/utils/imageNormalization', async original => ({
   ...await original<any>(),
-  normalizeImageFile: async (file: File) => ({ dataUrl: 'data:image/jpeg;base64,' + file.name }),
+  normalizeImageFile: mocks.normalize,
   findUnreadableImageIndexes: async () => [],
 }));
 
@@ -48,6 +48,7 @@ const sound = { id: 'a', title: '小红.mp3', kind: 'audio', src: '/api/media/vo
 const video = { id: 'v', title: '舞蹈.mp4', kind: 'video', src: '/api/media/dance' };
 beforeEach(() => {
   mocks.phone = false;
+  mocks.normalize.mockImplementation(async (file: File) => ({ dataUrl: 'data:image/jpeg;base64,' + file.name }));
   mocks.works.mockResolvedValue({ items: [], total: 0 });
   mocks.library.mockResolvedValue({ entries: [scene, portrait, sound, video], warning: '' });
   mocks.reference.mockImplementation(async (src: string) => 'data:image/png;base64,' + src.split('/').at(-1));
@@ -86,6 +87,7 @@ it.each([false, true])('matches an uploaded image and a canvas image, maintains 
   await match();
   await waitFor(() => expect(prompt).toHaveValue('张三 @Image1 走进院子 @Image2，张三回头。'));
   expect(mocks.reference).toHaveBeenCalledTimes(1);
+  expect(mocks.reference).toHaveBeenCalledWith(scene.src, 'gpt-image-2');
   expect(mocks.images).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: '移除参考图 1' }));
   expect(prompt).toHaveValue('张三 走进院子 @Image1，张三回头。');
@@ -115,6 +117,7 @@ it.each([false, true])('sends all three kinds in their exact named and numbered 
   expect(text).toMatch(/小红 @Audio2 @Image2 /);
   expect(text).toMatch(/跑步 @Video1 动作和舞蹈 @Video2 动作/);
   expect(mocks.save).toHaveBeenCalledWith(expect.objectContaining({ name: '张三.png', ownerId: 55 }));
+  expect(mocks.reference).toHaveBeenCalledWith(portrait.src, V6K_FULL_720_MODEL);
   expect(mocks.save).toHaveBeenCalledWith(expect.objectContaining({ name: '跑步.mp4', ownerId: 55 }));
   expect(mocks.videos).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: '开始生成视频' }));
@@ -311,6 +314,80 @@ async function selectTwoImages(prompt: HTMLElement) {
   await match();
   await waitFor(() => expect(prompt).toHaveValue('院子 @Image1 里的小红 @Image2'));
 }
+
+// Use a tiny fixture with a synthetic size. This suite verifies the native
+// input and the request sent to generation, not the decoder transport.
+function largePhoto(name: string, excess = 0) {
+  const file = new File(['x'], name, { type: 'image/jpeg' });
+  return Object.defineProperty(file, 'size', { value: 500 * 1024 * 1024 + excess });
+}
+
+it.each(['failed', 'signed-out', 'unmounted'])('does not start a second large upload or attach a partial set when %s', async event => {
+  let finish!: () => void;
+  mocks.normalize.mockImplementationOnce(() => new Promise((resolve, reject) => {
+    finish = () => event === 'failed' ? reject(new Error('图片处理失败')) : resolve({ dataUrl: 'data:image/jpeg;base64,first' });
+  }));
+  const view = render(<MemoryRouter><ImageGenPage /></MemoryRouter>);
+  fireEvent.click(screen.getByRole('button', { name: '图生图 / 改图' }));
+  fireEvent.change(document.querySelector('input[type="file"]')!, {
+    target: { files: [largePhoto('first.jpg'), largePhoto('second.jpg')] },
+  });
+  expect(mocks.normalize).toHaveBeenCalledOnce();
+  if (event === 'unmounted') view.unmount();
+  if (event === 'signed-out') localStorage.setItem('token', 'changed');
+  await act(async () => finish());
+  expect(mocks.normalize).toHaveBeenCalledOnce();
+  expect(screen.queryByRole('img', { name: '参考图 1' })).toBeNull();
+  expect(mocks.images).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('accepts 500 MiB in the image editor and rejects a larger file without changing the draft (phone=%s)', async phone => {
+  mocks.phone = phone;
+  render(<MemoryRouter><ImageGenPage /></MemoryRouter>);
+  fireEvent.click(screen.getByRole('button', { name: '图生图 / 改图' }));
+  const control = document.querySelector('input[type="file"]')!;
+  const file = largePhoto('photo.jpg');
+  fireEvent.change(control, { target: { files: [file] } });
+  await screen.findByRole('img', { name: '参考图 1' });
+  expect(mocks.normalize).toHaveBeenCalledWith(file, expect.objectContaining({ maxInputBytes: file.size, outputType: 'image/jpeg' }));
+  fireEvent.change(control, { target: { files: [largePhoto('too-large.jpg', 1)] } });
+  expect(await screen.findByRole('alert')).toHaveTextContent('500 MB');
+  expect(mocks.normalize).toHaveBeenCalledOnce();
+  fireEvent.change(screen.getByRole('textbox', { name: '修改要求' }), { target: { value: '白天' } });
+  fireEvent.click(screen.getByRole('button', { name: '开始改图' }));
+  await waitFor(() => expect(mocks.images).toHaveBeenCalledOnce());
+  expect(mocks.images.mock.calls[0][0].reference_images).toEqual(['data:image/jpeg;base64,photo.jpg']);
+});
+
+it.each([false, true])('waits for large video references and preserves both dedicated frames (phone=%s)', async phone => {
+  mocks.phone = phone;
+  const prompt = await openVideo('seedance_v2.5-301010');
+  fireEvent.change(prompt, { target: { value: '白天' } });
+  const send = screen.getByRole('button', { name: '开始生成视频' });
+  let finish!: (data: { dataUrl: string }) => void;
+  mocks.normalize.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  fireEvent.change(document.querySelector('input[type="file"][accept*="image"]')!, {
+    target: { files: [largePhoto('hero.jpg')] },
+  });
+  expect(send).toBeDisabled();
+  fireEvent.click(send);
+  expect(mocks.videos).not.toHaveBeenCalled();
+  await act(async () => finish({ dataUrl: 'data:image/jpeg;base64,hero' }));
+  for (const frame of ['首帧', '尾帧']) {
+    const button = await screen.findByRole('button', { name: frame });
+    fireEvent.change(button.nextElementSibling!, { target: { files: [largePhoto(frame + '.jpg')] } });
+    await screen.findByRole('button', { name: '移除' + frame });
+  }
+  expect(mocks.normalize).toHaveBeenCalledTimes(3);
+  for (const [, options] of mocks.normalize.mock.calls) {
+    expect(options.maxInputBytes).toBe(500 * 1024 * 1024);
+    expect(options.maxDimension).toBeGreaterThan(768);
+  }
+  expect(await sendVideo()).toMatchObject({
+    reference_images: ['data:image/jpeg;base64,hero'],
+    first_frame: 'data:image/jpeg;base64,首帧.jpg', last_frame: 'data:image/jpeg;base64,尾帧.jpg',
+  });
+});
 
 it.each([false, true])('does not send dangling references or unhide unrelated images in text mode (phone=%s)', async phone => {
   mocks.phone = phone;

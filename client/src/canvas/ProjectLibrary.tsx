@@ -25,6 +25,7 @@ type Props = {
   onMove: (id: string, folder: string) => void;
   onCreateFolder: (name: string) => void;
   onUpload: (files: File[], folder?: string) => void;
+  importing?: boolean;
   onDownload: (node: CanvasNode) => void;
 };
 
@@ -305,8 +306,8 @@ export default function ProjectLibrary(props: Props) {
     </div>
     {warning && <p role="alert">{warning}</p>}
     {(localScope || multi) && <div className="shelf-bottom">
-      {localScope && <button className="shelf-upload" title={'上传到' + (folder || '素材库')} onClick={() => input.current?.click()}>
-        <Upload size={16}/><span>{multi && (phone || !!picks.length) ? '上传素材' : '上传到' + (folder || '素材库')}</span>
+      {localScope && <button className="shelf-upload" disabled={props.importing} title={'上传到' + (folder || '素材库')} onClick={() => input.current?.click()}>
+        <Upload size={16}/><span>{props.importing ? '导入中…' : multi && (phone || !!picks.length) ? '上传素材' : '上传到' + (folder || '素材库')}</span>
       </button>}
       {multi && (phone || !!picks.length) && <button className="shelf-confirm" disabled={!picks.length}
         onClick={referencePicked}>引用已选素材{picks.length > 0 && ' · ' + picks.length}</button>}

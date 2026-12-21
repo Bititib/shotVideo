@@ -1,4 +1,6 @@
 import { generationRequestId, notifyUndo } from './generationUndo';
+import { fitReferenceBlob, fitReferenceDataUrl } from '../utils/imageNormalization';
+import { getAuthSession, isCurrentAuthSession } from './authSession';
 import type { HussMjOptions } from '../../../shared/hussMidjourney';
 import type { ModelAvailability } from '../../../shared/upstreamAvailability';
 import { requestModelList, isGenerationModel } from './modelListRequest';
@@ -21,9 +23,10 @@ export function imageReferenceLimit(model: ImageModel | undefined): number {
 }
 
 /** Read generated images through the authenticated download endpoint before reusing them. */
-export async function generatedImageReference(url: string): Promise<string> {
-  if (url.startsWith('data:image/')) return url;
-  const token = localStorage.getItem('token');
+export async function generatedImageReference(url: string, modelId?: string, maxBytes?: number): Promise<string> {
+  if (url.startsWith('data:image/')) return fitReferenceDataUrl(url, modelId, maxBytes);
+  const session = getAuthSession();
+  const { token } = session;
   // A saved input belongs to the protected upload store, not the result proxy.
   const history = url.match(/^\/(?:api\/)?uploads\/history-assets\/([a-f0-9]{64}\.[a-z0-9]+(?:\?[^#]*)?)$/i);
   const source = history ? '/api/uploads/history-assets/' + history[1] :
@@ -33,13 +36,10 @@ export async function generatedImageReference(url: string): Promise<string> {
   });
   if (!response.ok) throw new Error('原图读取失败，请重新上传图片后再试');
   const blob = await response.blob();
-  if (!blob.type.startsWith('image/')) throw new Error('原图不是有效图片，请重新上传');
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error('原图读取失败，请重新上传'));
-    reader.readAsDataURL(blob);
-  });
+  if (!isCurrentAuthSession(session)) throw new Error('登录状态已改变，请重新选择图片');
+  const value = await fitReferenceBlob(blob, modelId, maxBytes);
+  if (!isCurrentAuthSession(session)) throw new Error('登录状态已改变，请重新选择图片');
+  return value;
 }
 
 export interface ImageGenerateParams extends HussMjOptions {

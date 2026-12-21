@@ -1,11 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
-  buildLongxiaVideoPayload, isLongxiaChannel, LONGXIA_MODELS, longxiaResolution,
+  buildLongxiaVideoPayload, isLongxiaChannel, LONGXIA_MODELS, longxiaResolution, longxiaImageBudget,
   longxiaVideoCreateUrl, longxiaVideoTaskUrl, normalizeLongxiaVideoTask,
 } from '../server/services/longxiaVideoAdapter.js';
 
 const input = { model: LONGXIA_MODELS[0], prompt: '日出', seconds: 8, ratio: '16:9', resolution: '480p' };
 describe('LongXia video contract', () => {
+  it('reserves Base64 characters for inline audio while excluding public URLs', () => {
+    const images = [...Array(30).fill('data:image/jpeg;base64,abcd'), 'https://cdn.example/a.jpg'];
+    const budget = longxiaImageBudget(images, ['data:audio/mpeg;base64,abcd', 'https://cdn.example/a.mp3']);
+    expect(30 * Math.ceil(budget / 3) * 4 + 4).toBeLessThanOrEqual(40 * 1024 ** 2);
+    expect(30 * Math.ceil((budget + 1) / 3) * 4 + 4).toBeGreaterThan(40 * 1024 ** 2);
+  });
   it.each(LONGXIA_MODELS)('rejects video references for %s', model => {
     expect(() => buildLongxiaVideoPayload({ ...input, model, resolution: longxiaResolution(model),
       videoUrls: ['https://example.com/ref.mp4'],

@@ -14,7 +14,7 @@ vi.mock('../client/src/api/imageGen', async original => ({
 }));
 vi.mock('../client/src/api/content', () => ({ contentApi: { getMyContents: vi.fn() } }));
 vi.mock('../client/src/hooks/useAuthGuard', () => ({ useAuthGuard: () => () => true }));
-vi.mock('../client/src/utils/imageNormalization', () => ({
+vi.mock('../client/src/utils/imageNormalization', async original => ({ ...await original<typeof import('../client/src/utils/imageNormalization')>(),
   MOBILE_IMAGE_ACCEPT: 'image/*', isSupportedImageFile: (file: File) => file.type.startsWith('image/'),
   normalizeImageFile: async (file: File) => ({ dataUrl: 'data:image/jpeg;base64,' + file.name }),
 }));
@@ -182,7 +182,7 @@ describe('图片生成与继续改图', () => {
     fireEvent.change(screen.getByRole('combobox', { name: '生成模型' }), { target: { value: 'nano-banana-2-lite' } });
     fireEvent.click(await screen.findByRole('button', { name: '继续改图' }));
     await screen.findByRole('textbox', { name: '修改要求' });
-    expect(generatedImageReference).toHaveBeenCalledWith('/api/uploads/result.png?token=signed');
+    expect(generatedImageReference).toHaveBeenCalledWith('/api/uploads/result.png?token=signed', 'gpt-image-2');
     expect((screen.getByRole('img', { name: '参考图 1' }) as HTMLImageElement).src).toBe('data:image/png;base64,original');
     expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('');
     expect(generateImage).not.toHaveBeenCalled();
@@ -210,7 +210,7 @@ describe('图片生成与继续改图', () => {
     await act(async () => { vi.mocked(generateImage).mock.calls[0][1]({ type: 'complete', imageUrls: ['/api/uploads/new.png'] }); });
     fireEvent.click(screen.getByRole('button', { name: '继续改图' }));
     await screen.findByRole('textbox', { name: '修改要求' });
-    expect(generatedImageReference).toHaveBeenCalledWith('/api/uploads/new.png');
+    expect(generatedImageReference).toHaveBeenCalledWith('/api/uploads/new.png', 'gpt-image-2');
     expect(generateImage).toHaveBeenCalledTimes(1);
   });
 });
