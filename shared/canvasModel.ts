@@ -21,6 +21,8 @@ export type CanvasNode = Point & {
   id: string; kind: NodeKind; title: string; text: string; width: number; height: number;
   src?: string; assetFolder?: string; group?: string; model?: string; ratio?: string;
   generator?: boolean; versions?: CanvasVersion[];
+  /** Identifies drafts inserted by the same assistant response, never an upstream job. */
+  storyboardId?: string;
   settings?: { resolution: string; seconds: number; mjOptions?: HussMjOptions };
   origin?: { projectId: string; nodeId: string; title: string };
   job?: { status: 'running' | 'done' | 'error' | 'interrupted'; contentId?: number; requestId?: string; expectedCount?: number; message: string; progress?: number };
@@ -159,6 +161,7 @@ export function parseDocument(raw: any): CanvasDocument {
       text: typeof n.text === 'string' ? n.text : '', src,
       assetFolder: typeof n.assetFolder === 'string' && n.assetFolder.trim() ? n.assetFolder.trim().slice(0,40) : undefined,
       generator: n.generator === true || undefined,
+      storyboardId: typeof n.storyboardId === 'string' && /^[\w-]{1,80}$/.test(n.storyboardId) ? n.storyboardId : undefined,
       versions: Array.isArray(n.versions) ? n.versions.slice(-100).filter((v: any) => v && typeof v.id === 'string' && safeMedia(v.src)).map((v: any) => ({ mjOptions:storedHussMjOptions(v.mjOptions), id: v.id, src: v.src, prompt: typeof v.prompt === 'string' ? v.prompt : '', model: typeof v.model === 'string' ? normalizeHmStudioPublicModelId(normalizeMjModelId(v.model)) : undefined, ratio: typeof v.ratio === 'string' ? v.ratio : undefined, resolution: typeof v.resolution === 'string' ? v.resolution : undefined, createdAt: Number.isSafeInteger(v.createdAt) ? v.createdAt : 0, requestId: typeof v.requestId === 'string' ? v.requestId : undefined, contentId: Number.isSafeInteger(v.contentId) ? v.contentId : undefined })) : undefined,
       group: typeof n.group === 'string' ? n.group : undefined, model: typeof n.model === 'string' ? normalizeHmStudioPublicModelId(normalizeMjModelId(n.model)) : undefined,
       ratio: typeof n.ratio === 'string' ? n.ratio : undefined,

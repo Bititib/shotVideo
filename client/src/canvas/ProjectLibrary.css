@@ -1,0 +1,223 @@
+/* The shelf floats over the board, outside the transformed stage. */
+.studio-shell.studio-redesign .studio-library.project-library.shelf {
+  --shelf-tint: color-mix(in srgb, var(--board-hover) 52%, var(--board-bg));
+  --shelf-inset: var(--s-bg);
+  --shelf-action: var(--board-primary);
+  --shelf-action-ink: var(--board-label);
+  inset: 94px auto 24px 24px;
+  width: 300px;
+  padding: 16px 18px 18px;
+  z-index: 19;
+  color: var(--board-ink) !important;
+  background: var(--board-bg) !important;
+  border: 1px solid var(--board-edge) !important;
+  border-radius: 20px;
+  box-shadow: var(--board-shadow);
+}
+.studio-shell.studio-dark .studio-library.project-library.shelf { --shelf-inset: #101216; }
+.shelf :is(.shelf-head,.shelf-scope,.shelf-search,.shelf-types,.shelf-folders,.shelf-new,.shelf-bottom) {
+  display: flex; align-items: center; gap: 6px;
+}
+.studio-shell .shelf button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 7px;
+  border-radius: 9px;
+  color: inherit;
+  font-size: 13px;
+  font-weight: 500;
+}
+.shelf svg { flex: none; }
+.shelf :focus-visible { outline-offset: -2px; }
+.studio-shell .shelf button:is(:hover,[aria-expanded=true]) { background: var(--shelf-tint); }
+.studio-shell .shelf button[aria-pressed=true] { background: var(--board-hover); color: var(--board-primary) !important; }
+.shelf .shelf-head { gap: 3px; padding-bottom: 14px; flex: none; }
+.shelf .shelf-head > svg { color: var(--board-primary); }
+.shelf .shelf-head h2 { margin: 0 0 0 5px; font-size: 17px; font-weight: 600; flex: 1; }
+.shelf .shelf-head button { min-width: 32px; color: var(--board-muted); }
+.shelf .shelf-scroll {
+  flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
+  scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--board-muted) 40%, transparent) transparent;
+  overscroll-behavior: contain;
+}
+.shelf .shelf-scope { padding: 4px; border-radius: 12px; background: var(--shelf-inset); }
+.shelf .shelf-scope button { flex: 1; color: var(--board-muted); }
+.shelf .shelf-scope button[aria-pressed=true] {
+  background: var(--board-bg); box-shadow: var(--board-shadow); color: var(--board-ink);
+}
+.studio-dark .shelf .shelf-scope button[aria-pressed=true] { background: #2a2d33; }
+.shelf .shelf-search {
+  border: 1px solid var(--board-edge);
+  border-radius: 11px;
+  background: var(--shelf-inset);
+  margin-top: 13px;
+  min-height: 40px;
+  color: var(--board-muted);
+  padding: 2px 4px 2px 10px;
+  gap: 3px;
+}
+.shelf .shelf-search:focus-within { border-color: var(--board-primary); }
+.studio-shell .shelf .shelf-search input {
+  padding: 4px; flex: 1; width: 0; font-size: 13px;
+  border: 0 !important; background: transparent !important; outline: none; box-shadow: none !important;
+}
+.studio-shell .shelf .shelf-search button { width: 31px; min-height: 31px; }
+.shelf .shelf-new { margin-top: 7px; }
+.shelf .shelf-new input, .studio-shell .shelf .shelf-filter { flex: 1; padding: 7px 10px; border-radius: 9px; }
+.shelf .shelf-filter { margin-top: 8px; width: 100%; }
+.shelf .shelf-types { margin: 11px 0 3px; gap: 1px; justify-content: space-between; }
+.shelf .shelf-types button { color: var(--board-muted); padding: 0 6px; }
+.shelf .shelf-types button:last-child { min-width: 30px; }
+.shelf .shelf-folders {
+  display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 4px; padding: 1px 0 3px;
+}
+.shelf .shelf-folders button {
+  min-width: 0; white-space: nowrap; justify-content: flex-start; background: var(--shelf-tint);
+  color: var(--board-muted); gap: 5px; font-size: 12px;
+}
+.shelf .shelf-folders button span { overflow: hidden; text-overflow: ellipsis; }
+.shelf .shelf-folders button small { margin-left: auto; }
+.shelf .shelf-back { max-width: 100%; color: var(--board-primary); overflow-wrap: anywhere; text-align: left; }
+.shelf .shelf-section { margin: 8px 0 14px; }
+.shelf .shelf-section + .shelf-section:has(.shelf-folders) { margin-top: 20px; }
+.shelf .shelf-section h3 {
+  display: flex; align-items: baseline; gap: 7px;
+  font-size: 13px; color: var(--board-ink); font-weight: 500; margin: 0 0 10px 2px;
+}
+.shelf :is(.shelf-section h3, .shelf-folders) small { font-size: 12px; color: var(--board-muted); font-weight: 400; }
+.shelf p { margin: 10px 0; font-size: 13px; text-align: center; color: var(--board-muted); }
+.shelf p[role=alert] { color: var(--board-ink); }
+.shelf .shelf-grid,.shelf .shelf-list { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px; padding: 2px; }
+.shelf .shelf-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 13px 12px; }
+.shelf .shelf-item { position: relative; min-width: 0; border-radius: 11px; }
+.studio-shell .shelf .shelf-asset {
+  display: flex; align-items: stretch; width: 100%;
+  padding: 0; text-align: left; gap: 6px; border-radius: 10px;
+  flex-direction: column; justify-content: flex-start;
+}
+.studio-shell .shelf .shelf-asset[draggable=true] { cursor: grab; }
+.studio-shell .shelf .shelf-asset[draggable=true]:active { cursor: grabbing; }
+.shelf .shelf-thumb {
+  position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 1.48; flex: none;
+  overflow: hidden; border-radius: 10px; background: var(--shelf-tint); color: var(--board-muted);
+  pointer-events: none; user-select: none;
+}
+.shelf .shelf-thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.shelf .shelf-thumb small {
+  position: absolute; display: flex; gap: 4px; align-items: center; bottom: 5px; right: 6px;
+  background: #0c0d10b8; color: #fff; padding: 3px 5px; border-radius: 6px;
+  font-size: 11px; font-weight: 500; line-height: 1.2;
+}
+.shelf .shelf-thumb > div { display: none; }
+.shelf .shelf-caption { min-width: 0; padding-right: 25px; }
+.shelf .shelf-caption > span { display: flex; align-items: center; gap: 5px; height: 23px; min-width: 0; }
+.shelf .shelf-caption svg { color: var(--board-muted); }
+.shelf .shelf-caption :is(strong,small) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shelf .shelf-caption strong { font-size: 13px; font-weight: 500; }
+.shelf .shelf-caption small { color: var(--board-muted); font-size: 11px; }
+.shelf .shelf-list .shelf-asset, .shelf .shelf-sound .shelf-asset {
+  align-items: center; flex-direction: row; gap: 10px;
+  background: var(--shelf-tint); border: 1px solid var(--board-edge); padding: 7px;
+}
+.shelf .shelf-sound { grid-column: 1 / -1; }
+.shelf .shelf-list .shelf-thumb,.shelf .shelf-sound .shelf-thumb {
+  width: 42px; height: 42px; color: var(--board-ok);
+  background: color-mix(in srgb, var(--board-ok) 12%, transparent);
+}
+.shelf .shelf-list .shelf-caption,.shelf .shelf-sound .shelf-caption { flex: 1; padding-right: 54px; }
+.shelf .shelf-list .shelf-thumb small { display: none; }
+.shelf .shelf-item:is([data-active],[data-linked]) .shelf-thumb { box-shadow: 0 0 0 1.5px var(--board-primary); }
+.studio-shell .shelf .shelf-mark {
+  position: absolute; display: grid; place-items: center; right: 6px; top: 6px;
+  width: 21px; height: 21px; min-height: 0; padding: 0; font-size: 12px; line-height: 1;
+  border-radius: 50%; background: #0c0d1060; border: 1px solid #fffd; color: white;
+}
+.studio-shell .shelf .shelf-mark:is(span,[aria-pressed=true],:hover) {
+  background: var(--board-primary); color: var(--board-label) !important; border-color: var(--board-primary);
+}
+.studio-shell .shelf .shelf-more {
+  position: absolute; right: 0; bottom: 0; width: 24px; height: 25px; min-height: 0; padding: 0; color: var(--board-muted);
+}
+.studio-shell .shelf :is(.shelf-list .shelf-item,.shelf-sound) .shelf-mark { right: 40px; top: calc(50% - 10px); }
+.studio-shell .shelf :is(.shelf-list .shelf-item,.shelf-sound) .shelf-more { right: 6px; top: calc(50% - 15px); height: 30px; width: 30px; }
+.shelf .shelf-actions {
+  display: flex; position: absolute; top: 5px; left: 5px; right: 5px; z-index: 2;
+  gap: 3px; padding: 3px; border-radius: 8px; background: var(--board-bg);
+  box-shadow: var(--board-shadow); pointer-events: none; opacity: 0;
+}
+.shelf .shelf-actions:focus-within,.shelf [data-options] .shelf-actions { opacity: 1; pointer-events: auto; }
+.shelf :is(.shelf-list .shelf-item,.shelf-sound) .shelf-actions { left: auto; right: 39px; top: 10px; }
+.studio-shell .shelf .shelf-actions :is(button,label) {
+  display: grid; place-items: center; flex: 1; position: relative;
+  padding: 0; min-width: 29px; min-height: 30px; cursor: pointer; border-radius: 6px;
+}
+.shelf .shelf-actions label:is(:hover,:focus-within) { background: var(--board-hover); }
+.shelf .shelf-actions select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.shelf .shelf-load { width: 100%; }
+.shelf .shelf-bottom { padding-top: 12px; margin-top: 8px; border-top: 1px solid var(--board-edge); flex: none; }
+.shelf .shelf-bottom button { min-height: 43px; border-radius: 11px; font-size: 14px; }
+.shelf .shelf-bottom .shelf-upload { min-width: 0; flex: 1; background: var(--shelf-tint); border: 1px solid var(--board-edge); }
+.shelf .shelf-upload span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.studio-shell .shelf .shelf-bottom .shelf-confirm:disabled { opacity: 0.62; }
+.studio-shell .shelf .shelf-bottom .shelf-confirm { flex: 1.5; white-space: nowrap; background: var(--shelf-action); color: var(--shelf-action-ink) !important; }
+
+@media (min-width: 768px) and (max-height: 550px) {
+  .studio-shell.studio-redesign .studio-library.project-library.shelf { top: 65px; bottom: 8px; padding-block: 8px; }
+}
+@media (max-width: 767px) {
+  .studio-shell.studio-redesign .studio-library.project-library.shelf {
+    inset: auto 0 0;
+    width: 100%; max-width: none;
+    height: min(82dvh, 780px);
+    padding: 20px 18px calc(15px + env(safe-area-inset-bottom));
+    border: none; border-top: 1px solid var(--board-edge);
+    border-radius: 25px 25px 0 0;
+    z-index: 24;
+  }
+  .studio-shell.studio-dark .studio-library.project-library.shelf {
+    background: #191b20 !important; --shelf-action: #d7e5be; --shelf-action-ink: #27331f;
+  }
+  .shelf::before {
+    content: ''; position: absolute; left: calc(50% - 18px); top: 10px; width: 36px;
+    height: 4px; background: var(--board-muted); opacity: .5; border-radius: 6px;
+  }
+  .shelf .shelf-head { padding-bottom: 9px; }
+  .shelf .shelf-head button { width: 38px; height: 38px; }
+  .shelf .shelf-section { margin: 5px 0 9px; }
+  .shelf .shelf-section h3 { margin-bottom: 6px; }
+  .shelf .shelf-thumb { aspect-ratio: 1.56; }
+  .shelf .shelf-types { gap: 3px; margin-top: 7px; }
+  .shelf .shelf-types button { flex: 1; padding: 0 4px; min-height: 35px; }
+  .shelf .shelf-search { margin-top: 10px; }
+  .shelf .shelf-grid { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px 10px; }
+  .shelf .shelf-sound .shelf-thumb, .shelf .shelf-list .shelf-thumb { width: 35px; height: 35px; }
+  .shelf .shelf-caption strong { font-size: 12px; }
+  .shelf .shelf-caption svg { display: none; }
+  .shelf .shelf-bottom button { font-size: 14px; }
+  .shelf .shelf-item:not(.shelf-sound) .shelf-actions {
+    inset: 0 0 auto; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 1px; padding: 1px;
+  }
+  .shelf .shelf-list .shelf-item:not(.shelf-sound) .shelf-actions {
+    display: flex; inset: 10px 39px auto auto; gap: 4px;
+  }
+  .shelf .shelf-bottom button { min-height: 46px; }
+  .shelf .shelf-item:not(.shelf-sound) .shelf-more { bottom: -3px; }
+  .studio-shell .shelf .shelf-mark { right: 5px; top: 5px; }
+  .studio-shell .shelf .shelf-more { width: 29px; height: 29px; }
+}
+@media (max-width: 350px) {
+  .shelf .shelf-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (max-height: 480px) {
+  .studio-shell.studio-redesign .studio-library.project-library.shelf {
+    top: 7px; bottom: 0; height: auto; padding-block: 12px max(6px,env(safe-area-inset-bottom));
+  }
+  .shelf .shelf-head { padding-bottom: 4px; }
+  .shelf::before { top: 5px; }
+  .shelf .shelf-bottom { padding-top: 5px; margin-top: 4px; }
+  .shelf .shelf-bottom button { min-height: 38px; }
+}

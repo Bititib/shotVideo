@@ -114,6 +114,7 @@ type Controls = {
   onUndo: (action: 'undo' | 'redo') => void; onFit: () => void; onTheme: () => void; onMoreNodes: () => void;
   onAssets: () => void; onExport: () => void; onCreate: () => void; onBatch: () => void; onSnap: () => void;
   onConnections: () => void; onImport: () => void; onLibrary: () => void; onHelp: () => void;
+  assistant: boolean; onAssistant: () => void;
 };
 
 export default function StudioControls(p: Controls) {
@@ -160,9 +161,12 @@ export default function StudioControls(p: Controls) {
         {(!phone || error) && sync}
       </div>
       <div className="board-actions">
-        <button aria-label="生成资产" title="生成资产" onClick={p.onAssets}>{phone ? <FolderClosed size={19}/> : <><Layers3 size={16}/>生成资产</>}</button>
+        {phone ? <button aria-label="素材库" title="素材库" onClick={p.onLibrary} aria-pressed={p.library}><FolderClosed size={19}/></button>
+          : <button aria-label="生成资产" title="生成资产" onClick={p.onAssets}><Layers3 size={16}/>生成资产</button>}
         {!phone && exportBoard}
-        {phone && <hr/>}
+        <button className="board-assistant-toggle" aria-label="AI 助手" aria-pressed={p.assistant} onClick={p.onAssistant}>
+          <Sparkles size={16}/><span>AI 助手</span>
+        </button>
         <button aria-label="更多画布操作" title="更多画布操作" {...menu.trigger}>
           {menu.open ? <X size={18}/> : <Ellipsis size={18}/>}
         </button>
@@ -171,7 +175,7 @@ export default function StudioControls(p: Controls) {
     </header>
     {menu.open && <div ref={menu.popover} data-board-menu={menu.id} role="group" aria-label="画布操作" className="board-menu board-options"
       onClick={event => { if (!(event.target as Element).closest('.board-view button:not([aria-pressed])')) menu.close(); }}>
-      {phone && <>{tools}{view}{exportBoard}</>}
+      {phone && <>{tools}{view}<button onClick={p.onAssets}><Layers3 size={16}/>生成资产</button>{exportBoard}</>}
       {!phone && p.panel && view}
       <button onClick={p.onBatch}><LayoutGrid size={16}/>批量节点</button>
       <button aria-pressed={p.snap} onClick={p.onSnap}><Scan size={16}/>自动吸附 {p.snap ? '开' : '关'}</button>

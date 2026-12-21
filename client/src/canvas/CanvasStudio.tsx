@@ -8,10 +8,13 @@ import CanvasWelcome from './CanvasWelcome';
 import StudioControls, { SelectionMore, useCanvasContextDismiss, type StudioTool } from './StudioControls';
 import { cardViewport, composerPosition, focusForComposer, nextNode, referencePosition, selectionToolbarTop, studioNode } from './studioLayout';
 import ProjectLibrary from './ProjectLibrary';
+import { isLibraryDrag, readLibraryDrag } from './libraryDrag';
+import StoryboardAssistant, { type AssistantActions } from './StoryboardAssistant';
+import { appendStoryboard } from './storyboardPlan';
 import AssetPicker from './AssetPicker';
 import { connectionError } from './videoInputs';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { PointerEvent as ReactPointerEvent } from 'react';
+import type { DragEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { usePhoneLayout } from '../hooks/usePhoneLayout';
 import { Check, Copy, Download, FolderOpen, Frame, Image as ImageIcon, LayoutGrid, Link2, Maximize, Plus, Sparkles, Trash2, Type, Upload, Video, X, Layers3, Music2, PencilLine, Crop, History as HistoryIcon } from 'lucide-react';
 import { useAuthGuard } from '../hooks/useAuthGuard';
@@ -71,6 +74,11 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
     observer.observe(composerElement.current); return () => observer.disconnect();
   }, [panel]);
   const [library, setLibrary] = useState(false);
+  const [assistant, setAssistant] = useState(false);
+  const [assistantVisited, setAssistantVisited] = useState(false);
+  const [highlightId, setHighlightId] = useState<string | null>(null);
+  const storyboardEdits = useRef(new WeakMap<Snapshot, string[]>());
+  const notifySourceMigration = useRef<((changed: Map<string, string>) => void) | null>(null);
   const [projectMenu, setProjectMenu] = useState(false);
   const [help, setHelp] = useState(false);
 
@@ -115,6 +123,13 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
   const controllers = useRef(new Map<string, AbortController>());
   const guard = useAuthGuard();
   const [size, setSize] = useState({ width: 1000, height: 700 });
+  const sideBySide = !phone && size.width >= 1260;
+  const workSize = { width: size.width - (assistant && !phone ? 366 : 0), height: size.height };
+  useEffect(() => { if (!sideBySide && assistant && library) setLibrary(false); }, [sideBySide, assistant, library]);
+  const openLibrary = (value: boolean) => {
+    if (value && !sideBySide) setAssistant(false);
+    setLibrary(value);
+  };
   const selectedIds = useMemo(() => new Set<string>(selected), [selected]);
   const selection = useMemo(() => selectedIds.size ? doc.nodes.filter(n => selectedIds.has(n.id)) : [], [doc.nodes, selectedIds]);
   const selectedRef = useRef(selected);
@@ -162,6 +177,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
     }
     previousInitial.current=initial;
     if (!replacements.size) return;
+    notifySourceMigration.current?.(replacements);
     // Upload acknowledgement changes storage addresses, not an undoable user edit.
     // Patch every retained snapshot so undo/redo cannot bring the inline bytes back.
     const migratedNodes = new Map<CanvasNode, CanvasNode>();
@@ -187,6 +203,8 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
       const migrated = { ...snapshot, nodes };
       const edit = smartEdits.current.get(snapshot);
       if (edit) smartEdits.current.set(migrated, edit);
+      const addedDrafts = storyboardEdits.current.get(snapshot);
+      if (addedDrafts) storyboardEdits.current.set(migrated, addedDrafts);
       return migrated;
     };
     const past = historyRef.current.past.map(migrateSnapshot), future = historyRef.current.future.map(migrateSnapshot);
@@ -277,6 +295,11 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
     });
     historyRef.current = result.history; setHistory(result.history);
     const restored = { ...docRef.current, ...result.snapshot, sections: result.snapshot.sections, nodes };
+    const removedDrafts = storyboardEdits.current.get(result.snapshot);
+    if (removedDrafts?.length) {
+      restored.drafts = { ...restored.drafts };
+      for (const id of removedDrafts) delete restored.drafts[id];
+    }
     const smart = smartEdits.current.get(result.snapshot);
     if (smart && restored.drafts?.[smart.id]?.prompt === smart.prompt) {
       restored.drafts = { ...restored.drafts };
@@ -294,8 +317,8 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
   };
   const safeFit = (nodes = docRef.current.nodes, w = size.width, h = size.height, withLibrary = library, extraSections: CanvasSection[] = []) => {
     if (!nodes.length && !extraSections.length) return fitView(nodes, w, h);
-    const leftPad = w < 768 ? 24 : (withLibrary ? 412 : 96);
-    const rightPad = w < 768 ? 24 : 48;
+    const leftPad = w < 768 ? 24 : (withLibrary ? 348 : 96);
+    const rightPad = w < 768 ? 24 : assistant ? 392 : 48;
     const topPad = h < 520 ? 78 : 118;
     const bottomPad = h < 520 ? 92 : 118;
     const b = bounds(nodes, extraSections);
@@ -345,7 +368,8 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
     setSelected([node.id]); setPanel(true); fit([active, node]);
   };
   const reuse = (project: CanvasDocument, asset: CanvasNode) => {
-    const node = { ...asset, ...center(), id: uid(), group: undefined, job: undefined,
+    if (docRef.current.nodes.length >= 1000) { setNotice('画布已满，请在新项目中添加素材。'); return; }
+    const node = { ...asset, ...center(), id: uid(), group: undefined, job: undefined, storyboardId: undefined,
       title: `${asset.title} · 引用`, origin: { projectId: project.id, nodeId: asset.id, title: project.title } };
     commit(d => ({ ...d, nodes: [...d.nodes, node] })); setSelected([node.id]); setLibrary(false);
     setNotice('素材已加入当前画布，原项目保持完整。');
@@ -644,15 +668,25 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
         next.nodes.push(target);
         if (draft) next.drafts = { ...current.drafts, [target.id]: { ...draft, kind: intent.pending.target.kind } };
       }
-      const offset = next.edges.filter(edge => edge.to === target.id).length;
+      const incoming = new Set(next.edges.filter(edge => edge.to === target.id).map(edge => edge.from));
+      const offset = incoming.size;
+      const attachedOrigins = new Set(next.nodes.flatMap(n => incoming.has(n.id) && n.origin
+        ? [JSON.stringify([n.origin.projectId, n.origin.nodeId])] : []));
       for (const [i,source] of eligible.entries()) {
         const error=connectionError(source,target);if(error){setNotice(error);return;}
+        const foreign = source.origin && source.origin.projectId !== next.id
+          ? JSON.stringify([source.origin.projectId, source.origin.nodeId]) : undefined;
+        if (foreign && attachedOrigins.has(foreign)) {setNotice('此素材已连接到当前节点。');return;}
+        if (foreign) attachedOrigins.add(foreign);
         const existing=source.origin?.projectId === next.id ? next.nodes.find(n=>n.id === source.origin?.nodeId) : undefined;
-        const node=existing || {...source,id:uid(),generator:false,job:undefined,...referencePosition(target, source, offset + i, vertical, next.nodes)};
+        const node=existing || {...source,id:uid(),generator:false,job:undefined,storyboardId:undefined,...referencePosition(target, source, offset + i, vertical, next.nodes)};
         if (!canConnect(next.edges,node.id,target.id)) {setNotice('此素材已连接或会形成循环');return;}
         attached.push(node);
         if(!existing)next.nodes.push(node);
         next.edges.push({id:uid(),from:node.id,to:target.id});
+      }
+      if (next.nodes.length > 1000 || next.edges.length > 5000) {
+        setNotice('引用后会超出画布容量，请减少素材或使用新项目。'); return;
       }
       if (focus && !intent.viaMention) {
         for (const node of attached.slice(-eligible.length)) markLink(node.id, target.id);
@@ -675,12 +709,17 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
     else { referenceUploadTarget.current = intent; referenceInput.current?.click(); }
   };
   const actions = useRef<any>(null);
-  actions.current = { undo, remove, duplicate, duplicateSectionById, fit, add, group, importFiles, selected, selectedSectionId, mode, projectMenu, assetBrowser, preview: preview || compare || batch || nodeHistory || assetBrowser || imageTools || context, help };
+  actions.current = { assistant, library, sideSheet: phone && (assistant || library), undo, remove, duplicate, duplicateSectionById, fit, add, group, importFiles, selected, selectedSectionId, mode, projectMenu, assetBrowser, preview: preview || compare || batch || nodeHistory || assetBrowser || imageTools || context, help };
   useEffect(() => {
     const down = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229 || (event.target as HTMLElement)?.closest?.('.smart-ref-overlay')) return;
       if (event.altKey) setAlt(true);
       const a = actions.current, key = event.key.toLowerCase(), mod = event.ctrlKey || event.metaKey;
+      if (!a.preview && !a.projectMenu && !a.help && key === 'escape' && (a.assistant || a.library)) {
+        if (a.assistant) setAssistant(false); else setLibrary(false);
+        return;
+      }
+      if (a.sideSheet && !a.preview && !a.projectMenu && !a.help) return;
       if (key === 'escape' && a.assetBrowser) {
         setAssetBrowser(false); setAssetIntent(null);
         return;
@@ -1051,6 +1090,70 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
     const byId = new Map(doc.nodes.map(n => [n.id, n]));
     return doc.edges.filter(e => e.to === active.id).map(e => byId.get(e.from)).filter((n): n is CanvasNode => Boolean(n));
   }, [usesIncoming, active, doc.nodes, doc.edges, selection]);
+  const attachLibraryAssets = (assets: CanvasNode[], target = active) => {
+    if (!target || target.kind === 'text') { setNotice('请先选择需要引用素材的生成节点。'); return; }
+    if (target.job?.status === 'running') { setNotice('正在生成的节点不能调整引用。'); return; }
+    const current = docRef.current;
+    const kind = current.drafts?.[target.id]?.kind ?? target.kind;
+    if (target.id === active?.id) {
+      applyAssets(assets, referenceIntent(kind));
+      return;
+    }
+    if (target.kind === kind && (!target.src || target.generator)) {
+      applyAssets(assets, { id: target.id, mode: 'reference' });
+      return;
+    }
+    // Dropping on a source creates a new generator. Do not replace its media or history.
+    const incoming = target.generator || !target.src
+      ? current.edges.filter(e => e.to === target.id).map(e => current.nodes.find(n => n.id === e.from)).filter((n): n is CanvasNode => !!n)
+      : [target];
+    const pending = { ...nextNode(target, kind, vertical), kind, generator:true };
+    applyAssets(assets, { id: pending.id, mode: 'reference',
+      pending: { target: pending, inputs: incoming, draftKey: target.id } });
+  };
+  const libraryDrop = (event: DragEvent<HTMLDivElement>) => {
+    if (!isLibraryDrag(event.dataTransfer)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const current = docRef.current;
+    const result = readLibraryDrag(event.dataTransfer, current, projects);
+    if (!result) { setNotice('素材已变化，请重新选择。'); return; }
+    const {project, node} = result;
+    const element = event.target as Element;
+    const source = { ...node, origin: {projectId:project.id,nodeId:node.id,title:project.title} };
+    if (element.closest('.studio-composer-anchor')) {
+      const kind = current.drafts?.[active?.id || 'general']?.kind ?? (active && active.kind !== 'text' ? active.kind : 'video');
+      applyAssets([source], referenceIntent(kind));
+      return;
+    }
+    if (!element.closest('.studio-stage')) return;
+    const card = element.closest<HTMLElement>('[data-node-id]');
+    if (card) {
+      const target = current.nodes.find(n => n.id === card.dataset.nodeId);
+      if (target) attachLibraryAssets([source], target);
+      return;
+    }
+    if (current.nodes.length >= 1000) { setNotice('画布已满，请在新项目中添加素材。'); return; }
+    const point = screenToWorld(localPoint(event.clientX, event.clientY), current.view);
+    const placed = {...source, id:uid(), group:undefined, generator:false, job:undefined, storyboardId:undefined,
+      x:point.x - node.width / 2, y:point.y - node.height / 2};
+    commit(d => ({...d, nodes:[...d.nodes, placed]}));
+    setPanel(false); setSelectedSectionId(null); setSelected([placed.id]);
+  };
+  const assistantActions = useRef<AssistantActions>(null!);
+  assistantActions.current = {
+    close: () => setAssistant(false),
+    batch: () => { setAssistant(false); setBatch(true); },
+    add: plan => {
+      const { created, next } = appendStoryboard(docRef.current, plan, vertical);
+      const entry = record();
+      storyboardEdits.current.set(entry, created.map(n => n.id));
+      update({ ...next, view: safeFit(created) });
+      setSelectedSectionId(null); setSelected([created[0].id]); setPanel(false);
+      if (phone) setAssistant(false);
+      setNotice(`已添加 ${created.length} 个分镜草稿，尚未生成视频。`);
+    },
+  };
   const savedBindings = doc.drafts?.[active?.id || 'general']?.referenceBindings;
   const labels = useMemo(() => {
     const result = new Map<string, string>();
@@ -1262,6 +1365,21 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
   const linkMoving = Boolean(linkPreview);
   const linkTo = linkPreview?.target;
   const linkValid = linkPreview?.valid;
+  const storySources = useMemo(() => {
+    if (overview || !doc.nodes.some(n => n.storyboardId && !n.src && !n.job)) return;
+    const byId = new Map<string, CanvasNode>(doc.nodes.map(n => [n.id, n]));
+    const sources = new Map<string, {count:number; image?:string}>();
+    for (const {from, to} of doc.edges) {
+      if (!byId.get(to)?.storyboardId) continue;
+      const input = byId.get(from);
+      const item = sources.get(to) || {count:0, image:undefined};
+      item.count++;
+      if (input?.kind === 'image' && input.src) item.image ??= input.src;
+      sources.set(to, item);
+    }
+    return sources;
+  }, [overview, doc.nodes, doc.edges]);
+  const storyDrafts = storySources && doc.drafts;
   const cards = useMemo(() => {
     const a = {x: left, y: top}, b = {x: right, y: bottom};
     const single = selectedIds.size === 1;
@@ -1271,12 +1389,16 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
       const card = !original ? node : original.job === node.job && original.src === node.src &&
         original.versions === node.versions && original.title === node.title && original.text === node.text
         ? original : { ...node, x: original.x, y: original.y };
+      const isStory = node.storyboardId && !node.job && !node.src;
+      const source = isStory ? storySources?.get(node.id) : undefined;
+      const draft = isStory ? storyDrafts?.[node.id] : undefined;
       return <CanvasNodeCard key={node.id} phone={phone} vertical={vertical} overview={overview && !(single && isSelected)}
+        storyImage={source?.image} storyCount={source?.count} storyText={draft?.prompt} storySeconds={draft?.seconds}
         referenceLabel={labels.get(node.id)} node={card} isSelected={isSelected}
         incomingReady={Boolean(connecting || linkMoving)} outgoingReady={connecting === node.id || linkMoving}
         linkState={linkTo === node.id ? linkValid ? 'valid' : 'invalid' : ''} actions={nodeActions}/>;
     });
-  }, [doc.nodes, left, top, right, bottom, selectedIds, phone, vertical, overview, originals, labels, connecting, linkMoving, linkTo, linkValid]);
+  }, [storySources, storyDrafts, doc.nodes, left, top, right, bottom, selectedIds, phone, vertical, overview, originals, labels, connecting, linkMoving, linkTo, linkValid]);
   let gridWorld = 24;
   while (gridWorld * doc.view.zoom < 17) gridWorld *= 2;
   while (gridWorld * doc.view.zoom > 38) gridWorld /= 2;
@@ -1290,17 +1412,17 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
     updateInteraction({ ...docRef.current, view: { ...docRef.current.view, x: size.width / 2 - x * docRef.current.view.zoom, y: size.height / 2 - y * docRef.current.view.zoom } });
   };
   const mjImages = active ? latestMjImages(active) : [];
-  const composerStyle = composerPosition(size, library, phone, active, doc.view, composerHeight);
+  const composerStyle = composerPosition(workSize, library, phone, active, doc.view, composerHeight);
   const selBounds = useMemo(() => selection.length ? bounds(selection) : null, [selection]);
   const selCenterX = selBounds ? (selBounds.x + selBounds.width / 2) * doc.view.zoom + doc.view.x : size.width / 2;
   const mjClearance = active && mjImages.length === 4 ? 136 : 0;
   const halfToolbar = active ? 192 : Math.min(370, size.width / 2 - 16);
-  const minToolbarLeft = (library ? 412 : 16) + halfToolbar;
-  const selToolbarLeft = clamp(selCenterX, Math.min(minToolbarLeft, size.width / 2 + (library ? 180 : 0)), size.width - 16 - halfToolbar);
+  const minToolbarLeft = (library ? 335 : 16) + halfToolbar;
+  const selToolbarLeft = clamp(selCenterX, Math.min(minToolbarLeft, workSize.width / 2 + (library ? 156 : 0)), workSize.width - 16 - halfToolbar);
   const selToolbarTop = selBounds ? selectionToolbarTop(selBounds, doc.view, size.height, mjClearance) : 84;
   const secCenterX = selectedSection ? (selectedSection.x + selectedSection.width / 2) * doc.view.zoom + doc.view.x : size.width / 2;
   const halfSection = Math.min(size.width / 2 - 14, 345);
-  const secToolbarLeft = clamp(secCenterX, halfSection + 14, size.width - halfSection - 14);
+  const secToolbarLeft = clamp(secCenterX, halfSection + 14, workSize.width - halfSection - 14);
   const secToolbarTop = selectedSection ? selectionToolbarTop(selectedSection, doc.view, size.height) : 84;
   const dropTargetSectionId = activeGesture === 'move' && selBounds
     ? sections.find(s => {
@@ -1322,7 +1444,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
     if (!active) return;
     const height = composerElement.current?.getBoundingClientRect().height || composerHeight;
     const current = docRef.current;
-    const view = focusForComposer(size, library, phone, active, current.view, height, force, usesIncoming ? references : []);
+    const view = focusForComposer(workSize, library, phone, active, current.view, height, force, usesIncoming ? references : []);
     if (view !== current.view) {
       if (phone && !force) {
         const { x, y, zoom } = current.view;
@@ -1338,14 +1460,20 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
     // Only reframe on entry, when switching nodes or layout. Typing, zooming and dragging stay independent.
     phoneFrame.current = null;
     if (panel && active) focusActive(false);
-  }, [panel, active?.id, phone, library]);
+  }, [panel, active?.id, phone, library, assistant]);
+  const highlighted = highlightId && panel ? references.find(n => n.id === highlightId) : undefined;
   const contextNode = context?.nodeId ? doc.nodes.find(n => n.id === context.nodeId) : undefined;
   const historyNode = nodeHistory ? doc.nodes.find(n => n.id === nodeHistory) : undefined;
   const twoSelectedImages = selection.filter(n => n.kind === 'image' && n.src);
 
-  return <main data-editing={phone && panel || undefined} data-composing={panel || undefined} data-has-content={!!doc.nodes.length || !!sections.length || undefined} data-theme={dark ? 'dark' : 'mood'}
+  return <main data-library={library || undefined} data-assistant={assistant || undefined} data-editing={phone && panel || undefined} data-composing={panel || undefined} data-has-content={!!doc.nodes.length || !!sections.length || undefined} data-theme={dark ? 'dark' : 'mood'}
     className={`studio-shell studio-node-first studio-redesign ${dark ? 'studio-dark' : ''}`}>
     <StudioControls title={doc.title} status={status} onSync={onSync} projectsOpen={projectMenu} onProjects={() => setProjectMenu(v => !v)}
+      assistant={assistant} onAssistant={() => {
+        if (!assistant && !sideBySide) setLibrary(false);
+        setAssistantVisited(true);
+        setAssistant(!assistant);
+      }}
       phone={phone} dark={dark} panel={panel} hasSelection={!!selection.length || !!selectedSection} library={library}
       importing={importing} snap={snap} connections={showConnections} mode={mode} zoom={doc.view.zoom}
       canUndo={!!history.past.length && !running} canRedo={!!history.future.length && !running}
@@ -1361,10 +1489,12 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
       }}
       onAssets={() => {setAssetIntent(null);setAssetBrowser(true);}} onExport={exportBackup} onCreate={() => setPanel(v => !v)}
       onBatch={() => setBatch(true)} onSnap={() => setSnap(v => !v)} onConnections={() => setShowConnections(v => !v)}
-      onImport={() => fileInput.current?.click()} onLibrary={() => setLibrary(v => !v)} onHelp={() => setHelp(true)}
+      onImport={() => fileInput.current?.click()} onLibrary={() => openLibrary(!library)} onHelp={() => setHelp(true)}
     />
     <div className="studio-body">
-      <div className="studio-stage-wrap">
+      <div className="studio-stage-wrap" onDropCapture={libraryDrop} onDragOverCapture={event => {
+        if (isLibraryDrag(event.dataTransfer)) {event.preventDefault(); event.dataTransfer.dropEffect = 'copy';}
+      }}>
         <div ref={surface} className={`studio-stage ${space || mode === 'hand' ? 'is-hand' : ''} ${mode === 'box' ? 'is-box-mode' : ''} ${mode === 'section' ? 'is-section-mode' : ''} ${alt ? 'is-alt' : ''} ${activeGesture === 'pan' ? 'is-panning' : ''} ${activeGesture === 'move' || activeGesture === 'section-move' ? 'is-moving-node' : ''} ${connecting ? 'is-connecting' : ''}`} aria-label="无限画布编辑区"
           style={{ backgroundSize: `${gridScreen}px ${gridScreen}px`, backgroundPosition: `${gridOffsetX}px ${gridOffsetY}px` }}
           onDoubleClick={event => {
@@ -1421,6 +1551,12 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
             {groups.map(g => { const b = g.bounds; return <div key={g.id} className="studio-group" style={{ left: b.x - 20, top: b.y - 45, width: b.width + 40, height: b.height + 65 }}><button onPointerDown={e => begin(e, g.nodes.map(n => n.id))}><Frame size={13} /> 素材分组 · {g.nodes.length} 项</button></div>; })}
             <CanvasConnections vertical={vertical} nodes={doc.nodes} edges={doc.edges} view={doc.view} viewport={size} visible={showConnections || Boolean(linkPreview)} color={dark ? '#777e98' : '#899775'}/><svg className="studio-connections" aria-label="正在连接素材">{linkPreview && <path className={`studio-link-preview ${linkPreview.target && !linkPreview.valid ? 'invalid' : ''}`} data-testid="connection-preview" d={connectionPath(linkPreview.from, linkPreview.to, vertical)} />}</svg>
             <div className="studio-card-layer" style={offset ? {transform: `translate(${offset.x}px,${offset.y}px)`} : undefined}>{cards}</div>
+            {highlighted && <>
+              {active && usesIncoming && <svg className="studio-connections studio-ref-trace" aria-hidden="true">
+                <path d={connectionPath(portPoint(highlighted,'out'), portPoint(active,'in'), vertical)} />
+              </svg>}
+              <div aria-hidden="true" className="studio-ref-outline" style={{left: highlighted.x, top: highlighted.y, width: highlighted.width, height: highlighted.height}}/>
+            </>}
           </div>
           {!doc.nodes.length && !sections.length && mode !== 'section' && !panel && <CanvasWelcome phone={phone} importing={importing}
             onCreate={kind => add(kind)} onImport={() => fileInput.current?.click()} onTemplate={useTemplate} />}
@@ -1480,7 +1616,13 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
             <button className="board-delete" onClick={remove} disabled={selection.every(n => n.job?.status === 'running')} title="删除，可撤销"><Trash2 size={15}/>删除所选</button>
           </SelectionMore>
         </div>}
-        {library && <ProjectLibrary document={doc} projects={projects} selected={active} onClose={()=>setLibrary(false)} onFocus={focusNode} onReuse={reuse} onReference={(p,n)=>{if(active && active.kind !== 'text') applyAssets([{...n,origin:{projectId:p.id,nodeId:n.id,title:p.title}}],referenceIntent(doc.drafts?.[active.id]?.kind ?? active.kind));}} onMove={(id,folder)=>commit(d=>({...d,nodes:d.nodes.map(n=>n.id===id?{...n,assetFolder:folder}:n)}))} onCreateFolder={name=>update({...docRef.current,assetFolders:[...new Set([...(docRef.current.assetFolders||[]),name])].slice(0,100)})} onUpload={(files,folder)=>void importFiles(files,center(),undefined,folder)} onDownload={n=>void downloadNode(n)}/>}
+        {phone && (library || assistant) && <button type="button" data-canvas-ui className="story-shade" aria-label="收起侧栏" onClick={() => {setLibrary(false); setAssistant(false);}}/>}
+        {assistantVisited && <StoryboardAssistant visible={assistant} migration={notifySourceMigration} nodeCount={doc.nodes.length} documentRef={docRef} selection={selected} title={active?.title} actions={assistantActions}/>}
+        {library && <ProjectLibrary document={doc} projects={projects} selected={active} phone={phone} references={references}
+          targetKind={active && doc.drafts?.[active.id]?.kind} onClose={()=>setLibrary(false)} onFocus={focusNode} onReuse={reuse}
+          onReferenceMany={assets => attachLibraryAssets(assets)}
+          onReference={(p,n)=>attachLibraryAssets([{...n,origin:{projectId:p.id,nodeId:n.id,title:p.title}}])}
+          onMove={(id,folder)=>commit(d=>({...d,nodes:d.nodes.map(n=>n.id===id?{...n,assetFolder:folder}:n)}))} onCreateFolder={name=>update({...docRef.current,assetFolders:[...new Set([...(docRef.current.assetFolders||[]),name])].slice(0,100)})} onUpload={(files,folder)=>void importFiles(files,center(),undefined,folder)} onDownload={n=>void downloadNode(n)}/>}
         {context && <div className="studio-context" data-canvas-ui role="menu" aria-label={contextNode ? '节点操作' : context.link ? '添加并连接节点' : '添加节点'} style={{ left: clamp(context.x, 8, Math.max(8, size.width - 206)), top: clamp(context.y, 8, Math.max(8, size.height - (phone ? 440 : 386))) }}>
           {contextNode ? <>
             <p className="studio-context-title">{contextNode.title}</p>
@@ -1516,7 +1658,11 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
           ><svg viewBox="0 0 168 98" aria-label="画布缩略图">{sections.map(s => <rect key={s.id} x={10 + (s.x - miniBounds.x) * miniScale} y={10 + (s.y - miniBounds.y) * miniScale} width={s.width * miniScale} height={s.height * miniScale} rx="3" className={`section color-${s.color}`} />)}<CanvasMinimapNodes nodes={doc.nodes} selected={selected} origin={miniBounds} scale={miniScale} /><rect className="viewport" x={10 + (-doc.view.x / doc.view.zoom - miniBounds.x) * miniScale} y={10 + (-doc.view.y / doc.view.zoom - miniBounds.y) * miniScale} width={size.width / doc.view.zoom * miniScale} height={size.height / doc.view.zoom * miniScale} /></svg></div>}
         </div>
       {active && mjImages.length === 4 && <MjImagePicker key={active.id + ':' + mjImages[0].id} node={active} versions={mjImages} view={doc.view} viewport={size} onSelect={version => selectImageVersion(active.id, version)} />}
-      {panel && <div ref={composerElement} className="studio-composer-anchor" data-canvas-ui style={composerStyle}><GeneratorPanel onPreviewReference={setPreview} document={doc} projects={projects}
+      {panel && <div ref={composerElement} className="studio-composer-anchor" data-canvas-ui style={composerStyle}><GeneratorPanel onPreviewReference={setPreview}
+        onHighlightReference={setHighlightId} onLocateReference={id => {
+          const target = docRef.current.nodes.find(n => n.id === id);
+          if (target) focusNode(target);
+        }} document={doc} projects={projects}
       takeManualLinks={takeManualLinks}
       onSmartReferences={(draft, result, limits) => {
         const current = docRef.current;
@@ -1536,7 +1682,7 @@ export default function CanvasStudio({ initial, projects, status, onSync, onImpo
         const result=insertReference(draft.prompt,start,end,referenceLabel(bindings,picked.id)!);
         update({...docRef.current,drafts:{...docRef.current.drafts,[intent.id]:{...draft,prompt:result.prompt,referenceBindings:bindings}}});
         return {...result,bindings};
-      }} onPickReferences={kind => openAssets(referenceIntent(kind))} onFocus={active ? () => focusActive() : undefined} onReorderReference={active ? (id, direction) => { const incoming = docRef.current.edges.filter(e => e.to === active.id); const index = incoming.findIndex(e => e.from === id); const next = index + direction; if (index < 0 || next < 0 || next >= incoming.length) return; [incoming[index], incoming[next]] = [incoming[next], incoming[index]]; commit(d => ({...d, edges:[...d.edges.filter(e => e.to !== active.id), ...incoming]})); } : undefined} importing={importing} onUploadReferences={kind => uploadReferences(kind)} onDropReferences={(kind, files) => uploadReferences(kind, files)} key={active?.id || "general"} draft={doc.drafts?.[active?.id || "general"]} onDraft={draft => { const key = active?.id || "general"; if (JSON.stringify(docRef.current.drafts?.[key]) !== JSON.stringify(draft)) update({ ...docRef.current, drafts: { ...docRef.current.drafts, [key]: draft } }); }} onRemoveReference={active && (active.generator || !active.src) ? id => { commit(d => ({ ...d, edges: d.edges.filter(e => !(e.from === id && e.to === active.id)) })); } : undefined} references={references} selected={active} busy={active?.job?.status === 'running'} onClose={closeComposer} onGenerate={options => void generate(options)} onConnect={() => { setLibrary(true); setNotice('选中一张图片即可作为参考；按 Shift 可选择多张。'); }} /></div>}
+      }} onPickReferences={kind => openAssets(referenceIntent(kind))} onFocus={active ? () => focusActive() : undefined} onReorderReference={active ? (id, direction) => { const incoming = docRef.current.edges.filter(e => e.to === active.id); const index = incoming.findIndex(e => e.from === id); const next = index + direction; if (index < 0 || next < 0 || next >= incoming.length) return; [incoming[index], incoming[next]] = [incoming[next], incoming[index]]; commit(d => ({...d, edges:[...d.edges.filter(e => e.to !== active.id), ...incoming]})); } : undefined} importing={importing} onUploadReferences={kind => uploadReferences(kind)} onDropReferences={(kind, files) => uploadReferences(kind, files)} key={active?.id || "general"} draft={doc.drafts?.[active?.id || "general"]} onDraft={draft => { const key = active?.id || "general"; if (JSON.stringify(docRef.current.drafts?.[key]) !== JSON.stringify(draft)) update({ ...docRef.current, drafts: { ...docRef.current.drafts, [key]: draft } }); }} onRemoveReference={active && (active.generator || !active.src) ? id => { commit(d => ({ ...d, edges: d.edges.filter(e => !(e.from === id && e.to === active.id)) })); } : undefined} references={references} selected={active} busy={active?.job?.status === 'running'} onClose={closeComposer} onGenerate={options => void generate(options)} onConnect={() => { openLibrary(true); setNotice('选中一张图片即可作为参考；按 Shift 可选择多张。'); }} /></div>}
         {notice && <div className="studio-toast" role="status"><span>{notice}</span><button onClick={() => setNotice('')} aria-label="关闭提示"><X size={15} /></button></div>}
       </div>
 

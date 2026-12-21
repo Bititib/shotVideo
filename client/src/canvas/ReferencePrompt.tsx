@@ -5,9 +5,9 @@ import { type CanvasDocument, type CanvasNode } from './model';
 import { cyclicReferenceIds, referenceKinds, referenceLabel, type ReferenceBindings } from './referenceMentions';
 import { connectionError } from './videoInputs';
 import { promptEditKind } from '../hooks/useDraftMatching';
-import { MEDIA_REFERENCE_NAMES, mediaLiteralRanges, parseMediaReferences } from '../../../shared/mediaReferences';
+import { MEDIA_REFERENCE_NAMES, mediaExtension, mediaLiteralRanges, parseMediaReferences } from '../../../shared/mediaReferences';
 import type { CSSProperties, ReactNode } from 'react';
-import { AudioLines, Maximize2, Video } from 'lucide-react';
+import { AudioLines, Crosshair, Maximize2, Pencil, Settings2, Video, X } from 'lucide-react';
 
 type Props = {
   value: string; onChange: (value: string, event?: Event) => void; placeholder: string;
@@ -20,9 +20,12 @@ type Props = {
   counter?: ReactNode;
   panelActions?: ReactNode;
   smartAction?: (choosingManually: boolean) => ReactNode;
+  onHighlightReference?: (id: string | null) => void;
+  onLocateReference?: (id: string) => void;
+  onPreviewReference?: (node: CanvasNode) => void;
 };
-/** The native textarea owns input, IME, selection and undo. This non-interactive
- * mirror uses the very same text runs, with the chip drawn outside line flow. */
+/** Never replace the real textarea value. The mirror follows the same text runs
+ * and only the decoration above a valid binding is interactive. */
 function promptMentions(value: string, bindings: ReferenceBindings, references: CanvasNode[]) {
   if (!references.length || !/[@＠]|参考/.test(value)) return null;
   const mentions = parseMediaReferences(value).filter(ref => ref.syntax === 'mention' || ref.syntax === 'canvas');
@@ -35,9 +38,17 @@ function promptMentions(value: string, bindings: ReferenceBindings, references: 
     const node = available.get(id);
     if (!node || node.kind !== kind || !node.src || node.job?.status === 'running') continue;
     const label = '@' + MEDIA_REFERENCE_NAMES[kind] + index;
-    parts.push(value.slice(cursor, start));
-    parts.push(<span key={start} className="studio-prompt-mention" data-reference={label} data-node={id}>
-      {text}<span className="studio-chip-bounds"><span className="studio-prompt-chip" data-token={text}>
+    const title = node.title.trim().replace(/^[@＠]/, '');
+    const name = title.replace(mediaExtension, '').trim() || title;
+    // Automatic matching appends a marker to the original name. Cover the pair
+    // with one visual chip instead of repeating the name ("林夏 @林夏").
+    const prefix = value.slice(cursor, start);
+    const matched = [title, name].find(t => t && prefix.endsWith(t + ' '));
+    let from = matched ? start - matched.length - 1 : start;
+    if (matched && from > cursor && /[@＠]/.test(value[from - 1])) from--;
+    parts.push(value.slice(cursor, from));
+    parts.push(<span key={start} className="studio-prompt-mention" data-reference={label} data-node={id} data-kind={kind} data-start={start}>
+      {value.slice(from, start) + text}<span className="studio-chip-bounds"><span className="studio-prompt-chip" data-token={name ? '@' + name : label}>
         {kind === 'image' ? <ImageThumbnail src={node.src} alt=""/> : kind === 'video'
           ? <span className="studio-clip-poster"><Video size={14} /><VideoPoster src={node.src}/></span>
           : <AudioLines size={16}/>}
@@ -47,7 +58,54 @@ function promptMentions(value: string, bindings: ReferenceBindings, references: 
   }
   if (!cursor) return null;
   parts.push(value.slice(cursor), '\u200b');
-  return {parts, mentions};
+  return {parts, mentions, available};
+}
+
+type Preview = { node: CanvasNode; anchor: HTMLElement; pinned: boolean; style: CSSProperties };
+
+function previewPosition(anchor: HTMLElement): CSSProperties {
+  const rect = anchor.getBoundingClientRect(), viewport = window.visualViewport;
+  const x = (viewport?.offsetLeft ?? 0) + 10, y = (viewport?.offsetTop ?? 0) + 10;
+  const width = Math.min(270, (viewport?.width ?? window.innerWidth) - 20);
+  const right = x + (viewport?.width ?? window.innerWidth) - 20;
+  const bottom = y + (viewport?.height ?? window.innerHeight) - 20;
+  const above = rect.top - y - 8, below = bottom - rect.bottom - 8;
+  const up = above >= 238 || above >= below;
+  return { position: 'fixed', width, maxHeight: Math.max(1, up ? above : below),
+    left: Math.max(x, Math.min(right - width, rect.left + (rect.width - width) / 2)),
+    top: up ? rect.top - 8 : rect.bottom + 8, transform: up ? 'translateY(-100%)' : undefined };
+}
+
+function ReferenceSettings({ children }: { children: ReactNode }) {
+  const [opened, setOpened] = useState(false);
+  const box = useRef<HTMLSpanElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (opened) box.current?.querySelector<HTMLButtonElement>('.smart-ref-auto')?.focus({preventScroll:true});
+  }, [opened]);
+  useEffect(() => {
+    if (!opened) return;
+    const close = (event: PointerEvent) => {
+      if (!box.current?.contains(event.target as Node)) setOpened(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
+      event.preventDefault(); event.stopPropagation(); setOpened(false); toggle.current?.focus();
+    };
+    document.addEventListener('pointerdown', close);
+    document.addEventListener('keydown', escape, true);
+    return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', escape, true); };
+  }, [opened]);
+  // The smart matcher stays mounted while its preferences are closed so that
+  // pending disambiguation and the debounced pre-submit guard are retained.
+  return <span className="studio-reference-settings" ref={box} data-settings={opened || undefined}
+    onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setOpened(false); }}>
+    {children}
+    <button type="button" ref={toggle} aria-expanded={opened} aria-label="引用设置" title="引用设置"
+      onClick={() => setOpened(!opened)}>
+      <Settings2 size={16}/>
+    </button>
+  </span>;
 }
 
 export default function ReferencePrompt(props: Props) {
@@ -83,6 +141,65 @@ export default function ReferencePrompt(props: Props) {
   const [findMessage, setFindMessage] = useState('');
   const menuPointer = useRef(false);
   const [query, setQuery] = useState<{start: number; end: number; text: string; value: string} | null>(null);
+  const [peek, setPeek] = useState<Preview>();
+  const peekRef = useRef<HTMLDivElement>(null);
+  const leave = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const dismissPeek = () => { clearTimeout(leave.current); setPeek(undefined); };
+  const delayDismiss = () => {
+    if (!peek || peek.pinned) return;
+    clearTimeout(leave.current);
+    leave.current = setTimeout(() => setPeek(undefined), 160);
+  };
+  const inspectChip = (target: EventTarget, pinned: boolean) => {
+    if (!marks || composing.current || query || (peek?.pinned && !pinned)) return;
+    const anchor = (target as HTMLElement).closest<HTMLElement>('.studio-prompt-chip');
+    const node = anchor && marks.available.get(anchor.closest<HTMLElement>('[data-node]')?.dataset.node ?? '');
+    if (!anchor || !node) return;
+    clearTimeout(leave.current);
+    if (peek?.anchor === anchor && peek.pinned) return dismissPeek();
+    if (peek?.anchor !== anchor || pinned) setPeek({node, anchor, pinned, style: previewPosition(anchor)});
+  };
+  const editToken = () => {
+    const start = Number(peek?.anchor.closest<HTMLElement>('[data-start]')?.dataset.start);
+    const marker = marks?.mentions.find(m => m.start === start);
+    dismissPeek();
+    if (!marker || !input.current) return;
+    input.current.focus({preventScroll:true});
+    input.current.setSelectionRange(start, start + marker.text.length);
+    syncMirror();
+  };
+  const previewNode = peek && marks?.available.get(peek.node.id);
+  useLayoutEffect(() => {
+    if (!peek) return;
+    if (query || !previewNode || !peek.anchor.isConnected || previewNode.src !== peek.node.src ||
+        previewNode.job?.status === 'running' || peek.anchor.closest<HTMLElement>('[data-node]')?.dataset.node !== previewNode.id) {
+      dismissPeek(); return;
+    }
+    const hide = (event: Event) => {
+      if (event.target instanceof Node && (peekRef.current?.contains(event.target) || peek.anchor.contains(event.target))) return;
+      dismissPeek();
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || composingKey(event)) return;
+      event.preventDefault(); event.stopPropagation(); dismissPeek();
+    };
+    document.addEventListener('pointerdown', hide, true);
+    document.addEventListener('keydown', escape, true);
+    window.addEventListener('scroll', hide, true);
+    window.addEventListener('resize', hide);
+    return () => {
+      clearTimeout(leave.current);
+      document.removeEventListener('pointerdown', hide, true);
+      document.removeEventListener('keydown', escape, true);
+      window.removeEventListener('scroll', hide, true);
+      window.removeEventListener('resize', hide);
+    };
+  }, [peek, previewNode, marks, query]);
+  useEffect(() => {
+    if (!previewNode) return;
+    props.onHighlightReference?.(previewNode.id);
+    return () => props.onHighlightReference?.(null);
+  }, [previewNode?.id, props.onHighlightReference]);
   const [scope, setScope] = useState('canvas');
   const [pickError, setPickError] = useState('');
   const [index, setIndex] = useState(0);
@@ -235,6 +352,7 @@ export default function ReferencePrompt(props: Props) {
     setQuery(null);
     requestAnimationFrame(() => {input.current?.focus(); input.current?.setSelectionRange(caret,caret);});
   };
+  const smartControl = props.smartAction?.(Boolean(query));
   return <div ref={editor} className={`studio-prompt-editor${expanded ? ' is-expanded' : ''}`} role={expanded ? 'dialog' : undefined} aria-modal={expanded ? true : undefined} aria-label={expanded ? '长文提示词编辑器' : undefined}
     style={{'--prompt-font-size':`${fontSize}px`} as CSSProperties}
     onKeyDown={event=>{
@@ -278,7 +396,11 @@ export default function ReferencePrompt(props: Props) {
         if (e.key === 'ArrowUp') setIndex((activeIndex-1+nodes.length) % Math.max(1,nodes.length));
         if (e.key === 'Enter' && nodes[activeIndex]) pick(nodes[activeIndex]);
       }} placeholder={props.placeholder}/>
-    {marks && <div aria-hidden="true" className="studio-prompt-mirror" ref={mirror}>{marks.parts}</div>}
+    {marks && <div aria-hidden="true" className="studio-prompt-mirror" ref={mirror}
+      onPointerOver={event => { if (event.pointerType === 'mouse' && !event.buttons) inspectChip(event.target, false); }}
+      onPointerLeave={delayDismiss}
+      onClick={event => inspectChip(event.target, true)}
+      onWheel={event => { if (input.current) input.current.scrollTop += event.deltaY; }}>{marks.parts}</div>}
     </div>
     {!expanded && props.notices}
     <div className="studio-prompt-editor-bottom">
@@ -288,9 +410,25 @@ export default function ReferencePrompt(props: Props) {
       const value=props.value.slice(0,caret)+'@'+props.value.slice(caret);
       props.onChange(value);input.current?.focus();inspect(value,caret+1);
       requestAnimationFrame(()=>input.current?.setSelectionRange(caret+1,caret+1));
-    }}>@<span> 引用素材</span></button>{props.smartAction?.(Boolean(query))}</div>}
+    }}>@<span> 引用素材</span></button>{smartControl && <ReferenceSettings>{smartControl}</ReferenceSettings>}</div>}
       {expanded ? <span className="studio-prompt-editor-count">{props.value.length.toLocaleString('zh-CN')} 字符 · 编辑同步到画布草稿</span> : props.counter}
     </div>
+    {peek && previewNode?.src && createPortal(<div className="studio-reference-peek" ref={peekRef} data-canvas-ui
+      role="group" aria-label={'参考预览 ' + previewNode.title} style={peek.style}
+      onPointerEnter={() => clearTimeout(leave.current)} onPointerLeave={delayDismiss}
+      onPointerDown={event => {event.stopPropagation(); if (!peek.pinned) setPeek({...peek, pinned:true});}}>
+      {previewNode.kind === 'image' ? <ImageThumbnail src={previewNode.src} alt={previewNode.title}/> :
+       previewNode.kind === 'video' ? <video controls playsInline preload="none" aria-label={'预览 ' + previewNode.title}
+        src={/^(data:|blob:)/.test(previewNode.src) ? previewNode.src : '/api/video/play?url=' + encodeURIComponent(previewNode.src)}/> :
+       <audio controls preload="none" aria-label={'试听 ' + previewNode.title} src={previewNode.src}/>}
+      <div><span title={previewNode.title}>{previewNode.title}</span>
+        <button type="button" aria-label="编辑引用标记" title="编辑引用标记" onClick={editToken}><Pencil size={14}/></button>
+        {previewNode.kind === 'image' && props.onPreviewReference &&
+          <button type="button" aria-label="放大图片" onClick={() => { dismissPeek(); props.onPreviewReference?.(previewNode); }}><Maximize2 size={15}/></button>}
+        {props.onLocateReference && <button type="button" onClick={() => { dismissPeek(); props.onLocateReference?.(previewNode.id); }}><Crosshair size={15}/>定位节点</button>}
+        <button type="button" aria-label="关闭素材预览" onClick={dismissPeek}><X size={15}/></button>
+      </div>
+    </div>, input.current?.closest('.studio-shell') ?? document.body)}
     {query && createPortal(<div className="studio-mention-menu" data-canvas-ui data-theme={input.current?.closest('[data-theme]')?.getAttribute('data-theme') || 'mood'} style={{position:'fixed',...position}}
       onPointerDown={e => {menuPointer.current=true; e.stopPropagation();}}
       onPointerUp={e => {menuPointer.current=false; e.stopPropagation();}}

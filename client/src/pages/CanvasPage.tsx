@@ -9,6 +9,7 @@ import '../canvas/StudioDesign.css';
 import '../canvas/WelcomeDesign.css';
 import '../canvas/NodeDesign.css';
 import '../canvas/EditorDesign.css';
+import '../canvas/Storyboard.css';
 
 export default function CanvasPage() {
   const user = useAuthStore(state => state.user);

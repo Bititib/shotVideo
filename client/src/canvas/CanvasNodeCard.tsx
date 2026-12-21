@@ -1,3 +1,4 @@
+import { ImageThumbnail } from '../components/MediaPreview';
 import { mediaPreviewUrl } from '../utils/mediaPreview';
 import { flushSync } from 'react-dom';
 import { memo, useRef, useState, type MutableRefObject, type PointerEvent, type MouseEvent } from 'react';
@@ -23,6 +24,7 @@ export type CanvasNodeActions = {
 type Props = {
   node: CanvasNode; isSelected: boolean; incomingReady: boolean; outgoingReady: boolean;
   linkState: '' | 'valid' | 'invalid'; actions: MutableRefObject<CanvasNodeActions>;
+  storyImage?: string; storyCount?: number; storyText?: string; storySeconds?: number;
   referenceLabel?: string; vertical?: boolean; phone?: boolean; overview?: boolean;
 };
 const playable = (src: string) => src.startsWith('data:') || src.startsWith('blob:') ? src : '/api/video/play?url=' + encodeURIComponent(src);
@@ -83,7 +85,7 @@ function emptyTitle({job, kind}: CanvasNode) {
 }
 
 // Events read the current controller; viewport/draft updates do not repaint unchanged media cards.
-export default memo(function CanvasNodeCard({ node, isSelected, incomingReady, outgoingReady, linkState, actions, referenceLabel, vertical, phone, overview }: Props) {
+export default memo(function CanvasNodeCard({ node, storyImage, storyCount, storyText, storySeconds, isSelected, incomingReady, outgoingReady, linkState, actions, referenceLabel, vertical, phone, overview }: Props) {
   // Focus can be inside an editor or native player even when the selection
   // changes. Keep the same DOM and input selection through zoom transitions.
   const [focused, setFocused] = useState(false);
@@ -100,7 +102,7 @@ export default memo(function CanvasNodeCard({ node, isSelected, incomingReady, o
   const showJob = node.job && (!done || !node.src || (message && message !== '已完成'));
   return <article className={`studio-node kind-${node.kind} ${node.src ? 'has-media' : 'is-empty'} ${isSelected ? 'is-selected' : ''}`}
     data-vertical={vertical || undefined} data-phone={phone || undefined} data-job={node.job?.status}
-    data-overview-title={overviewTitle}
+    data-overview-title={overviewTitle} data-node-id={node.id}
     onFocusCapture={() => setFocused(true)}
     onBlurCapture={event => {
       if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setFocused(false);
@@ -152,10 +154,11 @@ export default memo(function CanvasNodeCard({ node, isSelected, incomingReady, o
       </div>}
     </div> : <>
       <button className="studio-node-empty" onClick={event => { if (event.detail === 0) actions.current.select(node.id, false); }}>
-        {!compact && <span className="studio-empty-badge">{running ? node.job?.message === '视频已生成，正在等待结果交付'
+        {!compact && storyImage ? <ImageThumbnail className="story-node-thumbnail" src={storyImage} alt="分镜参考图" draggable={false}/> : !compact && <span className="studio-empty-badge">{running ? node.job?.message === '视频已生成，正在等待结果交付'
           ? <CheckCircle2 size={23}/> : <Loader2 size={23} className="studio-spin" /> : <Icon size={24}/>}</span>}
-        <strong>{emptyTitle(node)}</strong>
-        {!compact && !node.job && <span>{phone ? '连接参考素材，点按创作' : '连接参考素材，双击节点开始创作'}</span>}
+        <strong>{node.storyboardId && !node.job ? '分镜草稿 · ' + (storySeconds ?? node.settings?.seconds ?? 5) + ' 秒' : emptyTitle(node)}</strong>
+        {!compact && node.storyboardId && !node.job && <span className="story-node-text">{(storyText ?? node.text).slice(0, 140)}</span>}
+        {!compact && !node.job && <span>{node.storyboardId ? (storyCount ? '已关联 ' + storyCount + ' 项素材' : '文生视频') : phone ? '连接参考素材，点按创作' : '连接参考素材，双击节点开始创作'}</span>}
       </button>
     </>}
     {showJob && <div className="studio-node-job" role="status" title={message}>
@@ -163,7 +166,7 @@ export default memo(function CanvasNodeCard({ node, isSelected, incomingReady, o
       {!compact && running && <progress aria-label="生成进度" max={100} value={progress}/>}
     </div>}
     {!compact && node.kind !== 'text' && !node.src && <button className="studio-node-pick" disabled={running} onPointerDown={event => event.stopPropagation()}
-      onClick={() => actions.current.pick(node.id)}>从素材库选择 / 上传</button>}
+      onClick={() => node.storyboardId && !node.job ? actions.current.select(node.id, true) : actions.current.pick(node.id)}>{node.storyboardId && !node.job ? '编辑草稿' : '从素材库选择 / 上传'}</button>}
     {summary && <footer className="studio-node-summary">
       {done && !showJob && <span className="studio-node-done" role="status">已完成</span>}
       {node.kind !== 'audio' && <span className="studio-node-format">{[node.ratio, !phone && node.settings?.resolution].filter(Boolean).join(' · ')}</span>}
