@@ -90,4 +90,13 @@ describe('stable slot identity and complete filenames', () => {
     expect(selectionError(entries,[],{image:6},'kling-o3',[entries[0]])).toBe('');
     expect(selectionError(entries,[],{image:6},'funai-kling-o3',[entries[3]])).toContain('前三张');
   });
+  it('auto-binds unbound @图片N mentions when an exact asset filename like 图片4.JPG exists and rewrites every occurrence', () => {
+    const pic3 = media('图片3.JPG');
+    const pic4 = media('图片4.JPG');
+    const result = select('全景中 @图片4 明亮温暖的厨房，特写再次展示 @图片4 与 @图片3。', [pic3, pic4]);
+    expect(result.additions).toEqual([pic4, pic3]);
+    expect(result.prompt).toBe('全景中 @Image1 明亮温暖的厨房，特写再次展示 @Image1 与 @Image2。');
+    // Once bound as current assets, @图片1/@Image1 is not re-matched.
+    expect(select('保留 @Image1 与 @Image2。', [pic3, pic4], [pic4, pic3]).matched).toEqual([]);
+  });
 });

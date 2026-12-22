@@ -31,7 +31,13 @@ export type SmartReferenceResult = {
   render: (label: (asset: SmartAsset) => string) => string;
   isCurrent: () => boolean;
 };
-export type MatchGroup = { title: string; kind: Kind; candidates: SmartAsset[]; at: number };
+export type MatchGroup = {
+  title: string;
+  kind: Kind;
+  candidates: SmartAsset[];
+  at: number;
+  replaceRanges?: Array<{ start: number; end: number }>;
+};
 export type SmartPlan = { prompt: string; current: SmartAsset[]; groups: MatchGroup[]; reserved: Set<string>; already: number; unsupported: Set<Kind> };
 const kinds = ['image','video','audio'] as const;
 const clean = (title: string) => title.trim().replace(mediaExtension, '').trim().replace(/^[@＠]/,'');
@@ -64,6 +70,14 @@ function orderedLabels(current: SmartAsset[]) {
 
 type Branch = { next: Map<string,Branch>; assets?: Map<Kind,SmartAsset[]> };
 function branch(): Branch { return {next:new Map()}; }
+function lookupExactTitle(root: Branch, folded: string): Map<Kind, SmartAsset[]> | undefined {
+  let cursor: Branch | undefined = root;
+  for (let i = 0; i < folded.length; i++) {
+    cursor = cursor.next.get(folded[i]);
+    if (!cursor) return undefined;
+  }
+  return cursor.assets;
+}
 
 // Index titles, never media bytes. Shared prefixes are traversed only as far
 // as the prompt matches. No regular expression is built from user filenames.
@@ -124,21 +138,56 @@ export function matchAssets(prompt: string, current: SmartAsset[], library: Smar
     }
   }
 
-  const reserved = new Set<string>();
-  const protectedText = new Uint8Array(prompt.length);
-  for (const ref of parseMediaReferences(prompt)) {
-    if (ref.syntax === 'bare') continue;
-    reserved.add(names[ref.kind] + ref.index);
-    protectedText.fill(1,ref.start,ref.start+ref.text.length);
-  }
-  for (const literal of mediaLiteralRanges(prompt)) protectedText.fill(1,literal.start,literal.end);
   const linked = orderedLabels(current);
-  const lower = fold(prompt);
+  const linkedLabels = new Set(linked.values());
   const used = new Set<SmartAsset>();
   const groups: MatchGroup[] = [];
   const unsupported = new Set<Kind>();
   const found = new Set<string>();
+  const directMentionGroups = new Map<string, MatchGroup>();
   let already = 0;
+
+  const reserved = new Set<string>();
+  const protectedText = new Uint8Array(prompt.length);
+  for (const ref of parseMediaReferences(prompt)) {
+    if (ref.syntax === 'bare') continue;
+    const canonical = names[ref.kind] + ref.index;
+    protectedText.fill(1,ref.start,ref.start+ref.text.length);
+    if (!linkedLabels.has(canonical)) {
+      const rawTitle = ref.text.slice(1);
+      const foldedTitle = fold(rawTitle);
+      const exactMedia = lookupExactTitle(root, foldedTitle);
+      const candidates = exactMedia?.get(ref.kind);
+      if (candidates && candidates.length > 0) {
+        const key = ref.kind + ':' + foldedTitle;
+        const existingGroup = directMentionGroups.get(key);
+        if (existingGroup) {
+          existingGroup.replaceRanges!.push({ start: ref.start, end: ref.start + ref.text.length });
+          continue;
+        }
+        if (!(Number(limits[ref.kind]) > 0)) {
+          unsupported.add(ref.kind);
+          reserved.add(canonical);
+          continue;
+        }
+        found.add(key);
+        if (candidates.length === 1) used.add(candidates[0]);
+        const group: MatchGroup = {
+          title: rawTitle,
+          kind: ref.kind,
+          candidates,
+          at: ref.start + ref.text.length,
+          replaceRanges: [{ start: ref.start, end: ref.start + ref.text.length }],
+        };
+        directMentionGroups.set(key, group);
+        groups.push(group);
+        continue;
+      }
+    }
+    reserved.add(canonical);
+  }
+  for (const literal of mediaLiteralRanges(prompt)) protectedText.fill(1,literal.start,literal.end);
+  const lower = fold(prompt);
   for (let i=0;i<lower.length;) {
     if (protectedText[i] || (i>0 && /\w/.test(lower[i-1]) && /\w/.test(lower[i]))) { i++; continue; }
     let cursor: Branch | undefined = root;
@@ -190,6 +239,7 @@ export function matchAssets(prompt: string, current: SmartAsset[], library: Smar
     }
     i = end;
   }
+  groups.sort((a, b) => a.at - b.at);
   return { prompt,current,groups,reserved,already,unsupported };
 }
 
@@ -214,17 +264,29 @@ export function prepareSelection(plan: SmartPlan, choices: (SmartAsset | null | 
   const matched: SmartAsset[] = [];
   const seen = new Set<SmartAsset>();
   const positions = new Map<number,SmartAsset[]>();
+  const replacements: Array<{ start: number; end: number; asset: SmartAsset }> = [];
   plan.groups.forEach((group,i) => {
     const asset = choices[i];
-    if (!asset || !group.candidates.includes(asset) || seen.has(asset)) return;
+    if (!asset || !group.candidates.includes(asset)) return;
+    if (group.replaceRanges?.length) {
+      if (!seen.has(asset)) {
+        seen.add(asset);
+        matched.push(asset);
+      }
+      for (const range of group.replaceRanges) {
+        replacements.push({ start: range.start, end: range.end, asset });
+      }
+      return;
+    }
+    if (seen.has(asset)) return;
     seen.add(asset);
     matched.push(asset);
     positions.set(group.at,[...positions.get(group.at) || [],asset]);
   });
   const additions = matched.filter(asset=>!plan.current.includes(asset));
   const render = (label: (asset: SmartAsset)=>string) => {
-    let cursor = 0, output = '';
-    const inserts: {at:number; length:number}[] = [];
+    type EditOp = { start: number; end: number; text: string };
+    const ops: EditOp[] = [];
     for (const [at,assets] of positions) {
       const tokens = assets.map(asset=>{
         const name = label(asset);
@@ -233,12 +295,25 @@ export function prepareSelection(plan: SmartPlan, choices: (SmartAsset | null | 
       });
       let insertion = ' ' + tokens.join(' ');
       if (/^[^\s，。！？、：；”’」』）\](),.;!?]/.test(plan.prompt.slice(at,at+1))) insertion += ' ';
-      output += plan.prompt.slice(cursor,at) + insertion;
-      inserts.push({at,length:insertion.length});
-      cursor = at;
+      ops.push({ start: at, end: at, text: insertion });
+    }
+    for (const rep of replacements) {
+      const name = label(rep.asset);
+      if (!name || plan.reserved.has(name)) throw new Error('已有手写编号与新素材冲突，请先核对 ' + (name ? '@'+name : '引用编号'));
+      ops.push({ start: rep.start, end: rep.end, text: '@' + name });
+    }
+    ops.sort((a, b) => a.start - b.start || a.end - b.end);
+
+    let cursor = 0, output = '';
+    const deltas: { start: number; end: number; delta: number }[] = [];
+    for (const op of ops) {
+      if (op.start < cursor) continue;
+      output += plan.prompt.slice(cursor, op.start) + op.text;
+      deltas.push({ start: op.start, end: op.end, delta: op.text.length - (op.end - op.start) });
+      cursor = op.end;
     }
     const prompt = output + plan.prompt.slice(cursor);
-    onRender?.(prompt,offset => inserts.reduce((n,edit) => edit.at<=offset ? n+edit.length : n,offset));
+    onRender?.(prompt, offset => deltas.reduce((n, edit) => edit.end <= offset ? n + edit.delta : n, offset));
     return prompt;
   };
   const result = { get prompt() {
