@@ -10,9 +10,27 @@ const NON_GATEWAY_HOSTS = new Set([
   'hayaai.fun', 'www.v6k.top', 'v6k.top', 'huss.top', 'www.huss.top', 'ztyunjuan.com', 'kmai.us.ci',
 ]);
 
-/** These connection failures prove that the paid HTTP request was not delivered. */
+const REQUEST_NOT_SENT_CODES = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ERR_INVALID_URL',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'EADDRNOTAVAIL',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'CERT_HAS_EXPIRED',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+  'ERR_SSL_WRONG_VERSION_NUMBER',
+]);
+
+/** These connection/TLS handshake failures prove that the paid HTTP request was not delivered. */
 export function videoRequestNotSent(error: any): boolean {
-  return ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ERR_INVALID_URL'].includes(error?.cause?.code || error?.code);
+  const code = String(error?.cause?.code || error?.code || '').trim();
+  return REQUEST_NOT_SENT_CODES.has(code);
 }
 
 /** Trace/request IDs in error envelopes are not generation task receipts. */

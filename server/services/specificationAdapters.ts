@@ -178,7 +178,7 @@ export function submissionFailure(status: number, text: string, channel?: { type
   if (videoSubmission && isSnumomSubmissionRejection(status, text, channel, headers)) {
     return new SpecificationUpstreamError(upstreamDiagnostic('snumom', '上游明确拒绝', text, '', status, headers?.get('x-request-id') || undefined), false, false, false, status, true);
   }
-  if (videoSubmission && isGatewayModelUnavailableRejection(status, text, channel, headers)) {
+  if (isGatewayModelUnavailableRejection(status, text, channel, headers)) {
     return new SpecificationUpstreamError(upstreamDiagnostic(channel?.type || 'OpenAI-compatible', '上游模型不可用或已隐藏', text, '', status, headers?.get('x-request-id') || undefined), false, false, false, status, true);
   }
   // The MJ contract defines HTTP 402 as a precharge rejection, even if a log ID is attached.
@@ -190,8 +190,7 @@ export function submissionFailure(status: number, text: string, channel?: { type
   // Only explicit rejections without a task identifier are eligible for retry.
   let payload: any;
   try { payload = JSON.parse(text); } catch {}
-  const task = videoSubmission ? videoErrorTaskId(payload, headers)
-    : payload?.task_id || payload?.taskId || payload?.request_id || payload?.id || payload?.data?.task_id || payload?.data?.id;
+  const task = videoErrorTaskId(payload, headers);
   const rejected = !task && ([401, 402, 429].includes(status) || (status === 403 && /api.?key|unauthori[sz]ed|余额|quota|credit/i.test(text)));
   const blocked = [401, 402].includes(status) || (status === 403 && rejected);
   if ([502, 504, 524].includes(status) && /<!doctype\s+html|<html\b/i.test(text)) {
@@ -1134,7 +1133,7 @@ export async function generateSpecificationImage(target: RouteCandidate, request
     try { response = await fetch(url, init); }
     catch (e: any) {
       if (!started || isPidoiImageChannel(c)) throw e;
-      const notSent = ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'].includes(e?.cause?.code || e?.code);
+      const notSent = videoRequestNotSent(e);
       throw new SpecificationUpstreamError(transportDiagnostic(c.type || 'OpenAI-compatible', '图片提交连接失败', e, c.apiKey), notSent, !notSent);
     }
     if (init?.method?.toUpperCase() === 'POST' && !response.ok && !isPidoiImageChannel(c) && !isFunAiChannel(c)) {

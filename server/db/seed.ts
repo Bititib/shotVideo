@@ -785,6 +785,7 @@ export async function initDatabase() {
   const routingSettings = [
     { key: 'siyuetian_sd25_routing_strategy', value: 'failover', label: '四月天 / Julun sd2.5 路由策略' },
     { key: 'internal_siyuetian_sd25_round_robin_next', value: 'siyuetian', label: '四月天 / Julun sd2.5 轮询游标' },
+    { key: 'auto_refund_unconfirmed_submission', value: 'true', label: '未取得上游任务ID时自动失败并退款' },
   ];
   for (const item of routingSettings) {
     if (!db.select().from(settings).where(eq(settings.key, item.key)).get()) {

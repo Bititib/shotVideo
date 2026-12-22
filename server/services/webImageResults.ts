@@ -7,6 +7,7 @@ import { mingFeiImageContentUrl } from './mingFeiImageAdapter.js';
 import { siYueTianImageContentUrl } from './siYueTianImageAdapter.js';
 import { mediaOwnerContext } from './uploadAccess.js';
 import { diagnosticJson, transportDiagnostic, upstreamDiagnostic } from './upstreamDiagnostic.js';
+import { shouldAutoRefundUnconfirmedSubmission } from './submissionReviewPolicy.js';
 
 export type WebImageSlot = {
   taskId?: string;
@@ -62,9 +63,13 @@ export function finishWebImages(id: number, slots: WebImageSlot[], durationMs?: 
     const current = order(id);
     if (!current || slots.length !== current.slots.length) throw Object.assign(new Error('原图片预扣已结算或任务归属已变更'), { status: 409 });
     const { meta, charge } = current;
-    const urls = slots.map(s => s.localUrl).filter((url): url is string => Boolean(url));
-    const pending = slots.filter(slot => !slot.localUrl && !slot.rejected);
-    const failedIndexes = slots.flatMap((s, i) => s.rejected ? [i] : []);
+    const autoRefundMissingId = shouldAutoRefundUnconfirmedSubmission();
+    const normalizedSlots = autoRefundMissingId
+      ? slots.map(slot => (!slot.localUrl && !slot.sourceUrl && !slot.taskId ? { ...slot, rejected: true } : slot))
+      : slots;
+    const urls = normalizedSlots.map(s => s.localUrl).filter((url): url is string => Boolean(url));
+    const pending = normalizedSlots.filter(slot => !slot.localUrl && !slot.rejected);
+    const failedIndexes = normalizedSlots.flatMap((s, i) => s.rejected ? [i] : []);
     const imageErrors = Object.fromEntries(slots.flatMap((s, i) => s.error && !s.localUrl ? [[i, s.error]] : []));
     const reason = Object.values(imageErrors).join('；');
     const taskIds = slots.map(s => s.taskId).filter(Boolean);

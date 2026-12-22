@@ -32,6 +32,33 @@ export default function BillingReviewPage({ embedded = false }: { embedded?: boo
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [autoRefundMissingId, setAutoRefundMissingId] = useState(true);
+  const [savingPolicy, setSavingPolicy] = useState(false);
+
+  const loadPolicy = async () => {
+    try {
+      const rows = await api.get<Array<{ key: string; value: string }>>('/admin/settings');
+      const found = rows.find(r => r.key === 'auto_refund_unconfirmed_submission');
+      if (found) setAutoRefundMissingId(found.value !== 'false');
+    } catch {
+      // Non-critical policy fetch
+    }
+  };
+
+  const toggleAutoRefundPolicy = async (next: boolean) => {
+    setSavingPolicy(true);
+    setError('');
+    try {
+      await api.put('/admin/settings', {
+        items: [{ key: 'auto_refund_unconfirmed_submission', value: next ? 'true' : 'false' }],
+      });
+      setAutoRefundMissingId(next);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setSavingPolicy(false);
+    }
+  };
 
   const load = async () => {
     setBusy(true); setError('');
@@ -46,6 +73,7 @@ export default function BillingReviewPage({ embedded = false }: { embedded?: boo
   };
 
   useEffect(() => { void load(); }, [page, state]);
+  useEffect(() => { void loadPolicy(); }, []);
 
   const resolve = async () => {
     if (!selected) return;
@@ -85,6 +113,27 @@ export default function BillingReviewPage({ embedded = false }: { embedded?: boo
       </div>
 
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+
+      <div className="admin-panel px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div className="text-xs font-semibold text-[var(--lx-text)]">
+            未取得上游任务 ID 时自动判失败并退款（免待核实）
+          </div>
+          <p className="text-[11px] text-[var(--lx-muted)] mt-0.5">
+            开启后（默认开启），未提交到上游或上游报错/超时且未返回任何任务 ID（且无回执找回协议）的请求将直接标记失败并自动退回用户预扣款，不再产生「未取得上游任务 ID」的待核对账单。已取得任务 ID 的请求仍会保留并在后台继续查询。
+          </p>
+        </div>
+        <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-medium text-[var(--lx-text)] shrink-0">
+          <input
+            type="checkbox"
+            checked={autoRefundMissingId}
+            disabled={savingPolicy}
+            onChange={e => void toggleAutoRefundPolicy(e.target.checked)}
+            className="h-4 w-4 rounded accent-[var(--earth-primary)]"
+          />
+          <span>{autoRefundMissingId ? '已开启自动失败退款' : '已关闭（进入人工待核对）'}</span>
+        </label>
+      </div>
 
       <div className="admin-panel overflow-x-auto">
         <table className="w-full min-w-[840px] text-xs text-left">
@@ -160,6 +209,27 @@ export default function BillingReviewPage({ embedded = false }: { embedded?: boo
             </label>
             <p className="text-sm">将退回原账户：<strong>¥{Math.max(0, selected.amount - Number(actual || 0)).toFixed(2)}</strong></p>
             {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+
+      <div className="admin-panel px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div className="text-xs font-semibold text-[var(--lx-text)]">
+            未取得上游任务 ID 时自动判失败并退款（免待核实）
+          </div>
+          <p className="text-[11px] text-[var(--lx-muted)] mt-0.5">
+            开启后（默认开启），未提交到上游或上游报错/超时且未返回任何任务 ID（且无回执找回协议）的请求将直接标记失败并自动退回用户预扣款，不再产生「未取得上游任务 ID」的待核对账单。已取得任务 ID 的请求仍会保留并在后台继续查询。
+          </p>
+        </div>
+        <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-medium text-[var(--lx-text)] shrink-0">
+          <input
+            type="checkbox"
+            checked={autoRefundMissingId}
+            disabled={savingPolicy}
+            onChange={e => void toggleAutoRefundPolicy(e.target.checked)}
+            className="h-4 w-4 rounded accent-[var(--earth-primary)]"
+          />
+          <span>{autoRefundMissingId ? '已开启自动失败退款' : '已关闭（进入人工待核对）'}</span>
+        </label>
+      </div>
             <div className="flex gap-3 justify-end">
               <button className="border rounded-lg px-4 py-2 text-sm" disabled={busy} onClick={() => setSelected(null)}>取消</button>
               <button

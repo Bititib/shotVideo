@@ -304,14 +304,16 @@ function parseTask(channel: Channel, stage: Stage, response: Response, raw: any,
   }
   if (!identified || !response.ok) {
     // A structured rejection and no competing task evidence. Conflict can refer to a prior accepted task.
-    const documentedRejection = [400, 402].includes(response.status)
-      || (response.status === 401 && raw?.error?.code === 'invalid_api_key')
-      || (response.status === 503 && ['/v1/sd25-line1/generations', '/v1/happywan-special/generations',
-        '/v1/happywan-line1/generations'].includes(transport.createPath) && raw?.error?.message === '通道暂不可用')
-      || (response.status === 503 && transport.createPath === '/v1/seedance-2.0-special-98/generations'
-        && raw?.error?.message === '暂不可用');
+    const errCode = typeof raw?.error?.code === 'string' ? raw.error.code.trim() : '';
+    const errMsg = typeof raw?.error?.message === 'string' ? raw.error.message.trim() : '';
+    const documentedRejection = [400, 402, 403, 404, 413, 415, 422, 429].includes(response.status)
+      || (response.status === 401 && Boolean(errCode))
+      || (response.status === 503 && (
+        ['通道暂不可用', '暂不可用', '服务暂不可用', '模型暂不可用'].includes(errMsg)
+        || ['origin_draining', 'channel_unavailable', 'service_unavailable', 'no_available_channel', 'model_unavailable'].includes(errCode)
+      ));
     const rejection = stage === '创建任务' && documentedRejection && !id && !raw?.task_id && !raw?.data?.id && !raw?.data?.task_id && !raw?.submission_id && !raw?.data?.status && !raw?.submission_uncertain &&
-      !raw?.status && !!raw?.error && typeof raw.error.code === 'string' && typeof raw.error.message === 'string';
+      !raw?.status && !!raw?.error && Boolean(errCode) && Boolean(errMsg);
     throw failure(channel, stage, response, raw, expectedId ? '查询回执缺少或不匹配原视频任务标识' : '创建回执缺少可确认的视频任务标识', rejection);
   }
   const state = typeof raw.status === 'string' ? raw.status : '';

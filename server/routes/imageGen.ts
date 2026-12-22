@@ -653,7 +653,7 @@ router.post('/generate', authMiddleware, canvasRequestMiddleware, tierMiddleware
         const confirmedFailure = e.confirmedFailure === true && diagnostic.stage === 'submit';
         persistJob({ submissionFailure: { stage: diagnostic.stage, index: diagnostic.index, httpStatus: e.status,
           upstreamCode: e.upstreamCode, taskId: e.upstreamTaskId, confirmedFailure, message, at: new Date().toISOString() } });
-        if (confirmedFailure && !persistedMetadata.pidoiImageJobs.length) persistFailure(message);
+        if ((confirmedFailure || (shouldAutoRefundUnconfirmedSubmission() && !e.upstreamTaskId)) && !persistedMetadata.pidoiImageJobs.length) persistFailure(message);
         else if (confirmedFailure) {
           // The remaining sequential POSTs were never sent. Mark only these slots
           // failed, then settle accepted jobs individually without resubmission.
@@ -690,7 +690,9 @@ router.post('/generate', authMiddleware, canvasRequestMiddleware, tierMiddleware
         urls.forEach((imageUrl: string, index: number) => sendEvent({type:'image_ready',imageUrl,index,total:count}));
         sendEvent({type:'complete',imageUrls:urls,total:count});
       } catch (e: any) {
-        if (accepted || submitted && (!(e instanceof ZonghengSubmissionError) || e.uncertain)) {
+        const keepReview = (accepted && upstreamImages.length > 0)
+          || (!shouldAutoRefundUnconfirmedSubmission() && (accepted || submitted && (!(e instanceof ZonghengSubmissionError) || e.uncertain)));
+        if (keepReview) {
           reservation.review(); persistJob({ billingStatus:'review',requiresReview:true,progressText:e.message,upstreamImageUrls:upstreamImages }, 'review');
           sendEvent({type:'error',message:'图片提交或保存结果待核实，费用保留，请勿重复提交',contentId});
         } else { persistFailure(e.message); sendEvent({type:'error',message:e.message}); }
@@ -912,3 +914,4 @@ import { pidoiTaskEvidence } from '../services/pidoiImageEvidence.js';
 import { pidoiImageActive, recoverPidoiImage } from '../services/pidoiImageWorker.js';
 import { logImageRequestFailure, type ImageRequestContext } from '../services/imageRequestDiagnostics.js';
 import { upstreamDiagnostic, transportDiagnostic, diagnosticJson } from '../services/upstreamDiagnostic.js';
+import { shouldAutoRefundUnconfirmedSubmission } from '../services/submissionReviewPolicy.js';

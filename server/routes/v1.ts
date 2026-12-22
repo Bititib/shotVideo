@@ -1,4 +1,5 @@
 import { image2proChatParameterError } from '../services/image2proInput.js';
+import { shouldAutoRefundUnconfirmedSubmission } from '../services/submissionReviewPolicy.js';
 import { channelSupportsChatImages } from '../services/websiteChatAttachments.js';
 import { createMusicResourceRouter, apiMusicResult } from './musicResources.js';
 import { songOperation } from '../../shared/sunoMusic.js';
@@ -1245,7 +1246,8 @@ router.post('/images/generations', async (req: Request, res: Response) => {
         db.insert(apiLogs).values({tokenId:token.id,channelId:channel.id,model,upstreamModel,cost,durationMs:Date.now()-startTime,status:'success',clientIp}).run();
         return res.json({ created: Math.floor(Date.now()/1000), data });
       } catch (e: any) {
-        const uncertain = accepted || submitted && (!(e instanceof ZonghengSubmissionError) || e.uncertain);
+        const uncertain = (accepted && upstreamImages.length > 0)
+          || (!shouldAutoRefundUnconfirmedSubmission() && (accepted || submitted && (!(e instanceof ZonghengSubmissionError) || e.uncertain)));
         if (uncertain) reservation.review(); else reservation.cancel();
         db.update(contents).set({ status: uncertain ? 'review' : 'failed', cost: uncertain ? totalCost : 0,
           metadata: JSON.stringify({ source:'api',pricingSnapshot:pricingQuote.pricingSnapshot,resolution:billingResolution,channelId:channel.id,billingReservationId:reservation.id,billingStatus:uncertain?'review':'refunded',

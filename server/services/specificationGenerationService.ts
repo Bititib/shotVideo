@@ -15,6 +15,8 @@ import { isConfiguredZhiyingModel as isZhiyingVideoModel } from './zhiyingModelR
 import { checkZhiyingLegacyLine, normalizeZhiyingRequest, assertZhiyingOriginalChannel, zhiyingPayloadHash } from './zhiyingVideoExecution.js';
 import { createZhiyingVideo } from './zhiyingVideoAdapter.js';
 import { findVideoSubmissionReceipt } from './videoSubmissionReceiptService.js';
+import { videoRequestNotSent } from './videoSubmissionErrors.js';
+import { shouldAutoRefundUnconfirmedSubmission } from './submissionReviewPolicy.js';
 import { HUSS_MJ_MODEL, hussMjOptions } from '../../shared/hussMidjourney.js';
 import { submitHussImage, queryHussImage, HussImageError } from './hussImageAdapter.js';
 import { isApipathChannel, normalizeApipathVideo, apipathBase } from './apipathAdapter.js';
@@ -277,14 +279,40 @@ function holdForReview(id: number, message: string, reviewKind: 'submission' | '
     ...(reviewKind !== 'query' ? { billingStatus: 'review' } : {}) }, (record?.type === 'video' && reviewKind !== 'submission') || (meta.snumomImageRequest && !meta.upstreamTaskId) || !!meta.muyeImageRequest ? 'review' : undefined);
   if (meta.batchItemId) recordBatchFailure(id, message, false);
 }
+function hasRecoverableVideoSubmissionReceipt(meta: Record<string, any>): boolean {
+  if (meta.hussIdempotencyKey && !meta.hussReceiptExhausted) return true;
+  if (meta.yinheReference && !meta.yinheReceiptExhausted) return true;
+  if (
+    meta.zhiyingOrder
+    && meta.zhiyingKey
+    && originalZhiyingTransport(meta.zhiyingTransport).createPath === '/v1/generations'
+    && !meta.zhiyingReplayStopped
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function handleUnexpectedGenerationError(id: number, message: string) {
   const record = db.select().from(contents).where(eq(contents.id, id)).get();
   if (!record || ['completed', 'failed'].includes(record.status || '')) return;
-  if (record.type !== 'video') { holdForReview(id, message); return; }
   const meta = metadata(id);
-  if (meta.reviewKind === 'settlement' || meta.upstreamStatus === 'completed') holdForReview(id, message, 'settlement');
-  else if (meta.videoId || meta.upstreamTaskId) holdForReview(id, message, 'query');
-  else if (meta.submissionStartedAt || meta.videoRequestStartedAt || ['unknown', 'accepted'].includes(meta.videoSubmissionState)) holdForReview(id, message, 'submission');
+  const autoRefundMissingId = shouldAutoRefundUnconfirmedSubmission();
+  if (record.type !== 'video') {
+    const hasAcceptedImage = Boolean(
+      meta.upstreamTaskId
+      || meta.imageJobs?.length
+      || meta.mjAsyncImage
+      || meta.nativeImageBatch?.sourceUrls?.length
+      || meta.upstreamImageUrls?.length,
+    );
+    if (hasAcceptedImage || !autoRefundMissingId) holdForReview(id, message, hasAcceptedImage ? 'query' : 'submission');
+    else failTask(id, message);
+    return;
+  }
+  if (meta.reviewKind === 'settlement' || meta.upstreamStatus === 'completed' || record.resultUrl) holdForReview(id, message, 'settlement');
+  else if (meta.videoId || meta.upstreamTaskId || findVideoSubmissionReceipt(id)) holdForReview(id, message, 'query');
+  else if (hasRecoverableVideoSubmissionReceipt(meta) || (!autoRefundMissingId && (meta.submissionStartedAt || meta.videoRequestStartedAt || ['unknown', 'accepted'].includes(meta.videoSubmissionState)))) holdForReview(id, message, 'submission');
   else failTask(id, message);
 }
 function complete(id: number, urls: string[]) {
@@ -727,8 +755,9 @@ async function runVideo(id: number, candidates: RouteCandidate[], request: Speci
       } catch (e: any) {
         if (!dispatchPrepared && !taskId) localBlock(beforeSend);
         if (e instanceof SpecificationUpstreamError && e.zonghengSubmissionError) recordZonghengSubmissionError(id, e.zonghengSubmissionError);
-        const uncertain = Boolean(taskId) || e instanceof SpecificationUpstreamError && e.uncertain
-          || dispatchPrepared && !(e instanceof SpecificationUpstreamError && (e.retrySafe || e.confirmedFailure));
+        const notSent = videoRequestNotSent(e);
+        const uncertain = !notSent && (Boolean(taskId) || e instanceof SpecificationUpstreamError && e.uncertain
+          || dispatchPrepared && !(e instanceof SpecificationUpstreamError && (e.retrySafe || e.confirmedFailure)));
         if (claimed && isApipathChannel(target.channel) && !uncertain && e instanceof SpecificationUpstreamError && e.confirmedFailure) {
           // Preserve this POST's rejection if the worker stops before failTask settles it.
           sqlite.transaction(() => {
@@ -760,12 +789,29 @@ async function runVideo(id: number, candidates: RouteCandidate[], request: Speci
             endVideoSubmission(id, 'rejected');
             patch(id, { zhiyingFailure: { message:e.message, httpStatus:e.upstreamStatus } });
           }).immediate();
-        } else if (claimed) endVideoSubmission(id, uncertain ? 'unknown' : 'rejected');
-        if (uncertain) {
-          if (target.channel.type === 'zhiying' && !taskId) {
+        } else if (claimed) {
+          if (uncertain && !taskId && target.channel.type === 'zhiying') {
             patch(id, { zhiyingResumeAt: Date.now() + 8_000,
               ...(metadata(id).zhiyingTransport?.createPath !== '/v1/generations' ||
                 e instanceof SpecificationUpstreamError && e.upstreamStatus === 409 ? { zhiyingReplayStopped: true } : {}) });
+          }
+          const autoRefundMissingId = shouldAutoRefundUnconfirmedSubmission();
+          const keepUnknown = uncertain && (Boolean(taskId) || hasRecoverableVideoSubmissionReceipt(metadata(id)) || !autoRefundMissingId);
+          endVideoSubmission(id, keepUnknown ? 'unknown' : 'rejected');
+        }
+        if (uncertain) {
+          if (!taskId && target.channel.type === 'zhiying' && !claimed) {
+            patch(id, { zhiyingResumeAt: Date.now() + 8_000,
+              ...(metadata(id).zhiyingTransport?.createPath !== '/v1/generations' ||
+                e instanceof SpecificationUpstreamError && e.upstreamStatus === 409 ? { zhiyingReplayStopped: true } : {}) });
+          }
+          if (!taskId && shouldAutoRefundUnconfirmedSubmission() && !hasRecoverableVideoSubmissionReceipt(metadata(id))) {
+            // Unaccepted submission with no receipt recovery protocol: fail directly and auto-refund without replaying.
+            const reason = e.message || '提交上游失败（未取得任务 ID），已自动退款';
+            noteRouteResult(target.healthKey, false, reason);
+            failTask(id, reason);
+            onEvent({ type: 'error', message: reason });
+            return;
           }
           const message = e.message + '；' + (taskId ? '原任务处理异常，请勿重复提交' : '提交结果待核实，请勿重复提交');
           noteRouteResult(target.healthKey, false, e.message); holdForReview(id, message, taskId ? pollingStarted ? 'query' : 'local' : 'submission'); onEvent({ type: 'status', message }); return;
@@ -856,7 +902,13 @@ async function runImages(id: number, candidates: RouteCandidate[], request: Spec
           onEvent({type:'status',message:detail,contentId:id});
           return;
         }
-        if ((accepted && !(e instanceof SpecificationUpstreamError && e.confirmedFailure)) || e instanceof SpecificationUpstreamError && e.uncertain) { noteRouteResult(target.healthKey, false, e.message); holdForReview(id, '图片提交或结果待核实，请勿重复提交：' + e.message); uncertain = true; break; }
+        if ((accepted && !(e instanceof SpecificationUpstreamError && e.confirmedFailure))
+          || (!shouldAutoRefundUnconfirmedSubmission() && e instanceof SpecificationUpstreamError && e.uncertain)) {
+          noteRouteResult(target.healthKey, false, e.message);
+          holdForReview(id, '图片提交或结果待核实，请勿重复提交：' + e.message, accepted ? 'query' : 'submission');
+          uncertain = true;
+          break;
+        }
         if (e instanceof SpecificationUpstreamError) noteRouteResult(target.healthKey, false, e.message, e.blocked);
         const job = jobs.find(j => j.index === index); if (job) job.status = 'failed'; patch(id, { imageJobs: jobs, submissionStartedAt: null, failureReason: e.message || '图片生成失败' });
         if (!(e instanceof SpecificationUpstreamError && e.retrySafe)) { onEvent({ type: 'image_error', index, message: e.message }); break; }
@@ -992,7 +1044,8 @@ async function runMjImages(id: number, candidates: RouteCandidate[], request: Sp
         patch(id, { requiresReview: false, submissionStartedAt: null });
         failTask(id, error.message); onEvent({ type: 'error', message: error.message }); return;
       }
-      if (accepted || error instanceof SpecificationUpstreamError && error.uncertain) {
+      if (accepted || Boolean(metadata(id).mjAsyncImage) || Boolean(metadata(id).upstreamTaskId)
+        || (!shouldAutoRefundUnconfirmedSubmission() && error instanceof SpecificationUpstreamError && error.uncertain)) {
         holdForReview(id, error.message || 'MJ 原任务结果待核实，请勿重复提交');
         onEvent({ type: 'error', message: 'MJ 原任务结果待核实，已保存图片保留，请勿重复提交' }); return;
       }
@@ -1022,9 +1075,15 @@ async function runHussImages(id: number, candidates: RouteCandidate[], request: 
   } catch (error: any) {
     if (metadata(id).upstreamTaskId) {
       patch(id, { upstreamQueryError:error.message, hussImageResumeAt:Date.now()+5000 });
-    } else if (error instanceof HussImageError && error.rejected) {
-      failTask(id, error.message); emit({type:'error', message:error.message}); return;
-    } else { holdForReview(id, error.message, 'submission'); emit({type:'error', message:error.message}); return; }
+    } else if ((error instanceof HussImageError && error.rejected) || shouldAutoRefundUnconfirmedSubmission()) {
+      failTask(id, error.message || 'HUSS 图片提交未取得任务 ID，已自动失败并退款');
+      emit({type:'error', message:error.message || 'HUSS 图片提交失败'});
+      return;
+    } else {
+      holdForReview(id, error.message, 'submission');
+      emit({type:'error', message:error.message});
+      return;
+    }
   }
   await continueHussImages(id, req, emit);
   if (db.select().from(contents).where(eq(contents.id,id)).get()?.status === 'processing') emit({type:'status',status:metadata(id).upstreamGenerated ? 'saving' : 'processing',background:true,contentId:id,message:metadata(id).progressText || '图片正在后台处理'});
@@ -1440,14 +1499,20 @@ async function recoverImages(id: number) {
     const urls = jobs.filter(j => j.status === 'completed').sort((a,b) => a.index - b.index).map(j => j.localUrl);
     patch(id, { imageJobs: jobs, imageUrls: urls });
     if (!pending) {
-      if (initial.submissionStartedAt && !jobs.some(j => j.index === initial.imageSubmissionIndex)) { holdForReview(id, '有一张图片的提交结果仍待核实，请勿重提'); return; }
+      if (!shouldAutoRefundUnconfirmedSubmission() && initial.submissionStartedAt && !jobs.some(j => j.index === initial.imageSubmissionIndex)) {
+        holdForReview(id, '有一张图片的提交结果仍待核实，请勿重提');
+        return;
+      }
       if (urls.length) complete(id, urls); else failTask(id, jobs.map(j => j.error).filter(Boolean).join('；') || '图片生成失败'); return;
     }
     await wait(pollDelay);
   }
-  if (initial.funAiImage) { patch(id, { funAiResumeAt: Date.now() + 30_000 }); return; }
-  if (initial.muyeImageRequest) { patch(id,{muyeResumeAt:Date.now()+30_000}); return; }
-  holdForReview(id, '图片原任务仍在处理中，请勿重复提交');
+  const startedAtMs = Number(initial.startedAt) || 0;
+  if (!startedAtMs || Date.now() - startedAtMs < 2 * 60 * 60_000) {
+    patch(id, { funAiResumeAt: Date.now() + 30_000, ...(initial.muyeImageRequest ? { muyeResumeAt: Date.now() + 30_000 } : {}) });
+    return;
+  }
+  holdForReview(id, '图片原任务超过 2 小时仍未完成，请勿重复提交', 'query');
 }
 
 /** Repair only the identifiable old crop when its original local file still exists. */
@@ -1496,6 +1561,10 @@ async function resumeHussReceipt(id: number, channel: any, key: string) {
     failTask(id, receipt.error);
   } else if (receipt.state === 'pending') {
     patch(id, { requiresReview: false, reviewKind: null, error: null, progressText: 'HUSS 原提交仍在处理，正在自动核对回执，请勿重复提交' }, 'processing');
+  } else if (shouldAutoRefundUnconfirmedSubmission()) {
+    patch(id, { hussReceiptExhausted: true });
+    endVideoSubmission(id, 'rejected');
+    failTask(id, receipt.error || 'HUSS 未查到原提交任务回执，已自动失败并退款');
   } else {
     holdForReview(id, receipt.error);
   }
@@ -1584,9 +1653,14 @@ function scheduleZhiyingRecovery(id: number) {
   patch(id, { zhiyingResumeAt: Date.now() + 60_000 });
   void resumeZhiyingOrder(id).catch((error: any) => {
     const meta = metadata(id);
-    // A rejection of the recovery call is not proof that the original POST was rejected.
-    const hasId = Boolean(meta.videoId || meta.upstreamTaskId);
+    const hasId = Boolean(meta.videoId || meta.upstreamTaskId || findVideoSubmissionReceipt(id));
     if (!hasId && Number(error?.status) === 409) patch(id, { zhiyingReplayStopped: true });
+    const latest = metadata(id);
+    if (!hasId && shouldAutoRefundUnconfirmedSubmission() && !hasRecoverableVideoSubmissionReceipt(latest)) {
+      endVideoSubmission(id, 'rejected');
+      failTask(id, error.message || '智赢原提交未取得任务编号且无法恢复，已自动失败并退款');
+      return;
+    }
     holdForReview(id, error.message, hasId ? 'query' : 'submission');
   }).finally(() => active.delete(id));
 }
@@ -1598,6 +1672,13 @@ async function recoverYinheReceipt(id: number) {
   if (!channel || !matchesYinheCredential(channel,meta.yinheCredential)) throw new Error('银河原配置已变化，无法核对原提交');
   const result = await findYinheReceipt(channel, meta.yinheReference, meta.yinheListOffset || 0);
   if (!result.id) {
+    const startedMs = Date.parse(meta.submissionStartedAt || '');
+    if (Number.isFinite(startedMs) && Date.now() - startedMs > 5 * 60_000) {
+      patch(id, { yinheReceiptExhausted: true });
+      endVideoSubmission(id, 'rejected');
+      failTask(id, '银河任务列表超时未查到原提交回执，已自动失败并退款');
+      return;
+    }
     patch(id, { yinheListOffset:result.nextOffset, progressText:'原任务列表尚无匹配的请求号，保留原预扣继续核对' });
     return;
   }
@@ -1758,6 +1839,22 @@ export function resumeSpecificationTasks() {
       continue;
     }
     if (!meta.videoId || row.type !== 'video') {
+      if (
+        shouldAutoRefundUnconfirmedSubmission()
+        && row.status !== 'review'
+        && !meta.videoId
+        && !meta.upstreamTaskId
+        && !meta.imageJobs?.length
+        && !meta.nativeImageBatch
+        && !meta.mjAsyncImage
+        && !row.resultUrl
+        && meta.reviewKind !== 'settlement'
+        && !hasRecoverableVideoSubmissionReceipt(meta)
+      ) {
+        if (row.type === 'video') endVideoSubmission(row.id, 'rejected');
+        failTask(row.id, meta.error || '服务重启中断提交且未取得上游任务 ID，已自动失败并退款');
+        continue;
+      }
       if (!meta.requiresReview) holdForReview(row.id, '服务重启后提交状态待核实，请勿重复提交');
       continue;
     }

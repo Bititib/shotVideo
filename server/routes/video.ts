@@ -116,6 +116,7 @@ import { sanitizeUpstreamCreateResponse } from '../services/videoTaskMetadataSer
 import { submissionFailure, SpecificationUpstreamError } from '../services/specificationAdapters.js';
 import { HmSubmissionError, classifyHmSubmission, readHmSubmission, hmSubmissionTransportError } from '../services/hmStudioSubmission.js';
 import { videoRequestNotSent, explicitVideoCreateError } from '../services/videoSubmissionErrors.js';
+import { shouldAutoRefundUnconfirmedSubmission } from '../services/submissionReviewPolicy.js';
 import { isSnumomSubmissionRejection } from '../services/snumomSubmissionRejection.js';
 import { readVideoRecoveryState, reviewMissingVideoTaskId, reviewUncertainVideoTask, savedVideoTaskId } from '../services/videoRecoveryState.js';
 import { claimVideoSubmission, acceptVideoSubmission, endVideoSubmission, releaseVideoSubmission, videoSubmissionPending, videoSubmissionPreparation } from '../services/videoSubmissionGuard.js';
@@ -1614,6 +1615,15 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
         return;
       }
     }
+    const autoRefundMissingId = shouldAutoRefundUnconfirmedSubmission();
+    if (!confirmedUpstreamFailure && autoRefundMissingId && contentId !== null) {
+      const current = db.select().from(contents).where(eq(contents.id, contentId)).get();
+      const meta = JSON.parse(current?.metadata || '{}');
+      const hasTaskId = Boolean(videoId || savedVideoTaskId(meta));
+      if (!hasTaskId && knownStage !== 'local' && !current?.resultUrl) {
+        confirmedUpstreamFailure = true;
+      }
+    }
     failureHandled = true;
     if (contentId !== null) endVideoSubmission(contentId, confirmedUpstreamFailure ? 'rejected' : 'unknown');
     const readableError = clarifyVideoCapacityFailure(
@@ -1793,8 +1803,9 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
         patchZonghengTask(contentId, { ...zonghengSnapshot, videoId, zonghengPollDelay: job.pollDelay, zonghengInitialTask: job.initialTask });
       } catch (error: any) {
         recordZonghengSubmissionError(contentId, error);
-        endVideoSubmission(contentId, error instanceof ZonghengSubmissionError && error.uncertain || videoId ? 'unknown' : 'rejected');
-        if (error instanceof ZonghengSubmissionError && error.uncertain || videoId) {
+        const keepUnknownZongheng = Boolean(videoId) || (!shouldAutoRefundUnconfirmedSubmission() && error instanceof ZonghengSubmissionError && error.uncertain);
+        endVideoSubmission(contentId, keepUnknownZongheng ? 'unknown' : 'rejected');
+        if (keepUnknownZongheng) {
           reviewZonghengTask(contentId, error.message || '提交结果待核实，上游未提供具体原因');
           sendEvent({ type: 'status', message: publicGenerationError(error.message, ['V6K']) + '；提交结果待核实，请勿重复提交' });
         } else refundFailedTask(error.message, true);
@@ -1816,10 +1827,11 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
         videoId = job.taskId;
         patchHayaTask(contentId, { videoId, requestId: job.requestId });
       } catch (error: any) {
-        if ((error instanceof HayaSubmissionError && error.uncertain) || videoId) {
+        const keepUnknownHaya = Boolean(videoId) || (!shouldAutoRefundUnconfirmedSubmission() && error instanceof HayaSubmissionError && error.uncertain);
+        if (keepUnknownHaya) {
           reviewHayaTask(contentId, error.message);
           activePolls.delete(contentId);
-sendEvent({ type: 'status', message: 'Haya 提交结果待核实，费用保留，请勿重复提交；请在历史记录中核实原任务' });
+          sendEvent({ type: 'status', message: 'Haya 提交结果待核实，费用保留，请勿重复提交；请在历史记录中核实原任务' });
         } else refundFailedTask(error.message, true);
         if (!res.destroyed && !res.writableEnded) res.end('data: [DONE]\n\n');
         return;
