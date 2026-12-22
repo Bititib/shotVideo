@@ -904,6 +904,39 @@ export function deleteR2Bucket(id: number): void {
   ensureR2StorageTable(sqlite);
   const res = sqlite.prepare('DELETE FROM r2_storage_buckets WHERE id = ?').run(id);
   if (!res.changes) throw Object.assign(new Error('R2 存储桶不存在'), { status: 404 });
+  bucketCooldownUntil.delete(id);
+
+  // Sync or clear legacy mirror columns in r2_storage_config so deleting the last bucket
+  // never triggers the one-time legacy migration to resurrect it.
+  const remaining = sqlite
+    .prepare('SELECT * FROM r2_storage_buckets ORDER BY priority ASC, id ASC LIMIT 1')
+    .get() as R2BucketRow | undefined;
+  if (remaining) {
+    sqlite
+      .prepare(
+        `UPDATE r2_storage_config SET
+          account_id = ?, access_key_id = ?, secret_access_key = ?,
+          bucket = ?, public_base_url = ?, key_prefix = ?, updated_at = datetime('now')
+         WHERE id = 1`,
+      )
+      .run(
+        remaining.account_id,
+        remaining.access_key_id,
+        remaining.secret_access_key,
+        remaining.bucket,
+        remaining.public_base_url,
+        remaining.key_prefix,
+      );
+  } else {
+    sqlite
+      .prepare(
+        `UPDATE r2_storage_config SET
+          enabled = 0, account_id = '', access_key_id = '', secret_access_key = '',
+          bucket = '', public_base_url = '', key_prefix = '', updated_at = datetime('now')
+         WHERE id = 1`,
+      )
+      .run();
+  }
   invalidateR2ConfigCache();
 }
 

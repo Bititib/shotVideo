@@ -208,6 +208,13 @@ describe('r2StorageService', () => {
 
     deleteR2Bucket(b2.id);
     expect(getR2PublicConfig().buckets).toHaveLength(1);
+
+    // Deleting the last remaining bucket after saving global config must NOT resurrect it
+    saveR2Config({ enabled: true });
+    deleteR2Bucket(b1.id);
+    const afterDeleteAll = getR2PublicConfig();
+    expect(afterDeleteAll.buckets).toHaveLength(0);
+    expect(afterDeleteAll.enabled).toBe(false);
   });
 
   it('auto-rotates to next active bucket when primary exceeds quota and records exact 302 fallback URL', async () => {
