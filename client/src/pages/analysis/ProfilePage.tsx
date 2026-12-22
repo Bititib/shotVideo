@@ -9,6 +9,7 @@ import {
   Eye,
   EyeOff,
   Gauge,
+  HardDrive,
   KeyRound,
   Mail,
   MessageCircle,
@@ -28,6 +29,12 @@ import { useAuthStore } from '../../stores/authStore';
 import { authApi } from '../../api/auth';
 import { getPublicSettings } from '../../api/admin';
 import { tokensApi } from '../../api/tokens';
+import {
+  clearLocalVideoCache,
+  formatCacheBytes,
+  getLocalVideoCacheStats,
+  type LocalVideoCacheStats,
+} from '../../utils/localVideoCache';
 import { redemptionCodesApi } from '../../api/redemptionCodes';
 import type { RedemptionStoreConfig, UserRedemptionHistoryItem } from '../../../../shared/redemptionCodes';
 
@@ -92,12 +99,31 @@ export default function ProfilePage() {
     }
   };
 
+  const [videoCacheStats, setVideoCacheStats] = useState<LocalVideoCacheStats | null>(null);
+  const [clearingVideoCache, setClearingVideoCache] = useState(false);
+
+  const refreshVideoCacheStats = () => {
+    void getLocalVideoCacheStats(user?.id).then(setVideoCacheStats).catch(() => {});
+  };
+
   useEffect(() => {
     getPublicSettings().then(setContactInfo).catch(() => {});
     redemptionCodesApi.getStoreConfig().then(setStoreConfig).catch(() => {});
     loadTokens();
     loadRedemptionHistory();
-  }, []);
+    refreshVideoCacheStats();
+  }, [user?.id]);
+
+  const handleClearVideoCache = async () => {
+    if (clearingVideoCache) return;
+    setClearingVideoCache(true);
+    try {
+      await clearLocalVideoCache(user?.id);
+      refreshVideoCacheStats();
+    } finally {
+      setClearingVideoCache(false);
+    }
+  };
 
   const handleRedeemCode = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -521,6 +547,33 @@ export default function ProfilePage() {
               <div><h2>充值与续费</h2><p>已支持兑换码自助充值个人余额。</p></div>
             </div>
             <p>可在页面上方输入兑换码直接到账；如需购买兑换码或调整套餐，请联系管理员并提供当前账户邮箱。</p>
+          </section>
+
+          <section className="profile-card">
+            <div className="profile-section-heading profile-section-heading-row">
+              <div className="profile-section-heading-main">
+                <div className="profile-section-icon"><HardDrive className="w-4 h-4" /></div>
+                <div>
+                  <h2>本地视频缓存</h2>
+                  <p>已生成的视频自动缓存在当前浏览器，二次播放与下载零流量秒开。</p>
+                </div>
+              </div>
+            </div>
+            <div className="mt-3 flex items-center justify-between gap-3 text-xs">
+              <span className="text-[var(--lx-muted)] tabular-nums">
+                {videoCacheStats
+                  ? `已缓存 ${videoCacheStats.count} 条 · ${formatCacheBytes(videoCacheStats.totalBytes)} / ${formatCacheBytes(videoCacheStats.maxBytes)}`
+                  : '正在读取缓存占用…'}
+              </span>
+              <button
+                type="button"
+                disabled={clearingVideoCache || !videoCacheStats || videoCacheStats.count === 0}
+                onClick={() => void handleClearVideoCache()}
+                className="px-2.5 py-1 rounded-lg border border-[var(--lx-border)] text-xs text-[var(--lx-muted)] hover:text-rose-400 hover:border-rose-400/40 disabled:opacity-40 transition-colors cursor-pointer"
+              >
+                {clearingVideoCache ? '清理中…' : '一键清理'}
+              </button>
+            </div>
           </section>
 
           {(contactInfo.contact_wechat || contactInfo.contact_qq) && (

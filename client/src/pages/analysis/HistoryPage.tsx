@@ -35,6 +35,8 @@ import { api } from '../../api/client';
 import { historyMusicFile } from '../../components/HistoryMusicAudio';
 import MusicContentResults from '../../components/MusicContentResults';
 import { downloadGeneratedImage } from '../../api/imageGen';
+import CachedVideo from '../../components/CachedVideo';
+import { downloadVideoWithCache } from '../../utils/localVideoCache';
 import { getContentFailureInfo } from '../../utils/contentFailure';
 import { formatBeijingTime as formatDate } from '../../../../shared/time';
 import { formatVideoGenerationTime } from '../../utils/videoTiming';
@@ -272,10 +274,12 @@ export default function HistoryPage({works=false}:{works?:boolean} = {}) {
       return;
     }
     if (item.type === 'video') {
-      const anchor = document.createElement('a');
-      anchor.href = `/api/video/download?url=${encodeURIComponent(url)}&filename=generated-video-${item.id}.mp4`;
-      anchor.download = '';
-      anchor.click();
+      setDownloadingId(item.id);
+      try {
+        await downloadVideoWithCache(url, getVideoPlayUrl(url), `generated-video-${item.id}.mp4`, useAuthStore.getState().user?.id);
+      } finally {
+        setDownloadingId(null);
+      }
       return;
     }
     window.open(url, '_blank', 'noopener,noreferrer');
@@ -426,7 +430,7 @@ export default function HistoryPage({works=false}:{works?:boolean} = {}) {
                         {selected.type === 'image'
                           ? <img src={url} alt={`${selected.title || '生成图片'} ${index + 1}`} />
                           : selected.type === 'video'
-                            ? <video src={getVideoPlayUrl(url)} controls preload="metadata" />
+                            ? <CachedVideo cacheUrl={url} src={getVideoPlayUrl(url)} showCacheBadge controls preload="metadata" />
                             : <audio src={url} controls />}
                         <button disabled={downloadingId===selected.id} onClick={() => handleDownload(selected, url, index)}><Download />{downloadingId===selected.id?'下载中…':'下载'}{mediaUrls.length > 1 ? ` ${index + 1}` : ''}</button>
                       </div>

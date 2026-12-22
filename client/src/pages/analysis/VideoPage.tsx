@@ -40,6 +40,8 @@ import { useImageDropPaste } from '../../hooks/useImageDropPaste';
 import { useAuthGuard } from '../../hooks/useAuthGuard';
 import { saveAsset, getAssets, deleteAsset, type Asset } from '../../utils/idb';
 import { useAuthStore } from '../../stores/authStore';
+import CachedVideo from '../../components/CachedVideo';
+import { downloadVideoWithCache, prefetchVideoToCache } from '../../utils/localVideoCache';
 import { feedbackApi } from '../../api/feedback';
 import { getBillingUnit } from '../../utils/billing';
 import { buildReplicatedVideoPrompt, getVideoReferenceAssets, getVideoReferenceFrames, getVideoReferenceCounts, remapVideoPromptReferences, removeVideoPromptReference, restoreVideoPromptRefs as restorePrompt } from '../../utils/videoPromptRefs';
@@ -1732,6 +1734,9 @@ export default function VideoPage() {
           case 'progress': updateTask({ progress: event.progress || 0, statusMessage: event.message || (event.progressKnown === false ? '正在处理任务' : `视频生成中 ${event.progress}%`) }); break;
           case 'complete':
             updateTask({ status: 'complete', progress: 100, videoUrl: event.videoUrl || null, statusMessage: '' });
+            if (event.videoUrl) {
+              void prefetchVideoToCache(event.videoUrl, getVideoPlayUrl(event.videoUrl), useAuthStore.getState().user?.id);
+            }
             abortRef.current.delete(taskId);
             useAuthStore.getState().fetchProfile().catch(() => { });
             break;
@@ -2042,9 +2047,14 @@ export default function VideoPage() {
                                   className={`text-[10px] transition-colors flex items-center gap-0.5 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${applyFeedback?.itemId === String(task.id) ? 'text-emerald-600' : 'text-zinc-500 hover:text-indigo-400'}`} title="套用历史配置（包含提示词与参考图片）">
                                   {applyFeedback?.itemId === String(task.id) ? <><Check className="w-3 h-3" />已套用</> : <><RotateCcw className="w-3 h-3" />套用</>}
                                 </button>
-                                <a href={`/api/video/download?url=${encodeURIComponent(task.videoUrl)}&filename=video_${task.id}.mp4`} download className="text-[10px] text-zinc-500 hover:text-indigo-400 transition-colors">
+                                <button
+                                  type="button"
+                                  onClick={() => void downloadVideoWithCache(task.videoUrl!, getVideoPlayUrl(task.videoUrl), `video_${task.id}.mp4`, quoteUser?.id)}
+                                  title="下载视频（已缓存则秒下）"
+                                  className="text-[10px] text-zinc-500 hover:text-indigo-400 transition-colors cursor-pointer"
+                                >
                                   <Download className="w-3 h-3" />
-                                </a>
+                                </button>
                                 <button onClick={() => { const d = JSON.stringify([{ id: task.id, prompt: task.prompt, videoUrl: task.videoUrl, duration: task.metadata.seconds, model: task.metadata.model, aspectRatio: task.metadata.aspect_ratio, resolution: task.metadata.resolution }]); sessionStorage.setItem('studio_init', d); navigate('/app/video/studio'); }}
                                   className="text-[10px] text-zinc-500 hover:text-indigo-400 transition-colors"><Film className="w-3 h-3" /></button>
                               </div>
@@ -2143,7 +2153,19 @@ export default function VideoPage() {
                                 className="text-zinc-500 hover:text-red-400 transition-colors flex items-center gap-0.5" title="删除记录">
                                 <Trash2 className="w-3 h-3" />删除
                               </button>
-                              {!isFailed && h.resultUrl && <a href={`/api/video/download?url=${encodeURIComponent(h.resultUrl)}&filename=video_${h.id}.mp4`} download onClick={(e) => e.stopPropagation()} className="text-zinc-500 hover:text-indigo-400 transition-colors"><Download className="w-3 h-3" /></a>}
+                              {!isFailed && h.resultUrl && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void downloadVideoWithCache(h.resultUrl!, getVideoPlayUrl(h.resultUrl), `video_${h.id}.mp4`, quoteUser?.id);
+                                  }}
+                                  title="下载视频（已缓存则秒下）"
+                                  className="text-zinc-500 hover:text-indigo-400 transition-colors cursor-pointer"
+                                >
+                                  <Download className="w-3 h-3" />
+                                </button>
+                              )}
                             </div>
                           </div>
                         </div>
@@ -2167,15 +2189,28 @@ export default function VideoPage() {
         {playingVideo && (
           <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-8" onClick={() => setPlayingVideo(null)}>
             <div className="relative w-full max-w-4xl" onClick={(e) => e.stopPropagation()}>
-              <video src={getVideoPlayUrl(playingVideo.url)} controls autoPlay preload="auto" onLoadedMetadata={(e) => {
-                if (e.currentTarget.paused && e.currentTarget.currentTime === 0) showVideoPreviewFrame(e.currentTarget);
-              }} className="w-full max-h-[75vh] rounded-2xl shadow-2xl bg-black" />
+              <CachedVideo
+                cacheUrl={playingVideo.url}
+                src={getVideoPlayUrl(playingVideo.url)}
+                showCacheBadge
+                controls
+                autoPlay
+                preload="auto"
+                onLoadedMetadata={(e) => {
+                  if (e.currentTarget.paused && e.currentTarget.currentTime === 0) showVideoPreviewFrame(e.currentTarget);
+                }}
+                className="w-full max-h-[75vh] rounded-2xl shadow-2xl bg-black"
+              />
               <div className="flex items-center justify-between mt-4">
                 <p className="text-sm text-zinc-300 line-clamp-1 flex-1 mr-4">{restorePrompt(playingVideo.prompt)}</p>
                 <div className="flex items-center gap-3 shrink-0">
-                  <a href={`/api/video/download?url=${encodeURIComponent(playingVideo.url)}&filename=video_download.mp4`} download className="flex items-center gap-2 px-4 py-2 bg-white/5 hover:bg-white/10 rounded-xl text-xs text-zinc-300 transition-colors">
+                  <button
+                    type="button"
+                    onClick={() => void downloadVideoWithCache(playingVideo.url, getVideoPlayUrl(playingVideo.url), 'video_download.mp4', quoteUser?.id)}
+                    className="flex items-center gap-2 px-4 py-2 bg-white/5 hover:bg-white/10 rounded-xl text-xs text-zinc-300 transition-colors cursor-pointer"
+                  >
                     <Download className="w-3.5 h-3.5" /> 下载
-                  </a>
+                  </button>
                   <button onClick={() => setPlayingVideo(null)} className="flex items-center gap-2 px-4 py-2 bg-white/5 hover:bg-white/10 rounded-xl text-xs text-zinc-300 transition-colors">
                     <X className="w-3.5 h-3.5" /> 关闭
                   </button>

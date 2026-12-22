@@ -14,6 +14,8 @@ import { Layers3, Plus, Trash2, Upload, Loader2, Download, RotateCcw } from 'luc
 import { api } from '../../api/client';
 import { fetchVideoModels, type VideoModel } from '../../api/video';
 import { useAuthStore } from '../../stores/authStore';
+import CachedVideo from '../../components/CachedVideo';
+import { downloadVideoWithCache } from '../../utils/localVideoCache';
 import { useAuthGuard } from '../../hooks/useAuthGuard';
 import { promptEditKind } from '../../hooks/useDraftMatching';
 import { formatBeijingTime, parseUtcTimestamp } from '../../../../shared/time';
@@ -520,6 +522,6 @@ export default function VideoBatchPage() {
         </>}
       </section>
     </div>
-    {preview && <div className="vb-modal" role="dialog" aria-modal="true" aria-label="视频预览" onClick={() => setPreview(null)}><div onClick={e => e.stopPropagation()}><button autoFocus onClick={() => setPreview(null)}>关闭预览</button><video src={preview} controls autoPlay /><a href={`/api/video/download?url=${encodeURIComponent(preview)}`} download>下载这条视频</a></div></div>}
+    {preview && <div className="vb-modal" role="dialog" aria-modal="true" aria-label="视频预览" onClick={() => setPreview(null)}><div onClick={e => e.stopPropagation()}><button autoFocus onClick={() => setPreview(null)}>关闭预览</button><CachedVideo cacheUrl={preview} src={preview} showCacheBadge controls autoPlay /><button type="button" onClick={() => void downloadVideoWithCache(preview, preview, 'batch-video.mp4', useAuthStore.getState().user?.id)}>下载这条视频</button></div></div>}
   </main>;
 }
