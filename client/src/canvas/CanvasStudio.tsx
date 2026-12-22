@@ -1684,6 +1684,15 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
         {context && <div className="studio-context" data-canvas-ui role="menu" aria-label={contextNode ? '节点操作' : context.link ? '添加并连接节点' : '添加节点'} style={{ left: clamp(context.x, 8, Math.max(8, size.width - 206)), top: clamp(context.y, 8, Math.max(8, size.height - (phone ? 440 : 386))) }}>
           {contextNode ? <>
             <p className="studio-context-title">{contextNode.title}</p>
+            <button role="menuitem" onClick={() => {
+              const targetId = contextNode.id;
+              setSelected([targetId]);
+              setContext(null);
+              window.requestAnimationFrame(() => {
+                const input = document.querySelector<HTMLInputElement>(`[data-node-id="${CSS.escape(targetId)}"] input[aria-label="素材名称"]`);
+                if (input) { input.focus(); input.select(); }
+              });
+            }}><PencilLine size={15}/> 重命名</button>
             <button role="menuitem" onClick={() => { duplicate(); setContext(null); }}><Copy size={15}/> 复制节点</button>
             <button role="menuitem" onClick={() => { const node = { ...nextNode(contextNode, contextNode.kind, vertical), generator: contextNode.kind !== 'text' }; commit(d => ({ ...d, nodes: [...d.nodes, node] })); setSelected([node.id]); setContext(null); setPanel(node.kind !== 'text'); }}><Plus size={15}/> 克隆空节点</button>
             {contextNode.kind !== 'text' && <button role="menuitem" onClick={() => { setPanel(true); setContext(null); }}><Sparkles size={15}/> 打开创作面板</button>}
