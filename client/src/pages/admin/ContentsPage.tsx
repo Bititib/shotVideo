@@ -858,7 +858,7 @@ export default function ContentsPage() {
                         {canFailReviewedVideoAndRefund(previewItem) && (
                             <button type="button" disabled={confirmingUnacceptedId === previewItem.id || recoveringId === previewItem.id}
                               onClick={() => { void handleConfirmNotAccepted(previewItem, false); }}
-                              className="mt-3 rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200 disabled:opacity-50">
+                              className="mt-3 rounded-lg border border-amber-500/40 bg-amber-500 px-3.5 py-2 text-xs font-medium text-white shadow-sm transition-colors hover:bg-amber-600 disabled:opacity-50 cursor-pointer">
                               {confirmingUnacceptedId === previewItem.id ? '正在处理退款…' : '一键失败并退款'}
                             </button>
                           )}

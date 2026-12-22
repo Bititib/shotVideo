@@ -69,9 +69,11 @@ function retryDelay(response: Response): number | undefined {
 
 function failure(channel: Channel, stage: Stage, response: Response, raw: any, reason: string, confirmed = false) {
   const envelope = raw?.error;
-  const code = cleanScalar(envelope?.code, channel.apiKey);
-  const id = cleanScalar(envelope?.request_id || response.headers.get('x-request-id'), channel.apiKey);
-  const detail = { code, message: typeof envelope?.message === 'string' ? envelope.message : reason,
+  const code = cleanScalar(envelope?.code ?? (typeof raw?.code === 'string' ? raw.code : undefined), channel.apiKey);
+  const id = cleanScalar(envelope?.request_id || raw?.request_id || response.headers.get('x-request-id'), channel.apiKey);
+  const upstreamMsg = [envelope?.message, raw?.message, raw?.msg, raw?.detail]
+    .find((v): v is string => typeof v === 'string' && v.trim().length > 0);
+  const detail = { code, message: upstreamMsg ?? reason,
     detail: cleanScalar(envelope?.type, channel.apiKey) };
   return new ZhiyingApiError(upstreamDiagnostic('智赢', stage, detail, channel.apiKey, response.status, id),
     response.status, confirmed, code, id, retryDelay(response));
