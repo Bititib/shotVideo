@@ -12,13 +12,18 @@ import { authMiddleware, AuthRequest } from '../middleware/auth.js';
 import { adminMiddleware } from '../middleware/admin.js';
 import { AdminService } from '../services/adminService.js';
 import {
+  createR2Bucket,
+  deleteR2Bucket,
   getLocalUploadsSummary,
   getR2BackfillStatus,
   getR2PublicConfig,
+  refreshAllR2BucketsUsage,
+  refreshR2BucketUsage,
   saveR2Config,
   startR2BackfillJob,
   stopR2BackfillJob,
   testR2Connection,
+  updateR2Bucket,
 } from '../services/r2StorageService.js';
 import { UserModelSettingsService } from '../services/userModelSettingsService.js';
 import { OrgService } from '../services/orgService.js';
@@ -304,6 +309,68 @@ router.post('/storage/r2/test', async (req: AuthRequest, res: Response) => {
     res.status(result.ok ? 200 : 400).json(result);
   } catch (err: any) {
     res.status(500).json({ ok: false, message: err.message || 'R2 连接测试失败' });
+  }
+});
+
+router.post('/storage/r2/buckets', async (req: AuthRequest, res: Response) => {
+  try {
+    const bucket = createR2Bucket(req.body || {});
+    res.status(201).json({ message: 'R2 存储桶已添加', bucket, config: getR2PublicConfig() });
+  } catch (err: any) {
+    res.status(err.status || 500).json({ error: err.message || '添加 R2 存储桶失败' });
+  }
+});
+
+router.put('/storage/r2/buckets/:id', async (req: AuthRequest, res: Response) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isFinite(id)) return res.status(400).json({ error: '无效的桶 ID' });
+    const bucket = updateR2Bucket(id, req.body || {});
+    res.json({ message: 'R2 存储桶已更新', bucket, config: getR2PublicConfig() });
+  } catch (err: any) {
+    res.status(err.status || 500).json({ error: err.message || '更新 R2 存储桶失败' });
+  }
+});
+
+router.delete('/storage/r2/buckets/:id', async (req: AuthRequest, res: Response) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isFinite(id)) return res.status(400).json({ error: '无效的桶 ID' });
+    deleteR2Bucket(id);
+    res.json({ message: 'R2 存储桶已删除', config: getR2PublicConfig() });
+  } catch (err: any) {
+    res.status(err.status || 500).json({ error: err.message || '删除 R2 存储桶失败' });
+  }
+});
+
+router.post('/storage/r2/buckets/:id/test', async (req: AuthRequest, res: Response) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isFinite(id)) return res.status(400).json({ ok: false, message: '无效的桶 ID' });
+    const result = await testR2Connection({ ...(req.body || {}), bucketId: id });
+    res.status(result.ok ? 200 : 400).json(result);
+  } catch (err: any) {
+    res.status(500).json({ ok: false, message: err.message || 'R2 桶连接测试失败' });
+  }
+});
+
+router.post('/storage/r2/buckets/:id/refresh-usage', async (req: AuthRequest, res: Response) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isFinite(id)) return res.status(400).json({ error: '无效的桶 ID' });
+    const usage = await refreshR2BucketUsage(id);
+    res.json({ usage, config: getR2PublicConfig() });
+  } catch (err: any) {
+    res.status(err.status || 500).json({ error: err.message || '查询 R2 空间失败' });
+  }
+});
+
+router.post('/storage/r2/refresh-all-usage', async (_req: AuthRequest, res: Response) => {
+  try {
+    const summary = await refreshAllR2BucketsUsage();
+    res.json({ ...summary, config: getR2PublicConfig() });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || '批量刷新 R2 空间失败' });
   }
 });
 

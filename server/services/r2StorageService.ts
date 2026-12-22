@@ -17,6 +17,49 @@ export interface R2StorageConfig {
   updatedAt?: string;
 }
 
+export interface R2BucketRecord {
+  id: number;
+  name: string;
+  accountId: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  bucket: string;
+  publicBaseUrl: string;
+  keyPrefix: string;
+  quotaGb: number;
+  usedBytes: number;
+  objectCount: number;
+  lastUsageCheckedAt: string | null;
+  isActive: boolean;
+  priority: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface R2BucketPublic {
+  id: number;
+  name: string;
+  accountId: string;
+  accessKeyId: string;
+  hasSecretAccessKey: boolean;
+  secretAccessKeyMasked: string;
+  bucket: string;
+  publicBaseUrl: string;
+  keyPrefix: string;
+  quotaGb: number;
+  quotaBytes: number;
+  usedBytes: number;
+  remainingBytes: number;
+  usagePercent: number;
+  objectCount: number;
+  lastUsageCheckedAt: string | null;
+  isActive: boolean;
+  configured: boolean;
+  priority: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface R2StoragePublicConfig {
   enabled: boolean;
   configured: boolean;
@@ -31,6 +74,10 @@ export interface R2StoragePublicConfig {
   storeReferences: boolean;
   storeUploads: boolean;
   updatedAt: string | null;
+  buckets: R2BucketPublic[];
+  totalQuotaBytes: number;
+  totalUsedBytes: number;
+  totalRemainingBytes: number;
 }
 
 export interface R2ConnectionTestResult {
@@ -41,6 +88,17 @@ export interface R2ConnectionTestResult {
   latencyMs: number;
   message: string;
   publicTestUrl?: string;
+}
+
+export interface R2BucketUsageResult {
+  bucketId: number;
+  usedBytes: number;
+  objectCount: number;
+  quotaBytes: number;
+  remainingBytes: number;
+  usagePercent: number;
+  truncated: boolean;
+  checkedAt: string;
 }
 
 interface R2ConfigRow {
@@ -57,7 +115,28 @@ interface R2ConfigRow {
   updated_at: string;
 }
 
-let cachedConfig: { config: R2StorageConfig; source: 'db' | 'env' | 'none' } | null = null;
+interface R2BucketRow {
+  id: number;
+  name: string;
+  account_id: string;
+  access_key_id: string;
+  secret_access_key: string;
+  bucket: string;
+  public_base_url: string;
+  key_prefix: string;
+  quota_gb: number;
+  used_bytes: number;
+  object_count: number;
+  last_usage_checked_at: string | null;
+  is_active: number;
+  priority: number;
+  created_at: string;
+  updated_at: string;
+}
+
+const GB = 1024 * 1024 * 1024;
+let cachedSettings: { enabled: boolean; storeReferences: boolean; storeUploads: boolean; updatedAt: string | null; source: 'db' | 'env' | 'none' } | null = null;
+let cachedBuckets: R2BucketRecord[] | null = null;
 
 export function ensureR2StorageTable(db: Database.Database = sqlite) {
   db.exec(`
@@ -74,11 +153,63 @@ export function ensureR2StorageTable(db: Database.Database = sqlite) {
       store_uploads INTEGER NOT NULL DEFAULT 1,
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+    CREATE TABLE IF NOT EXISTS r2_storage_buckets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL DEFAULT '默认 R2 桶',
+      account_id TEXT NOT NULL DEFAULT '',
+      access_key_id TEXT NOT NULL DEFAULT '',
+      secret_access_key TEXT NOT NULL DEFAULT '',
+      bucket TEXT NOT NULL DEFAULT '',
+      public_base_url TEXT NOT NULL DEFAULT '',
+      key_prefix TEXT NOT NULL DEFAULT '',
+      quota_gb REAL NOT NULL DEFAULT 10,
+      used_bytes INTEGER NOT NULL DEFAULT 0,
+      object_count INTEGER NOT NULL DEFAULT 0,
+      last_usage_checked_at TEXT,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      priority INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS r2_object_locations (
+      relative_path TEXT PRIMARY KEY,
+      bucket_id INTEGER NOT NULL,
+      public_url TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
   `);
+
+  // One-time lossless migration from legacy single-row r2_storage_config into r2_storage_buckets
+  try {
+    const countRow = db.prepare('SELECT COUNT(*) as cnt FROM r2_storage_buckets').get() as { cnt: number };
+    if (countRow.cnt === 0) {
+      const legacy = db.prepare('SELECT * FROM r2_storage_config WHERE id = 1').get() as R2ConfigRow | undefined;
+      if (legacy && legacy.account_id && legacy.bucket) {
+        db.prepare(
+          `INSERT INTO r2_storage_buckets (
+            name, account_id, access_key_id, secret_access_key, bucket,
+            public_base_url, key_prefix, quota_gb, is_active, priority
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 10, 1, 0)`,
+        ).run(
+          legacy.bucket || '默认 R2 桶',
+          legacy.account_id,
+          legacy.access_key_id,
+          legacy.secret_access_key,
+          legacy.bucket,
+          normalizePublicBaseUrl(legacy.public_base_url),
+          normalizeKeyPrefix(legacy.key_prefix),
+        );
+      }
+    }
+  } catch {
+    // Non-critical migration guard
+  }
 }
 
 export function invalidateR2ConfigCache() {
-  cachedConfig = null;
+  cachedSettings = null;
+  cachedBuckets = null;
 }
 
 export function maskSecret(value: string): string {
@@ -108,11 +239,12 @@ export function buildR2PublicUrl(publicBaseUrl: string, objectKey: string): stri
   return `${base}/${cleanKey}`;
 }
 
+function encodeRfc3986(value: string): string {
+  return encodeURIComponent(value).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
 function encodeS3Path(objectKey: string): string {
-  return objectKey
-    .split('/')
-    .map((segment) => encodeURIComponent(segment).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`))
-    .join('/');
+  return objectKey.split('/').map(encodeRfc3986).join('/');
 }
 
 function sha256Hex(data: Buffer | string): string {
@@ -138,6 +270,7 @@ export function signR2Request(params: {
   secretAccessKey: string;
   bucket: string;
   objectKey?: string;
+  queryParams?: Record<string, string>;
   body?: Buffer | string;
   contentType?: string;
   cacheControl?: string;
@@ -149,10 +282,18 @@ export function signR2Request(params: {
   const region = 'auto';
   const service = 's3';
   const host = `${params.accountId}.r2.cloudflarestorage.com`;
-  const encodedBucket = encodeURIComponent(params.bucket);
+  const encodedBucket = encodeRfc3986(params.bucket);
   const canonicalUri = params.objectKey
     ? `/${encodedBucket}/${encodeS3Path(params.objectKey)}`
     : `/${encodedBucket}`;
+
+  const canonicalQueryString = params.queryParams
+    ? Object.entries(params.queryParams)
+        .filter(([, v]) => v !== undefined && v !== null)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => `${encodeRfc3986(k)}=${encodeRfc3986(String(v))}`)
+        .join('&')
+    : '';
 
   const payloadHash = params.body !== undefined ? sha256Hex(params.body) : sha256Hex('');
 
@@ -170,7 +311,7 @@ export function signR2Request(params: {
   const canonicalRequest = [
     params.method,
     canonicalUri,
-    '',
+    canonicalQueryString,
     canonicalHeaders,
     signedHeaders,
     payloadHash,
@@ -199,7 +340,7 @@ export function signR2Request(params: {
   if (params.cacheControl) headers['Cache-Control'] = params.cacheControl;
 
   return {
-    url: `https://${host}${canonicalUri}`,
+    url: `https://${host}${canonicalUri}${canonicalQueryString ? `?${canonicalQueryString}` : ''}`,
     headers,
   };
 }
@@ -224,96 +365,233 @@ function loadEnvConfig(): R2StorageConfig | null {
   };
 }
 
-export function isR2Configured(cfg: R2StorageConfig): boolean {
+export function isR2BucketConfigured(bucket: Pick<R2StorageConfig, 'accountId' | 'accessKeyId' | 'secretAccessKey' | 'bucket' | 'publicBaseUrl'>): boolean {
   return Boolean(
-    cfg.accountId.trim()
-      && cfg.accessKeyId.trim()
-      && cfg.secretAccessKey.trim()
-      && cfg.bucket.trim()
-      && cfg.publicBaseUrl.trim(),
+    bucket.accountId.trim()
+      && bucket.accessKeyId.trim()
+      && bucket.secretAccessKey.trim()
+      && bucket.bucket.trim()
+      && bucket.publicBaseUrl.trim(),
   );
 }
 
-export function getR2ConfigWithSource(): { config: R2StorageConfig; source: 'db' | 'env' | 'none' } {
-  if (cachedConfig) return cachedConfig;
+export const isR2Configured = isR2BucketConfigured;
+
+function rowToBucket(row: R2BucketRow): R2BucketRecord {
+  return {
+    id: row.id,
+    name: row.name || row.bucket || `R2 桶 #${row.id}`,
+    accountId: row.account_id || '',
+    accessKeyId: row.access_key_id || '',
+    secretAccessKey: row.secret_access_key || '',
+    bucket: row.bucket || '',
+    publicBaseUrl: normalizePublicBaseUrl(row.public_base_url || ''),
+    keyPrefix: normalizeKeyPrefix(row.key_prefix || ''),
+    quotaGb: Number(row.quota_gb) > 0 ? Number(row.quota_gb) : 10,
+    usedBytes: Math.max(0, Number(row.used_bytes) || 0),
+    objectCount: Math.max(0, Number(row.object_count) || 0),
+    lastUsageCheckedAt: row.last_usage_checked_at || null,
+    isActive: Boolean(row.is_active),
+    priority: Number(row.priority) || 0,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function toBucketPublic(record: R2BucketRecord): R2BucketPublic {
+  const quotaBytes = Math.round(record.quotaGb * GB);
+  const remainingBytes = Math.max(0, quotaBytes - record.usedBytes);
+  const usagePercent = quotaBytes > 0 ? Math.min(100, Math.round((record.usedBytes / quotaBytes) * 1000) / 10) : 0;
+  return {
+    id: record.id,
+    name: record.name,
+    accountId: record.accountId,
+    accessKeyId: record.accessKeyId,
+    hasSecretAccessKey: Boolean(record.secretAccessKey),
+    secretAccessKeyMasked: maskSecret(record.secretAccessKey),
+    bucket: record.bucket,
+    publicBaseUrl: record.publicBaseUrl,
+    keyPrefix: record.keyPrefix,
+    quotaGb: record.quotaGb,
+    quotaBytes,
+    usedBytes: record.usedBytes,
+    remainingBytes,
+    usagePercent,
+    objectCount: record.objectCount,
+    lastUsageCheckedAt: record.lastUsageCheckedAt,
+    isActive: record.isActive,
+    configured: isR2BucketConfigured(record),
+    priority: record.priority,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  };
+}
+
+export function listR2Buckets(): R2BucketRecord[] {
+  if (cachedBuckets) return cachedBuckets;
+  try {
+    ensureR2StorageTable(sqlite);
+    const rows = sqlite
+      .prepare('SELECT * FROM r2_storage_buckets ORDER BY priority ASC, id ASC')
+      .all() as R2BucketRow[];
+    cachedBuckets = rows.map(rowToBucket);
+    return cachedBuckets;
+  } catch {
+    return [];
+  }
+}
+
+function getGlobalSettings(): { enabled: boolean; storeReferences: boolean; storeUploads: boolean; updatedAt: string | null; source: 'db' | 'env' | 'none' } {
+  if (cachedSettings) return cachedSettings;
   try {
     ensureR2StorageTable(sqlite);
     const row = sqlite.prepare('SELECT * FROM r2_storage_config WHERE id = 1').get() as R2ConfigRow | undefined;
     if (row) {
-      cachedConfig = {
+      cachedSettings = {
+        enabled: Boolean(row.enabled),
+        storeReferences: Boolean(row.store_references),
+        storeUploads: Boolean(row.store_uploads),
+        updatedAt: row.updated_at || null,
         source: 'db',
-        config: {
-          enabled: Boolean(row.enabled),
-          accountId: row.account_id || '',
-          accessKeyId: row.access_key_id || '',
-          secretAccessKey: row.secret_access_key || '',
-          bucket: row.bucket || '',
-          publicBaseUrl: normalizePublicBaseUrl(row.public_base_url || ''),
-          keyPrefix: normalizeKeyPrefix(row.key_prefix || ''),
-          storeReferences: Boolean(row.store_references),
-          storeUploads: Boolean(row.store_uploads),
-          updatedAt: row.updated_at,
-        },
       };
-      return cachedConfig;
+      return cachedSettings;
     }
   } catch {
-    // Fall through to env config if DB unavailable
+    // Fall through to env
   }
-
   const envCfg = loadEnvConfig();
   if (envCfg) {
-    cachedConfig = { source: 'env', config: envCfg };
-    return cachedConfig;
+    cachedSettings = {
+      enabled: envCfg.enabled,
+      storeReferences: envCfg.storeReferences,
+      storeUploads: envCfg.storeUploads,
+      updatedAt: null,
+      source: 'env',
+    };
+    return cachedSettings;
+  }
+  cachedSettings = {
+    enabled: false,
+    storeReferences: true,
+    storeUploads: true,
+    updatedAt: null,
+    source: 'none',
+  };
+  return cachedSettings;
+}
+
+/**
+ * Selects the best active R2 bucket for a new upload:
+ * 1. Highest-priority active bucket whose usedBytes + incomingBytes fits within its quotaGb.
+ * 2. If all active buckets are over quota, picks the active bucket with the largest remaining headroom.
+ */
+export function selectWritableR2Bucket(incomingBytes = 0): R2BucketRecord | null {
+  const active = listR2Buckets().filter((b) => b.isActive && isR2BucketConfigured(b));
+  if (active.length === 0) {
+    const envCfg = loadEnvConfig();
+    if (envCfg && isR2BucketConfigured(envCfg)) {
+      return {
+        id: 0,
+        name: envCfg.bucket || '环境变量 R2',
+        accountId: envCfg.accountId,
+        accessKeyId: envCfg.accessKeyId,
+        secretAccessKey: envCfg.secretAccessKey,
+        bucket: envCfg.bucket,
+        publicBaseUrl: envCfg.publicBaseUrl,
+        keyPrefix: envCfg.keyPrefix,
+        quotaGb: 10,
+        usedBytes: 0,
+        objectCount: 0,
+        lastUsageCheckedAt: null,
+        isActive: true,
+        priority: 0,
+        createdAt: '',
+        updatedAt: '',
+      };
+    }
+    return null;
   }
 
-  cachedConfig = {
-    source: 'none',
-    config: {
-      enabled: false,
-      accountId: '',
-      accessKeyId: '',
-      secretAccessKey: '',
-      bucket: '',
-      publicBaseUrl: '',
-      keyPrefix: '',
-      storeReferences: true,
-      storeUploads: true,
-    },
-  };
-  return cachedConfig;
+  const fits = active.find((b) => b.usedBytes + incomingBytes <= Math.round(b.quotaGb * GB));
+  if (fits) return fits;
+
+  return [...active].sort((a, b) => {
+    const remA = Math.round(a.quotaGb * GB) - a.usedBytes;
+    const remB = Math.round(b.quotaGb * GB) - b.usedBytes;
+    return remB - remA;
+  })[0];
 }
 
 export function getR2Config(): R2StorageConfig {
-  return getR2ConfigWithSource().config;
+  const settings = getGlobalSettings();
+  const primary = selectWritableR2Bucket(0) || listR2Buckets()[0];
+  if (primary) {
+    return {
+      enabled: settings.enabled,
+      accountId: primary.accountId,
+      accessKeyId: primary.accessKeyId,
+      secretAccessKey: primary.secretAccessKey,
+      bucket: primary.bucket,
+      publicBaseUrl: primary.publicBaseUrl,
+      keyPrefix: primary.keyPrefix,
+      storeReferences: settings.storeReferences,
+      storeUploads: settings.storeUploads,
+      updatedAt: settings.updatedAt || primary.updatedAt,
+    };
+  }
+  const envCfg = loadEnvConfig();
+  if (envCfg) return envCfg;
+  return {
+    enabled: settings.enabled,
+    accountId: '',
+    accessKeyId: '',
+    secretAccessKey: '',
+    bucket: '',
+    publicBaseUrl: '',
+    keyPrefix: '',
+    storeReferences: settings.storeReferences,
+    storeUploads: settings.storeUploads,
+  };
 }
 
 export function isR2ActiveForReferences(): boolean {
-  const cfg = getR2Config();
-  return cfg.enabled && cfg.storeReferences && isR2Configured(cfg);
+  const settings = getGlobalSettings();
+  return settings.enabled && settings.storeReferences && Boolean(selectWritableR2Bucket(0));
 }
 
 export function isR2ActiveForUploads(): boolean {
-  const cfg = getR2Config();
-  return cfg.enabled && cfg.storeUploads && isR2Configured(cfg);
+  const settings = getGlobalSettings();
+  return settings.enabled && settings.storeUploads && Boolean(selectWritableR2Bucket(0));
 }
 
 export function getR2PublicConfig(): R2StoragePublicConfig {
-  const { config, source } = getR2ConfigWithSource();
+  const settings = getGlobalSettings();
+  const buckets = listR2Buckets().map(toBucketPublic);
+  const activeBuckets = buckets.filter((b) => b.isActive && b.configured);
+  const primary = activeBuckets[0] || buckets[0];
+
+  const totalQuotaBytes = activeBuckets.reduce((sum, b) => sum + b.quotaBytes, 0);
+  const totalUsedBytes = activeBuckets.reduce((sum, b) => sum + b.usedBytes, 0);
+  const totalRemainingBytes = Math.max(0, totalQuotaBytes - totalUsedBytes);
+
   return {
-    enabled: config.enabled,
-    configured: isR2Configured(config),
-    activeSource: source,
-    accountId: config.accountId,
-    accessKeyId: config.accessKeyId,
-    hasSecretAccessKey: Boolean(config.secretAccessKey),
-    secretAccessKeyMasked: maskSecret(config.secretAccessKey),
-    bucket: config.bucket,
-    publicBaseUrl: config.publicBaseUrl,
-    keyPrefix: config.keyPrefix,
-    storeReferences: config.storeReferences,
-    storeUploads: config.storeUploads,
-    updatedAt: config.updatedAt || null,
+    enabled: settings.enabled,
+    configured: activeBuckets.length > 0 || Boolean(selectWritableR2Bucket(0)),
+    activeSource: buckets.length > 0 ? 'db' : settings.source,
+    accountId: primary?.accountId || '',
+    accessKeyId: primary?.accessKeyId || '',
+    hasSecretAccessKey: primary?.hasSecretAccessKey || false,
+    secretAccessKeyMasked: primary?.secretAccessKeyMasked || '',
+    bucket: primary?.bucket || '',
+    publicBaseUrl: primary?.publicBaseUrl || '',
+    keyPrefix: primary?.keyPrefix || '',
+    storeReferences: settings.storeReferences,
+    storeUploads: settings.storeUploads,
+    updatedAt: settings.updatedAt,
+    buckets,
+    totalQuotaBytes,
+    totalUsedBytes,
+    totalRemainingBytes,
   };
 }
 
@@ -329,7 +607,20 @@ export interface UpdateR2ConfigInput {
   storeUploads?: boolean;
 }
 
-export function validateR2ConfigInput(cfg: R2StorageConfig): string | null {
+export interface UpsertR2BucketInput {
+  name?: string;
+  accountId?: string;
+  accessKeyId?: string;
+  secretAccessKey?: string;
+  bucket?: string;
+  publicBaseUrl?: string;
+  keyPrefix?: string;
+  quotaGb?: number;
+  isActive?: boolean;
+  priority?: number;
+}
+
+export function validateR2ConfigInput(cfg: Pick<R2StorageConfig, 'enabled' | 'accountId' | 'accessKeyId' | 'secretAccessKey' | 'bucket' | 'publicBaseUrl'>): string | null {
   if (cfg.accountId && !/^[a-zA-Z0-9_-]{8,128}$/.test(cfg.accountId)) {
     return 'Account ID 格式无效，请填写 Cloudflare 账号 ID';
   }
@@ -346,37 +637,165 @@ export function validateR2ConfigInput(cfg: R2StorageConfig): string | null {
       return '公开访问域名格式无效，例如 https://media.yourdomain.com';
     }
   }
-  if (cfg.enabled && !isR2Configured(cfg)) {
+  if (cfg.enabled && !isR2BucketConfigured(cfg)) {
     return '启用 R2 前请完整填写 Account ID、Bucket、Access Key ID、Secret Access Key 和公开访问域名';
   }
   return null;
 }
 
-export function saveR2Config(input: UpdateR2ConfigInput): R2StoragePublicConfig {
+export function createR2Bucket(input: UpsertR2BucketInput): R2BucketPublic {
   ensureR2StorageTable(sqlite);
-  const current = getR2Config();
-  const next: R2StorageConfig = {
-    enabled: input.enabled !== undefined ? Boolean(input.enabled) : current.enabled,
-    accountId: input.accountId !== undefined ? String(input.accountId).trim() : current.accountId,
-    accessKeyId: input.accessKeyId !== undefined ? String(input.accessKeyId).trim() : current.accessKeyId,
+  const candidate = {
+    enabled: true,
+    name: String(input.name || input.bucket || 'R2 存储桶').trim(),
+    accountId: String(input.accountId || '').trim(),
+    accessKeyId: String(input.accessKeyId || '').trim(),
+    secretAccessKey: String(input.secretAccessKey || '').trim(),
+    bucket: String(input.bucket || '').trim(),
+    publicBaseUrl: normalizePublicBaseUrl(input.publicBaseUrl || ''),
+    keyPrefix: normalizeKeyPrefix(input.keyPrefix || ''),
+    quotaGb: Number(input.quotaGb) > 0 ? Number(input.quotaGb) : 10,
+    isActive: input.isActive !== undefined ? Boolean(input.isActive) : true,
+    priority: Number.isFinite(Number(input.priority)) ? Number(input.priority) : listR2Buckets().length,
+  };
+  const err = validateR2ConfigInput(candidate);
+  if (err) throw Object.assign(new Error(err), { status: 400 });
+
+  const info = sqlite
+    .prepare(
+      `INSERT INTO r2_storage_buckets (
+        name, account_id, access_key_id, secret_access_key, bucket,
+        public_base_url, key_prefix, quota_gb, is_active, priority, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`,
+    )
+    .run(
+      candidate.name,
+      candidate.accountId,
+      candidate.accessKeyId,
+      candidate.secretAccessKey,
+      candidate.bucket,
+      candidate.publicBaseUrl,
+      candidate.keyPrefix,
+      candidate.quotaGb,
+      candidate.isActive ? 1 : 0,
+      candidate.priority,
+    );
+
+  invalidateR2ConfigCache();
+  const created = listR2Buckets().find((b) => b.id === Number(info.lastInsertRowid));
+  if (!created) throw new Error('创建 R2 桶失败');
+  return toBucketPublic(created);
+}
+
+export function updateR2Bucket(id: number, input: UpsertR2BucketInput): R2BucketPublic {
+  ensureR2StorageTable(sqlite);
+  const existing = listR2Buckets().find((b) => b.id === id);
+  if (!existing) throw Object.assign(new Error('R2 存储桶不存在'), { status: 404 });
+
+  const next = {
+    enabled: input.isActive !== undefined ? Boolean(input.isActive) : existing.isActive,
+    name: input.name !== undefined ? String(input.name).trim() || existing.bucket : existing.name,
+    accountId: input.accountId !== undefined ? String(input.accountId).trim() : existing.accountId,
+    accessKeyId: input.accessKeyId !== undefined ? String(input.accessKeyId).trim() : existing.accessKeyId,
     secretAccessKey:
       typeof input.secretAccessKey === 'string' && input.secretAccessKey.trim()
         ? input.secretAccessKey.trim()
-        : current.secretAccessKey,
-    bucket: input.bucket !== undefined ? String(input.bucket).trim() : current.bucket,
+        : existing.secretAccessKey,
+    bucket: input.bucket !== undefined ? String(input.bucket).trim() : existing.bucket,
     publicBaseUrl:
-      input.publicBaseUrl !== undefined ? normalizePublicBaseUrl(input.publicBaseUrl) : current.publicBaseUrl,
-    keyPrefix: input.keyPrefix !== undefined ? normalizeKeyPrefix(input.keyPrefix) : current.keyPrefix,
-    storeReferences:
-      input.storeReferences !== undefined ? Boolean(input.storeReferences) : current.storeReferences,
-    storeUploads: input.storeUploads !== undefined ? Boolean(input.storeUploads) : current.storeUploads,
+      input.publicBaseUrl !== undefined ? normalizePublicBaseUrl(input.publicBaseUrl) : existing.publicBaseUrl,
+    keyPrefix: input.keyPrefix !== undefined ? normalizeKeyPrefix(input.keyPrefix) : existing.keyPrefix,
+    quotaGb: input.quotaGb !== undefined && Number(input.quotaGb) > 0 ? Number(input.quotaGb) : existing.quotaGb,
+    isActive: input.isActive !== undefined ? Boolean(input.isActive) : existing.isActive,
+    priority: input.priority !== undefined && Number.isFinite(Number(input.priority)) ? Number(input.priority) : existing.priority,
   };
 
-  const validationError = validateR2ConfigInput(next);
-  if (validationError) {
-    throw Object.assign(new Error(validationError), { status: 400 });
+  const err = validateR2ConfigInput(next);
+  if (err) throw Object.assign(new Error(err), { status: 400 });
+
+  sqlite
+    .prepare(
+      `UPDATE r2_storage_buckets SET
+        name = ?, account_id = ?, access_key_id = ?, secret_access_key = ?,
+        bucket = ?, public_base_url = ?, key_prefix = ?, quota_gb = ?,
+        is_active = ?, priority = ?, updated_at = datetime('now')
+       WHERE id = ?`,
+    )
+    .run(
+      next.name,
+      next.accountId,
+      next.accessKeyId,
+      next.secretAccessKey,
+      next.bucket,
+      next.publicBaseUrl,
+      next.keyPrefix,
+      next.quotaGb,
+      next.isActive ? 1 : 0,
+      next.priority,
+      id,
+    );
+
+  invalidateR2ConfigCache();
+  const updated = listR2Buckets().find((b) => b.id === id);
+  if (!updated) throw new Error('更新 R2 桶失败');
+  return toBucketPublic(updated);
+}
+
+export function deleteR2Bucket(id: number): void {
+  ensureR2StorageTable(sqlite);
+  const res = sqlite.prepare('DELETE FROM r2_storage_buckets WHERE id = ?').run(id);
+  if (!res.changes) throw Object.assign(new Error('R2 存储桶不存在'), { status: 404 });
+  invalidateR2ConfigCache();
+}
+
+export function saveR2Config(input: UpdateR2ConfigInput): R2StoragePublicConfig {
+  ensureR2StorageTable(sqlite);
+  const currentSettings = getGlobalSettings();
+
+  // Backward-compatible support when single-bucket fields are sent to PUT /storage/r2
+  const hasBucketFields =
+    input.accountId !== undefined
+    || input.bucket !== undefined
+    || input.accessKeyId !== undefined
+    || input.secretAccessKey !== undefined
+    || input.publicBaseUrl !== undefined
+    || input.keyPrefix !== undefined;
+
+  if (hasBucketFields) {
+    const existingBuckets = listR2Buckets();
+    if (existingBuckets.length === 0) {
+      createR2Bucket({
+        name: input.bucket || '默认 R2 桶',
+        accountId: input.accountId,
+        accessKeyId: input.accessKeyId,
+        secretAccessKey: input.secretAccessKey,
+        bucket: input.bucket,
+        publicBaseUrl: input.publicBaseUrl,
+        keyPrefix: input.keyPrefix,
+        isActive: true,
+        priority: 0,
+      });
+    } else {
+      updateR2Bucket(existingBuckets[0].id, {
+        accountId: input.accountId,
+        accessKeyId: input.accessKeyId,
+        secretAccessKey: input.secretAccessKey,
+        bucket: input.bucket,
+        publicBaseUrl: input.publicBaseUrl,
+        keyPrefix: input.keyPrefix,
+      });
+    }
   }
 
+  const nextEnabled = input.enabled !== undefined ? Boolean(input.enabled) : currentSettings.enabled;
+  const nextStoreRefs = input.storeReferences !== undefined ? Boolean(input.storeReferences) : currentSettings.storeReferences;
+  const nextStoreUploads = input.storeUploads !== undefined ? Boolean(input.storeUploads) : currentSettings.storeUploads;
+
+  if (nextEnabled && !selectWritableR2Bucket(0)) {
+    throw Object.assign(new Error('启用 R2 前请至少添加并启用一个完整的 R2 存储桶'), { status: 400 });
+  }
+
+  const primary = selectWritableR2Bucket(0) || listR2Buckets()[0];
   sqlite
     .prepare(
       `INSERT INTO r2_storage_config (
@@ -396,29 +815,191 @@ export function saveR2Config(input: UpdateR2ConfigInput): R2StoragePublicConfig 
         updated_at = datetime('now')`,
     )
     .run(
-      next.enabled ? 1 : 0,
-      next.accountId,
-      next.accessKeyId,
-      next.secretAccessKey,
-      next.bucket,
-      next.publicBaseUrl,
-      next.keyPrefix,
-      next.storeReferences ? 1 : 0,
-      next.storeUploads ? 1 : 0,
+      nextEnabled ? 1 : 0,
+      primary?.accountId || '',
+      primary?.accessKeyId || '',
+      primary?.secretAccessKey || '',
+      primary?.bucket || '',
+      primary?.publicBaseUrl || '',
+      primary?.keyPrefix || '',
+      nextStoreRefs ? 1 : 0,
+      nextStoreUploads ? 1 : 0,
     );
 
   invalidateR2ConfigCache();
   return getR2PublicConfig();
 }
 
+export function parseListObjectsV2Xml(xml: string): {
+  totalBytes: number;
+  objectCount: number;
+  isTruncated: boolean;
+  nextContinuationToken: string | null;
+} {
+  let totalBytes = 0;
+  let objectCount = 0;
+  const sizeRegex = /<Size>(\d+)<\/Size>/g;
+  let match: RegExpExecArray | null;
+  while ((match = sizeRegex.exec(xml)) !== null) {
+    totalBytes += Number(match[1]) || 0;
+    objectCount += 1;
+  }
+  const isTruncated = /<IsTruncated>\s*true\s*<\/IsTruncated>/i.test(xml);
+  const tokenMatch = /<NextContinuationToken>([^<]+)<\/NextContinuationToken>/.exec(xml);
+  const nextContinuationToken = tokenMatch
+    ? tokenMatch[1]
+        .replace(/&amp;/g, '&')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&apos;/g, "'")
+    : null;
+  return { totalBytes, objectCount, isTruncated, nextContinuationToken };
+}
+
+export async function refreshR2BucketUsage(bucketId: number): Promise<R2BucketUsageResult> {
+  ensureR2StorageTable(sqlite);
+  const bucket = listR2Buckets().find((b) => b.id === bucketId);
+  if (!bucket) throw Object.assign(new Error('R2 存储桶不存在'), { status: 404 });
+  if (!isR2BucketConfigured(bucket)) throw Object.assign(new Error('该 R2 桶配置不完整'), { status: 400 });
+
+  let totalBytes = 0;
+  let objectCount = 0;
+  let continuationToken: string | null = null;
+  let truncated = false;
+  const maxPages = 50;
+
+  for (let page = 0; page < maxPages; page++) {
+    const queryParams: Record<string, string> = { 'list-type': '2', 'max-keys': '1000' };
+    if (bucket.keyPrefix) queryParams.prefix = `${bucket.keyPrefix}/`;
+    if (continuationToken) queryParams['continuation-token'] = continuationToken;
+
+    const signed = signR2Request({
+      method: 'GET',
+      accountId: bucket.accountId,
+      accessKeyId: bucket.accessKeyId,
+      secretAccessKey: bucket.secretAccessKey,
+      bucket: bucket.bucket,
+      queryParams,
+    });
+    const res = await fetch(signed.url, {
+      method: 'GET',
+      headers: signed.headers,
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw Object.assign(
+        new Error(`查询 R2 空间失败 (HTTP ${res.status})${errText ? `: ${errText.slice(0, 140)}` : ''}`),
+        { status: 502 },
+      );
+    }
+    const xml = await res.text();
+    const parsed = parseListObjectsV2Xml(xml);
+    totalBytes += parsed.totalBytes;
+    objectCount += parsed.objectCount;
+    if (!parsed.isTruncated || !parsed.nextContinuationToken) {
+      truncated = false;
+      break;
+    }
+    continuationToken = parsed.nextContinuationToken;
+    truncated = page === maxPages - 1;
+  }
+
+  const checkedAt = new Date().toISOString();
+  sqlite
+    .prepare(
+      `UPDATE r2_storage_buckets SET used_bytes = ?, object_count = ?, last_usage_checked_at = ?, updated_at = datetime('now') WHERE id = ?`,
+    )
+    .run(totalBytes, objectCount, checkedAt, bucketId);
+  invalidateR2ConfigCache();
+
+  const quotaBytes = Math.round(bucket.quotaGb * GB);
+  const remainingBytes = Math.max(0, quotaBytes - totalBytes);
+  const usagePercent = quotaBytes > 0 ? Math.min(100, Math.round((totalBytes / quotaBytes) * 1000) / 10) : 0;
+
+  return {
+    bucketId,
+    usedBytes: totalBytes,
+    objectCount,
+    quotaBytes,
+    remainingBytes,
+    usagePercent,
+    truncated,
+    checkedAt,
+  };
+}
+
+export async function refreshAllR2BucketsUsage(): Promise<{
+  results: Array<{ bucketId: number; ok: boolean; usage?: R2BucketUsageResult; error?: string }>;
+}> {
+  const buckets = listR2Buckets().filter((b) => isR2BucketConfigured(b));
+  const results = await Promise.all(
+    buckets.map(async (b) => {
+      try {
+        const usage = await refreshR2BucketUsage(b.id);
+        return { bucketId: b.id, ok: true, usage };
+      } catch (err: any) {
+        return { bucketId: b.id, ok: false, error: err?.message || '空间查询失败' };
+      }
+    }),
+  );
+  return { results };
+}
+
+function recordObjectLocation(relativePath: string, bucketId: number, publicUrl: string, sizeBytes: number) {
+  try {
+    ensureR2StorageTable(sqlite);
+    const cleanRel = relativePath.replace(/^\/+/, '');
+    sqlite
+      .prepare(
+        `INSERT INTO r2_object_locations (relative_path, bucket_id, public_url, size_bytes, created_at)
+         VALUES (?, ?, ?, ?, datetime('now'))
+         ON CONFLICT(relative_path) DO UPDATE SET
+           bucket_id = excluded.bucket_id,
+           public_url = excluded.public_url,
+           size_bytes = excluded.size_bytes`,
+      )
+      .run(cleanRel, bucketId, publicUrl, sizeBytes);
+    if (bucketId > 0) {
+      sqlite
+        .prepare(`UPDATE r2_storage_buckets SET used_bytes = used_bytes + ?, object_count = object_count + 1 WHERE id = ?`)
+        .run(sizeBytes, bucketId);
+      invalidateR2ConfigCache();
+    }
+  } catch {
+    // Non-critical location index update
+  }
+}
+
 export async function uploadBufferToR2(
   buffer: Buffer,
   relativePath: string,
   contentType: string,
-  options: { cacheControl?: string; configOverride?: R2StorageConfig; timeoutMs?: number } = {},
+  options: { cacheControl?: string; configOverride?: R2StorageConfig; bucketId?: number; timeoutMs?: number } = {},
 ): Promise<string> {
-  const cfg = options.configOverride ?? getR2Config();
-  if (!isR2Configured(cfg)) {
+  const selectedBucket = options.configOverride
+    ? null
+    : options.bucketId
+      ? listR2Buckets().find((b) => b.id === options.bucketId) || null
+      : selectWritableR2Bucket(buffer.length);
+
+  const cfg: R2StorageConfig = options.configOverride
+    ?? (selectedBucket
+      ? {
+          enabled: true,
+          accountId: selectedBucket.accountId,
+          accessKeyId: selectedBucket.accessKeyId,
+          secretAccessKey: selectedBucket.secretAccessKey,
+          bucket: selectedBucket.bucket,
+          publicBaseUrl: selectedBucket.publicBaseUrl,
+          keyPrefix: selectedBucket.keyPrefix,
+          storeReferences: true,
+          storeUploads: true,
+        }
+      : getR2Config());
+
+  if (!isR2BucketConfigured(cfg)) {
     throw new Error('R2 存储尚未完成配置');
   }
   const objectKey = buildR2ObjectKey(relativePath, cfg.keyPrefix);
@@ -444,7 +1025,11 @@ export async function uploadBufferToR2(
     const errText = await res.text().catch(() => '');
     throw new Error(`R2 上传失败 (HTTP ${res.status})${errText ? `: ${errText.slice(0, 180)}` : ''}`);
   }
-  return buildR2PublicUrl(cfg.publicBaseUrl, objectKey);
+  const publicUrl = buildR2PublicUrl(cfg.publicBaseUrl, objectKey);
+  if (!options.configOverride && !relativePath.startsWith('_healthcheck/')) {
+    recordObjectLocation(relativePath, selectedBucket?.id || 0, publicUrl, buffer.length);
+  }
+  return publicUrl;
 }
 
 export async function deleteObjectFromR2(
@@ -452,7 +1037,7 @@ export async function deleteObjectFromR2(
   configOverride?: R2StorageConfig,
 ): Promise<void> {
   const cfg = configOverride ?? getR2Config();
-  if (!isR2Configured(cfg)) return;
+  if (!isR2BucketConfigured(cfg)) return;
   const objectKey = buildR2ObjectKey(relativePath, cfg.keyPrefix);
   const signed = signR2Request({
     method: 'DELETE',
@@ -480,15 +1065,43 @@ export function mirrorFileToR2InBackground(localPath: string, relativePath: stri
 }
 
 export function getR2FallbackUrl(relativePath: string): string | null {
-  const cfg = getR2Config();
-  if (!cfg.enabled || !isR2Configured(cfg)) return null;
-  const key = buildR2ObjectKey(relativePath, cfg.keyPrefix);
-  return buildR2PublicUrl(cfg.publicBaseUrl, key);
+  const settings = getGlobalSettings();
+  if (!settings.enabled) return null;
+  const cleanRel = relativePath.replace(/^\/+/, '');
+  try {
+    ensureR2StorageTable(sqlite);
+    const located = sqlite
+      .prepare('SELECT public_url FROM r2_object_locations WHERE relative_path = ?')
+      .get(cleanRel) as { public_url: string } | undefined;
+    if (located?.public_url) return located.public_url;
+  } catch {
+    // Fall back to primary bucket
+  }
+  const primary = selectWritableR2Bucket(0);
+  if (!primary) return null;
+  const key = buildR2ObjectKey(cleanRel, primary.keyPrefix);
+  return buildR2PublicUrl(primary.publicBaseUrl, key);
 }
 
-export async function testR2Connection(override?: UpdateR2ConfigInput): Promise<R2ConnectionTestResult> {
+export async function testR2Connection(override?: UpdateR2ConfigInput & { bucketId?: number }): Promise<R2ConnectionTestResult> {
   const started = Date.now();
-  const current = getR2Config();
+  const baseBucket = override?.bucketId
+    ? listR2Buckets().find((b) => b.id === override.bucketId)
+    : undefined;
+  const current = baseBucket
+    ? {
+        enabled: true,
+        accountId: baseBucket.accountId,
+        accessKeyId: baseBucket.accessKeyId,
+        secretAccessKey: baseBucket.secretAccessKey,
+        bucket: baseBucket.bucket,
+        publicBaseUrl: baseBucket.publicBaseUrl,
+        keyPrefix: baseBucket.keyPrefix,
+        storeReferences: true,
+        storeUploads: true,
+      }
+    : getR2Config();
+
   const cfg: R2StorageConfig = {
     ...current,
     ...(override?.accountId !== undefined ? { accountId: String(override.accountId).trim() } : {}),
@@ -702,7 +1315,7 @@ export async function objectExistsInR2(
   configOverride?: R2StorageConfig,
 ): Promise<boolean> {
   const cfg = configOverride ?? getR2Config();
-  if (!isR2Configured(cfg)) return false;
+  if (!isR2BucketConfigured(cfg)) return false;
   const objectKey = buildR2ObjectKey(relativePath, cfg.keyPrefix);
   const signed = signR2Request({
     method: 'HEAD',
@@ -737,8 +1350,9 @@ export async function runR2BackfillSync(options: {
   uploadsDir?: string;
   configOverride?: R2StorageConfig;
 } = {}): Promise<R2BackfillJobStatus> {
-  const cfg = options.configOverride ?? getR2Config();
-  if (!cfg.enabled || !isR2Configured(cfg)) {
+  const settings = getGlobalSettings();
+  const hasWritable = Boolean(options.configOverride ? isR2BucketConfigured(options.configOverride) : selectWritableR2Bucket(0));
+  if ((!options.configOverride && !settings.enabled) || !hasWritable) {
     throw Object.assign(new Error('请先配置并启用 Cloudflare R2 存储'), { status: 400 });
   }
   if (backfillJob.status === 'running') {
@@ -783,12 +1397,32 @@ export async function runR2BackfillSync(options: {
       const contentType = BACKFILL_MIME_BY_EXT[ext] || 'application/octet-stream';
 
       try {
-        let confirmedOnR2 = await objectExistsInR2(file.relPath, cfg);
+        const targetBucket = options.configOverride ? null : selectWritableR2Bucket(file.size);
+        const cfgForCheck: R2StorageConfig | undefined = options.configOverride
+          ?? (targetBucket
+            ? {
+                enabled: true,
+                accountId: targetBucket.accountId,
+                accessKeyId: targetBucket.accessKeyId,
+                secretAccessKey: targetBucket.secretAccessKey,
+                bucket: targetBucket.bucket,
+                publicBaseUrl: targetBucket.publicBaseUrl,
+                keyPrefix: targetBucket.keyPrefix,
+                storeReferences: true,
+                storeUploads: true,
+              }
+            : undefined);
+
+        let confirmedOnR2 = await objectExistsInR2(file.relPath, cfgForCheck);
         if (confirmedOnR2) {
           backfillJob.skipped += 1;
         } else {
           const buf = await fs.readFile(file.fullPath);
-          await uploadBufferToR2(buf, file.relPath, contentType, { configOverride: cfg, timeoutMs: 120_000 });
+          await uploadBufferToR2(buf, file.relPath, contentType, {
+            configOverride: options.configOverride,
+            bucketId: targetBucket?.id,
+            timeoutMs: 120_000,
+          });
           confirmedOnR2 = true;
           backfillJob.uploaded += 1;
           backfillJob.bytesUploaded += buf.length;
@@ -820,8 +1454,8 @@ export function startR2BackfillJob(options: {
   deleteLocalAfterUpload?: boolean;
   minAgeHours?: number;
 } = {}): R2BackfillJobStatus {
-  const cfg = getR2Config();
-  if (!cfg.enabled || !isR2Configured(cfg)) {
+  const settings = getGlobalSettings();
+  if (!settings.enabled || !selectWritableR2Bucket(0)) {
     throw Object.assign(new Error('请先配置并启用 Cloudflare R2 存储'), { status: 400 });
   }
   if (backfillJob.status === 'running') {

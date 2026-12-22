@@ -277,8 +277,26 @@ export const adminApi = {
   updateR2StorageConfig(data: UpdateR2StorageInput) {
     return api.put<{ message: string; config: R2StoragePublicConfig }>('/admin/storage/r2', data);
   },
-  testR2StorageConfig(data: UpdateR2StorageInput) {
+  testR2StorageConfig(data: UpdateR2StorageInput & { bucketId?: number }) {
     return api.post<R2ConnectionTestResult>('/admin/storage/r2/test', data);
+  },
+  createR2Bucket(data: UpsertR2BucketInput) {
+    return api.post<{ message: string; bucket: R2BucketPublic; config: R2StoragePublicConfig }>('/admin/storage/r2/buckets', data);
+  },
+  updateR2Bucket(id: number, data: UpsertR2BucketInput) {
+    return api.put<{ message: string; bucket: R2BucketPublic; config: R2StoragePublicConfig }>(`/admin/storage/r2/buckets/${id}`, data);
+  },
+  deleteR2Bucket(id: number) {
+    return api.delete<{ message: string; config: R2StoragePublicConfig }>(`/admin/storage/r2/buckets/${id}`);
+  },
+  testR2Bucket(id: number, data: UpsertR2BucketInput = {}) {
+    return api.post<R2ConnectionTestResult>(`/admin/storage/r2/buckets/${id}/test`, data);
+  },
+  refreshR2BucketUsage(id: number) {
+    return api.post<{ usage: R2BucketUsageResult; config: R2StoragePublicConfig }>(`/admin/storage/r2/buckets/${id}/refresh-usage`, {});
+  },
+  refreshAllR2BucketsUsage() {
+    return api.post<{ results: Array<{ bucketId: number; ok: boolean; error?: string }>; config: R2StoragePublicConfig }>('/admin/storage/r2/refresh-all-usage', {});
   },
   getR2SyncStatus() {
     return api.get<{ job: R2BackfillJobStatus; localSummary: { fileCount: number; totalBytes: number } }>('/admin/storage/r2/sync-status');
@@ -308,6 +326,54 @@ export interface R2BackfillJobStatus {
   lastError: string | null;
 }
 
+export interface R2BucketPublic {
+  id: number;
+  name: string;
+  accountId: string;
+  accessKeyId: string;
+  hasSecretAccessKey: boolean;
+  secretAccessKeyMasked: string;
+  bucket: string;
+  publicBaseUrl: string;
+  keyPrefix: string;
+  quotaGb: number;
+  quotaBytes: number;
+  usedBytes: number;
+  remainingBytes: number;
+  usagePercent: number;
+  objectCount: number;
+  lastUsageCheckedAt: string | null;
+  isActive: boolean;
+  configured: boolean;
+  priority: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpsertR2BucketInput {
+  name?: string;
+  accountId?: string;
+  accessKeyId?: string;
+  secretAccessKey?: string;
+  bucket?: string;
+  publicBaseUrl?: string;
+  keyPrefix?: string;
+  quotaGb?: number;
+  isActive?: boolean;
+  priority?: number;
+}
+
+export interface R2BucketUsageResult {
+  bucketId: number;
+  usedBytes: number;
+  objectCount: number;
+  quotaBytes: number;
+  remainingBytes: number;
+  usagePercent: number;
+  truncated: boolean;
+  checkedAt: string;
+}
+
 export interface R2StoragePublicConfig {
   enabled: boolean;
   configured: boolean;
@@ -322,6 +388,10 @@ export interface R2StoragePublicConfig {
   storeReferences: boolean;
   storeUploads: boolean;
   updatedAt: string | null;
+  buckets: R2BucketPublic[];
+  totalQuotaBytes: number;
+  totalUsedBytes: number;
+  totalRemainingBytes: number;
 }
 
 export interface UpdateR2StorageInput {

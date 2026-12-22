@@ -2,20 +2,32 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { sqlite } from '../server/db/index.js';
 import {
   buildR2ObjectKey,
   buildR2PublicUrl,
+  createR2Bucket,
+  deleteR2Bucket,
+  ensureR2StorageTable,
+  getR2FallbackUrl,
   getR2PublicConfig,
   invalidateR2ConfigCache,
   maskSecret,
+  parseListObjectsV2Xml,
+  refreshR2BucketUsage,
   runR2BackfillSync,
   saveR2Config,
+  selectWritableR2Bucket,
   signR2Request,
   testR2Connection,
+  updateR2Bucket,
+  uploadBufferToR2,
 } from '../server/services/r2StorageService.js';
 
 describe('r2StorageService', () => {
   beforeEach(() => {
+    ensureR2StorageTable(sqlite);
+    sqlite.exec('DELETE FROM r2_object_locations; DELETE FROM r2_storage_buckets; DELETE FROM r2_storage_config;');
     invalidateR2ConfigCache();
   });
 
@@ -150,6 +162,148 @@ describe('r2StorageService', () => {
     } finally {
       vi.unstubAllGlobals();
       await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('supports multi-bucket CRUD, preserves secret on edit, and aggregates pool quota', () => {
+    const b1 = createR2Bucket({
+      name: '主桶 A',
+      accountId: 'acc_bucket_one_1',
+      bucket: 'media-bucket-1',
+      accessKeyId: 'ak_one_123456',
+      secretAccessKey: 'secret_bucket_one_1111',
+      publicBaseUrl: 'https://r2-1.zhubo.asia/',
+      quotaGb: 10,
+      priority: 0,
+    });
+    const b2 = createR2Bucket({
+      name: '备用桶 B',
+      accountId: 'acc_bucket_two_2',
+      bucket: 'media-bucket-2',
+      accessKeyId: 'ak_two_654321',
+      secretAccessKey: 'secret_bucket_two_2222',
+      publicBaseUrl: 'https://r2-2.zhubo.asia',
+      quotaGb: 10,
+      priority: 1,
+    });
+
+    expect(b1.publicBaseUrl).toBe('https://r2-1.zhubo.asia');
+    expect(b1.secretAccessKeyMasked).toBe('sec****1111');
+    expect(b2.quotaGb).toBe(10);
+
+    const updatedB1 = updateR2Bucket(b1.id, { name: '主桶 A-改', quotaGb: 15 });
+    expect(updatedB1.name).toBe('主桶 A-改');
+    expect(updatedB1.quotaGb).toBe(15);
+    expect(updatedB1.secretAccessKeyMasked).toBe('sec****1111');
+
+    const pub = getR2PublicConfig();
+    expect(pub.buckets).toHaveLength(2);
+    expect(pub.totalQuotaBytes).toBe(25 * 1024 * 1024 * 1024);
+    expect(pub.totalRemainingBytes).toBe(25 * 1024 * 1024 * 1024);
+
+    deleteR2Bucket(b2.id);
+    expect(getR2PublicConfig().buckets).toHaveLength(1);
+  });
+
+  it('auto-rotates to next active bucket when primary exceeds quota and records exact 302 fallback URL', async () => {
+    const b1 = createR2Bucket({
+      name: '满载桶 1',
+      accountId: 'acc_bucket_full_1',
+      bucket: 'media-full-1',
+      accessKeyId: 'ak_full_1',
+      secretAccessKey: 'secret_full_1_aaaa',
+      publicBaseUrl: 'https://full-1.zhubo.asia',
+      quotaGb: 10,
+      priority: 0,
+    });
+    const b2 = createR2Bucket({
+      name: '空闲桶 2',
+      accountId: 'acc_bucket_free_2',
+      bucket: 'media-free-2',
+      accessKeyId: 'ak_free_2',
+      secretAccessKey: 'secret_free_2_bbbb',
+      publicBaseUrl: 'https://free-2.zhubo.asia',
+      quotaGb: 10,
+      priority: 1,
+    });
+    saveR2Config({ enabled: true, storeReferences: true, storeUploads: true });
+
+    // Mark bucket 1 as nearly full (10 GB used)
+    sqlite.prepare('UPDATE r2_storage_buckets SET used_bytes = ? WHERE id = ?').run(10 * 1024 * 1024 * 1024, b1.id);
+    invalidateR2ConfigCache();
+
+    const selected = selectWritableR2Bucket(1024);
+    expect(selected?.id).toBe(b2.id);
+
+    const fetchMock = vi.fn(async () => new Response(null, { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const publicUrl = await uploadBufferToR2(Buffer.from('video-payload'), 'uploads/rotated-video.mp4', 'video/mp4');
+      expect(publicUrl).toBe('https://free-2.zhubo.asia/uploads/rotated-video.mp4');
+      expect(getR2FallbackUrl('uploads/rotated-video.mp4')).toBe('https://free-2.zhubo.asia/uploads/rotated-video.mp4');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('parses ListObjectsV2 XML and refreshes live bucket space usage across multiple pages', async () => {
+    const b = createR2Bucket({
+      name: '空间统计桶',
+      accountId: 'acc_usage_test_1',
+      bucket: 'usage-bucket',
+      accessKeyId: 'ak_usage_1',
+      secretAccessKey: 'secret_usage_1_xxxx',
+      publicBaseUrl: 'https://usage.zhubo.asia',
+      keyPrefix: 'prod',
+      quotaGb: 10,
+      priority: 0,
+    });
+
+    const page1Xml = `<?xml version="1.0" encoding="UTF-8"?>
+      <ListBucketResult>
+        <IsTruncated>true</IsTruncated>
+        <NextContinuationToken>tok&amp;page2</NextContinuationToken>
+        <Contents><Key>prod/a.mp4</Key><Size>1048576</Size></Contents>
+        <Contents><Key>prod/b.jpg</Key><Size>524288</Size></Contents>
+      </ListBucketResult>`;
+    const page2Xml = `<?xml version="1.0" encoding="UTF-8"?>
+      <ListBucketResult>
+        <IsTruncated>false</IsTruncated>
+        <Contents><Key>prod/c.mp4</Key><Size>2097152</Size></Contents>
+      </ListBucketResult>`;
+
+    const quickParse = parseListObjectsV2Xml(page1Xml);
+    expect(quickParse.totalBytes).toBe(1572864);
+    expect(quickParse.objectCount).toBe(2);
+    expect(quickParse.isTruncated).toBe(true);
+    expect(quickParse.nextContinuationToken).toBe('tok&page2');
+
+    const requestedUrls: string[] = [];
+    const fetchMock = vi.fn(async (url: any) => {
+      const target = String(url);
+      requestedUrls.push(target);
+      if (target.includes('continuation-token=tok%26page2')) {
+        return new Response(page2Xml, { status: 200 });
+      }
+      return new Response(page1Xml, { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const usage = await refreshR2BucketUsage(b.id);
+      expect(requestedUrls).toHaveLength(2);
+      expect(requestedUrls[0]).toContain('list-type=2');
+      expect(requestedUrls[0]).toContain('prefix=prod%2F');
+      expect(requestedUrls[1]).toContain('continuation-token=tok%26page2');
+      expect(usage.usedBytes).toBe(3670016);
+      expect(usage.objectCount).toBe(3);
+      expect(usage.remainingBytes).toBe(10 * 1024 * 1024 * 1024 - 3670016);
+      expect(usage.truncated).toBe(false);
+
+      const refreshedPub = getR2PublicConfig();
+      expect(refreshedPub.totalUsedBytes).toBe(3670016);
+      expect(refreshedPub.buckets[0].objectCount).toBe(3);
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });
