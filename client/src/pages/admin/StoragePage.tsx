@@ -634,7 +634,7 @@ export default function StoragePage() {
                   onChange={(e) => setDeleteLocalAfterNewUpload(e.target.checked)}
                   className="h-3.5 w-3.5 rounded accent-[var(--earth-primary)]"
                 />
-                <span className="text-[var(--lx-text)]">上传 R2 成功后自动删除服务器本地副本（播放已自动优先走 R2 302，勾选后可彻底省 VPS 硬盘）</span>
+                <span className="text-[var(--lx-text)]">自动清理本地副本（仅在 R2 原件和公网文件均与本地一致后执行，保留历史输入素材）</span>
               </label>
             </div>
             <label className="inline-flex items-center gap-2 text-[var(--lx-muted)]">
@@ -844,7 +844,7 @@ export default function StoragePage() {
                   disabled={syncJob?.status === 'running'}
                   className="h-3.5 w-3.5 rounded accent-[var(--earth-primary)]"
                 />
-                <span className="text-[var(--lx-text)] font-medium">确认上传 R2 后自动删除本地旧副本</span>
+                <span className="text-[var(--lx-text)] font-medium">校验 R2 原件和公网文件完整后清理本地旧副本</span>
               </label>
               {deleteLocalAfterUpload && (
                 <label className="inline-flex items-center gap-1.5 text-[var(--lx-muted)]">

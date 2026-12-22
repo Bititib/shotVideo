@@ -1,3 +1,4 @@
+import { monitorDiskCapacity } from './services/diskCapacity.js';
 import { initGenerationUndo } from './services/generationUndo.js';
 import { resumeUndoWindows } from './services/generationUndoRecovery.js';
 import { cleanupVideoUploads } from './routes/videoUploads.js';
@@ -39,6 +40,7 @@ async function main() {
     startImageAnalysisWorker();
     startUpstreamPriceMonitorScheduler();
     startR2UsageCalibrationScheduler();
+    monitorDiskCapacity();
     const { resumeWebImageResults } = await import('./services/webImageResults.js');
     void resumeWebImageResults();
     setInterval(() => { void resumeWebImageResults(); }, 30_000);

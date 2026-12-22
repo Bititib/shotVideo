@@ -1,3 +1,5 @@
+import { preserveUploadPreview } from './mediaPreviewService.js';
+import { verifyReplica } from './verifiedReplica.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -1164,6 +1166,8 @@ function recordObjectLocation(relativePath: string, bucketId: number, publicUrl:
   try {
     ensureR2StorageTable(sqlite);
     const cleanRel = relativePath.replace(/^\/+/, '');
+    const previous = sqlite.prepare('SELECT bucket_id, size_bytes FROM r2_object_locations WHERE relative_path=?')
+      .get(cleanRel) as { bucket_id: number; size_bytes: number } | undefined;
     sqlite
       .prepare(
         `INSERT INTO r2_object_locations (relative_path, bucket_id, public_url, size_bytes, created_at)
@@ -1176,8 +1180,8 @@ function recordObjectLocation(relativePath: string, bucketId: number, publicUrl:
       .run(cleanRel, bucketId, publicUrl, sizeBytes);
     if (bucketId > 0) {
       sqlite
-        .prepare(`UPDATE r2_storage_buckets SET used_bytes = used_bytes + ?, object_count = object_count + 1 WHERE id = ?`)
-        .run(sizeBytes, bucketId);
+        .prepare(`UPDATE r2_storage_buckets SET used_bytes = used_bytes + ?, object_count = object_count + ? WHERE id = ?`)
+        .run(sizeBytes - (previous?.bucket_id === bucketId ? previous.size_bytes : 0), previous?.bucket_id === bucketId ? 0 : 1, bucketId);
       invalidateR2ConfigCache();
     }
   } catch {
@@ -1313,19 +1317,43 @@ export async function deleteObjectFromR2(
   }).catch(() => {});
 }
 
+// Never remove input history: local replay, editing and channel adapters can read it from disk.
+const eligibleReplica = (rel: string) => rel.startsWith('uploads/') && !rel.startsWith('uploads/history-assets/')
+  && !rel.includes('..') && !rel.endsWith('.tmp.mp4') && !rel.includes('\\');
+
+function mappedBucket(rel: string) {
+  const url = getConfirmedR2ObjectUrl(rel);
+  return url && listR2Buckets().find(b => b.isActive &&
+    buildR2PublicUrl(b.publicBaseUrl, buildR2ObjectKey(rel, b.keyPrefix)) === url) || undefined;
+}
+
+async function removeVerifiedCopy(file: string, rel: string, url: string, cfg: R2StorageConfig, allowed: () => boolean) {
+  const objectKey = buildR2ObjectKey(rel, cfg.keyPrefix);
+  if (buildR2PublicUrl(cfg.publicBaseUrl, objectKey) !== url) throw new Error('R2 地址已变化，已保留本地文件');
+  const remove = await verifyReplica(file, url, signR2Request({
+    method: 'GET', accountId: cfg.accountId, bucket: cfg.bucket, accessKeyId: cfg.accessKeyId,
+    secretAccessKey: cfg.secretAccessKey, objectKey,
+  }));
+  await preserveUploadPreview(file, rel);
+  await remove(allowed);
+}
+
+let mirrorQueue = Promise.resolve();
 export function mirrorFileToR2InBackground(localPath: string, relativePath: string, contentType: string): void {
   if (!isR2ActiveForUploads()) return;
-  void fs
-    .readFile(localPath)
-    .then((buf) => uploadBufferToR2(buf, relativePath, contentType))
-    .then(() => {
-      if (getGlobalSettings().deleteLocalAfterUpload) {
-        return fs.unlink(localPath).catch(() => {});
-      }
-    })
-    .catch((err) => {
-      console.warn(`[r2] 后台同步失败 (${relativePath}):`, err instanceof Error ? err.message : err);
-    });
+  mirrorQueue = mirrorQueue.then(async () => {
+    if (!isR2ActiveForUploads()) return;
+    const url = await uploadBufferToR2(await fs.readFile(localPath), relativePath, contentType);
+    if (!getGlobalSettings().deleteLocalAfterUpload || !eligibleReplica(relativePath)) return;
+    const bucket = mappedBucket(relativePath);
+    if (!bucket) throw new Error('未确认 R2 存储桶和文件索引，保留本地副本');
+    await removeVerifiedCopy(localPath, relativePath, url,
+      { ...bucket, enabled: true, storeUploads: true, storeReferences: true },
+      () => getGlobalSettings().deleteLocalAfterUpload && isR2ActiveForUploads()
+        && getConfirmedR2ObjectUrl(relativePath) === url && mappedBucket(relativePath)?.id === bucket.id);
+  }).catch(err => {
+    console.warn('[r2] 同步或校验失败，保留本地副本', err instanceof Error ? err.message : 'unknown');
+  });
 }
 
 /**
@@ -1334,15 +1362,19 @@ export function mirrorFileToR2InBackground(localPath: string, relativePath: stri
  * risking 404s on freshly generated files still uploading in the background.
  */
 export function getConfirmedR2ObjectUrl(relativePath: string): string | null {
+  return confirmedReplica(relativePath)?.public_url || null;
+}
+
+export function confirmedReplica(relativePath: string) {
   const settings = getGlobalSettings();
   if (!settings.enabled) return null;
   const cleanRel = relativePath.replace(/^\/+/, '');
   try {
     ensureR2StorageTable(sqlite);
     const located = sqlite
-      .prepare('SELECT public_url FROM r2_object_locations WHERE relative_path = ?')
-      .get(cleanRel) as { public_url: string } | undefined;
-    return located?.public_url || null;
+      .prepare('SELECT public_url, size_bytes FROM r2_object_locations WHERE relative_path = ?')
+      .get(cleanRel) as { public_url: string; size_bytes: number } | undefined;
+    return located || null;
   } catch {
     return null;
   }
@@ -1564,7 +1596,7 @@ async function collectUploadFiles(rootDir: string): Promise<Array<{ fullPath: st
       return;
     }
     for (const entry of entries) {
-      if (entry.name.startsWith('.') || entry.name.endsWith('.part') || entry.name.endsWith('.tmp')) continue;
+      if (entry.name.startsWith('.') || entry.name.endsWith('.part') || entry.name.endsWith('.tmp') || entry.name.endsWith('.tmp.mp4')) continue;
       const fullPath = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         await walk(fullPath);
@@ -1681,7 +1713,7 @@ export async function runR2BackfillSync(options: {
       const contentType = BACKFILL_MIME_BY_EXT[ext] || 'application/octet-stream';
 
       try {
-        const targetBucket = options.configOverride ? null : selectWritableR2Bucket(file.size);
+        const targetBucket = options.configOverride ? null : mappedBucket(file.relPath) ?? selectWritableR2Bucket(file.size);
         const cfgForCheck: R2StorageConfig | undefined = options.configOverride
           ?? (targetBucket
             ? {
@@ -1697,23 +1729,32 @@ export async function runR2BackfillSync(options: {
               }
             : undefined);
 
-        let confirmedOnR2 = await objectExistsInR2(file.relPath, cfgForCheck);
+        if (!cfgForCheck) throw new Error('没有可用存储桶');
+        let publicUrl = buildR2PublicUrl(cfgForCheck.publicBaseUrl, buildR2ObjectKey(file.relPath, cfgForCheck.keyPrefix));
+        const confirmedOnR2 = await objectExistsInR2(file.relPath, cfgForCheck);
         if (confirmedOnR2) {
           backfillJob.skipped += 1;
         } else {
           const buf = await fs.readFile(file.fullPath);
-          await uploadBufferToR2(buf, file.relPath, contentType, {
+          publicUrl = await uploadBufferToR2(buf, file.relPath, contentType, {
             configOverride: options.configOverride,
             bucketId: targetBucket?.id,
             timeoutMs: 120_000,
           });
-          confirmedOnR2 = true;
           backfillJob.uploaded += 1;
           backfillJob.bytesUploaded += buf.length;
         }
 
-        if (deleteLocalAfterUpload && confirmedOnR2 && (minAgeHours === 0 || file.mtimeMs <= cutoffMs)) {
-          await fs.unlink(file.fullPath).catch(() => {});
+        if (deleteLocalAfterUpload && eligibleReplica(file.relPath) && (minAgeHours === 0 || file.mtimeMs <= cutoffMs)) {
+          await removeVerifiedCopy(file.fullPath, file.relPath, publicUrl, cfgForCheck, () => {
+            if (backfillStopRequested) return false;
+            if (options.configOverride) return true;
+            if (!targetBucket || !getGlobalSettings().enabled) return false;
+            if (!getConfirmedR2ObjectUrl(file.relPath) && confirmedOnR2) {
+              recordObjectLocation(file.relPath, targetBucket.id, publicUrl, file.size);
+            }
+            return getConfirmedR2ObjectUrl(file.relPath) === publicUrl && mappedBucket(file.relPath)?.id === targetBucket.id;
+          });
           backfillJob.deletedLocal += 1;
           backfillJob.bytesFreed += file.size;
         }

@@ -22,7 +22,7 @@ function publicOrigin(base = process.env.BACKEND_URL || ''): string {
 
 /** Publish bytes only after the caller has authorized the upload/reference.
  * Random immutable names do not expose owner IDs, source paths or credentials. */
-export function publishReferenceBytes(bytes: Buffer, declaredMime: string, base?: string): string {
+export function publishReferenceBytes(bytes: Buffer, declaredMime: string, base?: string, mirror = true): string {
   const origin = publicOrigin(base);
   let mime = detectedMediaMime(bytes, declaredMime);
   if (declaredMime.startsWith('image/') && !mime?.startsWith('image/')) throw new Error('参考图无效，内容与图片格式不符');
@@ -51,7 +51,7 @@ export function publishReferenceBytes(bytes: Buffer, declaredMime: string, base?
   fs.accessSync(file, fs.constants.R_OK);
   if (published.size >= 1000) published.delete(published.keys().next().value!);
   published.set(key, filename);
-  if (isR2ActiveForReferences()) {
+  if (mirror && isR2ActiveForReferences()) {
     void uploadBufferToR2(bytes, `reference-assets/${filename}`, mime).catch((err) => {
       console.warn(`[r2] 参考素材后台镜像失败 (${filename}):`, err instanceof Error ? err.message : err);
     });
@@ -65,7 +65,7 @@ export function publishReferenceBytes(bytes: Buffer, declaredMime: string, base?
  * upstream gateways can fetch references without hitting the origin VPS.
  */
 export async function publishReferenceBytesAsync(bytes: Buffer, declaredMime: string, base?: string): Promise<string> {
-  const localUrl = publishReferenceBytes(bytes, declaredMime, base);
+  const localUrl = publishReferenceBytes(bytes, declaredMime, base, false);
   if (!isR2ActiveForReferences()) return localUrl;
   const filename = localUrl.slice(localUrl.lastIndexOf('/') + 1);
   const mime = detectedMediaMime(bytes, declaredMime) || declaredMime || 'application/octet-stream';

@@ -1,3 +1,4 @@
+import { serveReplica } from './services/r2VideoDelivery.js';
 import videoUploads from './routes/videoUploads.js';
 import { referenceImageRoutes } from './routes/referenceImages.js';
 import { sqlite } from './db/index.js';
@@ -92,13 +93,17 @@ export async function createApp() {
   if (!fs.existsSync(uploadDir)) {
     fs.mkdirSync(uploadDir, { recursive: true });
   }
-  const r2PreferredRedirect: express.RequestHandler = (req, res, next) => {
+  const r2PreferredRedirect: express.RequestHandler = async (req, res, next) => {
     if ((req.method !== 'GET' && req.method !== 'HEAD') || req.query.local === '1') {
       next();
       return;
     }
     const cleanPath = req.path.replace(/^\/+/, '');
     if (cleanPath && !cleanPath.includes('..') && !cleanPath.includes('\\')) {
+      if (/\.(mp4|webm|mov|mkv|m4v)$/i.test(cleanPath)) {
+        if (!await serveReplica(req, res, '/uploads/' + cleanPath)) next();
+        return;
+      }
       const confirmedUrl = getConfirmedR2ObjectUrl(`uploads/${cleanPath}`);
       if (confirmedUrl) {
         res.setHeader('Cache-Control', 'public, max-age=300');

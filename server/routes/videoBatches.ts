@@ -1,3 +1,4 @@
+import { videoForArchive } from '../services/r2VideoDelivery.js';
 import { isConfiguredZhiyingModel as isZhiyingVideoModel } from '../services/zhiyingModelRegistry.js';
 import { getModelSpecification } from '../services/modelRoutingService.js';
 import { RETIRED_VIDEO_MODEL_MESSAGE } from '../../shared/retiredVideoModels.js';
@@ -221,9 +222,8 @@ router.post('/:id/download', handle(async (req, res) => {
   const files: { path: string; name: string }[] = [];
   for (const i of completed) {
     let file: string;
-    try { file = resolveBatchArchiveFile(i.result_url, path.resolve('data/uploads')); }
+    try { file = await videoForArchive(i.result_url, path.resolve('data/uploads')); }
     catch { throw new Error(`视频 #${i.content_id} 缓存已过期或尚未本地保存，请先在资产管理中心恢复后下载`); }
-    file = await prepareVideoForDelivery(file);
     totalBytes += fs.statSync(file).size;
     files.push({ path: file, name: `creative-${i.creative_index + 1}-video-${i.ordinal}${videoDeliveryExtension(file)}` });
   }

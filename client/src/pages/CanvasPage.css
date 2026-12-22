@@ -870,3 +870,6 @@
   .studio-shell.studio-node-first #canvas-prompt {font-size:16px}
   .studio-shell.studio-node-first .studio-toast {bottom:calc(var(--phone-space) + 10px)}
 }
+
+.studio-preview > div:has(> video) { display:flex; align-items:center; justify-content:center; max-height:80%; }
+.studio-preview > div > video { max-height:76vh; }

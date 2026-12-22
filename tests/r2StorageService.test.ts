@@ -28,6 +28,9 @@ import {
   uploadBufferToR2,
 } from '../server/services/r2StorageService.js';
 
+// R2 fixtures use short synthetic buffers, not actual media streams.
+vi.mock('../server/services/mediaPreviewService.js', () => ({preserveUploadPreview:vi.fn()}));
+
 describe('r2StorageService', () => {
   beforeEach(() => {
     ensureR2StorageTable(sqlite);
@@ -136,6 +139,8 @@ describe('r2StorageService', () => {
         return new Response(null, { status: target.includes('already.jpg') ? 200 : 404 });
       }
       if (init?.method === 'PUT') return new Response(null, { status: 200 });
+      if (init?.headers?.Range) return new Response('m',{status:206,headers:{'content-type':'video/mp4','content-range':'bytes 0-0/9','content-length':'1'}});
+      if (init?.method === 'GET') return new Response(target.includes('already.jpg') ? 'jpg-bytes' : 'mp4-bytes', {headers:{'content-type':target.includes('already.jpg') ? 'image/jpeg' : 'video/mp4','content-length':'9'}});
       return new Response(null, { status: 404 });
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -434,7 +439,9 @@ describe('r2StorageService', () => {
     // Before upload finishes, confirmed URL must be null so local disk serves without 404
     expect(getConfirmedR2ObjectUrl('uploads/fast.mp4')).toBeNull();
 
-    const fetchMock = vi.fn(async () => new Response(null, { status: 200 }));
+    const fetchMock = vi.fn(async (_url: any, init?: any) => init?.headers?.Range
+      ? new Response('m',{status:206,headers:{'content-type':'video/mp4','content-range':'bytes 0-0/11','content-length':'1'}})
+      : new Response(init?.method === 'GET' ? 'mp4-content' : null, { status: 200,headers:{'content-type':'video/mp4','content-length':'11'} }));
     vi.stubGlobal('fetch', fetchMock);
     try {
       mirrorFileToR2InBackground(localVideo, 'uploads/fast.mp4', 'video/mp4');

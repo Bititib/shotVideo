@@ -1,5 +1,6 @@
 import type { RequestHandler } from 'express';
-import { createMediaPreview, resolvePreviewSource } from '../services/mediaPreviewService.js';
+import { getConfirmedR2ObjectUrl } from '../services/r2StorageService.js';
+import { archivedPreviewPath, createMediaPreview, resolvePreviewSource } from '../services/mediaPreviewService.js';
 
 /** Mounted after protectUploads, before video conversion and original-file serving. */
 export const mediaPreviews = (root: string, cacheRoot?: string): RequestHandler => async (req, res, next) => {
@@ -18,6 +19,16 @@ export const mediaPreviews = (root: string, cacheRoot?: string): RequestHandler 
       if (error && !res.headersSent) { res.setHeader('Cache-Control', 'no-store'); res.status(404).end(); }
     });
   } catch (error: any) {
+    if (error.code === 'ENOENT') {
+      const key = 'uploads' + decodeURIComponent(req.path);
+      if (getConfirmedR2ObjectUrl(key)) {
+        res.type(kind === 'image' ? 'image/webp' : 'image/jpeg');
+        res.sendFile(archivedPreviewPath(key, kind, cacheRoot), { cacheControl: false }, e => {
+          if (e && !res.headersSent) res.status(404).end();
+        });
+        return;
+      }
+    }
     res.setHeader('Cache-Control', 'no-store');
     res.status(error.status === 503 ? 503 : 404).end();
   }

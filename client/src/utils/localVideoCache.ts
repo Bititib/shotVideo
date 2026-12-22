@@ -314,13 +314,17 @@ export function prefetchVideoToCache(
       if (cached) return cached;
 
       const res = await fetch(playUrl, {
+        signal: AbortSignal.timeout(90000),
         headers: buildFetchHeaders(playUrl),
         credentials: 'same-origin',
       });
       if (!res.ok) return null;
 
       const contentLength = Number(res.headers.get('content-length') || '0');
-      if (contentLength > MAX_SINGLE_VIDEO_BYTES) return null;
+      if (!contentLength || contentLength > MAX_SINGLE_VIDEO_BYTES) {
+        await res.body?.cancel();
+        return null;
+      }
 
       const blob = await res.blob();
       if (!isPlayableVideoBlob(blob, res.headers.get('content-type'))) return null;
@@ -360,8 +364,7 @@ function triggerServerDownload(rawUrl: string, filename: string) {
 
 /**
  * Downloads a video using local IndexedDB Blob cache first (0ms instant download).
- * On cache miss, fetches once, stores in cache for future replays, and downloads;
- * falls back seamlessly to /api/video/download if fetch fails.
+ * On a miss or slow cache, hand streaming directly to the native download manager.
  */
 export async function downloadVideoWithCache(
   rawUrl: string,
@@ -371,20 +374,15 @@ export async function downloadVideoWithCache(
 ): Promise<'cache' | 'fetched' | 'fallback'> {
   if (!rawUrl) return 'fallback';
 
-  const cached = await getCachedVideoBlob(rawUrl, ownerId);
-  if (cached) {
-    triggerBlobDownload(cached, filename);
-    return 'cache';
-  }
-
-  const fetched = await prefetchVideoToCache(rawUrl, playUrl, ownerId);
-  if (fetched) {
-    triggerBlobDownload(fetched, filename);
-    return 'fetched';
-  }
-
-  triggerServerDownload(rawUrl, filename);
-  return 'fallback';
+  // Never wait for an in-flight preview or fetch a full video into RAM on click.
+  const cached = await Promise.race([
+    getCachedVideoBlob(rawUrl, ownerId).catch(() => null),
+    new Promise<null>(resolve => setTimeout(() => resolve(null), 250)),
+  ]);
+  if (cached) triggerBlobDownload(cached, filename);
+  else triggerServerDownload(rawUrl, filename);
+  window.dispatchEvent(new Event('video-download-requested'));
+  return cached ? 'cache' : 'fallback';
 }
 
 export async function getLocalVideoCacheStats(ownerId?: number | null): Promise<LocalVideoCacheStats> {

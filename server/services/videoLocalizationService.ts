@@ -54,7 +54,9 @@ export const preferredVideoDownloadPath = prepareVideoForDelivery;
 function localVideoUrl(filePath: string): string {
   // Prepare the card cover without delaying completion or making users download video for a preview.
   void createMediaPreview(filePath, 'poster').catch(() => {});
-  return '/uploads/' + path.relative(path.resolve('data/uploads'), filePath).split(path.sep).join('/');
+  const url = '/uploads/' + path.relative(path.resolve('data/uploads'), filePath).split(path.sep).join('/');
+  mirrorFileToR2InBackground(filePath, url.slice(1), filePath.endsWith('.webm') ? 'video/webm' : 'video/mp4');
+  return url;
 }
 
 /** Download a completed upstream video to durable VPS storage. */
@@ -187,9 +189,7 @@ export async function downloadAndLocalizeVideo(
     fs.writeFileSync(tempPath, buffer);
     fs.renameSync(tempPath, finalPath);
     const compatiblePath = await prepareVideoForDelivery(finalPath);
-    const localUrl = localVideoUrl(compatiblePath);
-    mirrorFileToR2InBackground(compatiblePath, localUrl.replace(/^\/+/, ''), extension === 'webm' ? 'video/webm' : 'video/mp4');
-    return localUrl;
+    return localVideoUrl(compatiblePath);
   } finally {
     if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
   }

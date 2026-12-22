@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from 'react';
 import { cancelImageUpload, imageUploadProgress, subscribeImageUpload } from './api/referenceImageUpload';
 import { Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { ProtectedRoute, ApiKeyRoute, AdminRoute, OrgAdminRoute } from './components/ProtectedRoute';
@@ -105,6 +105,21 @@ function ImageWorkspace() {
   return <ImageGenPage initialImages={Array.isArray(state?.workImages)?state.workImages:[]} initialModel={state?.workModel} initialPrompt={typeof state?.workPrompt==='string' ? state.workPrompt : ''} routeModel={new URLSearchParams(search).get('model')}/>;
 }
 
+function DownloadStatus() {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    const notify = () => {
+      clearTimeout(timer);
+      setVisible(true);
+      timer = setTimeout(() => setVisible(false), 3500);
+    };
+    window.addEventListener('video-download-requested', notify);
+    return () => { clearTimeout(timer); window.removeEventListener('video-download-requested', notify); };
+  }, []);
+  return visible ? <div role="status" className="fixed left-1/2 -translate-x-1/2 z-[10000] rounded-xl lx-pill px-4 py-2 shadow-lg text-sm whitespace-nowrap pointer-events-none" style={{top:'calc(env(safe-area-inset-top, 0px) + 12px)'}}>已请求下载，请查看浏览器下载列表</div> : null;
+}
+
 function ImageUploadStatus() {
   const percent = useSyncExternalStore(subscribeImageUpload, imageUploadProgress);
   if (percent == null) return null;
@@ -127,7 +142,7 @@ export default function App() {
       {/* 全局登录弹窗 */}
       <LoginModal />
       <GenerationUndo />
-      <ImageUploadStatus />
+      <ImageUploadStatus /><DownloadStatus />
 
       <Suspense fallback={<PageLoading />}>
       <Routes>

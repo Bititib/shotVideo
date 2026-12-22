@@ -1,3 +1,4 @@
+import { readDiskCapacity } from '../services/diskCapacity.js';
 import fundLedgerRoutes from './fundLedger.js';
 import { withFundContext } from '../db/fundLedger.js';
 import { sqlite as ledgerDb } from '../db/index.js';
@@ -286,6 +287,12 @@ router.put('/settings', async (req: AuthRequest, res: Response) => {
 });
 
 // ============ Cloudflare R2 存储配置 ============
+router.get('/storage/disk', async (_req, res) => {
+  res.set('Cache-Control','no-store');
+  try { res.json(await readDiskCapacity()); }
+  catch { res.status(503).json({error:'暂时无法读取本地磁盘容量'}); }
+});
+
 router.get('/storage/r2', async (_req: AuthRequest, res: Response) => {
   try {
     res.json(getR2PublicConfig());

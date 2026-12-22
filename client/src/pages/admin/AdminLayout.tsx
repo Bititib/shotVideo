@@ -1,3 +1,4 @@
+import { api } from '../../api/client';
 import { usePhoneLayout } from '../../hooks/usePhoneLayout';
 import BrandMark from '../../components/BrandMark';
 import React, { Suspense } from 'react';
@@ -127,9 +128,33 @@ export default function AdminLayout() {
       {/* Content */}
       <main className="admin-content flex-1 min-w-0 overflow-y-auto">
         <Suspense fallback={<div className="p-8 animate-pulse" role="status">正在加载管理页面…</div>}>
+          <DiskWarning />
           <Outlet />
         </Suspense>
       </main>
     </div>
   );
+}
+
+function DiskWarning() {
+  const [disk, setDisk] = React.useState<{level:string; free:number; total:number} | null>(null);
+  React.useEffect(() => {
+    let active = true;
+    const update = async () => {
+      try {
+        const next = await api.get<{level:string; free:number; total:number}>('/admin/storage/disk', {timeoutMs:10000});
+        if (active && next?.level) setDisk(next);
+      } catch { /* Keep the last known warning if the server is overloaded. */ }
+    };
+    void update();
+    const timer = setInterval(update, 60000);
+    return () => { active = false; clearInterval(timer); };
+  }, []);
+  if (!disk || disk.level === 'ok') return null;
+  const critical = disk.level === 'critical';
+  return <div role="alert" className={'mx-3 my-2 rounded-xl px-4 py-3 text-sm break-words ' + (critical ? 'bg-red-500/15 text-red-500' : 'bg-amber-500/15 text-amber-600')}>
+    服务器磁盘{critical ? '空间严重不足' : '空间预警'}，剩余 {(disk.free / 1024 ** 3).toFixed(2)} GiB（{(disk.free * 100 / disk.total).toFixed(1)}%）。
+    {critical ? '上传、视频保存和转码可能失败。' : '请及时释放空间。'}
+    <NavLink className="underline" to="/admin/storage">查看存储配置</NavLink>
+  </div>;
 }

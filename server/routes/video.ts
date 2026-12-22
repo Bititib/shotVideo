@@ -1,3 +1,4 @@
+import { serveReplica } from '../services/r2VideoDelivery.js';
 import { prepareMediaSubmission, renderMediaReferences } from '../../shared/mediaReferences.js';
 import { directVideoReferenceLimits } from '../../shared/canvasVideoReferences.js';
 import { isHussChannel } from '../services/hussVideoAdapter.js';
@@ -3212,17 +3213,18 @@ router.get('/download', protectVideoSource, async (req: Request, res: Response) 
   if (!url) return res.status(400).json({ error: 'Missing url parameter' });
 
   try {
-    const filename = req.query.filename as string || 'video.mp4';
+    const filename = typeof req.query.filename === 'string' ? req.query.filename : 'video.mp4';
+    if (await serveReplica(req, res, url, filename)) return;
 
     const local = /^\/(?:api\/)?uploads\//.test(url) || /^https?:\/\//.test(url) && new URL(url).pathname.startsWith('/uploads/');
     const compatiblePath = local
-      ? await prepareVideoForDelivery(resolveBatchArchiveFile(url.replace(/^\/api\/uploads\//, '/uploads/'), path.resolve('data/uploads')))
+      ? resolveBatchArchiveFile(url.replace(/^\/api\/uploads\//, '/uploads/'), path.resolve('data/uploads'))
       : await cacheVideoForDelivery(url, videoSourceHeaders(url));
     res.type(videoDeliveryContentType(compatiblePath));
     return res.download(compatiblePath, filename.replace(/\.(mp4|webm|mov|mkv|m4v)$/i, '') + videoDeliveryExtension(compatiblePath));
   } catch (err: any) {
     console.error('[video/download] error:', err.message);
-    res.status(502).send(`Download failed: ${err.message}`);
+    res.status(502).send('视频文件暂时无法下载，请联系管理员核查原件');
   }
 });
 
@@ -3278,6 +3280,7 @@ router.get('/play', protectVideoSource, async (req: Request, res: Response) => {
   const url = req.query.url as string;
   if (!url) return res.status(400).json({ error: 'Missing url parameter' });
   try {
+    if (await serveReplica(req, res, url)) return;
     const local = /^\/(?:api\/)?uploads\//.test(url);
     const compatiblePath = local
       ? await prepareVideoForDelivery(resolveBatchArchiveFile(url.replace(/^\/api\/uploads\//, '/uploads/'), path.resolve('data/uploads')))
