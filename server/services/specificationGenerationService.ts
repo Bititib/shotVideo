@@ -1044,7 +1044,10 @@ async function runMjImages(id: number, candidates: RouteCandidate[], request: Sp
         patch(id, { requiresReview: false, submissionStartedAt: null });
         failTask(id, error.message); onEvent({ type: 'error', message: error.message }); return;
       }
-      if (accepted || Boolean(metadata(id).mjAsyncImage) || Boolean(metadata(id).upstreamTaskId)
+      // MJ records trace IDs as evidence even on a definitive pre-acceptance
+      // rejection. Keep the trace, but don't treat it as an accepted task.
+      const rejectedBeforeAcceptance = error instanceof SpecificationUpstreamError && error.confirmedFailure && !error.uncertain;
+      if (accepted || Boolean(metadata(id).mjAsyncImage) || (Boolean(metadata(id).upstreamTaskId) && !rejectedBeforeAcceptance)
         || (!shouldAutoRefundUnconfirmedSubmission() && error instanceof SpecificationUpstreamError && error.uncertain)) {
         holdForReview(id, error.message || 'MJ 原任务结果待核实，请勿重复提交');
         onEvent({ type: 'error', message: 'MJ 原任务结果待核实，已保存图片保留，请勿重复提交' }); return;

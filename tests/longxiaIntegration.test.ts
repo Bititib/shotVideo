@@ -52,7 +52,7 @@ beforeAll(async () => {
   await new Promise<void>(resolve => server.on('listening', resolve));
   origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 afterAll(async () => { if (server) await new Promise<void>(resolve => server.close(() => resolve())); sqlite.close(); });
 
 describe('LongXia application integration', () => {
@@ -140,6 +140,8 @@ describe('LongXia application integration', () => {
     expect(db.select().from(apiTokens).where(eq(apiTokens.id, tokenId)).get()!.balance).toBe(before);
   });
   it('uses the LongXia payload and holds an uncertain 503 without refund or another submission', async () => {
+    // This case exercises the administrator's manual-review policy.
+    vi.stubEnv('AUTO_REFUND_UNCONFIRMED_SUBMISSION', 'false');
     const user = db.select().from(users).where(eq(users.email, 'longxia@test.local')).get()!;
     db.update(users).set({ balance: 100 }).where(eq(users.id, user.id)).run();
     const upstream = vi.fn(async () => new Response('capacity unavailable', { status: 503 }));

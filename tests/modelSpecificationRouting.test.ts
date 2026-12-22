@@ -68,7 +68,7 @@ beforeEach(() => {
   db.delete(contents).run();
 });
 afterAll(() => sqlite.close());
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
 describe('specification matching and cost routing', () => {
   it('supports fixed durations, arbitrary ranges with steps, and explicit options', () => {
@@ -217,6 +217,8 @@ describe('managed image execution and single reservation', () => {
     expect(db.select().from(users).where(eq(users.id, userId)).get()!.balance).toBe(98);
   });
   it('does not fail over an uncertain image submission and leaves the reservation for review', async () => {
+    // This case exercises the administrator's manual-review policy.
+    vi.stubEnv('AUTO_REFUND_UNCONFIRMED_SUBMISSION', 'false');
     const s: ModelSpecification = { ...spec(), modelId: 'routing-image-test', kind: 'image', aliases: [], limits: { ...limits(), resolutions: ['2K'] },
       routes: spec().routes.map(r => ({ ...r, costUnit: 'per_image', limits: { ...limits(), resolutions: ['2K'] } })) }; saveModelSpecification(s);
     const generate = vi.spyOn(adapters, 'generateSpecificationImage').mockRejectedValueOnce(new adapters.SpecificationUpstreamError('timeout', false, true));
@@ -345,6 +347,8 @@ describe('managed video execution', () => {
     } finally { time.mockRestore(); timer.mockRestore(); }
   });
   it.each(['completed', 'failed', 'rejected', 'uncertain-no-id'])('handles V6K unknown receipts in actual specification execution without failover or duplicate money movement: %s', async outcome => {
+    // This case exercises the administrator's manual-review policy.
+    vi.stubEnv('AUTO_REFUND_UNCONFIRMED_SUBMISSION', 'false');
     const l = { ...limits(), resolutions: ['480p'] };
     const c = { ...channel(1), type: 'zongheng-v6k', baseUrl: 'https://www.v6k.top', timeout: 120_000 };
     vi.mocked(ChannelService.getActiveChannels).mockReturnValue([c, channel(2)]);
@@ -392,6 +396,8 @@ describe('managed video execution', () => {
     timer.mockRestore();
   });
   it.each(['completed', 'rejected', 'unknown', 'request-id-only'])('uses the Haya model protocol in real specification execution: %s', async outcome => {
+    // This case exercises the administrator's manual-review policy.
+    vi.stubEnv('AUTO_REFUND_UNCONFIRMED_SUBMISSION', 'false');
     const id = HAYA_XG_SEEDANCE_20_MODEL;
     db.insert(models).values({ modelId: id, displayName: id, provider: 'haya', capabilities: '["video"]', isActive: 1 })
       .onConflictDoUpdate({ target: models.modelId, set: { isActive: 1 } }).run();
@@ -479,6 +485,8 @@ describe('managed video execution', () => {
     expect(db.select().from(users).where(eq(users.id, userId)).get()!.balance).toBe(100);
   });
   it('keeps uncertain submissions for review without creating a second task', async () => {
+    // This case exercises the administrator's manual-review policy.
+    vi.stubEnv('AUTO_REFUND_UNCONFIRMED_SUBMISSION', 'false');
     setup(); const submit = vi.spyOn(adapters, 'submitSpecificationVideo').mockRejectedValue(new adapters.SpecificationUpstreamError('gateway timeout', false, true));
     await handleSpecificationGeneration(req(), response(), 'video');
     expect(submit).toHaveBeenCalledTimes(1); const row = db.select().from(contents).all().at(-1)!;

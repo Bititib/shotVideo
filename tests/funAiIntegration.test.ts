@@ -38,7 +38,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', vi.fn(async () => discovery()));
   channelId = ChannelService.createChannel({ name: 'FunAI test', type: 'funai', baseUrl: 'https://ztyunjuan.com/v1/', apiKey: key });
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 afterAll(() => sqlite.close());
 const price = (id: string, billingType = 'per_call', amount = 2) => {
   db.update(models).set({ isActive: 1 }).where(eq(models.modelId, id)).run();
@@ -158,6 +158,8 @@ describe('FunAI channel in website generation and billing workflows', () => {
     expect(db.select().from(users).where(eq(users.id, userId)).get()?.balance).toBe(100);
   });
   it('holds uncertain submissions for review instead of submitting again or refunding', async () => {
+    // This case exercises the administrator's manual-review policy.
+    vi.stubEnv('AUTO_REFUND_UNCONFIRMED_SUBMISSION', 'false');
     await ChannelService.syncModels(channelId); price('funai-veo-3.1');
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('connection lost'); }));
     const res = response(); await handleSpecificationGeneration(req('funai-veo-3.1'), res, 'video');
