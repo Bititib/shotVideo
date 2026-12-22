@@ -10,11 +10,13 @@ import {
   createR2Bucket,
   deleteR2Bucket,
   ensureR2StorageTable,
+  getConfirmedR2ObjectUrl,
   getOrderedWritableR2Buckets,
   getR2FallbackUrl,
   getR2PublicConfig,
   invalidateR2ConfigCache,
   maskSecret,
+  mirrorFileToR2InBackground,
   parseListObjectsV2Xml,
   refreshR2BucketUsage,
   runR2BackfillSync,
@@ -402,6 +404,40 @@ describe('r2StorageService', () => {
       expect(ordered[1].id).toBe(b1.id);
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  it('returns confirmed R2 URL only after upload and optionally deletes local file after R2 mirror', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'r2-mirror-'));
+    const localVideo = path.join(tmpDir, 'fast.mp4');
+    await fs.writeFile(localVideo, Buffer.from('mp4-content'));
+
+    createR2Bucket({
+      name: '加速桶',
+      accountId: 'acc_fast_cdn_111',
+      bucket: 'fast-cdn-bucket',
+      accessKeyId: 'ak_fast_1',
+      secretAccessKey: 'secret_fast_1_aaaa',
+      publicBaseUrl: 'https://cmedia.zhubo.asia',
+      quotaGb: 10,
+      priority: 0,
+    });
+    saveR2Config({ enabled: true, storeUploads: true, deleteLocalAfterUpload: true });
+
+    // Before upload finishes, confirmed URL must be null so local disk serves without 404
+    expect(getConfirmedR2ObjectUrl('uploads/fast.mp4')).toBeNull();
+
+    const fetchMock = vi.fn(async () => new Response(null, { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      mirrorFileToR2InBackground(localVideo, 'uploads/fast.mp4', 'video/mp4');
+      await vi.waitFor(async () => {
+        expect(getConfirmedR2ObjectUrl('uploads/fast.mp4')).toBe('https://cmedia.zhubo.asia/uploads/fast.mp4');
+        await expect(fs.access(localVideo)).rejects.toThrow();
+      });
+    } finally {
+      vi.unstubAllGlobals();
+      await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });
 });

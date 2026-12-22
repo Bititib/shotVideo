@@ -389,6 +389,7 @@ export interface R2StoragePublicConfig {
   keyPrefix: string;
   storeReferences: boolean;
   storeUploads: boolean;
+  deleteLocalAfterUpload: boolean;
   allocationStrategy: R2AllocationStrategy;
   safetyThresholdPercent: number;
   autoFailover: boolean;
@@ -410,6 +411,7 @@ export interface UpdateR2StorageInput {
   keyPrefix?: string;
   storeReferences?: boolean;
   storeUploads?: boolean;
+  deleteLocalAfterUpload?: boolean;
   allocationStrategy?: R2AllocationStrategy;
   safetyThresholdPercent?: number;
   autoFailover?: boolean;

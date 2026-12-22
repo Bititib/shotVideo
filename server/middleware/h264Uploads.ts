@@ -15,7 +15,7 @@ export const h264Uploads = (root: string): RequestHandler => async (req, res, ne
     res.type(videoDeliveryContentType(compatible));
     res.sendFile(compatible, { cacheControl: false });
   } catch (error: any) {
-    if (error.code === 'ENOENT') { res.status(404).end(); return; }
+    if (error.code === 'ENOENT') { next(); return; }
     console.warn('[uploads] H.264 preparation failed:', error.message);
     res.status(502).json({ error: 'H.264 视频准备失败，请稍后重试' });
   }

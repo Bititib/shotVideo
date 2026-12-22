@@ -103,6 +103,7 @@ export default function StoragePage() {
   const [enabled, setEnabled] = useState(false);
   const [storeReferences, setStoreReferences] = useState(true);
   const [storeUploads, setStoreUploads] = useState(true);
+  const [deleteLocalAfterNewUpload, setDeleteLocalAfterNewUpload] = useState(false);
   const [allocationStrategy, setAllocationStrategy] = useState<R2AllocationStrategy>('lowest_usage_ratio');
   const [safetyThresholdPercent, setSafetyThresholdPercent] = useState(95);
   const [autoFailover, setAutoFailover] = useState(true);
@@ -124,6 +125,7 @@ export default function StoragePage() {
     setEnabled(Boolean(data.enabled));
     setStoreReferences(data.storeReferences !== false);
     setStoreUploads(data.storeUploads !== false);
+    setDeleteLocalAfterNewUpload(Boolean(data.deleteLocalAfterUpload));
     setAllocationStrategy(data.allocationStrategy || 'lowest_usage_ratio');
     setSafetyThresholdPercent(data.safetyThresholdPercent || 95);
     setAutoFailover(data.autoFailover !== false);
@@ -176,6 +178,7 @@ export default function StoragePage() {
         enabled,
         storeReferences,
         storeUploads,
+        deleteLocalAfterUpload: deleteLocalAfterNewUpload,
         allocationStrategy,
         safetyThresholdPercent,
         autoFailover,
@@ -614,15 +617,26 @@ export default function StoragePage() {
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-[var(--lx-border)] text-xs">
-            <label className="inline-flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={autoFailover}
-                onChange={(e) => setAutoFailover(e.target.checked)}
-                className="h-3.5 w-3.5 rounded accent-[var(--earth-primary)]"
-              />
-              <span className="text-[var(--lx-text)]">故障自动切换（单桶报错时自动顺延下一个健康桶并冷却 2 分钟）</span>
-            </label>
+            <div className="flex flex-col gap-1.5">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoFailover}
+                  onChange={(e) => setAutoFailover(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded accent-[var(--earth-primary)]"
+                />
+                <span className="text-[var(--lx-text)]">故障自动切换（单桶报错时自动顺延下一个健康桶并冷却 2 分钟）</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={deleteLocalAfterNewUpload}
+                  onChange={(e) => setDeleteLocalAfterNewUpload(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded accent-[var(--earth-primary)]"
+                />
+                <span className="text-[var(--lx-text)]">上传 R2 成功后自动删除服务器本地副本（播放已自动优先走 R2 302，勾选后可彻底省 VPS 硬盘）</span>
+              </label>
+            </div>
             <label className="inline-flex items-center gap-2 text-[var(--lx-muted)]">
               <span>安全水位线</span>
               <select

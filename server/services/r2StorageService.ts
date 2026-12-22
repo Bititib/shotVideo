@@ -75,6 +75,7 @@ export interface R2StoragePublicConfig {
   keyPrefix: string;
   storeReferences: boolean;
   storeUploads: boolean;
+  deleteLocalAfterUpload: boolean;
   allocationStrategy: R2AllocationStrategy;
   safetyThresholdPercent: number;
   autoFailover: boolean;
@@ -118,6 +119,7 @@ interface R2ConfigRow {
   key_prefix: string;
   store_references: number;
   store_uploads: number;
+  delete_local_after_upload?: number;
   allocation_strategy?: string;
   safety_threshold_percent?: number;
   auto_failover?: number;
@@ -150,6 +152,7 @@ let cachedSettings: {
   enabled: boolean;
   storeReferences: boolean;
   storeUploads: boolean;
+  deleteLocalAfterUpload: boolean;
   allocationStrategy: R2AllocationStrategy;
   safetyThresholdPercent: number;
   autoFailover: boolean;
@@ -196,6 +199,7 @@ export function ensureR2StorageTable(db: Database.Database = sqlite) {
       key_prefix TEXT NOT NULL DEFAULT '',
       store_references INTEGER NOT NULL DEFAULT 1,
       store_uploads INTEGER NOT NULL DEFAULT 1,
+      delete_local_after_upload INTEGER NOT NULL DEFAULT 0,
       allocation_strategy TEXT NOT NULL DEFAULT 'lowest_usage_ratio',
       safety_threshold_percent INTEGER NOT NULL DEFAULT 95,
       auto_failover INTEGER NOT NULL DEFAULT 1,
@@ -240,6 +244,9 @@ export function ensureR2StorageTable(db: Database.Database = sqlite) {
     }
     if (!names.has('auto_failover')) {
       db.exec('ALTER TABLE r2_storage_config ADD COLUMN auto_failover INTEGER NOT NULL DEFAULT 1');
+    }
+    if (!names.has('delete_local_after_upload')) {
+      db.exec('ALTER TABLE r2_storage_config ADD COLUMN delete_local_after_upload INTEGER NOT NULL DEFAULT 0');
     }
   } catch {
     // Non-critical migration guard
@@ -510,6 +517,7 @@ function getGlobalSettings(): {
   enabled: boolean;
   storeReferences: boolean;
   storeUploads: boolean;
+  deleteLocalAfterUpload: boolean;
   allocationStrategy: R2AllocationStrategy;
   safetyThresholdPercent: number;
   autoFailover: boolean;
@@ -525,6 +533,7 @@ function getGlobalSettings(): {
         enabled: Boolean(row.enabled),
         storeReferences: Boolean(row.store_references),
         storeUploads: Boolean(row.store_uploads),
+        deleteLocalAfterUpload: Boolean(row.delete_local_after_upload),
         allocationStrategy: normalizeAllocationStrategy(row.allocation_strategy),
         safetyThresholdPercent: normalizeSafetyThreshold(row.safety_threshold_percent),
         autoFailover: row.auto_failover === undefined ? true : Boolean(row.auto_failover),
@@ -542,6 +551,7 @@ function getGlobalSettings(): {
       enabled: envCfg.enabled,
       storeReferences: envCfg.storeReferences,
       storeUploads: envCfg.storeUploads,
+      deleteLocalAfterUpload: false,
       allocationStrategy: 'lowest_usage_ratio',
       safetyThresholdPercent: 95,
       autoFailover: true,
@@ -554,6 +564,7 @@ function getGlobalSettings(): {
     enabled: false,
     storeReferences: true,
     storeUploads: true,
+    deleteLocalAfterUpload: false,
     allocationStrategy: 'lowest_usage_ratio',
     safetyThresholdPercent: 95,
     autoFailover: true,
@@ -726,6 +737,7 @@ export function getR2PublicConfig(): R2StoragePublicConfig {
     keyPrefix: primary?.keyPrefix || '',
     storeReferences: settings.storeReferences,
     storeUploads: settings.storeUploads,
+    deleteLocalAfterUpload: settings.deleteLocalAfterUpload,
     allocationStrategy: settings.allocationStrategy,
     safetyThresholdPercent: settings.safetyThresholdPercent,
     autoFailover: settings.autoFailover,
@@ -748,6 +760,7 @@ export interface UpdateR2ConfigInput {
   keyPrefix?: string;
   storeReferences?: boolean;
   storeUploads?: boolean;
+  deleteLocalAfterUpload?: boolean;
   allocationStrategy?: R2AllocationStrategy;
   safetyThresholdPercent?: number;
   autoFailover?: boolean;
@@ -936,6 +949,9 @@ export function saveR2Config(input: UpdateR2ConfigInput): R2StoragePublicConfig 
   const nextEnabled = input.enabled !== undefined ? Boolean(input.enabled) : currentSettings.enabled;
   const nextStoreRefs = input.storeReferences !== undefined ? Boolean(input.storeReferences) : currentSettings.storeReferences;
   const nextStoreUploads = input.storeUploads !== undefined ? Boolean(input.storeUploads) : currentSettings.storeUploads;
+  const nextDeleteLocalAfterUpload = input.deleteLocalAfterUpload !== undefined
+    ? Boolean(input.deleteLocalAfterUpload)
+    : currentSettings.deleteLocalAfterUpload;
   const nextStrategy = input.allocationStrategy !== undefined
     ? normalizeAllocationStrategy(input.allocationStrategy)
     : currentSettings.allocationStrategy;
@@ -955,9 +971,9 @@ export function saveR2Config(input: UpdateR2ConfigInput): R2StoragePublicConfig 
     .prepare(
       `INSERT INTO r2_storage_config (
         id, enabled, account_id, access_key_id, secret_access_key, bucket,
-        public_base_url, key_prefix, store_references, store_uploads,
+        public_base_url, key_prefix, store_references, store_uploads, delete_local_after_upload,
         allocation_strategy, safety_threshold_percent, auto_failover, updated_at
-      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
       ON CONFLICT(id) DO UPDATE SET
         enabled = excluded.enabled,
         account_id = excluded.account_id,
@@ -968,6 +984,7 @@ export function saveR2Config(input: UpdateR2ConfigInput): R2StoragePublicConfig 
         key_prefix = excluded.key_prefix,
         store_references = excluded.store_references,
         store_uploads = excluded.store_uploads,
+        delete_local_after_upload = excluded.delete_local_after_upload,
         allocation_strategy = excluded.allocation_strategy,
         safety_threshold_percent = excluded.safety_threshold_percent,
         auto_failover = excluded.auto_failover,
@@ -983,6 +1000,7 @@ export function saveR2Config(input: UpdateR2ConfigInput): R2StoragePublicConfig 
       primary?.keyPrefix || '',
       nextStoreRefs ? 1 : 0,
       nextStoreUploads ? 1 : 0,
+      nextDeleteLocalAfterUpload ? 1 : 0,
       nextStrategy,
       nextSafetyThreshold,
       nextAutoFailover ? 1 : 0,
@@ -1267,9 +1285,34 @@ export function mirrorFileToR2InBackground(localPath: string, relativePath: stri
   void fs
     .readFile(localPath)
     .then((buf) => uploadBufferToR2(buf, relativePath, contentType))
+    .then(() => {
+      if (getGlobalSettings().deleteLocalAfterUpload) {
+        return fs.unlink(localPath).catch(() => {});
+      }
+    })
     .catch((err) => {
       console.warn(`[r2] 后台同步失败 (${relativePath}):`, err instanceof Error ? err.message : err);
     });
+}
+
+/**
+ * Returns the exact R2 public URL ONLY if this object has been confirmed uploaded
+ * to R2 (recorded in r2_object_locations). Safe for R2-first 302 redirects without
+ * risking 404s on freshly generated files still uploading in the background.
+ */
+export function getConfirmedR2ObjectUrl(relativePath: string): string | null {
+  const settings = getGlobalSettings();
+  if (!settings.enabled) return null;
+  const cleanRel = relativePath.replace(/^\/+/, '');
+  try {
+    ensureR2StorageTable(sqlite);
+    const located = sqlite
+      .prepare('SELECT public_url FROM r2_object_locations WHERE relative_path = ?')
+      .get(cleanRel) as { public_url: string } | undefined;
+    return located?.public_url || null;
+  } catch {
+    return null;
+  }
 }
 
 export function getR2FallbackUrl(relativePath: string): string | null {
