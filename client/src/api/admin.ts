@@ -269,7 +269,56 @@ export const adminApi = {
   updateFeedback(id: number, data: { status?: string; adminNote?: string }) {
     return api.put<any>(`/admin/feedback/${id}`, data);
   },
+
+  // Cloudflare R2 存储配置
+  getR2StorageConfig() {
+    return api.get<R2StoragePublicConfig>('/admin/storage/r2');
+  },
+  updateR2StorageConfig(data: UpdateR2StorageInput) {
+    return api.put<{ message: string; config: R2StoragePublicConfig }>('/admin/storage/r2', data);
+  },
+  testR2StorageConfig(data: UpdateR2StorageInput) {
+    return api.post<R2ConnectionTestResult>('/admin/storage/r2/test', data);
+  },
 };
+
+export interface R2StoragePublicConfig {
+  enabled: boolean;
+  configured: boolean;
+  activeSource: 'db' | 'env' | 'none';
+  accountId: string;
+  accessKeyId: string;
+  hasSecretAccessKey: boolean;
+  secretAccessKeyMasked: string;
+  bucket: string;
+  publicBaseUrl: string;
+  keyPrefix: string;
+  storeReferences: boolean;
+  storeUploads: boolean;
+  updatedAt: string | null;
+}
+
+export interface UpdateR2StorageInput {
+  enabled?: boolean;
+  accountId?: string;
+  accessKeyId?: string;
+  secretAccessKey?: string;
+  bucket?: string;
+  publicBaseUrl?: string;
+  keyPrefix?: string;
+  storeReferences?: boolean;
+  storeUploads?: boolean;
+}
+
+export interface R2ConnectionTestResult {
+  ok: boolean;
+  bucketOk: boolean;
+  uploadOk: boolean;
+  publicUrlOk: boolean | null;
+  latencyMs: number;
+  message: string;
+  publicTestUrl?: string;
+}
 
 /** 公开接口 - 不需要登录 */
 export async function getPublicSettings(): Promise<Record<string, string>> {

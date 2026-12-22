@@ -11,6 +11,7 @@ import { pipeline } from 'node:stream/promises';
 import { authMiddleware, AuthRequest } from '../middleware/auth.js';
 import { adminMiddleware } from '../middleware/admin.js';
 import { AdminService } from '../services/adminService.js';
+import { getR2PublicConfig, saveR2Config, testR2Connection } from '../services/r2StorageService.js';
 import { UserModelSettingsService } from '../services/userModelSettingsService.js';
 import { OrgService } from '../services/orgService.js';
 import { FeedbackService } from '../services/feedbackService.js';
@@ -268,6 +269,33 @@ router.put('/settings', async (req: AuthRequest, res: Response) => {
     res.json({ message: '更新成功' });
   } catch (err: any) {
     res.status(err.status || 500).json({ error: err.message || '更新失败' });
+  }
+});
+
+// ============ Cloudflare R2 存储配置 ============
+router.get('/storage/r2', async (_req: AuthRequest, res: Response) => {
+  try {
+    res.json(getR2PublicConfig());
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || '获取 R2 存储配置失败' });
+  }
+});
+
+router.put('/storage/r2', async (req: AuthRequest, res: Response) => {
+  try {
+    const updated = saveR2Config(req.body || {});
+    res.json({ message: 'R2 存储配置已保存', config: updated });
+  } catch (err: any) {
+    res.status(err.status || 500).json({ error: err.message || '保存 R2 存储配置失败' });
+  }
+});
+
+router.post('/storage/r2/test', async (req: AuthRequest, res: Response) => {
+  try {
+    const result = await testR2Connection(req.body || {});
+    res.status(result.ok ? 200 : 400).json(result);
+  } catch (err: any) {
+    res.status(500).json({ ok: false, message: err.message || 'R2 连接测试失败' });
   }
 });
 

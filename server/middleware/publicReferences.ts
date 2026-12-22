@@ -1,5 +1,6 @@
 import express from 'express';
 import { publicReferenceRoot } from '../services/publicReferenceService.js';
+import { getR2FallbackUrl } from '../services/r2StorageService.js';
 
 /** Read-only public delivery; no directory listing, arbitrary paths or writes. */
 export const publicReferences = () => {
@@ -14,6 +15,10 @@ export const publicReferences = () => {
     next();
   });
   router.use(express.static(publicReferenceRoot(), { index: false, redirect: false, maxAge: '1d', immutable: true }));
-  router.use((_req, res) => { res.status(404).end(); });
+  router.use((req, res) => {
+    const r2Url = getR2FallbackUrl(`reference-assets${req.path}`);
+    if (r2Url) { res.redirect(302, r2Url); return; }
+    res.status(404).end();
+  });
   return router;
 };

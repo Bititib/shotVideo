@@ -8,6 +8,7 @@ import { ensureUserModelTables } from './userModelMigration.js';
 import { migrateMjNaming } from './mjNamingMigration.js';
 import { ensureSkillsTable } from './skillsTable.js';
 import { ensureShowcaseTable } from './showcaseTable.js';
+import { ensureR2StorageTable } from '../services/r2StorageService.js';
 
 const dataDir = path.resolve(process.cwd(), 'data');
 if (!fs.existsSync(dataDir)) {
@@ -150,5 +151,6 @@ migrateMjNaming(sqlite);
 ensureFundLedger(sqlite);
 ensureSkillsTable(sqlite);
 ensureShowcaseTable(sqlite);
+ensureR2StorageTable(sqlite);
 export const db = drizzle(sqlite, { schema });
 export { sqlite };

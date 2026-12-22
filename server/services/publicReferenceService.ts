@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { detectedMediaMime } from './privateMediaStore.js';
+import { isR2ActiveForReferences, uploadBufferToR2 } from './r2StorageService.js';
 
 const extensions: Record<string, string> = {
   'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/avif': 'avif',
@@ -51,6 +52,24 @@ export function publishReferenceBytes(bytes: Buffer, declaredMime: string, base?
   if (published.size >= 1000) published.delete(published.keys().next().value!);
   published.set(key, filename);
   return `${origin}/reference-assets/${filename}`;
+}
+
+/**
+ * Async variant that also uploads reference bytes to Cloudflare R2 when enabled
+ * in admin storage settings, returning the global R2 public URL directly so
+ * upstream gateways can fetch references without hitting the origin VPS.
+ */
+export async function publishReferenceBytesAsync(bytes: Buffer, declaredMime: string, base?: string): Promise<string> {
+  const localUrl = publishReferenceBytes(bytes, declaredMime, base);
+  if (!isR2ActiveForReferences()) return localUrl;
+  const filename = localUrl.slice(localUrl.lastIndexOf('/') + 1);
+  const mime = detectedMediaMime(bytes, declaredMime) || declaredMime || 'application/octet-stream';
+  try {
+    return await uploadBufferToR2(bytes, `reference-assets/${filename}`, mime);
+  } catch (err) {
+    console.warn(`[r2] 参考素材上传失败，回退至源站地址 (${filename}):`, err instanceof Error ? err.message : err);
+    return localUrl;
+  }
 }
 
 /** Keep external URLs intact; publish inline and authorized local uploads as

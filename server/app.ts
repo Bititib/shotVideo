@@ -48,6 +48,7 @@ import showcaseRoutes from './routes/showcase.js';
 import { pluginUpdateRouter } from './routes/pluginUpdates.js';
 
 import { AdminService } from './services/adminService.js';
+import { getR2FallbackUrl } from './services/r2StorageService.js';
 
 // 认证接口限流：提升限流门槛，防止代理 IP 共享导致误封锁
 const authLimiter = rateLimit({
@@ -91,9 +92,17 @@ export async function createApp() {
   if (!fs.existsSync(uploadDir)) {
     fs.mkdirSync(uploadDir, { recursive: true });
   }
+  const r2UploadFallback: express.RequestHandler = (req, res) => {
+    const cleanPath = req.path.replace(/^\/+/, '');
+    if (cleanPath && !cleanPath.includes('..') && !cleanPath.includes('\\')) {
+      const r2Url = getR2FallbackUrl(`uploads/${cleanPath}`);
+      if (r2Url) { res.redirect(302, r2Url); return; }
+    }
+    res.status(404).end();
+  };
   // Completed video results are public; other uploads still require authorization.
-  app.use('/uploads', protectUploads, mediaPreviews(uploadDir), h264Uploads(uploadDir), express.static(uploadDir, { fallthrough:false, cacheControl:false }));
-  app.use('/api/uploads', protectUploads, mediaPreviews(uploadDir), h264Uploads(uploadDir), express.static(uploadDir, { fallthrough:false, cacheControl:false }));
+  app.use('/uploads', protectUploads, mediaPreviews(uploadDir), h264Uploads(uploadDir), express.static(uploadDir, { fallthrough:true, cacheControl:false }), r2UploadFallback);
+  app.use('/api/uploads', protectUploads, mediaPreviews(uploadDir), h264Uploads(uploadDir), express.static(uploadDir, { fallthrough:true, cacheControl:false }), r2UploadFallback);
 
   // OpenAI 兼容代理层（不走 /api 前缀）
   app.use('/v1', privateReferences, v1Routes);

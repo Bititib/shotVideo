@@ -3,7 +3,7 @@ import BrandMark from '../../components/BrandMark';
 import React, { Suspense } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../../stores/authStore';
-import { LayoutDashboard, Users, Star, Cpu, ArrowLeft, LogOut, Radio, Key, Coins, Building2, Film, MessageSquareWarning, Sparkles, Radar, Ticket, ListChecks, AlertCircle, ReceiptText, Zap } from 'lucide-react';
+import { LayoutDashboard, Users, Star, Cpu, ArrowLeft, LogOut, Radio, Key, Coins, Building2, Film, MessageSquareWarning, Sparkles, Radar, Ticket, ListChecks, AlertCircle, ReceiptText, Zap, Cloud } from 'lucide-react';
 
 type AdminNavItem = { to: string; icon: typeof LayoutDashboard; label: string; end?: boolean };
 type AdminNavGroup = { title: string; items: AdminNavItem[] };
@@ -48,6 +48,7 @@ const adminNavGroups: AdminNavGroup[] = [
     items: [
       { to: '/admin/contents', icon: Film, label: '内容管理' },
       { to: '/admin/skills', icon: Zap, label: 'Skill 与广场' },
+      { to: '/admin/storage', icon: Cloud, label: 'R2 存储配置' },
       { to: '/admin/feedback', icon: MessageSquareWarning, label: '故障反馈' },
     ],
   },
@@ -70,6 +71,7 @@ const adminPagePreloads: Record<string, () => Promise<unknown>> = {
   '/admin/tokens': () => import('./TokensPage'),
   '/admin/contents': () => import('./ContentsPage'),
   '/admin/skills': () => import('./AdminSkillsPage'),
+  '/admin/storage': () => import('./StoragePage'),
   '/admin/feedback': () => import('./FeedbackPage'),
 };
 

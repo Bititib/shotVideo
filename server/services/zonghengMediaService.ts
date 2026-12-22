@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { publishReferenceBytes } from './publicReferenceService.js';
+import { publishReferenceBytesAsync } from './publicReferenceService.js';
 import type { ZonghengProtocol } from './zonghengProtocol.js';
 export type ZonghengMediaKind = 'image' | 'video' | 'audio';
 export interface ZonghengMediaOptions { baseUrl: string; apiKey: string; publicBaseUrl: string; uploadsRoot?: string; timeout?: number; protocol?: ZonghengProtocol }
@@ -50,7 +50,7 @@ export async function prepareZonghengMedia(sources: string[], kind: ZonghengMedi
   for (const source of sources) {
     const media = await readMedia(source, kind, options);
     if (media.url) { urls.push(media.url); continue; }
-    urls.push(publicUrl(publishReferenceBytes(media.bytes!, media.mime!, options.publicBaseUrl)));
+    urls.push(publicUrl(await publishReferenceBytesAsync(media.bytes!, media.mime!, options.publicBaseUrl)));
   }
   return urls;
 }

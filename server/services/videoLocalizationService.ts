@@ -13,6 +13,7 @@ import { responseDiagnostic } from './upstreamDiagnostic.js';
 import { isApipathChannel } from './apipathAdapter.js';
 import { fetchApipathVideoContent } from './apipathVideoContent.js';
 import { isMegabyChannel, megabyContentUrl, fetchMegabyVideoContent, readMegabyJson } from './megabyVideoAdapter.js';
+import { mirrorFileToR2InBackground } from './r2StorageService.js';
 import { zonghengTaskUrl } from './zonghengAdapter.js';
 import { fetchV6kVideoContent } from './v6kVideoContent.js';
 import { isAsyncVideoChannel, resolveAsyncVideoUrl } from './asyncVideoAdapter.js';
@@ -186,7 +187,9 @@ export async function downloadAndLocalizeVideo(
     fs.writeFileSync(tempPath, buffer);
     fs.renameSync(tempPath, finalPath);
     const compatiblePath = await prepareVideoForDelivery(finalPath);
-    return localVideoUrl(compatiblePath);
+    const localUrl = localVideoUrl(compatiblePath);
+    mirrorFileToR2InBackground(compatiblePath, localUrl.replace(/^\/+/, ''), extension === 'webm' ? 'video/webm' : 'video/mp4');
+    return localUrl;
   } finally {
     if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
   }
