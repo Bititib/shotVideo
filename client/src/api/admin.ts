@@ -374,6 +374,8 @@ export interface R2BucketUsageResult {
   checkedAt: string;
 }
 
+export type R2AllocationStrategy = 'lowest_usage_ratio' | 'most_free' | 'priority_fill';
+
 export interface R2StoragePublicConfig {
   enabled: boolean;
   configured: boolean;
@@ -387,6 +389,10 @@ export interface R2StoragePublicConfig {
   keyPrefix: string;
   storeReferences: boolean;
   storeUploads: boolean;
+  allocationStrategy: R2AllocationStrategy;
+  safetyThresholdPercent: number;
+  autoFailover: boolean;
+  recommendedBucketId: number | null;
   updatedAt: string | null;
   buckets: R2BucketPublic[];
   totalQuotaBytes: number;
@@ -404,6 +410,9 @@ export interface UpdateR2StorageInput {
   keyPrefix?: string;
   storeReferences?: boolean;
   storeUploads?: boolean;
+  allocationStrategy?: R2AllocationStrategy;
+  safetyThresholdPercent?: number;
+  autoFailover?: boolean;
 }
 
 export interface R2ConnectionTestResult {

@@ -60,6 +60,8 @@ export interface R2BucketPublic {
   updatedAt: string;
 }
 
+export type R2AllocationStrategy = 'lowest_usage_ratio' | 'most_free' | 'priority_fill';
+
 export interface R2StoragePublicConfig {
   enabled: boolean;
   configured: boolean;
@@ -73,6 +75,10 @@ export interface R2StoragePublicConfig {
   keyPrefix: string;
   storeReferences: boolean;
   storeUploads: boolean;
+  allocationStrategy: R2AllocationStrategy;
+  safetyThresholdPercent: number;
+  autoFailover: boolean;
+  recommendedBucketId: number | null;
   updatedAt: string | null;
   buckets: R2BucketPublic[];
   totalQuotaBytes: number;
@@ -112,6 +118,9 @@ interface R2ConfigRow {
   key_prefix: string;
   store_references: number;
   store_uploads: number;
+  allocation_strategy?: string;
+  safety_threshold_percent?: number;
+  auto_failover?: number;
   updated_at: string;
 }
 
@@ -135,8 +144,44 @@ interface R2BucketRow {
 }
 
 const GB = 1024 * 1024 * 1024;
-let cachedSettings: { enabled: boolean; storeReferences: boolean; storeUploads: boolean; updatedAt: string | null; source: 'db' | 'env' | 'none' } | null = null;
+const BUCKET_FAILOVER_COOLDOWN_MS = 120_000;
+const bucketCooldownUntil = new Map<number, number>();
+let cachedSettings: {
+  enabled: boolean;
+  storeReferences: boolean;
+  storeUploads: boolean;
+  allocationStrategy: R2AllocationStrategy;
+  safetyThresholdPercent: number;
+  autoFailover: boolean;
+  updatedAt: string | null;
+  source: 'db' | 'env' | 'none';
+} | null = null;
 let cachedBuckets: R2BucketRecord[] | null = null;
+
+function normalizeAllocationStrategy(raw: unknown): R2AllocationStrategy {
+  if (raw === 'most_free' || raw === 'priority_fill' || raw === 'lowest_usage_ratio') return raw;
+  return 'lowest_usage_ratio';
+}
+
+function normalizeSafetyThreshold(raw: unknown): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return 95;
+  return Math.min(100, Math.max(50, Math.round(num)));
+}
+
+export function clearR2BucketCooldowns() {
+  bucketCooldownUntil.clear();
+}
+
+function isBucketInCooldown(bucketId: number, now = Date.now()): boolean {
+  const until = bucketCooldownUntil.get(bucketId);
+  if (!until) return false;
+  if (now >= until) {
+    bucketCooldownUntil.delete(bucketId);
+    return false;
+  }
+  return true;
+}
 
 export function ensureR2StorageTable(db: Database.Database = sqlite) {
   db.exec(`
@@ -151,6 +196,9 @@ export function ensureR2StorageTable(db: Database.Database = sqlite) {
       key_prefix TEXT NOT NULL DEFAULT '',
       store_references INTEGER NOT NULL DEFAULT 1,
       store_uploads INTEGER NOT NULL DEFAULT 1,
+      allocation_strategy TEXT NOT NULL DEFAULT 'lowest_usage_ratio',
+      safety_threshold_percent INTEGER NOT NULL DEFAULT 95,
+      auto_failover INTEGER NOT NULL DEFAULT 1,
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE TABLE IF NOT EXISTS r2_storage_buckets (
@@ -179,6 +227,23 @@ export function ensureR2StorageTable(db: Database.Database = sqlite) {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
   `);
+
+  // Safe additive column migrations for existing databases
+  try {
+    const cols = db.prepare('PRAGMA table_info(r2_storage_config)').all() as Array<{ name: string }>;
+    const names = new Set(cols.map((c) => c.name));
+    if (!names.has('allocation_strategy')) {
+      db.exec("ALTER TABLE r2_storage_config ADD COLUMN allocation_strategy TEXT NOT NULL DEFAULT 'lowest_usage_ratio'");
+    }
+    if (!names.has('safety_threshold_percent')) {
+      db.exec('ALTER TABLE r2_storage_config ADD COLUMN safety_threshold_percent INTEGER NOT NULL DEFAULT 95');
+    }
+    if (!names.has('auto_failover')) {
+      db.exec('ALTER TABLE r2_storage_config ADD COLUMN auto_failover INTEGER NOT NULL DEFAULT 1');
+    }
+  } catch {
+    // Non-critical migration guard
+  }
 
   // One-time lossless migration from legacy single-row r2_storage_config into r2_storage_buckets
   try {
@@ -441,7 +506,16 @@ export function listR2Buckets(): R2BucketRecord[] {
   }
 }
 
-function getGlobalSettings(): { enabled: boolean; storeReferences: boolean; storeUploads: boolean; updatedAt: string | null; source: 'db' | 'env' | 'none' } {
+function getGlobalSettings(): {
+  enabled: boolean;
+  storeReferences: boolean;
+  storeUploads: boolean;
+  allocationStrategy: R2AllocationStrategy;
+  safetyThresholdPercent: number;
+  autoFailover: boolean;
+  updatedAt: string | null;
+  source: 'db' | 'env' | 'none';
+} {
   if (cachedSettings) return cachedSettings;
   try {
     ensureR2StorageTable(sqlite);
@@ -451,6 +525,9 @@ function getGlobalSettings(): { enabled: boolean; storeReferences: boolean; stor
         enabled: Boolean(row.enabled),
         storeReferences: Boolean(row.store_references),
         storeUploads: Boolean(row.store_uploads),
+        allocationStrategy: normalizeAllocationStrategy(row.allocation_strategy),
+        safetyThresholdPercent: normalizeSafetyThreshold(row.safety_threshold_percent),
+        autoFailover: row.auto_failover === undefined ? true : Boolean(row.auto_failover),
         updatedAt: row.updated_at || null,
         source: 'db',
       };
@@ -465,6 +542,9 @@ function getGlobalSettings(): { enabled: boolean; storeReferences: boolean; stor
       enabled: envCfg.enabled,
       storeReferences: envCfg.storeReferences,
       storeUploads: envCfg.storeUploads,
+      allocationStrategy: 'lowest_usage_ratio',
+      safetyThresholdPercent: 95,
+      autoFailover: true,
       updatedAt: null,
       source: 'env',
     };
@@ -474,52 +554,110 @@ function getGlobalSettings(): { enabled: boolean; storeReferences: boolean; stor
     enabled: false,
     storeReferences: true,
     storeUploads: true,
+    allocationStrategy: 'lowest_usage_ratio',
+    safetyThresholdPercent: 95,
+    autoFailover: true,
     updatedAt: null,
     source: 'none',
   };
   return cachedSettings;
 }
 
+function compareBucketsByStrategy(a: R2BucketRecord, b: R2BucketRecord, strategy: R2AllocationStrategy): number {
+  const quotaA = Math.max(1, Math.round(a.quotaGb * GB));
+  const quotaB = Math.max(1, Math.round(b.quotaGb * GB));
+  const remA = quotaA - a.usedBytes;
+  const remB = quotaB - b.usedBytes;
+
+  if (strategy === 'most_free') {
+    if (remB !== remA) return remB - remA;
+    if (a.priority !== b.priority) return a.priority - b.priority;
+    return a.id - b.id;
+  }
+
+  if (strategy === 'lowest_usage_ratio') {
+    const ratioA = a.usedBytes / quotaA;
+    const ratioB = b.usedBytes / quotaB;
+    if (Math.abs(ratioA - ratioB) > 1e-6) return ratioA - ratioB;
+    if (remB !== remA) return remB - remA;
+    if (a.priority !== b.priority) return a.priority - b.priority;
+    return a.id - b.id;
+  }
+
+  // priority_fill
+  if (a.priority !== b.priority) return a.priority - b.priority;
+  return a.id - b.id;
+}
+
 /**
- * Selects the best active R2 bucket for a new upload:
- * 1. Highest-priority active bucket whose usedBytes + incomingBytes fits within its quotaGb.
- * 2. If all active buckets are over quota, picks the active bucket with the largest remaining headroom.
+ * Returns active R2 buckets ordered for smart upload allocation & automatic failover:
+ * Tier 1: Healthy (not in cooldown) & within safety watermark (quotaGb * safetyThresholdPercent%).
+ * Tier 2: Healthy & above safety watermark (sorted by largest remaining headroom as overflow fallback).
+ * Tier 3: Recently failed (in cooldown) buckets as last-resort fallback.
  */
-export function selectWritableR2Bucket(incomingBytes = 0): R2BucketRecord | null {
+export function getOrderedWritableR2Buckets(
+  incomingBytes = 0,
+  overrides?: { strategy?: R2AllocationStrategy; safetyThresholdPercent?: number },
+): R2BucketRecord[] {
   const active = listR2Buckets().filter((b) => b.isActive && isR2BucketConfigured(b));
   if (active.length === 0) {
     const envCfg = loadEnvConfig();
     if (envCfg && isR2BucketConfigured(envCfg)) {
-      return {
-        id: 0,
-        name: envCfg.bucket || '环境变量 R2',
-        accountId: envCfg.accountId,
-        accessKeyId: envCfg.accessKeyId,
-        secretAccessKey: envCfg.secretAccessKey,
-        bucket: envCfg.bucket,
-        publicBaseUrl: envCfg.publicBaseUrl,
-        keyPrefix: envCfg.keyPrefix,
-        quotaGb: 10,
-        usedBytes: 0,
-        objectCount: 0,
-        lastUsageCheckedAt: null,
-        isActive: true,
-        priority: 0,
-        createdAt: '',
-        updatedAt: '',
-      };
+      return [
+        {
+          id: 0,
+          name: envCfg.bucket || '环境变量 R2',
+          accountId: envCfg.accountId,
+          accessKeyId: envCfg.accessKeyId,
+          secretAccessKey: envCfg.secretAccessKey,
+          bucket: envCfg.bucket,
+          publicBaseUrl: envCfg.publicBaseUrl,
+          keyPrefix: envCfg.keyPrefix,
+          quotaGb: 10,
+          usedBytes: 0,
+          objectCount: 0,
+          lastUsageCheckedAt: null,
+          isActive: true,
+          priority: 0,
+          createdAt: '',
+          updatedAt: '',
+        },
+      ];
     }
-    return null;
+    return [];
   }
 
-  const fits = active.find((b) => b.usedBytes + incomingBytes <= Math.round(b.quotaGb * GB));
-  if (fits) return fits;
+  const settings = getGlobalSettings();
+  const strategy = overrides?.strategy ?? settings.allocationStrategy;
+  const thresholdPct = normalizeSafetyThreshold(overrides?.safetyThresholdPercent ?? settings.safetyThresholdPercent);
+  const now = Date.now();
 
-  return [...active].sort((a, b) => {
-    const remA = Math.round(a.quotaGb * GB) - a.usedBytes;
-    const remB = Math.round(b.quotaGb * GB) - b.usedBytes;
-    return remB - remA;
-  })[0];
+  const healthyWithinWatermark: R2BucketRecord[] = [];
+  const healthyOverflow: R2BucketRecord[] = [];
+  const cooledDown: R2BucketRecord[] = [];
+
+  for (const b of active) {
+    if (isBucketInCooldown(b.id, now)) {
+      cooledDown.push(b);
+      continue;
+    }
+    const safeLimitBytes = Math.round(b.quotaGb * GB * (thresholdPct / 100));
+    if (b.usedBytes + incomingBytes <= safeLimitBytes) {
+      healthyWithinWatermark.push(b);
+    } else {
+      healthyOverflow.push(b);
+    }
+  }
+
+  healthyWithinWatermark.sort((a, b) => compareBucketsByStrategy(a, b, strategy));
+  healthyOverflow.sort((a, b) => compareBucketsByStrategy(a, b, 'most_free'));
+  cooledDown.sort((a, b) => compareBucketsByStrategy(a, b, strategy));
+
+  return [...healthyWithinWatermark, ...healthyOverflow, ...cooledDown];
+}
+
+export function selectWritableR2Bucket(incomingBytes = 0): R2BucketRecord | null {
+  return getOrderedWritableR2Buckets(incomingBytes)[0] ?? null;
 }
 
 export function getR2Config(): R2StorageConfig {
@@ -573,10 +711,11 @@ export function getR2PublicConfig(): R2StoragePublicConfig {
   const totalQuotaBytes = activeBuckets.reduce((sum, b) => sum + b.quotaBytes, 0);
   const totalUsedBytes = activeBuckets.reduce((sum, b) => sum + b.usedBytes, 0);
   const totalRemainingBytes = Math.max(0, totalQuotaBytes - totalUsedBytes);
+  const recommended = selectWritableR2Bucket(0);
 
   return {
     enabled: settings.enabled,
-    configured: activeBuckets.length > 0 || Boolean(selectWritableR2Bucket(0)),
+    configured: activeBuckets.length > 0 || Boolean(recommended),
     activeSource: buckets.length > 0 ? 'db' : settings.source,
     accountId: primary?.accountId || '',
     accessKeyId: primary?.accessKeyId || '',
@@ -587,6 +726,10 @@ export function getR2PublicConfig(): R2StoragePublicConfig {
     keyPrefix: primary?.keyPrefix || '',
     storeReferences: settings.storeReferences,
     storeUploads: settings.storeUploads,
+    allocationStrategy: settings.allocationStrategy,
+    safetyThresholdPercent: settings.safetyThresholdPercent,
+    autoFailover: settings.autoFailover,
+    recommendedBucketId: recommended && recommended.id > 0 ? recommended.id : null,
     updatedAt: settings.updatedAt,
     buckets,
     totalQuotaBytes,
@@ -605,6 +748,9 @@ export interface UpdateR2ConfigInput {
   keyPrefix?: string;
   storeReferences?: boolean;
   storeUploads?: boolean;
+  allocationStrategy?: R2AllocationStrategy;
+  safetyThresholdPercent?: number;
+  autoFailover?: boolean;
 }
 
 export interface UpsertR2BucketInput {
@@ -790,6 +936,15 @@ export function saveR2Config(input: UpdateR2ConfigInput): R2StoragePublicConfig 
   const nextEnabled = input.enabled !== undefined ? Boolean(input.enabled) : currentSettings.enabled;
   const nextStoreRefs = input.storeReferences !== undefined ? Boolean(input.storeReferences) : currentSettings.storeReferences;
   const nextStoreUploads = input.storeUploads !== undefined ? Boolean(input.storeUploads) : currentSettings.storeUploads;
+  const nextStrategy = input.allocationStrategy !== undefined
+    ? normalizeAllocationStrategy(input.allocationStrategy)
+    : currentSettings.allocationStrategy;
+  const nextSafetyThreshold = input.safetyThresholdPercent !== undefined
+    ? normalizeSafetyThreshold(input.safetyThresholdPercent)
+    : currentSettings.safetyThresholdPercent;
+  const nextAutoFailover = input.autoFailover !== undefined
+    ? Boolean(input.autoFailover)
+    : currentSettings.autoFailover;
 
   if (nextEnabled && !selectWritableR2Bucket(0)) {
     throw Object.assign(new Error('启用 R2 前请至少添加并启用一个完整的 R2 存储桶'), { status: 400 });
@@ -800,8 +955,9 @@ export function saveR2Config(input: UpdateR2ConfigInput): R2StoragePublicConfig 
     .prepare(
       `INSERT INTO r2_storage_config (
         id, enabled, account_id, access_key_id, secret_access_key, bucket,
-        public_base_url, key_prefix, store_references, store_uploads, updated_at
-      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+        public_base_url, key_prefix, store_references, store_uploads,
+        allocation_strategy, safety_threshold_percent, auto_failover, updated_at
+      ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
       ON CONFLICT(id) DO UPDATE SET
         enabled = excluded.enabled,
         account_id = excluded.account_id,
@@ -812,6 +968,9 @@ export function saveR2Config(input: UpdateR2ConfigInput): R2StoragePublicConfig 
         key_prefix = excluded.key_prefix,
         store_references = excluded.store_references,
         store_uploads = excluded.store_uploads,
+        allocation_strategy = excluded.allocation_strategy,
+        safety_threshold_percent = excluded.safety_threshold_percent,
+        auto_failover = excluded.auto_failover,
         updated_at = datetime('now')`,
     )
     .run(
@@ -824,6 +983,9 @@ export function saveR2Config(input: UpdateR2ConfigInput): R2StoragePublicConfig 
       primary?.keyPrefix || '',
       nextStoreRefs ? 1 : 0,
       nextStoreUploads ? 1 : 0,
+      nextStrategy,
+      nextSafetyThreshold,
+      nextAutoFailover ? 1 : 0,
     );
 
   invalidateR2ConfigCache();
@@ -978,58 +1140,104 @@ export async function uploadBufferToR2(
   contentType: string,
   options: { cacheControl?: string; configOverride?: R2StorageConfig; bucketId?: number; timeoutMs?: number } = {},
 ): Promise<string> {
-  const selectedBucket = options.configOverride
-    ? null
-    : options.bucketId
-      ? listR2Buckets().find((b) => b.id === options.bucketId) || null
-      : selectWritableR2Bucket(buffer.length);
+  const candidates: Array<{ bucketId: number; cfg: R2StorageConfig }> = [];
 
-  const cfg: R2StorageConfig = options.configOverride
-    ?? (selectedBucket
-      ? {
+  if (options.configOverride) {
+    candidates.push({ bucketId: 0, cfg: options.configOverride });
+  } else if (options.bucketId) {
+    const explicit = listR2Buckets().find((b) => b.id === options.bucketId);
+    if (explicit && isR2BucketConfigured(explicit)) {
+      candidates.push({
+        bucketId: explicit.id,
+        cfg: {
           enabled: true,
-          accountId: selectedBucket.accountId,
-          accessKeyId: selectedBucket.accessKeyId,
-          secretAccessKey: selectedBucket.secretAccessKey,
-          bucket: selectedBucket.bucket,
-          publicBaseUrl: selectedBucket.publicBaseUrl,
-          keyPrefix: selectedBucket.keyPrefix,
+          accountId: explicit.accountId,
+          accessKeyId: explicit.accessKeyId,
+          secretAccessKey: explicit.secretAccessKey,
+          bucket: explicit.bucket,
+          publicBaseUrl: explicit.publicBaseUrl,
+          keyPrefix: explicit.keyPrefix,
           storeReferences: true,
           storeUploads: true,
-        }
-      : getR2Config());
+        },
+      });
+    }
+  } else {
+    const settings = getGlobalSettings();
+    const ordered = getOrderedWritableR2Buckets(buffer.length);
+    const list = settings.autoFailover ? ordered : ordered.slice(0, 1);
+    for (const b of list) {
+      candidates.push({
+        bucketId: b.id,
+        cfg: {
+          enabled: true,
+          accountId: b.accountId,
+          accessKeyId: b.accessKeyId,
+          secretAccessKey: b.secretAccessKey,
+          bucket: b.bucket,
+          publicBaseUrl: b.publicBaseUrl,
+          keyPrefix: b.keyPrefix,
+          storeReferences: true,
+          storeUploads: true,
+        },
+      });
+    }
+    if (candidates.length === 0) {
+      const fallbackCfg = getR2Config();
+      if (isR2BucketConfigured(fallbackCfg)) {
+        candidates.push({ bucketId: 0, cfg: fallbackCfg });
+      }
+    }
+  }
 
-  if (!isR2BucketConfigured(cfg)) {
+  if (candidates.length === 0) {
     throw new Error('R2 存储尚未完成配置');
   }
-  const objectKey = buildR2ObjectKey(relativePath, cfg.keyPrefix);
-  const signed = signR2Request({
-    method: 'PUT',
-    accountId: cfg.accountId,
-    accessKeyId: cfg.accessKeyId,
-    secretAccessKey: cfg.secretAccessKey,
-    bucket: cfg.bucket,
-    objectKey,
-    body: buffer,
-    contentType: contentType || 'application/octet-stream',
-    cacheControl: options.cacheControl || 'public, max-age=31536000, immutable',
-  });
 
-  const res = await fetch(signed.url, {
-    method: 'PUT',
-    headers: signed.headers,
-    body: new Uint8Array(buffer),
-    signal: AbortSignal.timeout(options.timeoutMs ?? 60_000),
-  });
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(`R2 上传失败 (HTTP ${res.status})${errText ? `: ${errText.slice(0, 180)}` : ''}`);
+  let lastError: Error | null = null;
+  for (let i = 0; i < candidates.length; i++) {
+    const { bucketId, cfg } = candidates[i];
+    if (!isR2BucketConfigured(cfg)) continue;
+    const objectKey = buildR2ObjectKey(relativePath, cfg.keyPrefix);
+    const signed = signR2Request({
+      method: 'PUT',
+      accountId: cfg.accountId,
+      accessKeyId: cfg.accessKeyId,
+      secretAccessKey: cfg.secretAccessKey,
+      bucket: cfg.bucket,
+      objectKey,
+      body: buffer,
+      contentType: contentType || 'application/octet-stream',
+      cacheControl: options.cacheControl || 'public, max-age=31536000, immutable',
+    });
+
+    try {
+      const res = await fetch(signed.url, {
+        method: 'PUT',
+        headers: signed.headers,
+        body: new Uint8Array(buffer),
+        signal: AbortSignal.timeout(options.timeoutMs ?? 60_000),
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        throw new Error(`R2 上传失败 (HTTP ${res.status})${errText ? `: ${errText.slice(0, 180)}` : ''}`);
+      }
+      if (bucketId > 0) bucketCooldownUntil.delete(bucketId);
+      const publicUrl = buildR2PublicUrl(cfg.publicBaseUrl, objectKey);
+      if (!options.configOverride && !relativePath.startsWith('_healthcheck/')) {
+        recordObjectLocation(relativePath, bucketId, publicUrl, buffer.length);
+      }
+      return publicUrl;
+    } catch (err: any) {
+      lastError = err instanceof Error ? err : new Error(String(err || 'R2 上传失败'));
+      if (bucketId > 0 && candidates.length > 1) {
+        bucketCooldownUntil.set(bucketId, Date.now() + BUCKET_FAILOVER_COOLDOWN_MS);
+        console.warn(`[r2-failover] 桶 #${bucketId} (${cfg.bucket}) 上传失败，自动切换下一个健康桶: ${lastError.message}`);
+      }
+    }
   }
-  const publicUrl = buildR2PublicUrl(cfg.publicBaseUrl, objectKey);
-  if (!options.configOverride && !relativePath.startsWith('_healthcheck/')) {
-    recordObjectLocation(relativePath, selectedBucket?.id || 0, publicUrl, buffer.length);
-  }
-  return publicUrl;
+
+  throw lastError || new Error('R2 上传失败');
 }
 
 export async function deleteObjectFromR2(
@@ -1463,4 +1671,34 @@ export function startR2BackfillJob(options: {
   }
   void runR2BackfillSync(options);
   return getR2BackfillStatus();
+}
+
+let usageCalibrationStarted = false;
+
+/**
+ * Periodically calibrates live bucket usage from Cloudflare R2 every 6 hours
+ * so smart allocation and safety watermarks always stay accurate.
+ */
+export function startR2UsageCalibrationScheduler() {
+  if (usageCalibrationStarted) return;
+  usageCalibrationStarted = true;
+
+  const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
+  const runCalibration = async () => {
+    try {
+      const settings = getGlobalSettings();
+      if (!settings.enabled) return;
+      const buckets = listR2Buckets().filter((b) => b.isActive && isR2BucketConfigured(b));
+      if (buckets.length === 0) return;
+      const now = Date.now();
+      const stale = buckets.filter((b) => !b.lastUsageCheckedAt || now - Date.parse(b.lastUsageCheckedAt) >= SIX_HOURS_MS);
+      if (stale.length === 0) return;
+      await refreshAllR2BucketsUsage();
+    } catch (err: any) {
+      console.warn('[r2-usage-calibration] 定时校准空间失败:', err?.message || err);
+    }
+  };
+
+  setTimeout(() => { void runCalibration(); }, 2 * 60 * 1000).unref();
+  setInterval(() => { void runCalibration(); }, SIX_HOURS_MS).unref();
 }

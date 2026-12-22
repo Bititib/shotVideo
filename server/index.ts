@@ -5,6 +5,7 @@ import { cleanupReferenceImageUploads } from './routes/referenceImages.js';
 import { startMusicWorker } from './services/musicGenerationService.js';
 import { startImageAnalysisWorker } from './services/imageAnalysisJobs.js';
 import { startUpstreamPriceMonitorScheduler } from './services/priceMonitorService.js';
+import { startR2UsageCalibrationScheduler } from './services/r2StorageService.js';
 import { migrateHussChannelA } from './services/hussChannelAMigration.js';
 import { migrateZonghengModelPrefix } from './services/zonghengPrefixMigration.js';
 import { retireBlobDrawChannels } from './services/blobDrawRetirementMigration.js';
@@ -37,6 +38,7 @@ async function main() {
     startMusicWorker();
     startImageAnalysisWorker();
     startUpstreamPriceMonitorScheduler();
+    startR2UsageCalibrationScheduler();
     const { resumeWebImageResults } = await import('./services/webImageResults.js');
     void resumeWebImageResults();
     setInterval(() => { void resumeWebImageResults(); }, 30_000);

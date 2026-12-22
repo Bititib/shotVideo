@@ -6,9 +6,11 @@ import { sqlite } from '../server/db/index.js';
 import {
   buildR2ObjectKey,
   buildR2PublicUrl,
+  clearR2BucketCooldowns,
   createR2Bucket,
   deleteR2Bucket,
   ensureR2StorageTable,
+  getOrderedWritableR2Buckets,
   getR2FallbackUrl,
   getR2PublicConfig,
   invalidateR2ConfigCache,
@@ -28,6 +30,7 @@ describe('r2StorageService', () => {
   beforeEach(() => {
     ensureR2StorageTable(sqlite);
     sqlite.exec('DELETE FROM r2_object_locations; DELETE FROM r2_storage_buckets; DELETE FROM r2_storage_config;');
+    clearR2BucketCooldowns();
     invalidateR2ConfigCache();
   });
 
@@ -302,6 +305,101 @@ describe('r2StorageService', () => {
       const refreshedPub = getR2PublicConfig();
       expect(refreshedPub.totalUsedBytes).toBe(3670016);
       expect(refreshedPub.buckets[0].objectCount).toBe(3);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('routes uploads by smart allocation strategies and enforces safety watermark', () => {
+    const GB = 1024 * 1024 * 1024;
+    const b1 = createR2Bucket({
+      name: '小桶 10GB',
+      accountId: 'acc_strat_one_11',
+      bucket: 'strat-bucket-1',
+      accessKeyId: 'ak_strat_1',
+      secretAccessKey: 'secret_strat_1_aaaa',
+      publicBaseUrl: 'https://s1.zhubo.asia',
+      quotaGb: 10,
+      priority: 0,
+    });
+    const b2 = createR2Bucket({
+      name: '大桶 20GB',
+      accountId: 'acc_strat_two_22',
+      bucket: 'strat-bucket-2',
+      accessKeyId: 'ak_strat_2',
+      secretAccessKey: 'secret_strat_2_bbbb',
+      publicBaseUrl: 'https://s2.zhubo.asia',
+      quotaGb: 20,
+      priority: 1,
+    });
+
+    // b1: 2 GB / 10 GB (20% used, 8 GB free)
+    // b2: 10 GB / 20 GB (50% used, 10 GB free)
+    sqlite.prepare('UPDATE r2_storage_buckets SET used_bytes = ? WHERE id = ?').run(2 * GB, b1.id);
+    sqlite.prepare('UPDATE r2_storage_buckets SET used_bytes = ? WHERE id = ?').run(10 * GB, b2.id);
+    invalidateR2ConfigCache();
+
+    saveR2Config({ enabled: true, allocationStrategy: 'lowest_usage_ratio', safetyThresholdPercent: 95 });
+    expect(selectWritableR2Bucket(0)?.id).toBe(b1.id);
+    expect(getR2PublicConfig().recommendedBucketId).toBe(b1.id);
+
+    saveR2Config({ enabled: true, allocationStrategy: 'most_free', safetyThresholdPercent: 95 });
+    expect(selectWritableR2Bucket(0)?.id).toBe(b2.id);
+
+    saveR2Config({ enabled: true, allocationStrategy: 'priority_fill', safetyThresholdPercent: 95 });
+    expect(selectWritableR2Bucket(0)?.id).toBe(b1.id);
+
+    // Push b1 to 9.6 GB (96% > 95% safety watermark) -> must rotate to b2 even under priority_fill
+    sqlite.prepare('UPDATE r2_storage_buckets SET used_bytes = ? WHERE id = ?').run(Math.round(9.6 * GB), b1.id);
+    invalidateR2ConfigCache();
+    expect(selectWritableR2Bucket(0)?.id).toBe(b2.id);
+  });
+
+  it('automatically fails over to next healthy bucket on HTTP 503 and cools down the failing bucket', async () => {
+    const b1 = createR2Bucket({
+      name: '主桶故障测试',
+      accountId: 'acc_failover_111',
+      bucket: 'failover-primary',
+      accessKeyId: 'ak_fo_1',
+      secretAccessKey: 'secret_fo_1_aaaa',
+      publicBaseUrl: 'https://fo1.zhubo.asia',
+      quotaGb: 10,
+      priority: 0,
+    });
+    const b2 = createR2Bucket({
+      name: '备桶故障测试',
+      accountId: 'acc_failover_222',
+      bucket: 'failover-backup',
+      accessKeyId: 'ak_fo_2',
+      secretAccessKey: 'secret_fo_2_bbbb',
+      publicBaseUrl: 'https://fo2.zhubo.asia',
+      quotaGb: 10,
+      priority: 1,
+    });
+    saveR2Config({ enabled: true, allocationStrategy: 'priority_fill', autoFailover: true });
+
+    const calls: string[] = [];
+    const fetchMock = vi.fn(async (url: any) => {
+      const target = String(url);
+      calls.push(target);
+      if (target.includes('failover-primary')) {
+        return new Response('Service Unavailable', { status: 503 });
+      }
+      return new Response(null, { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const publicUrl = await uploadBufferToR2(Buffer.from('hello-r2'), 'uploads/failover.mp4', 'video/mp4');
+      expect(calls).toHaveLength(2);
+      expect(calls[0]).toContain('failover-primary');
+      expect(calls[1]).toContain('failover-backup');
+      expect(publicUrl).toBe('https://fo2.zhubo.asia/uploads/failover.mp4');
+      expect(getR2FallbackUrl('uploads/failover.mp4')).toBe('https://fo2.zhubo.asia/uploads/failover.mp4');
+
+      // Primary bucket is now in cooldown, so next selection skips it and picks backup immediately
+      const ordered = getOrderedWritableR2Buckets(0);
+      expect(ordered[0].id).toBe(b2.id);
+      expect(ordered[1].id).toBe(b1.id);
     } finally {
       vi.unstubAllGlobals();
     }

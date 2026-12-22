@@ -22,11 +22,34 @@ import {
 } from 'lucide-react';
 import {
   adminApi,
+  type R2AllocationStrategy,
   type R2BackfillJobStatus,
   type R2BucketPublic,
   type R2ConnectionTestResult,
   type R2StoragePublicConfig,
 } from '../../api/admin';
+
+const STRATEGY_OPTIONS: Array<{
+  value: R2AllocationStrategy;
+  label: string;
+  desc: string;
+}> = [
+  {
+    value: 'lowest_usage_ratio',
+    label: '使用率最低均衡',
+    desc: '按已用占比均衡分摊，避免单账号打爆免费额度',
+  },
+  {
+    value: 'most_free',
+    label: '剩余空间最大优先',
+    desc: '每次优先写入剩余 GB 最多的健康桶',
+  },
+  {
+    value: 'priority_fill',
+    label: '按优先级顺序填满',
+    desc: '先写满 1 号桶，达水位后再自动切 2 号桶',
+  },
+];
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
@@ -80,6 +103,9 @@ export default function StoragePage() {
   const [enabled, setEnabled] = useState(false);
   const [storeReferences, setStoreReferences] = useState(true);
   const [storeUploads, setStoreUploads] = useState(true);
+  const [allocationStrategy, setAllocationStrategy] = useState<R2AllocationStrategy>('lowest_usage_ratio');
+  const [safetyThresholdPercent, setSafetyThresholdPercent] = useState(95);
+  const [autoFailover, setAutoFailover] = useState(true);
 
   const [bucketModal, setBucketModal] = useState<BucketFormState | null>(null);
   const [showSecret, setShowSecret] = useState(false);
@@ -98,6 +124,9 @@ export default function StoragePage() {
     setEnabled(Boolean(data.enabled));
     setStoreReferences(data.storeReferences !== false);
     setStoreUploads(data.storeUploads !== false);
+    setAllocationStrategy(data.allocationStrategy || 'lowest_usage_ratio');
+    setSafetyThresholdPercent(data.safetyThresholdPercent || 95);
+    setAutoFailover(data.autoFailover !== false);
   };
 
   const loadSyncStatus = async () => {
@@ -143,9 +172,16 @@ export default function StoragePage() {
     setError('');
     setNotice('');
     try {
-      const res = await adminApi.updateR2StorageConfig({ enabled, storeReferences, storeUploads });
+      const res = await adminApi.updateR2StorageConfig({
+        enabled,
+        storeReferences,
+        storeUploads,
+        allocationStrategy,
+        safetyThresholdPercent,
+        autoFailover,
+      });
       applyConfig(res.config);
-      setNotice(res.message || 'R2 全局存储策略已保存并生效');
+      setNotice(res.message || 'R2 全局存储与智能分配策略已保存并生效');
     } catch (err: any) {
       setError(err?.message || '保存全局策略失败');
     } finally {
@@ -500,12 +536,12 @@ export default function StoragePage() {
           </p>
         </section>
 
-        <section className="lg:col-span-2 admin-panel p-4 flex flex-col justify-between gap-3">
+        <section className="lg:col-span-2 admin-panel p-4 flex flex-col justify-between gap-3.5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-sm font-semibold text-[var(--lx-text)]">全局开关与写入策略</h2>
+              <h2 className="text-sm font-semibold text-[var(--lx-text)]">全局开关与智能分配策略</h2>
               <p className="text-xs text-[var(--lx-muted)] mt-0.5">
-                开启后，新上传的参考素材与新生成的视频/图片/音乐会自动按优先级和剩余空间写入活跃 R2 桶。
+                自动按策略分配写入桶、触达安全水位自动切桶，并在单桶异常时无缝故障转移；后台每 6 小时自动校准真实空间。
               </p>
             </div>
             <button
@@ -515,7 +551,7 @@ export default function StoragePage() {
               className="admin-btn-primary admin-compact-btn inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs"
             >
               {savingGlobal ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-              {savingGlobal ? '保存中…' : '保存开关'}
+              {savingGlobal ? '保存中…' : '保存策略'}
             </button>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
@@ -545,6 +581,61 @@ export default function StoragePage() {
                 className="h-3.5 w-3.5 rounded accent-[var(--earth-primary)]"
               />
               <span className="text-[var(--lx-text)]">生成成品自动镜像 R2</span>
+            </label>
+          </div>
+
+          {/* Smart Allocation Strategy Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            {STRATEGY_OPTIONS.map((opt) => {
+              const selected = allocationStrategy === opt.value;
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => setAllocationStrategy(opt.value)}
+                  className={`text-left px-3 py-2.5 rounded-xl border transition-all ${
+                    selected
+                      ? 'border-[var(--earth-primary)] bg-[var(--earth-primary)]/10'
+                      : 'border-[var(--lx-border)] bg-[var(--lx-surface-subtle)] hover:border-[var(--lx-muted)]/50'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[var(--lx-text)]">{opt.label}</span>
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        selected ? 'bg-[var(--earth-primary)]' : 'bg-[var(--lx-border)]'
+                      }`}
+                    />
+                  </div>
+                  <p className="text-[11px] text-[var(--lx-muted)] mt-1 leading-relaxed">{opt.desc}</p>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-[var(--lx-border)] text-xs">
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autoFailover}
+                onChange={(e) => setAutoFailover(e.target.checked)}
+                className="h-3.5 w-3.5 rounded accent-[var(--earth-primary)]"
+              />
+              <span className="text-[var(--lx-text)]">故障自动切换（单桶报错时自动顺延下一个健康桶并冷却 2 分钟）</span>
+            </label>
+            <label className="inline-flex items-center gap-2 text-[var(--lx-muted)]">
+              <span>安全水位线</span>
+              <select
+                value={safetyThresholdPercent}
+                onChange={(e) => setSafetyThresholdPercent(Number(e.target.value))}
+                className="admin-input !w-auto !py-1 !px-2 text-xs"
+              >
+                <option value={85}>85%（提前切桶）</option>
+                <option value={90}>90%</option>
+                <option value={95}>95%（推荐，防超 10GB 免费线）</option>
+                <option value={98}>98%</option>
+                <option value={100}>100%（用满配额）</option>
+              </select>
             </label>
           </div>
         </section>
@@ -583,7 +674,7 @@ export default function StoragePage() {
                   <div className="space-y-3">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <h3 className="text-sm font-semibold text-[var(--lx-text)] truncate">{b.name}</h3>
                           <span className="px-1.5 py-0.5 rounded bg-[var(--lx-pill)] text-[10px] text-[var(--lx-muted)] tabular-nums shrink-0">
                             优先级 {b.priority}
@@ -597,6 +688,16 @@ export default function StoragePage() {
                           >
                             {b.isActive ? '已启用' : '已停用'}
                           </span>
+                          {b.isActive && config.recommendedBucketId === b.id && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-medium shrink-0 bg-indigo-500/15 text-indigo-400">
+                              当前优先写入
+                            </span>
+                          )}
+                          {b.usagePercent >= (config.safetyThresholdPercent || 95) && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-medium shrink-0 bg-amber-500/15 text-amber-500">
+                              已达水位
+                            </span>
+                          )}
                         </div>
                         <div className="mt-1 text-[11px] font-mono text-[var(--lx-muted)] truncate">
                           {b.bucket} · {b.publicBaseUrl}
