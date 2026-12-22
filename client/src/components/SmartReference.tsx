@@ -264,12 +264,21 @@ export default function SmartReference(props:Props) {
         if (!automatic || warning) setNotice(warning || (plan.already?'匹配的素材已引用':'未匹配到素材，请检查提示词与素材名称'));
         return !plan.unsupported.size;
       }
-      const choices=plan.groups.map(group=>group.candidates.length===1?group.candidates[0]:undefined);
+      const choices=plan.groups.map(group=>{
+        if (group.candidates.length===1) return group.candidates[0];
+        if (automatic && snapshot.document?.id) {
+          const onCurrentBoard = group.candidates.filter(c => c.projectId === snapshot.document!.id);
+          if (onCurrentBoard.length===1) return onCurrentBoard[0];
+        }
+        return undefined;
+      });
       const next={plan,choices,isCurrent,warning};
       const selected=prepareSelection(plan,choices);
       const overflow=selectionError(plan.current,selected.additions,snapshot.limits,snapshot.modelId,selected.matched);
       const ambiguous=choices.includes(undefined);
-      if (automatic && !overflow && selected.matched.length && !source.warning) {
+      const allOnCurrentBoard = Boolean(snapshot.document?.id) && selected.matched.length > 0
+        && selected.matched.every(asset => asset.projectId === snapshot.document!.id);
+      if (automatic && !overflow && selected.matched.length && (!source.warning || allOnCurrentBoard)) {
         // Unclear names must not prevent binding the independent, unique ones.
         // Keep the draft blocked for review until the remaining names are resolved.
         await apply(next,submitted,ambiguous);
