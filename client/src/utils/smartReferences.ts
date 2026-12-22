@@ -204,6 +204,8 @@ export function matchAssets(prompt: string, current: SmartAsset[], library: Smar
     const title = prompt.slice(i,end);
     const suffix = mediaFilenameSuffix(prompt,end);
     end += suffix.length;
+    const hasAtPrefix = i > 0 && (prompt[i - 1] === '@' || prompt[i - 1] === '＠');
+    if (!suffix && !hasAtPrefix && /^\d+$/.test(title)) { i = end; continue; }
     const after = prompt.slice(end,end+96).replace(/^(?:\s*[@＠](?:Image|Video|Audio|图片|视频|音频|图)\d+)+/i,'').slice(0,16);
     const before = prompt.slice(Math.max(0,i-8),i);
     const audioCue = /^(?:\s*的)?\s*(?:声音|音色|配音|声线|音频|台词|对白|说话|开口|说[道：:“「]|[：:]\s*[“「"]|(?:用|使用|以|采用|参考)(?:自己|本人|原来)?的?(?:音色|声音|声线))/.test(after)

@@ -99,4 +99,16 @@ describe('stable slot identity and complete filenames', () => {
     // Once bound as current assets, @图片1/@Image1 is not re-matched.
     expect(select('保留 @Image1 与 @Image2。', [pic3, pic4], [pic4, pic3]).matched).toEqual([]);
   });
+  it('ignores bare pure-numeric filenames like 05 in prose/timestamps unless given an explicit extension or @ prefix', () => {
+    const numVidA = media('05.mp4', 'video', 'v-a');
+    const numVidB = media('05.mp4', 'video', 'v-b');
+    const pic3 = media('图片3.JPG');
+    const prosePlan = matchAssets('00:05 清晨7点以35°斜角拍摄 @图片3，镜头05特写。', [], [pic3, numVidA, numVidB], limits);
+    expect(prosePlan.groups).toHaveLength(1);
+    expect(prosePlan.groups[0].title).toBe('图片3');
+    // Explicit extension "05.mp4" still matches when user intentionally names the file.
+    const explicitPlan = matchAssets('参考 05.mp4 的动作。', [], [numVidA], limits);
+    expect(explicitPlan.groups).toHaveLength(1);
+    expect(explicitPlan.groups[0].candidates).toEqual([numVidA]);
+  });
 });

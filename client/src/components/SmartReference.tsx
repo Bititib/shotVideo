@@ -82,9 +82,9 @@ function sameDraft(a: Props,b: Props) {
     }) && (['image','video','audio','total'] as const).every(key=>a.limits[key]===b.limits[key]);
 }
 
-function Picker({preview, busy, dark, message, close, choose, confirm}: {
+function Picker({preview, busy, dark, message, close, choose, confirm, confirmSelected}: {
   preview:Preview; busy:boolean; dark:boolean; message:string; close:()=>void;
-  choose:(index:number,asset:SmartAsset|null)=>void; confirm:()=>void;
+  choose:(index:number,asset:SmartAsset|null)=>void; confirm:()=>void; confirmSelected:()=>void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const title = useId();
@@ -120,6 +120,9 @@ function Picker({preview, busy, dark, message, close, choose, confirm}: {
       {preview.warning && <p className="smart-ref-hint">{preview.warning}</p>}
       {message && <p role="alert" className="smart-ref-warning">{message}</p>}
       <footer><button type="button" onClick={close} disabled={busy}>取消</button>
+        {chosen > 0 && unresolved > 0 && !message && (
+          <button type="button" onClick={confirmSelected} disabled={busy}>仅引用已选 ({chosen})</button>
+        )}
         <button type="button" onClick={confirm} disabled={busy||!chosen||!!unresolved||!!message}>{busy?'引用中…':'确认引用'}</button></footer>
     </section>
   </dialog>, document.body);
@@ -389,7 +392,8 @@ export default function SmartReference(props:Props) {
     {!props.inlineNotice && notice && createPortal(<span className={'smart-ref-notice'+(dark?' is-dark':'')} role="status" data-canvas-ui>{notice}</span>,document.body)}
     {preview && <Picker preview={preview} dark={dark} busy={busy} message={limitError||''}
       close={()=>setPreview(undefined)} choose={(i,asset)=>setPreview({...preview,choices:preview.choices.map((c,x)=>i===x?asset:c)})}
-      confirm={()=>void run(false,preview)}/>}
+      confirm={()=>void run(false,preview)}
+      confirmSelected={()=>void run(false,{...preview,choices:preview.choices.map(c=>c??null)})}/>}
   </span>
   {props.inlineNotice && notice && <span role="status" className="smart-ref-inline-notice">{notice}</span>}</>;
 }
