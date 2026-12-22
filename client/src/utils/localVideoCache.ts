@@ -5,6 +5,27 @@ export const VIDEO_CACHE_STORE = 'videos';
 export const MAX_VIDEO_CACHE_BYTES = 500 * 1024 * 1024; // 500 MB
 export const MAX_VIDEO_CACHE_ITEMS = 30;
 export const MAX_SINGLE_VIDEO_BYTES = 180 * 1024 * 1024; // 180 MB
+export const MAX_VIDEO_CACHE_AGE_DAYS = 3;
+export const MAX_VIDEO_CACHE_AGE_MS = MAX_VIDEO_CACHE_AGE_DAYS * 24 * 60 * 60 * 1000;
+
+export function isVideoCacheExpired(
+  createdAt: number,
+  now = Date.now(),
+  maxAgeMs = MAX_VIDEO_CACHE_AGE_MS,
+): boolean {
+  if (!Number.isFinite(createdAt) || createdAt <= 0) return true;
+  return now - createdAt >= maxAgeMs;
+}
+
+export function selectExpiredKeys(
+  entries: Array<Pick<CachedVideoEntryMeta, 'cacheKey' | 'createdAt'>>,
+  now = Date.now(),
+  maxAgeMs = MAX_VIDEO_CACHE_AGE_MS,
+): string[] {
+  return entries
+    .filter((entry) => isVideoCacheExpired(entry.createdAt, now, maxAgeMs))
+    .map((entry) => entry.cacheKey);
+}
 
 export interface CachedVideoEntryMeta {
   cacheKey: string;
@@ -159,8 +180,18 @@ export async function getCachedVideoBlob(url: string, ownerId?: number | null): 
     });
     if (!record?.blob || record.blob.size === 0) return null;
 
-    // Touch lastAccessedAt in background for accurate LRU ordering
     const now = Date.now();
+    if (isVideoCacheExpired(record.createdAt, now)) {
+      try {
+        const deleteTx = db.transaction(VIDEO_CACHE_STORE, 'readwrite');
+        deleteTx.objectStore(VIDEO_CACHE_STORE).delete(cacheKey);
+      } catch {
+        // Non-critical cleanup failure
+      }
+      return null;
+    }
+
+    // Touch lastAccessedAt in background for accurate LRU ordering
     if (now - (record.lastAccessedAt || 0) > 30_000) {
       try {
         const writeTx = db.transaction(VIDEO_CACHE_STORE, 'readwrite');
@@ -186,8 +217,12 @@ export async function putCachedVideoBlob(url: string, blob: Blob, ownerId?: numb
   try {
     const db = await openVideoCacheDB();
     const metas = await listAllMeta(db);
-    const { allowInsert, evictKeys } = selectEvictionKeys(metas, cacheKey, blob.size);
+    const expiredKeys = selectExpiredKeys(metas, now);
+    const expiredSet = new Set(expiredKeys);
+    const activeMetas = metas.filter((m) => !expiredSet.has(m.cacheKey));
+    const { allowInsert, evictKeys } = selectEvictionKeys(activeMetas, cacheKey, blob.size);
     if (!allowInsert) return false;
+    const keysToRemove = Array.from(new Set([...expiredKeys, ...evictKeys]));
 
     const record: CachedVideoRecord = {
       cacheKey,
@@ -211,15 +246,17 @@ export async function putCachedVideoBlob(url: string, blob: Blob, ownerId?: numb
       });
 
     try {
-      await writeOnce(evictKeys);
+      await writeOnce(keysToRemove);
       return true;
     } catch (err: any) {
       // If browser storage quota is tight, evict the oldest half and retry once
       if (err?.name === 'QuotaExceededError') {
-        const oldest = metas
+        const oldest = activeMetas
           .filter((m) => m.cacheKey !== cacheKey)
           .sort((a, b) => a.lastAccessedAt - b.lastAccessedAt);
-        const half = oldest.slice(0, Math.max(1, Math.ceil(oldest.length / 2))).map((m) => m.cacheKey);
+        const half = Array.from(
+          new Set([...expiredKeys, ...oldest.slice(0, Math.max(1, Math.ceil(oldest.length / 2))).map((m) => m.cacheKey)]),
+        );
         try {
           await writeOnce(half);
           return true;
@@ -362,8 +399,22 @@ export async function getLocalVideoCacheStats(ownerId?: number | null): Promise<
   try {
     const db = await openVideoCacheDB();
     const metas = await listAllMeta(db);
+    const now = Date.now();
+    const expiredKeys = selectExpiredKeys(metas, now);
+    if (expiredKeys.length > 0) {
+      try {
+        const tx = db.transaction(VIDEO_CACHE_STORE, 'readwrite');
+        const store = tx.objectStore(VIDEO_CACHE_STORE);
+        for (const key of expiredKeys) store.delete(key);
+      } catch {
+        // Non-critical background purge
+      }
+    }
+    const expiredSet = new Set(expiredKeys);
     const ownerKey = ownerId !== undefined ? buildVideoOwnerKey(ownerId) : null;
-    const filtered = ownerKey ? metas.filter((m) => m.ownerKey === ownerKey) : metas;
+    const filtered = metas.filter(
+      (m) => !expiredSet.has(m.cacheKey) && (!ownerKey || m.ownerKey === ownerKey),
+    );
     return {
       count: filtered.length,
       totalBytes: filtered.reduce((sum, m) => sum + Math.max(0, m.size || 0), 0),

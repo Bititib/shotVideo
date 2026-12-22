@@ -555,7 +555,7 @@ export default function ProfilePage() {
                 <div className="profile-section-icon"><HardDrive className="w-4 h-4" /></div>
                 <div>
                   <h2>本地视频缓存</h2>
-                  <p>已生成的视频自动缓存在当前浏览器，二次播放与下载零流量秒开。</p>
+                  <p>已生成的视频自动缓存在当前浏览器 3 天（上限 500 MB），二次播放与下载零流量秒开。</p>
                 </div>
               </div>
             </div>

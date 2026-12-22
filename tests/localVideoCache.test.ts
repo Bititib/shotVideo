@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   buildVideoCacheKey,
   formatCacheBytes,
+  isVideoCacheExpired,
   MAX_SINGLE_VIDEO_BYTES,
+  MAX_VIDEO_CACHE_AGE_MS,
   selectEvictionKeys,
+  selectExpiredKeys,
 } from '../client/src/utils/localVideoCache';
 
 describe('localVideoCache', () => {
@@ -46,5 +49,21 @@ describe('localVideoCache', () => {
     expect(formatCacheBytes(0)).toBe('0 MB');
     expect(formatCacheBytes(512 * 1024)).toBe('512 KB');
     expect(formatCacheBytes(12.5 * 1024 * 1024)).toBe('12.5 MB');
+  });
+
+  it('expires cached videos older than 3 days', () => {
+    const now = 1_700_000_000_000;
+    expect(isVideoCacheExpired(now - MAX_VIDEO_CACHE_AGE_MS + 1000, now)).toBe(false);
+    expect(isVideoCacheExpired(now - MAX_VIDEO_CACHE_AGE_MS, now)).toBe(true);
+    expect(isVideoCacheExpired(0, now)).toBe(true);
+
+    const expired = selectExpiredKeys(
+      [
+        { cacheKey: 'fresh', createdAt: now - 60_000 },
+        { cacheKey: 'old', createdAt: now - MAX_VIDEO_CACHE_AGE_MS - 1 },
+      ],
+      now,
+    );
+    expect(expired).toEqual(['old']);
   });
 });
