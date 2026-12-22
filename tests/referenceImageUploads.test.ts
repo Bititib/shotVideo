@@ -148,3 +148,36 @@ it('replays the compressed final response only to its owner and releases it on D
   expect((await post(tail, end)).status).toBe(409);
   expect(await fs.readdir(root)).toEqual([]);
 });
+
+describe('local disk guard before R2 publication', () => {
+  const space = (mib: number) => ({ bavail: mib * 256, bsize: 4096, ffree: 500 }) as any;
+  afterEach(() => vi.restoreAllMocks());
+  it('accepts a 500 MiB upload with 2478 MiB available and recovers a transient dip mid-upload', async () => {
+    const disk = vi.spyOn(fs,'statfs').mockResolvedValueOnce(space(2478))
+      .mockResolvedValueOnce(space(0)).mockResolvedValue(space(2478));
+    const settings = {uploadId:randomUUID(),total:limit};
+    expect((await post(first,settings)).status).toBe(200);
+    expect(await (await post(first,{...settings,offset:block})).json()).toEqual({offset:2*block});
+    expect(disk).toHaveBeenCalledTimes(3);
+  });
+  it('rejects persistent low space with a redacted diagnostic, and allows a fresh upload', async () => {
+    const disk = vi.spyOn(fs,'statfs').mockResolvedValue(space(755));
+    const warn = vi.spyOn(console,'warn').mockImplementation(() => {});
+    const uploadId = randomUUID();
+    const result = await post(first,{total:limit,uploadId});
+    expect(result.status).toBe(507);
+    expect(await result.json()).toMatchObject({code:'LOW_LOCAL_SPACE',trace:uploadId.slice(0,8)});
+    const line = warn.mock.calls.at(-1)?.[1] as string;
+    expect(JSON.parse(line)).toMatchObject({stage:'space',requiredBytes:756*block,availableBytes:755*block,offset:0});
+    expect(line).not.toContain(uploadId);
+    disk.mockResolvedValue(space(756));
+    expect((await post(first,{total:limit,uploadId})).status).toBe(200);
+  });
+  it('reports actual write failures separately from the reserve check', async () => {
+    vi.spyOn(fs,'statfs').mockResolvedValue(space(2478));
+    vi.spyOn(fs,'appendFile').mockRejectedValueOnce(Object.assign(new Error('private path'),{code:'ENOSPC'}));
+    const response = await post(photo);
+    expect(response.status).toBe(507);
+    expect(await response.json()).toMatchObject({code:'ENOSPC'});
+  });
+});

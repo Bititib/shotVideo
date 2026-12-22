@@ -19,7 +19,7 @@ export async function localizeRecoveredImages(sources: { url: string; channelId:
       await fs.mkdir(uploadsRoot, { recursive: true });
       const dest = path.join(uploadsRoot, filename);
       await fs.writeFile(dest, image.buffer);
-      mirrorFileToR2InBackground(dest, `uploads/${filename}`, image.mime || 'image/png');
+      mirrorFileToR2InBackground(dest, `uploads/${filename}`, image.mimeType);
       registerUpload('/uploads/' + filename, ownerId);
       urls.push('/api/uploads/' + filename);
     } catch (error) { failures.push(error); issues.push('图片保存暂不可用'); }

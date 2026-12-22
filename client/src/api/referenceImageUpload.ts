@@ -89,6 +89,8 @@ export async function uploadLargeImage(file: File, maxDimension: number, maxByte
             retries = 0;
             continue;
           }
+          // A rejected upload no longer has a partial file on the server.
+          if (response.status === 507 || response.status === 422 || response.status === 409) interrupted.delete(file);
           if (response.status === 401) invalidateAuthSession(session);
           throw new Error(data.error || '大图上传失败（HTTP ' + response.status + '）');
         }

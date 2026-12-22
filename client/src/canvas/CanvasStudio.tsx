@@ -85,6 +85,11 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
   const [help, setHelp] = useState(false);
 
   const [notice, setNotice] = useState('');
+  useEffect(() => {
+    if (!notice.includes('个文件未能导入')) return;
+    const timer = window.setTimeout(() => setNotice(current => current === notice ? '' : current), 12000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
   const [connecting, setConnecting] = useState<string | null>(null);
   const linkDrag = useRef<{ id: string; side: 'in' | 'out'; pointer: number; start: Point; moved: boolean } | null>(null);
   const suppressPortClick = useRef(false);
@@ -599,6 +604,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
   const importFiles = async (files: File[], at = center(), intent?: AssetIntent | null, folder?: string) => {
     if (!files.length) return;
     if (importLock.current) { setNotice('正在导入素材，请等待完成后再添加。'); return; }
+    setNotice(current => current.includes('个文件未能导入') ? '' : current);
     const target = intent && (intent.pending?.target ?? docRef.current.nodes.find(node => node.id === intent.id));
     const selectedModel = target && (docRef.current.drafts?.[intent?.pending?.draftKey ?? target.id]?.model || target.model);
     const registeredModel = getCachedVideoModels().find(m => m.id === selectedModel);

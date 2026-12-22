@@ -566,6 +566,25 @@ describe('canvas user workflows', () => {
     expect(board.current().nodes[0]).toMatchObject({ kind: 'audio', x: (240-initial.view.x)/initial.view.zoom, y: (180-initial.view.y)/initial.view.zoom });
     expect(streamGeneration).not.toHaveBeenCalled();
   });
+  it('clears an old upload error on retry and expires repeated failures without changing the board', async () => {
+    const board = mount();
+    const input = document.querySelector('input[accept^="image/png"]')!;
+    const file = new File(['photo'], 'retry.jpg', { type: 'image/jpeg' });
+    const normalize = vi.spyOn(normalization, 'normalizeImageFile').mockRejectedValue(new Error('暂存空间不足'));
+    try {
+      vi.useFakeTimers();
+      const retry = () => fireEvent.change(input, { target: { files: [file] } });
+      await act(async () => { retry(); });
+      expect(screen.getByText(/暂存空间不足/)).toBeTruthy();
+      retry();
+      expect(screen.queryByText(/暂存空间不足/)).toBeNull();
+      await act(async () => {});
+      expect(screen.getByText(/暂存空间不足/)).toBeTruthy();
+      act(() => vi.advanceTimersByTime(12001));
+      expect(screen.queryByText(/暂存空间不足/)).toBeNull();
+      expect(board.current().nodes).toHaveLength(0);
+    } finally { vi.useRealTimers(); normalize.mockRestore(); }
+  });
   it('reports failed reference files even when other files were successfully attached', async () => {
     const target = {...newNode('video',{x:400,y:0}),generator:true,title:'部分导入目标'};
     const board = mount({...newDocument(),nodes:[target]});

@@ -2,14 +2,14 @@ import React, { useEffect, useState } from 'react';
 import { useAuthStore } from '../stores/authStore';
 import { getCachedVideoBlob, prefetchVideoToCache } from '../utils/localVideoCache';
 
-export interface CachedVideoProps extends React.VideoHTMLAttributes<HTMLVideoElement> {
+export type CachedVideoProps = React.VideoHTMLAttributes<HTMLVideoElement> & {
   /** Raw video URL used as the stable local cache key */
   cacheUrl: string;
   /** Playable URL (e.g. getVideoPlayUrl(cacheUrl)) used on cache miss */
   src: string;
   /** Show a subtle indicator when playing from local browser cache */
   showCacheBadge?: boolean;
-}
+};
 
 /**
  * Local-cache-first <video> player.

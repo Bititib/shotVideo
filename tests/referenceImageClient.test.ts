@@ -115,3 +115,16 @@ it('falls back to 1 MiB on proxy rejection and cancels the current upload', asyn
   expect(send.mock.calls[2][0]).toBe(send.mock.calls[1][0]);
   expect(imageUploadProgress()).toBeNull();
 });
+
+it('discards a deleted partial upload after 507 even when retrying the same File', async () => {
+  const send = vi.fn().mockResolvedValueOnce(Response.json({offset:MiB}))
+    .mockResolvedValueOnce(Response.json({error:'空间不足'},{status:507}))
+    .mockResolvedValueOnce(Response.json({error:'stop'},{status:400}));
+  vi.stubGlobal('fetch', send);
+  const file = photo(21*MiB);
+  await expect(normalizeImageFile(file)).rejects.toThrow('空间不足');
+  await expect(normalizeImageFile(file)).rejects.toThrow('stop');
+  const queries = send.mock.calls.map(([url]) => new URL(url,'https://site.invalid').searchParams);
+  expect(queries[2].get('offset')).toBe('0');
+  expect(queries[2].get('uploadId')).not.toBe(queries[0].get('uploadId'));
+});
