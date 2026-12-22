@@ -11,6 +11,7 @@ import { generateZonghengImages } from '../services/zonghengImageService.js';
 import { handleSpecificationGeneration } from '../services/specificationGenerationService.js';
 import { getModelSpecification, specificationAvailability } from '../services/modelRoutingService.js';
 import { issueUploadUrl, registerUpload, ownsUpload, uploadPath } from '../services/uploadAccess.js';
+import { mirrorFileToR2InBackground } from '../services/r2StorageService.js';
 import { holdGeneration, isUndoRecovery, resumeHeld, waitForUndo } from '../services/generationUndo.js';
 import { reserveUserCharge } from '../services/billingReservation.js';
 import { canvasRequestMiddleware, recordCanvasEvent } from '../middleware/canvasRequest.js';
@@ -89,6 +90,7 @@ function convertBase64ToPublicUrl(dataUrl: string, prefix: string, req: Request,
     }
 
     fs.writeFileSync(destPath, buffer);
+    mirrorFileToR2InBackground(destPath, `uploads/${filename}`, mimeType);
     // Generated outputs need durable storage paths, not temporary reference grants.
     if (strict) return registerUpload(`/uploads/${filename}`);
 
@@ -239,7 +241,9 @@ export async function localizeGeneratedImage(
   const filename = `${safePrefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
   const uploadDir = path.join(process.cwd(), 'data/uploads');
   if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
-  await fs.promises.writeFile(path.join(uploadDir, filename), buffer);
+  const destFile = path.join(uploadDir, filename);
+  await fs.promises.writeFile(destFile, buffer);
+  mirrorFileToR2InBackground(destFile, `uploads/${filename}`, contentType);
   const localUrl = registerUpload(`/uploads/${filename}`);
   return options?.relative ? localUrl.replace(/^\/uploads\//, '/api/uploads/') : `${siteBase}${localUrl}`;
 }

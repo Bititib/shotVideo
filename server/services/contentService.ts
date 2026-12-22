@@ -9,6 +9,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { registerUpload } from './uploadAccess.js';
+import { mirrorFileToR2InBackground } from './r2StorageService.js';
 import { canCancelVideoContent, assertVideoContentDeletable } from './videoCancellationEligibility.js';
 
 export interface SaveContentInput {
@@ -278,6 +279,7 @@ export function materializeContentMetadataAssets(
       if (persistAssetAtomically(filePath, buffer, contentHash)) {
         filesWritten += 1;
         bytesWritten += buffer.length;
+        mirrorFileToR2InBackground(filePath, `uploads/history-assets/${filename}`, mimeType);
       }
 
       const relativeUrl = `/uploads/history-assets/${filename}`;

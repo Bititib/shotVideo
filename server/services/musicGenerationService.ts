@@ -11,6 +11,7 @@ import { BalanceService } from './balanceService.js';
 import { TokenService } from './tokenService.js';
 import { captureFundEntries, withFundContext } from '../db/fundLedger.js';
 import { registerUpload } from './uploadAccess.js';
+import { mirrorFileToR2InBackground } from './r2StorageService.js';
 import type { PricingSnapshot } from './pricingService.js';
 import { transportDiagnostic } from './upstreamDiagnostic.js';
 import { publicGenerationError } from '../../shared/generationMessages.js';
@@ -161,6 +162,7 @@ async function saveAudio(c:MinikeyChannel,row:any) {
   const dir=path.resolve('data/uploads/music');await fs.mkdir(dir,{recursive:true});
   const target=path.join(dir,row.id+'.mp3'),temp=target+'.'+randomUUID()+'.tmp';
   try {await fs.writeFile(temp,buffer,{flag:'wx'});await fs.rename(temp,target);}finally{await fs.rm(temp,{force:true});}
+  mirrorFileToR2InBackground(target, `uploads/music/${row.id}.mp3`, 'audio/mpeg');
   const url='/uploads/music/'+row.id+'.mp3';
   const content=sqlite.prepare('SELECT user_id FROM contents WHERE id=?').get(row.content_id) as any;
   registerUpload(url,content.user_id);return url;

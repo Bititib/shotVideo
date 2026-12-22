@@ -280,7 +280,33 @@ export const adminApi = {
   testR2StorageConfig(data: UpdateR2StorageInput) {
     return api.post<R2ConnectionTestResult>('/admin/storage/r2/test', data);
   },
+  getR2SyncStatus() {
+    return api.get<{ job: R2BackfillJobStatus; localSummary: { fileCount: number; totalBytes: number } }>('/admin/storage/r2/sync-status');
+  },
+  startR2Sync(data: { deleteLocalAfterUpload?: boolean; minAgeHours?: number }) {
+    return api.post<{ message: string; job: R2BackfillJobStatus }>('/admin/storage/r2/sync-start', data);
+  },
+  stopR2Sync() {
+    return api.post<{ message: string; job: R2BackfillJobStatus }>('/admin/storage/r2/sync-stop');
+  },
 };
+
+export interface R2BackfillJobStatus {
+  status: 'idle' | 'running' | 'completed' | 'stopped' | 'failed';
+  deleteLocalAfterUpload: boolean;
+  minAgeHours: number;
+  total: number;
+  scanned: number;
+  uploaded: number;
+  skipped: number;
+  deletedLocal: number;
+  failed: number;
+  bytesUploaded: number;
+  bytesFreed: number;
+  startedAt: string | null;
+  finishedAt: string | null;
+  lastError: string | null;
+}
 
 export interface R2StoragePublicConfig {
   enabled: boolean;

@@ -51,6 +51,11 @@ export function publishReferenceBytes(bytes: Buffer, declaredMime: string, base?
   fs.accessSync(file, fs.constants.R_OK);
   if (published.size >= 1000) published.delete(published.keys().next().value!);
   published.set(key, filename);
+  if (isR2ActiveForReferences()) {
+    void uploadBufferToR2(bytes, `reference-assets/${filename}`, mime).catch((err) => {
+      console.warn(`[r2] 参考素材后台镜像失败 (${filename}):`, err instanceof Error ? err.message : err);
+    });
+  }
   return `${origin}/reference-assets/${filename}`;
 }
 

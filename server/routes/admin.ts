@@ -11,7 +11,15 @@ import { pipeline } from 'node:stream/promises';
 import { authMiddleware, AuthRequest } from '../middleware/auth.js';
 import { adminMiddleware } from '../middleware/admin.js';
 import { AdminService } from '../services/adminService.js';
-import { getR2PublicConfig, saveR2Config, testR2Connection } from '../services/r2StorageService.js';
+import {
+  getLocalUploadsSummary,
+  getR2BackfillStatus,
+  getR2PublicConfig,
+  saveR2Config,
+  startR2BackfillJob,
+  stopR2BackfillJob,
+  testR2Connection,
+} from '../services/r2StorageService.js';
 import { UserModelSettingsService } from '../services/userModelSettingsService.js';
 import { OrgService } from '../services/orgService.js';
 import { FeedbackService } from '../services/feedbackService.js';
@@ -296,6 +304,34 @@ router.post('/storage/r2/test', async (req: AuthRequest, res: Response) => {
     res.status(result.ok ? 200 : 400).json(result);
   } catch (err: any) {
     res.status(500).json({ ok: false, message: err.message || 'R2 连接测试失败' });
+  }
+});
+
+router.get('/storage/r2/sync-status', async (_req: AuthRequest, res: Response) => {
+  try {
+    const [localSummary] = await Promise.all([getLocalUploadsSummary()]);
+    res.json({ job: getR2BackfillStatus(), localSummary });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || '获取同步状态失败' });
+  }
+});
+
+router.post('/storage/r2/sync-start', async (req: AuthRequest, res: Response) => {
+  try {
+    const deleteLocalAfterUpload = Boolean(req.body?.deleteLocalAfterUpload);
+    const minAgeHours = req.body?.minAgeHours !== undefined ? Number(req.body.minAgeHours) : 24;
+    const job = startR2BackfillJob({ deleteLocalAfterUpload, minAgeHours });
+    res.json({ message: '历史文件同步任务已启动', job });
+  } catch (err: any) {
+    res.status(err.status || 500).json({ error: err.message || '启动历史同步失败' });
+  }
+});
+
+router.post('/storage/r2/sync-stop', async (_req: AuthRequest, res: Response) => {
+  try {
+    res.json({ message: '已请求停止同步任务', job: stopR2BackfillJob() });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || '停止同步失败' });
   }
 });
 

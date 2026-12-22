@@ -2,16 +2,31 @@ import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Cloud,
+  CloudUpload,
   Eye,
   EyeOff,
   HardDrive,
   Loader2,
   PlugZap,
+  RefreshCw,
   Save,
   ShieldCheck,
+  Square,
   XCircle,
 } from 'lucide-react';
-import { adminApi, type R2StoragePublicConfig, type R2ConnectionTestResult } from '../../api/admin';
+import {
+  adminApi,
+  type R2BackfillJobStatus,
+  type R2ConnectionTestResult,
+  type R2StoragePublicConfig,
+} from '../../api/admin';
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
 
 export default function StoragePage() {
   const [config, setConfig] = useState<R2StoragePublicConfig | null>(null);
@@ -32,6 +47,22 @@ export default function StoragePage() {
   const [keyPrefix, setKeyPrefix] = useState('');
   const [storeReferences, setStoreReferences] = useState(true);
   const [storeUploads, setStoreUploads] = useState(true);
+
+  const [syncJob, setSyncJob] = useState<R2BackfillJobStatus | null>(null);
+  const [localSummary, setLocalSummary] = useState<{ fileCount: number; totalBytes: number } | null>(null);
+  const [deleteLocalAfterUpload, setDeleteLocalAfterUpload] = useState(false);
+  const [minAgeHours, setMinAgeHours] = useState(24);
+  const [syncBusy, setSyncBusy] = useState(false);
+
+  const loadSyncStatus = async () => {
+    try {
+      const data = await adminApi.getR2SyncStatus();
+      setSyncJob(data.job);
+      setLocalSummary(data.localSummary);
+    } catch {
+      // Non-critical status poll error
+    }
+  };
 
   const applyLoaded = (data: R2StoragePublicConfig) => {
     setConfig(data);
@@ -59,10 +90,49 @@ export default function StoragePage() {
       .finally(() => {
         if (active) setLoading(false);
       });
+    void loadSyncStatus();
     return () => {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (syncJob?.status !== 'running') return;
+    const timer = window.setInterval(() => {
+      void loadSyncStatus();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [syncJob?.status]);
+
+  const handleStartSync = async () => {
+    if (syncBusy) return;
+    if (deleteLocalAfterUpload && !window.confirm(`确认将本地历史文件同步到 R2，并自动删除超过 ${minAgeHours} 小时且已确认上云的服务器本地副本？`)) {
+      return;
+    }
+    setSyncBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await adminApi.startR2Sync({ deleteLocalAfterUpload, minAgeHours });
+      setSyncJob(res.job);
+      setNotice(res.message);
+      window.setTimeout(() => void loadSyncStatus(), 600);
+    } catch (err: any) {
+      setError(err?.message || '启动历史文件同步失败');
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const handleStopSync = async () => {
+    try {
+      const res = await adminApi.stopR2Sync();
+      setSyncJob(res.job);
+      setNotice(res.message);
+    } catch (err: any) {
+      setError(err?.message || '停止同步失败');
+    }
+  };
 
   const buildPayload = () => ({
     enabled,
@@ -329,9 +399,9 @@ export default function StoragePage() {
                     className="mt-0.5 h-3.5 w-3.5 rounded accent-[var(--earth-primary)]"
                   />
                   <span>
-                    <strong className="text-[var(--lx-text)]">生成视频自动镜像至 R2</strong>
+                    <strong className="text-[var(--lx-text)]">生成成品自动镜像至 R2</strong>
                     <span className="block text-[11px] text-[var(--lx-muted)] mt-0.5">
-                      视频本地化完成后自动后台同步到 R2；当服务器清理本地旧文件后，原 `/uploads/...` 链接会自动 302 跳转至 R2 播放。
+                      新生成的视频、图片与音乐落盘后自动后台同步到 R2；当服务器清理本地旧文件后，原 `/uploads/...` 链接会自动 302 跳转至 R2 播放。
                     </span>
                   </span>
                 </label>
@@ -391,6 +461,122 @@ export default function StoragePage() {
           </section>
         </aside>
       </div>
+      <section className="admin-panel p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-[var(--lx-text)] flex items-center gap-2">
+              <CloudUpload className="w-4 h-4 text-[var(--earth-primary)]" />
+              历史文件一键迁移与本地磁盘释放
+            </h2>
+            <p className="text-xs text-[var(--lx-muted)] mt-0.5">
+              将开启 R2 之前已保存在服务器 <code className="font-mono">data/uploads/</code> 中的视频、图片与音乐批量同步到 R2（已存在的文件自动跳过）。
+            </p>
+          </div>
+          <div className="flex items-center gap-2 text-xs text-[var(--lx-muted)] tabular-nums">
+            <span>
+              当前本地占用：{localSummary ? `${localSummary.fileCount} 个文件 · ${formatBytes(localSummary.totalBytes)}` : '统计中…'}
+            </span>
+            <button
+              type="button"
+              onClick={() => void loadSyncStatus()}
+              className="admin-quiet-action p-1.5 rounded-lg"
+              title="刷新本地占用统计"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <div className="admin-panel-subtle p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-4">
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={deleteLocalAfterUpload}
+                onChange={(e) => setDeleteLocalAfterUpload(e.target.checked)}
+                disabled={syncJob?.status === 'running'}
+                className="h-3.5 w-3.5 rounded accent-[var(--earth-primary)]"
+              />
+              <span className="text-[var(--lx-text)] font-medium">确认上传 R2 后自动删除本地旧副本（释放服务器硬盘）</span>
+            </label>
+            {deleteLocalAfterUpload && (
+              <label className="inline-flex items-center gap-1.5 text-[var(--lx-muted)]">
+                <span>仅清理早于</span>
+                <select
+                  value={minAgeHours}
+                  onChange={(e) => setMinAgeHours(Number(e.target.value))}
+                  disabled={syncJob?.status === 'running'}
+                  className="admin-input px-2 py-1 text-xs"
+                >
+                  <option value={0}>不限时间（立即清理）</option>
+                  <option value={1}>1 小时</option>
+                  <option value={24}>24 小时</option>
+                  <option value={72}>3 天</option>
+                  <option value={168}>7 天</option>
+                </select>
+              </label>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            {syncJob?.status === 'running' ? (
+              <button
+                type="button"
+                onClick={() => void handleStopSync()}
+                className="admin-btn-ghost admin-compact-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs text-rose-400"
+              >
+                <Square className="w-3.5 h-3.5" />
+                停止同步
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleStartSync()}
+                disabled={syncBusy || !config?.enabled || !config?.configured}
+                className="admin-btn-primary admin-compact-btn inline-flex items-center gap-1.5 px-4 py-1.5 text-xs"
+              >
+                {syncBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CloudUpload className="w-3.5 h-3.5" />}
+                一键同步历史文件到 R2
+              </button>
+            )}
+          </div>
+        </div>
+
+        {syncJob && syncJob.status !== 'idle' && (
+          <div className="space-y-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[var(--lx-muted)] tabular-nums">
+              <span>
+                任务状态：
+                <strong className="text-[var(--lx-text)]">
+                  {syncJob.status === 'running'
+                    ? '同步进行中…'
+                    : syncJob.status === 'completed'
+                      ? '已完成'
+                      : syncJob.status === 'stopped'
+                        ? '已手动停止'
+                        : '异常终止'}
+                </strong>
+                {' · '}
+                进度 {syncJob.scanned} / {syncJob.total}
+              </span>
+              <span>
+                新上传 {syncJob.uploaded} ({formatBytes(syncJob.bytesUploaded)}) · 已跳过 {syncJob.skipped}
+                {syncJob.deletedLocal > 0 ? ` · 已释放本地 ${syncJob.deletedLocal} 个 (${formatBytes(syncJob.bytesFreed)})` : ''}
+                {syncJob.failed > 0 ? ` · 失败 ${syncJob.failed}` : ''}
+              </span>
+            </div>
+            <div className="w-full h-2 rounded-full bg-[var(--lx-pill)] overflow-hidden">
+              <div
+                className="h-full bg-[var(--earth-primary)] transition-all duration-300"
+                style={{ width: `${syncJob.total > 0 ? Math.min(100, Math.round((syncJob.scanned / syncJob.total) * 100)) : 0}%` }}
+              />
+            </div>
+            {syncJob.lastError && (
+              <p className="text-[11px] text-amber-500">最近错误：{syncJob.lastError}</p>
+            )}
+          </div>
+        )}
+      </section>
     </div>
   );
 }

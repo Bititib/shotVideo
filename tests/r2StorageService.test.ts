@@ -1,3 +1,6 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildR2ObjectKey,
@@ -5,6 +8,7 @@ import {
   getR2PublicConfig,
   invalidateR2ConfigCache,
   maskSecret,
+  runR2BackfillSync,
   saveR2Config,
   signR2Request,
   testR2Connection,
@@ -99,6 +103,53 @@ describe('r2StorageService', () => {
       expect(fetchMock).toHaveBeenCalledTimes(4);
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  it('backfills local uploads idempotently and deletes old local files only after R2 verification', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'r2-backfill-'));
+    const existingFile = path.join(tmpDir, 'already.jpg');
+    const newFile = path.join(tmpDir, 'new-video.mp4');
+    await fs.writeFile(existingFile, Buffer.from('jpg-bytes'));
+    await fs.writeFile(newFile, Buffer.from('mp4-bytes'));
+
+    const fetchMock = vi.fn(async (url: any, init?: any) => {
+      const target = String(url);
+      if (init?.method === 'HEAD') {
+        return new Response(null, { status: target.includes('already.jpg') ? 200 : 404 });
+      }
+      if (init?.method === 'PUT') return new Response(null, { status: 200 });
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const status = await runR2BackfillSync({
+        uploadsDir: tmpDir,
+        deleteLocalAfterUpload: true,
+        minAgeHours: 0,
+        configOverride: {
+          enabled: true,
+          accountId: 'acc1234567890',
+          bucket: 'shotvideo-media',
+          accessKeyId: 'key_123456',
+          secretAccessKey: 'super_secret_value_9999',
+          publicBaseUrl: 'https://media.zhubo.asia',
+          keyPrefix: '',
+          storeReferences: true,
+          storeUploads: true,
+        },
+      });
+      expect(status.status).toBe('completed');
+      expect(status.total).toBe(2);
+      expect(status.skipped).toBe(1);
+      expect(status.uploaded).toBe(1);
+      expect(status.deletedLocal).toBe(2);
+      expect(status.failed).toBe(0);
+      await expect(fs.access(existingFile)).rejects.toThrow();
+      await expect(fs.access(newFile)).rejects.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+      await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });
 });

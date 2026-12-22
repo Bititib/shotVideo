@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import type Database from 'better-sqlite3';
 import { sqlite } from '../db/index.js';
 
@@ -597,4 +598,235 @@ export async function testR2Connection(override?: UpdateR2ConfigInput): Promise<
       message: err?.message || 'R2 连接测试失败',
     };
   }
+}
+
+const BACKFILL_MIME_BY_EXT: Record<string, string> = {
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.avif': 'image/avif',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.ogg': 'audio/ogg',
+  '.aac': 'audio/aac',
+};
+
+export interface LocalUploadsSummary {
+  fileCount: number;
+  totalBytes: number;
+}
+
+export interface R2BackfillJobStatus {
+  status: 'idle' | 'running' | 'completed' | 'stopped' | 'failed';
+  deleteLocalAfterUpload: boolean;
+  minAgeHours: number;
+  total: number;
+  scanned: number;
+  uploaded: number;
+  skipped: number;
+  deletedLocal: number;
+  failed: number;
+  bytesUploaded: number;
+  bytesFreed: number;
+  startedAt: string | null;
+  finishedAt: string | null;
+  lastError: string | null;
+}
+
+let backfillJob: R2BackfillJobStatus = {
+  status: 'idle',
+  deleteLocalAfterUpload: false,
+  minAgeHours: 24,
+  total: 0,
+  scanned: 0,
+  uploaded: 0,
+  skipped: 0,
+  deletedLocal: 0,
+  failed: 0,
+  bytesUploaded: 0,
+  bytesFreed: 0,
+  startedAt: null,
+  finishedAt: null,
+  lastError: null,
+};
+let backfillStopRequested = false;
+
+async function collectUploadFiles(rootDir: string): Promise<Array<{ fullPath: string; relPath: string; size: number; mtimeMs: number }>> {
+  const results: Array<{ fullPath: string; relPath: string; size: number; mtimeMs: number }> = [];
+  const walk = async (dir: string) => {
+    let entries;
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.') || entry.name.endsWith('.part') || entry.name.endsWith('.tmp')) continue;
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(fullPath);
+      } else if (entry.isFile()) {
+        const ext = path.extname(entry.name).toLowerCase();
+        if (!BACKFILL_MIME_BY_EXT[ext]) continue;
+        try {
+          const stat = await fs.stat(fullPath);
+          if (stat.size <= 0) continue;
+          const rel = path.relative(rootDir, fullPath).split(path.sep).join('/');
+          results.push({ fullPath, relPath: `uploads/${rel}`, size: stat.size, mtimeMs: stat.mtimeMs });
+        } catch {
+          // Skip files that disappeared mid-scan
+        }
+      }
+    }
+  };
+  await walk(rootDir);
+  return results;
+}
+
+export async function getLocalUploadsSummary(uploadsDir = path.resolve(process.cwd(), 'data/uploads')): Promise<LocalUploadsSummary> {
+  const files = await collectUploadFiles(uploadsDir);
+  return {
+    fileCount: files.length,
+    totalBytes: files.reduce((sum, f) => sum + f.size, 0),
+  };
+}
+
+export async function objectExistsInR2(
+  relativePath: string,
+  configOverride?: R2StorageConfig,
+): Promise<boolean> {
+  const cfg = configOverride ?? getR2Config();
+  if (!isR2Configured(cfg)) return false;
+  const objectKey = buildR2ObjectKey(relativePath, cfg.keyPrefix);
+  const signed = signR2Request({
+    method: 'HEAD',
+    accountId: cfg.accountId,
+    accessKeyId: cfg.accessKeyId,
+    secretAccessKey: cfg.secretAccessKey,
+    bucket: cfg.bucket,
+    objectKey,
+  });
+  const res = await fetch(signed.url, {
+    method: 'HEAD',
+    headers: signed.headers,
+    signal: AbortSignal.timeout(15_000),
+  });
+  return res.ok;
+}
+
+export function getR2BackfillStatus(): R2BackfillJobStatus {
+  return { ...backfillJob };
+}
+
+export function stopR2BackfillJob(): R2BackfillJobStatus {
+  if (backfillJob.status === 'running') {
+    backfillStopRequested = true;
+  }
+  return getR2BackfillStatus();
+}
+
+export async function runR2BackfillSync(options: {
+  deleteLocalAfterUpload?: boolean;
+  minAgeHours?: number;
+  uploadsDir?: string;
+  configOverride?: R2StorageConfig;
+} = {}): Promise<R2BackfillJobStatus> {
+  const cfg = options.configOverride ?? getR2Config();
+  if (!cfg.enabled || !isR2Configured(cfg)) {
+    throw Object.assign(new Error('请先配置并启用 Cloudflare R2 存储'), { status: 400 });
+  }
+  if (backfillJob.status === 'running') {
+    return getR2BackfillStatus();
+  }
+
+  const uploadsDir = options.uploadsDir || path.resolve(process.cwd(), 'data/uploads');
+  const deleteLocalAfterUpload = Boolean(options.deleteLocalAfterUpload);
+  const minAgeHours = Math.max(0, Number.isFinite(Number(options.minAgeHours)) ? Number(options.minAgeHours) : 24);
+  const cutoffMs = Date.now() - minAgeHours * 3600 * 1000;
+
+  backfillStopRequested = false;
+  backfillJob = {
+    status: 'running',
+    deleteLocalAfterUpload,
+    minAgeHours,
+    total: 0,
+    scanned: 0,
+    uploaded: 0,
+    skipped: 0,
+    deletedLocal: 0,
+    failed: 0,
+    bytesUploaded: 0,
+    bytesFreed: 0,
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+    lastError: null,
+  };
+
+  try {
+    const files = await collectUploadFiles(uploadsDir);
+    backfillJob.total = files.length;
+
+    for (const file of files) {
+      if (backfillStopRequested) {
+        backfillJob.status = 'stopped';
+        backfillJob.finishedAt = new Date().toISOString();
+        return getR2BackfillStatus();
+      }
+      backfillJob.scanned += 1;
+      const ext = path.extname(file.fullPath).toLowerCase();
+      const contentType = BACKFILL_MIME_BY_EXT[ext] || 'application/octet-stream';
+
+      try {
+        let confirmedOnR2 = await objectExistsInR2(file.relPath, cfg);
+        if (confirmedOnR2) {
+          backfillJob.skipped += 1;
+        } else {
+          const buf = await fs.readFile(file.fullPath);
+          await uploadBufferToR2(buf, file.relPath, contentType, { configOverride: cfg, timeoutMs: 120_000 });
+          confirmedOnR2 = true;
+          backfillJob.uploaded += 1;
+          backfillJob.bytesUploaded += buf.length;
+        }
+
+        if (deleteLocalAfterUpload && confirmedOnR2 && (minAgeHours === 0 || file.mtimeMs <= cutoffMs)) {
+          await fs.unlink(file.fullPath).catch(() => {});
+          backfillJob.deletedLocal += 1;
+          backfillJob.bytesFreed += file.size;
+        }
+      } catch (err: any) {
+        backfillJob.failed += 1;
+        backfillJob.lastError = err?.message || `同步失败 (${file.relPath})`;
+      }
+    }
+
+    backfillJob.status = 'completed';
+    backfillJob.finishedAt = new Date().toISOString();
+    return getR2BackfillStatus();
+  } catch (err: any) {
+    backfillJob.status = 'failed';
+    backfillJob.lastError = err?.message || '历史文件同步异常终止';
+    backfillJob.finishedAt = new Date().toISOString();
+    return getR2BackfillStatus();
+  }
+}
+
+export function startR2BackfillJob(options: {
+  deleteLocalAfterUpload?: boolean;
+  minAgeHours?: number;
+} = {}): R2BackfillJobStatus {
+  const cfg = getR2Config();
+  if (!cfg.enabled || !isR2Configured(cfg)) {
+    throw Object.assign(new Error('请先配置并启用 Cloudflare R2 存储'), { status: 400 });
+  }
+  if (backfillJob.status === 'running') {
+    return getR2BackfillStatus();
+  }
+  void runR2BackfillSync(options);
+  return getR2BackfillStatus();
 }
