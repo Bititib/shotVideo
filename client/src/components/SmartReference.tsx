@@ -1,15 +1,22 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, LoaderCircle, Sparkles, X } from 'lucide-react';
+import { LoaderCircle, Sparkles } from 'lucide-react';
 import { MEDIA_REFERENCE_LABELS as labels } from '../../../shared/mediaReferences';
 import { getAuthSession, isCurrentAuthSession } from '../api/authSession';
 import type { CanvasDocument } from '../canvas/model';
 import { useAuthStore } from '../stores/authStore';
 import { useSmartReferenceAuto } from '../hooks/useSmartReferenceAuto';
 import type { SmartLibrary } from '../utils/smartAssetLibrary';
-import { matchAssets, prepareSelection, projectAssets, selectionError, type SmartAsset, type SmartLimits, type SmartPlan, type SmartReferenceResult } from '../utils/smartReferences';
-import { mediaPreviewUrl } from '../utils/mediaPreview';
-import { ImageThumbnail } from './MediaPreview';
+import {
+  matchAssets,
+  prepareSelection,
+  projectAssets,
+  selectionError,
+  type SmartAsset,
+  type SmartLimits,
+  type SmartPlan,
+  type SmartReferenceResult,
+} from '../utils/smartReferences';
 import './SmartReference.css';
 
 export type { SmartAsset, SmartLimits, SmartReferenceResult };
@@ -33,376 +40,443 @@ type Props = {
   fastEdit?: boolean;
   /** A user attached named files or connected an existing canvas node. */
   attachmentEditKey?: string | number;
-  onPendingChange?: (pending:boolean) => void;
+  onPendingChange?: (pending: boolean) => void;
   /** Flush a pending scan on submit. Only a current, unchanged draft can continue. */
   beforeSubmitRef?: MutableRefObject<(() => Promise<boolean>) | null>;
   onApply: (result: SmartReferenceResult) => void | Promise<void>;
 };
-type Preview = {
+
+type SilentSelection = {
   plan: SmartPlan;
-  choices: (SmartAsset | null | undefined)[];
+  choices: (SmartAsset | null)[];
+  capped: boolean;
   isCurrent: () => boolean;
   warning: string;
 };
 
 type Session = ReturnType<typeof getAuthSession>;
-type LibraryLoad = {owner?:number; session:Session; promise:Promise<SmartLibrary>};
+type LibraryLoad = { owner?: number; session: Session; promise: Promise<SmartLibrary> };
 let sharedLoad: LibraryLoad | undefined;
 
 // The workspace request already times out after 8s. A blocked IndexedDB open
 // also needs a bound, especially while a quick submit awaits the catalog.
-async function withLibraryTimeout(load:Promise<SmartLibrary>):Promise<SmartLibrary> {
-  let timer:ReturnType<typeof setTimeout> | undefined;
-  const timeout=new Promise<SmartLibrary>(resolve=>{
-    timer=setTimeout(()=>resolve({entries:[],warning:'素材库读取超时'}),9000);
+async function withLibraryTimeout(load: Promise<SmartLibrary>): Promise<SmartLibrary> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<SmartLibrary>(resolve => {
+    timer = setTimeout(() => resolve({ entries: [], warning: '素材库读取超时' }), 9000);
   });
-  try { return await Promise.race([load,timeout]); }
-  finally { clearTimeout(timer); }
+  try {
+    return await Promise.race([load, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
-async function readLibrary(owner:number|undefined, session:Session, automatic:boolean) {
-  // Simultaneous batch groups read the same library once. Never reuse data for
-  // a different account or attach an explicit refresh to a background request.
+async function readLibrary(owner: number | undefined, session: Session, automatic: boolean) {
   if (automatic && sharedLoad && sharedLoad.owner === owner && isCurrentAuthSession(sharedLoad.session)) return sharedLoad.promise;
-  const promise = withLibraryTimeout(import('../utils/smartAssetLibrary').then(({ loadSmartLibrary }) => {
-    if (!isCurrentAuthSession(session)) throw new Error('账号已切换，请重新匹配');
-    return loadSmartLibrary(owner, !!session.token);
-  }));
-  if (automatic) sharedLoad = {owner,session,promise};
-  try { return await promise; }
-  finally { if (sharedLoad?.promise === promise) sharedLoad = undefined; }
+  const promise = withLibraryTimeout(
+    import('../utils/smartAssetLibrary').then(({ loadSmartLibrary }) => {
+      if (!isCurrentAuthSession(session)) throw new Error('账号已切换，请重新匹配');
+      return loadSmartLibrary(owner, !!session.token);
+    }),
+  );
+  if (automatic) sharedLoad = { owner, session, promise };
+  try {
+    return await promise;
+  } finally {
+    if (sharedLoad?.promise === promise) sharedLoad = undefined;
+  }
 }
 
-function sameDraft(a: Props,b: Props) {
-  return a.prompt===b.prompt && a.modelId===b.modelId && a.excludeNodeId===b.excludeNodeId && a.document?.id===b.document?.id
-    && a.draftKey===b.draftKey && a.autoEditKey===b.autoEditKey && a.attachmentEditKey===b.attachmentEditKey
-    && a.current.length===b.current.length && a.current.every((item,i)=>{
+function sameDraft(a: Props, b: Props) {
+  return (
+    a.prompt === b.prompt
+    && a.modelId === b.modelId
+    && a.excludeNodeId === b.excludeNodeId
+    && a.document?.id === b.document?.id
+    && a.draftKey === b.draftKey
+    && a.autoEditKey === b.autoEditKey
+    && a.attachmentEditKey === b.attachmentEditKey
+    && a.current.length === b.current.length
+    && a.current.every((item, i) => {
       const other = b.current[i];
-      return item.id===other.id && item.src===other.src && item.kind===other.kind && item.title===other.title && item.label===other.label;
-    }) && (['image','video','audio','total'] as const).every(key=>a.limits[key]===b.limits[key]);
+      return item.id === other.id && item.src === other.src && item.kind === other.kind && item.title === other.title && item.label === other.label;
+    })
+    && (['image', 'video', 'audio', 'total'] as const).every(key => a.limits[key] === b.limits[key])
+  );
 }
 
-function Picker({preview, busy, dark, message, close, choose, confirm, confirmSelected}: {
-  preview:Preview; busy:boolean; dark:boolean; message:string; close:()=>void;
-  choose:(index:number,asset:SmartAsset|null)=>void; confirm:()=>void; confirmSelected:()=>void;
-}) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const title = useId();
-  useLayoutEffect(()=>{
-    const el=dialog.current!;
-    if (typeof el.showModal==='function') el.showModal(); else el.setAttribute('open','');
-    return ()=>el.close?.();
-  },[]);
-  const {plan,choices} = preview;
-  const unresolved=choices.filter(c=>c===undefined).length;
-  const chosen=choices.filter(Boolean).length;
-  return createPortal(<dialog ref={dialog} aria-labelledby={title} className={'smart-ref-overlay'+(dark?' is-dark':'')}
-    data-canvas-ui onCancel={e=>{e.preventDefault();if(!busy)close();}}
-    onKeyDown={e=>e.stopPropagation()} onPointerDown={e=>e.stopPropagation()} onClick={e=>{e.stopPropagation();if(e.target===dialog.current&&!busy)close();}}>
-    <section className="smart-ref-sheet">
-      <header><div><h2 id={title}>确认引用素材</h2><p>已选 {chosen} 项{unresolved>0?' · '+unresolved+' 项重名待选择':''}</p></div>
-        <button type="button" aria-label="关闭智能引用" onClick={close} disabled={busy}><X size={18}/></button></header>
-      <div className="smart-ref-choices">
-        {plan.groups.map((group,i)=><fieldset key={i} disabled={busy}>
-          <legend>{group.title} <small>{labels[group.kind]}{group.candidates.length>1?' · 请选择一项':''}</small></legend>
-          <div className="smart-ref-grid">{group.candidates.map((item,index)=><div key={index} className="smart-ref-item" data-selected={choices[i]===item}>
-            {item.kind==='video' && <video controls playsInline preload="none" poster={mediaPreviewUrl(item.src,'poster')} src={item.src}/>}
-            {item.kind==='audio' && <audio controls preload="none" src={item.src}/>}
-            <button type="button" aria-pressed={choices[i]===item} onClick={()=>choose(i,choices[i]===item?null:item)}>
-              {item.kind==='image' && <ImageThumbnail src={item.src} loading={i<2&&index<3?'eager':'lazy'} alt=""/>}
-              <span>{item.title}<small>{plan.current.includes(item)?'已添加':item.projectTitle || '素材库'}</small></span>
-              <i>{choices[i]===item && <Check size={14}/>}</i>
-            </button>
-          </div>)}</div>
-          {group.candidates.length>1 && <button type="button" className="smart-ref-skip" aria-pressed={choices[i]===null} onClick={()=>choose(i,null)}>跳过此项</button>}
-        </fieldset>)}
-      </div>
-      {preview.warning && <p className="smart-ref-hint">{preview.warning}</p>}
-      {message && <p role="alert" className="smart-ref-warning">{message}</p>}
-      <footer><button type="button" onClick={close} disabled={busy}>取消</button>
-        {chosen > 0 && unresolved > 0 && !message && (
-          <button type="button" onClick={confirmSelected} disabled={busy}>仅引用已选 ({chosen})</button>
-        )}
-        <button type="button" onClick={confirm} disabled={busy||!chosen||!!unresolved||!!message}>{busy?'引用中…':'确认引用'}</button></footer>
-    </section>
-  </dialog>, document.body);
+/**
+ * Jimeng / LibTV style zero-popup silent resolution:
+ * 1. Prefer already-attached asset on this node;
+ * 2. Prefer asset on the current canvas board (latest node if same name on board);
+ * 3. Fall back to the first/most-recent library or project match;
+ * 4. Automatically cap additions to fit within the active model's reference limits.
+ */
+function resolveSilentChoices(
+  plan: SmartPlan,
+  limits: SmartLimits,
+  modelId?: string,
+  currentBoardId?: string,
+): { choices: (SmartAsset | null)[]; capped: boolean } {
+  const isKlingO3 = /^(?:funai-)?kling-o3$/i.test(modelId || '');
+  const counts = {
+    image: plan.current.filter(a => a.kind === 'image').length,
+    video: plan.current.filter(a => a.kind === 'video').length,
+    audio: plan.current.filter(a => a.kind === 'audio').length,
+    total: plan.current.length,
+  };
+  const added = new Set<SmartAsset>();
+  let capped = false;
+
+  const choices = plan.groups.map(group => {
+    const attached = group.candidates.find(c => plan.current.includes(c));
+    let best: SmartAsset | undefined = attached;
+    if (!best && currentBoardId) {
+      const onBoard = group.candidates.filter(c => c.projectId === currentBoardId);
+      if (onBoard.length > 0) best = onBoard[onBoard.length - 1];
+    }
+    if (!best) best = group.candidates[0];
+    if (!best) return null;
+
+    if (plan.current.includes(best) || added.has(best)) {
+      if (isKlingO3 && best.kind === 'image') {
+        const currentImages = [...plan.current, ...added].filter(a => a.kind === 'image');
+        if (currentImages.indexOf(best) >= 3) {
+          capped = true;
+          return null;
+        }
+      }
+      return best;
+    }
+
+    const kindLimit = isKlingO3 && best.kind === 'image' ? Math.min(3, limits.image ?? 0) : (limits[best.kind] ?? 0);
+    if (counts[best.kind] + 1 > kindLimit) {
+      capped = true;
+      return null;
+    }
+    if (limits.total != null && counts.total + 1 > limits.total) {
+      capped = true;
+      return null;
+    }
+
+    added.add(best);
+    counts[best.kind] += 1;
+    counts.total += 1;
+    return best;
+  });
+
+  return { choices, capped };
 }
 
-export default function SmartReference(props:Props) {
-  const owner=useAuthStore(state=>state.user?.id);
-  const [auto,setAuto]=useSmartReferenceAuto(owner);
-  const [phase,setPhase]=useState<'auto'|'manual'|'apply'>();
-  const busy=!!phase;
-  const [notice,setNotice]=useState('');
-  const [preview,setPreview]=useState<Preview>();
-  const [pending,setPending]=useState(false);
-  const root=useRef<HTMLSpanElement>(null);
-  const live=useRef(true);
-  const working=useRef(false);
-  const latest=useRef(props);
-  const last=useRef({owner,props,auto});
-  const revision=useRef(0);
-  const enableHere=useRef(false);
-  const deferred=useRef(false);
-  const attachmentsOnly=useRef(false);
-  const scheduled=useRef<(() => void) | null>(null);
-  const library=useRef<{owner?:number; board?:string; time:number; session:Session; data:SmartLibrary} | undefined>(undefined);
-  const ownerRef=useRef(owner);
-  const autoRef=useRef(auto);
-  const appliedPrompt=useRef<string | undefined>(undefined);
-  const unresolved=useRef(false);
-  const restoreSelection=useRef<(() => void) | undefined>(undefined);
-  const composing=useRef(false);
-  useLayoutEffect(()=>{ownerRef.current=owner;autoRef.current=auto;},[owner,auto]);
-  useLayoutEffect(()=>{
-    if (appliedPrompt.current===props.prompt) restoreSelection.current?.();
-    restoreSelection.current=undefined;
-  },[props.prompt]);
-  useEffect(()=>{
+export default function SmartReference(props: Props) {
+  const owner = useAuthStore(state => state.user?.id);
+  const [auto, setAuto] = useSmartReferenceAuto(owner);
+  const [phase, setPhase] = useState<'auto' | 'manual' | 'apply'>();
+  const busy = !!phase;
+  const [notice, setNotice] = useState('');
+  const root = useRef<HTMLSpanElement>(null);
+  const live = useRef(true);
+  const working = useRef(false);
+  const latest = useRef(props);
+  const last = useRef({ owner, props, auto });
+  const revision = useRef(0);
+  const enableHere = useRef(false);
+  const deferred = useRef(false);
+  const attachmentsOnly = useRef(false);
+  const scheduled = useRef<(() => void) | null>(null);
+  const library = useRef<{ owner?: number; board?: string; time: number; session: Session; data: SmartLibrary } | undefined>(undefined);
+  const ownerRef = useRef(owner);
+  const autoRef = useRef(auto);
+  const appliedPrompt = useRef<string | undefined>(undefined);
+  const restoreSelection = useRef<(() => void) | undefined>(undefined);
+  const composing = useRef(false);
+
+  useLayoutEffect(() => {
+    ownerRef.current = owner;
+    autoRef.current = auto;
+  }, [owner, auto]);
+
+  useLayoutEffect(() => {
+    if (appliedPrompt.current === props.prompt) restoreSelection.current?.();
+    restoreSelection.current = undefined;
+  }, [props.prompt]);
+
+  useEffect(() => {
     if (!auto) return;
-    const start=()=>{composing.current=true;};
-    const end=()=>{composing.current=false;};
-    document.addEventListener('compositionstart',start);
-    document.addEventListener('compositionend',end);
-    return ()=>{end();document.removeEventListener('compositionstart',start);document.removeEventListener('compositionend',end);};
-  },[auto]);
-  useLayoutEffect(()=>{latest.current=props;});
-  useLayoutEffect(()=>{
-    live.current=true;
-    return ()=>{
-      live.current=false;
+    const start = () => {
+      composing.current = true;
+    };
+    const end = () => {
+      composing.current = false;
+    };
+    document.addEventListener('compositionstart', start);
+    document.addEventListener('compositionend', end);
+    return () => {
+      end();
+      document.removeEventListener('compositionstart', start);
+      document.removeEventListener('compositionend', end);
+    };
+  }, [auto]);
+
+  useLayoutEffect(() => {
+    latest.current = props;
+  });
+
+  useLayoutEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
       revision.current++;
       scheduled.current?.();
     };
-  },[]);
-  const needsConfirmation=!!preview || pending || phase==='manual' || phase==='apply';
-  useLayoutEffect(()=>{
-    if (!needsConfirmation) return;
-    const notify=latest.current.onPendingChange;
-    notify?.(true);
-    return ()=>notify?.(false);
-  },[needsConfirmation,props.draftKey]);
-  useEffect(()=>{
-    if (!notice) return;
-    const timer=setTimeout(()=>setNotice(''),4200);
-    return ()=>clearTimeout(timer);
-  },[notice]);
+  }, []);
 
-  async function assets(snapshot:Props, automatic:boolean, session:Session) {
-    const board=snapshot.document?.id;
-    const canvas=!!(snapshot.document || snapshot.projects);
-    const own=canvas ? projectAssets(snapshot.projects||[],snapshot.document,snapshot.excludeNodeId) : null;
-    if (own && (!owner || typeof indexedDB==='undefined')) return {entries:own,warning:''};
-    const cache=library.current;
-    if (!owner && session.token) return {entries:[], warning:'请等待账号加载后再匹配画布素材'};
-    const cached=automatic && cache && cache.owner===owner && cache.board===board &&
-      isCurrentAuthSession(cache.session) && Date.now()-cache.time<30000;
-    let data:SmartLibrary;
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(''), 3200);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  async function assets(snapshot: Props, automatic: boolean, session: Session) {
+    const board = snapshot.document?.id;
+    const canvas = !!(snapshot.document || snapshot.projects);
+    const own = canvas ? projectAssets(snapshot.projects || [], snapshot.document, snapshot.excludeNodeId) : null;
+    if (own && (!owner || typeof indexedDB === 'undefined')) return { entries: own, warning: '' };
+    const cache = library.current;
+    if (!owner && session.token) return { entries: [], warning: '请等待账号加载后再匹配画布素材' };
+    const cached =
+      automatic && cache && cache.owner === owner && cache.board === board && isCurrentAuthSession(cache.session) && Date.now() - cache.time < 30000;
+    let data: SmartLibrary;
     try {
-      data=cached ? cache.data : own && owner
-        ? await withLibraryTimeout(import('../utils/smartAssetLibrary').then(({loadLocalSmartLibrary})=>loadLocalSmartLibrary(owner,board)))
-        : await readLibrary(owner,session,automatic);
+      data = cached
+        ? cache.data
+        : own && owner
+          ? await withLibraryTimeout(import('../utils/smartAssetLibrary').then(({ loadLocalSmartLibrary }) => loadLocalSmartLibrary(owner, board)))
+          : await readLibrary(owner, session, automatic);
     } catch {
-      // The local matching step must not make a text-only draft unusable offline.
-      data={entries:[],warning:'素材库暂时无法读取'};
+      data = { entries: [], warning: '素材库暂时无法读取' };
     }
-    if (!cached && live.current && owner===ownerRef.current && isCurrentAuthSession(session)) {
-      library.current=data.warning ? undefined : {owner,board,session,time:Date.now(),data};
+    if (!cached && live.current && owner === ownerRef.current && isCurrentAuthSession(session)) {
+      library.current = data.warning ? undefined : { owner, board, session, time: Date.now(), data };
     }
-    return own ? {entries:[...own,...data.entries],warning:data.warning} : data;
+    return own ? { entries: [...own, ...data.entries], warning: data.warning } : data;
   }
 
-  async function apply(selection:Preview, submitted?: () => boolean, needsChoice=false) {
+  async function apply(selection: SilentSelection, submitted?: () => boolean) {
     if (!selection.isCurrent() || latest.current.disabled) throw new Error('提示词或素材已变化，请重新匹配');
-    const attempt=revision.current;
-    const result=prepareSelection(selection.plan,selection.choices,selection.isCurrent,(text,offset)=>{
-      appliedPrompt.current=text;
-      unresolved.current=needsChoice;
-      const input=document.activeElement;
-      if (!(input instanceof HTMLTextAreaElement || input instanceof HTMLInputElement) || input.value!==selection.plan.prompt) return;
-      const {selectionStart,selectionEnd,selectionDirection,scrollTop,scrollLeft}=input;
-      if (selectionStart==null || selectionEnd==null) return;
-      restoreSelection.current=()=>{
-        if (document.activeElement!==input || input.value!==text) return;
-        input.setSelectionRange(offset(selectionStart),offset(selectionEnd),selectionDirection);
-        input.scrollTop=scrollTop;
-        input.scrollLeft=scrollLeft;
+    const attempt = revision.current;
+    const result = prepareSelection(selection.plan, selection.choices, selection.isCurrent, (text, offset) => {
+      appliedPrompt.current = text;
+      const input = document.activeElement;
+      if (!(input instanceof HTMLTextAreaElement || input instanceof HTMLInputElement) || input.value !== selection.plan.prompt) return;
+      const { selectionStart, selectionEnd, selectionDirection, scrollTop, scrollLeft } = input;
+      if (selectionStart == null || selectionEnd == null) return;
+      restoreSelection.current = () => {
+        if (document.activeElement !== input || input.value !== text) return;
+        input.setSelectionRange(offset(selectionStart), offset(selectionEnd), selectionDirection);
+        input.scrollTop = scrollTop;
+        input.scrollLeft = scrollLeft;
       };
     });
-    const error=selectionError(selection.plan.current,result.additions,latest.current.limits,latest.current.modelId,result.matched);
+    const error = selectionError(selection.plan.current, result.additions, latest.current.limits, latest.current.modelId, result.matched);
     if (error) throw new Error(error);
     setPhase('apply');
     await latest.current.onApply(result);
-    if (live.current && revision.current===attempt) {
-      setPreview(undefined);
-      const review = needsChoice ? '，重名素材请点击待确认' : submitted?.() ? '，请核对后再次点击' : '';
-      setNotice('已引用 '+result.matched.length+' 项素材'+review+(selection.warning?' · '+selection.warning:''));
+    if (live.current && revision.current === attempt) {
+      const capHint = selection.capped ? '（超出上限项已忽略）' : '';
+      const submitHint = submitted?.() ? '，请核对后再次点击' : '';
+      setNotice('已引用 ' + result.matched.length + ' 项素材' + capHint + submitHint + (selection.warning ? ' · ' + selection.warning : ''));
     }
   }
 
-  const run = async (automatic=false, selection?:Preview, submitted?: () => boolean, attached=false):Promise<boolean> => {
-    const snapshot=latest.current;
+  const run = async (automatic = false, submitted?: () => boolean, attached = false): Promise<boolean> => {
+    const snapshot = latest.current;
     if (working.current || snapshot.disabled || (automatic && (snapshot.paused || !autoRef.current || composing.current))) return false;
-    if (!snapshot.prompt.trim()) { if(!automatic)setNotice('先输入提示词，使用素材名称即可匹配'); return false; }
+    if (!snapshot.prompt.trim()) {
+      if (!automatic) setNotice('先输入提示词，使用素材名称即可自动匹配');
+      return false;
+    }
     if (!automatic) scheduled.current?.();
-    const attempt=revision.current;
-    working.current=true;
-    setPhase(automatic?'auto':'manual'); setNotice(''); setPending(false);
+    const attempt = revision.current;
+    working.current = true;
+    setPhase(automatic ? 'auto' : 'manual');
+    setNotice('');
     try {
-      if (selection) { await apply(selection);return false; }
-      const session=getAuthSession();
-      const isCurrent=()=>live.current && revision.current===attempt && owner===ownerRef.current && (!automatic || (autoRef.current && !latest.current.paused && !composing.current))
-        && isCurrentAuthSession(session) && sameDraft(snapshot,latest.current);
-      // Adding a file to an existing prompt should only name the connected
-      // slots. Don't pull back removed assets or scan unrelated projects.
-      const source: SmartLibrary = attached ? { entries:[], warning:'' } : await assets(snapshot,automatic,session);
+      const session = getAuthSession();
+      const isCurrent = () =>
+        live.current
+        && revision.current === attempt
+        && owner === ownerRef.current
+        && (!automatic || (autoRef.current && !latest.current.paused && !composing.current))
+        && isCurrentAuthSession(session)
+        && sameDraft(snapshot, latest.current);
+      const source: SmartLibrary = attached ? { entries: [], warning: '' } : await assets(snapshot, automatic, session);
       if (!isCurrent() || latest.current.disabled) return false;
-      const available=snapshot.accept?source.entries.filter(snapshot.accept):source.entries;
-      const plan=matchAssets(snapshot.prompt,snapshot.current,available,snapshot.limits);
-      const warning=[source.warning,plan.unsupported.size?'当前模式不支持'+Array.from(plan.unsupported,k=>labels[k]).join('、')+'参考':''].filter(Boolean).join(' · ');
+      const available = snapshot.accept ? source.entries.filter(snapshot.accept) : source.entries;
+      const plan = matchAssets(snapshot.prompt, snapshot.current, available, snapshot.limits);
+      const warning = [
+        source.warning,
+        plan.unsupported.size ? '当前模式不支持' + Array.from(plan.unsupported, k => labels[k]).join('、') + '参考' : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
       if (!plan.groups.length) {
-        if (!automatic || warning) setNotice(warning || (plan.already?'匹配的素材已引用':'未匹配到素材，请检查提示词与素材名称'));
+        if (!automatic || warning) setNotice(warning || (plan.already ? '匹配的素材已引用' : '未匹配到素材，请检查提示词与素材名称'));
         return !plan.unsupported.size;
       }
-      const choices=plan.groups.map(group=>{
-        if (group.candidates.length===1) return group.candidates[0];
-        if (automatic && snapshot.document?.id) {
-          const onCurrentBoard = group.candidates.filter(c => c.projectId === snapshot.document!.id);
-          if (onCurrentBoard.length===1) return onCurrentBoard[0];
+
+      const { choices, capped } = resolveSilentChoices(plan, snapshot.limits, snapshot.modelId, snapshot.document?.id);
+      const next: SilentSelection = { plan, choices, capped, isCurrent, warning };
+      const selected = prepareSelection(plan, choices);
+      if (!selected.matched.length) {
+        if (!automatic || warning || capped) {
+          setNotice(warning || '当前模式参考素材已达上限');
         }
-        return undefined;
-      });
-      const next={plan,choices,isCurrent,warning};
-      const selected=prepareSelection(plan,choices);
-      const overflow=selectionError(plan.current,selected.additions,snapshot.limits,snapshot.modelId,selected.matched);
-      const ambiguous=choices.includes(undefined);
-      const allOnCurrentBoard = Boolean(snapshot.document?.id) && selected.matched.length > 0
-        && selected.matched.every(asset => asset.projectId === snapshot.document!.id);
-      if (automatic && !overflow && selected.matched.length && (!source.warning || allOnCurrentBoard)) {
-        // Unclear names must not prevent binding the independent, unique ones.
-        // Keep the draft blocked for review until the remaining names are resolved.
-        await apply(next,submitted,ambiguous);
-        return false;
-      }
-      if (ambiguous || overflow || warning) {
-        if (automatic) setPending(true); else setPreview(next);
         return false;
       }
       await apply(next, submitted);
+      return false;
     } catch (e) {
-      if (live.current && revision.current===attempt) {
-        appliedPrompt.current=undefined;
-        restoreSelection.current=undefined;
-        setPreview(undefined);
+      if (live.current && revision.current === attempt) {
+        appliedPrompt.current = undefined;
+        restoreSelection.current = undefined;
         setNotice(e instanceof Error ? e.message : '读取素材失败，请重新匹配');
       }
     } finally {
-      if (revision.current===attempt) {
-        working.current=false;
-        if(live.current)setPhase(undefined);
+      if (revision.current === attempt) {
+        working.current = false;
+        if (live.current) setPhase(undefined);
       }
     }
     return false;
   };
-  const runRef=useRef(run);
-  useLayoutEffect(()=>{runRef.current=run;});
-  // Schedule only after an edit. Mounting a saved project, restoring another
-  // draft or moving the canvas must not cause matching or change its contents.
-  useLayoutEffect(()=>{
-    const {props:prev,owner:previousOwner,auto:previousAuto}=last.current;
-    last.current={props,owner,auto};
-    const switched=owner!==previousOwner || prev.draftKey!==props.draftKey ||
-      prev.document?.id!==props.document?.id || prev.excludeNodeId!==props.excludeNodeId;
-    const edited=props.autoEditKey===undefined ? prev.prompt!==props.prompt : prev.autoEditKey!==props.autoEditKey;
-    const attached=prev.attachmentEditKey!==props.attachmentEditKey;
-    const applied=appliedPrompt.current===props.prompt;
-    const enabled=enableHere.current;
-    enableHere.current=false;
-    const changed=switched || edited || attached || props.prompt!==prev.prompt || props.modelId!==prev.modelId ||
-      prev.current.length!==props.current.length || auto!==previousAuto || props.paused!==prev.paused;
-    // Importing the matched assets may temporarily disable the parent editor.
-    if (!changed && phase==='apply') return;
-    const waiting=deferred.current || !!scheduled.current;
+
+  const runRef = useRef(run);
+  useLayoutEffect(() => {
+    runRef.current = run;
+  });
+
+  useLayoutEffect(() => {
+    const { props: prev, owner: previousOwner, auto: previousAuto } = last.current;
+    last.current = { props, owner, auto };
+    const switched =
+      owner !== previousOwner
+      || prev.draftKey !== props.draftKey
+      || prev.document?.id !== props.document?.id
+      || prev.excludeNodeId !== props.excludeNodeId;
+    const edited = props.autoEditKey === undefined ? prev.prompt !== props.prompt : prev.autoEditKey !== props.autoEditKey;
+    const attached = prev.attachmentEditKey !== props.attachmentEditKey;
+    const applied = appliedPrompt.current === props.prompt;
+    const enabled = enableHere.current;
+    enableHere.current = false;
+    const changed =
+      switched
+      || edited
+      || attached
+      || props.prompt !== prev.prompt
+      || props.modelId !== prev.modelId
+      || prev.current.length !== props.current.length
+      || auto !== previousAuto
+      || props.paused !== prev.paused;
+    if (!changed && phase === 'apply') return;
+    const waiting = deferred.current || !!scheduled.current;
     scheduled.current?.();
-    if (switched || !auto) library.current=undefined;
-    if (changed || (props.disabled && phase==='auto')) {
-      appliedPrompt.current=undefined;
+    if (switched || !auto) library.current = undefined;
+    if (changed || (props.disabled && phase === 'auto')) {
+      appliedPrompt.current = undefined;
       revision.current++;
-      working.current=false;
+      working.current = false;
       setPhase(undefined);
-      // Canvas connections can render before their user-action signal arrives.
-      // A growing list alone does not resolve a pending duplicate.
-      const keepConflict=pending && prev.prompt===props.prompt && prev.modelId===props.modelId
-        && (attached || props.current.length>prev.current.length);
-      setPending(!switched && auto && (applied ? unresolved.current : keepConflict));
-      unresolved.current=false;
-      setPreview(undefined);
       if (switched) setNotice('');
     }
-    deferred.current=false;
-    if (switched || !auto || applied || prev.current.length>props.current.length || !props.prompt.trim()) return;
-    // A pending edit must never spill over into a programmatic history restore.
-    const resumed=waiting && prev.paused && !props.paused;
-    if (!edited && !enabled && !attached && !resumed && (!waiting || props.prompt!==prev.prompt)) return;
-    // A new file cannot silently clear a previous name conflict. In that
-    // case the whole plan needs rechecking, including candidates in the library.
-    const onlyCurrent=!edited && !enabled && !pending && (waiting ? attachmentsOnly.current : attached);
-    attachmentsOnly.current=onlyCurrent;
+    deferred.current = false;
+    if (switched || !auto || applied || prev.current.length > props.current.length || !props.prompt.trim()) return;
+    const resumed = waiting && prev.paused && !props.paused;
+    if (!edited && !enabled && !attached && !resumed && (!waiting || props.prompt !== prev.prompt)) return;
+    const onlyCurrent = !edited && !enabled && (waiting ? attachmentsOnly.current : attached);
+    attachmentsOnly.current = onlyCurrent;
     if (props.paused || props.disabled) {
-      deferred.current=true;
+      deferred.current = true;
       return;
     }
 
-    // A click during the debounce can flush the same scan. Let it continue
-    // only when the draft is still identical and no match needs reviewing.
-    const guard=props.beforeSubmitRef;
-    const version=revision.current;
-    let timer:ReturnType<typeof setTimeout>;
-    let result:Promise<boolean> | undefined;
-    let submitted=false;
+    const guard = props.beforeSubmitRef;
+    const version = revision.current;
+    let timer: ReturnType<typeof setTimeout>;
+    let result: Promise<boolean> | undefined;
+    let submitted = false;
     function close() {
       clearTimeout(timer);
-      if (scheduled.current===close) scheduled.current=null;
-      if (guard?.current===flush) guard.current=null;
+      if (scheduled.current === close) scheduled.current = null;
+      if (guard?.current === flush) guard.current = null;
     }
-    function scan(){
+    function scan() {
       clearTimeout(timer);
-      if (scheduled.current!==close) return Promise.resolve(false);
+      if (scheduled.current !== close) return Promise.resolve(false);
       if (composing.current) {
-        timer=setTimeout(scan,250);
+        timer = setTimeout(scan, 250);
         return Promise.resolve(false);
       }
-      result ??= runRef.current(true, undefined, () => submitted, onlyCurrent).finally(close);
+      result ??= runRef.current(true, () => submitted, onlyCurrent).finally(close);
       return result;
     }
     async function flush() {
-      if (submitted || composing.current || scheduled.current!==close) return false;
-      submitted=true;
-      const draft=latest.current;
-      return await scan() && live.current && revision.current===version && !latest.current.disabled && sameDraft(draft,latest.current);
+      if (submitted || composing.current || scheduled.current !== close) return false;
+      submitted = true;
+      const draft = latest.current;
+      return (await scan()) && live.current && revision.current === version && !latest.current.disabled && sameDraft(draft, latest.current);
     }
-    scheduled.current=close;
-    if (guard) guard.current=flush;
-    timer=setTimeout(scan,props.fastEdit || onlyCurrent || enabled ? 0 : 350);
-  },[props.prompt,props.current.length,props.paused,props.disabled,props.autoEditKey,props.attachmentEditKey,props.draftKey,
-     props.excludeNodeId,props.document?.id,props.modelId,auto,owner]);
-  const disabled=props.disabled || busy;
-  const chosen=preview && prepareSelection(preview.plan,preview.choices);
-  const limitError=preview && chosen && selectionError(preview.plan.current,chosen.additions,props.limits,props.modelId,chosen.matched);
-  const dark=!!(preview || notice) && !!root.current?.closest('.studio-dark');
-  return <><span ref={root} className={['smart-ref',props.compact?'is-compact':'',props.className].filter(Boolean).join(' ')} data-canvas-ui>
-    <button type="button" className="smart-ref-trigger" onClick={()=>void run()} disabled={disabled}
-      title="按提示词中的名称匹配素材，重名时手动选择" aria-label="智能引用">
-      {busy?<LoaderCircle size={14} className="animate-spin"/>:<Sparkles size={14}/>}智能引用{pending&&<em>待确认</em>}
-    </button>
-    <button type="button" className="smart-ref-auto" role="switch" aria-label="自动匹配素材" aria-checked={auto}
-      title="停止输入后自动匹配，重名或超限时需手动确认"
-      onClick={()=>{enableHere.current=!auto;setAuto(!auto);}}>自动<i/></button>
-    {!props.inlineNotice && notice && createPortal(<span className={'smart-ref-notice'+(dark?' is-dark':'')} role="status" data-canvas-ui>{notice}</span>,document.body)}
-    {preview && <Picker preview={preview} dark={dark} busy={busy} message={limitError||''}
-      close={()=>setPreview(undefined)} choose={(i,asset)=>setPreview({...preview,choices:preview.choices.map((c,x)=>i===x?asset:c)})}
-      confirm={()=>void run(false,preview)}
-      confirmSelected={()=>void run(false,{...preview,choices:preview.choices.map(c=>c??null)})}/>}
-  </span>
-  {props.inlineNotice && notice && <span role="status" className="smart-ref-inline-notice">{notice}</span>}</>;
+    scheduled.current = close;
+    if (guard) guard.current = flush;
+    timer = setTimeout(scan, props.fastEdit || onlyCurrent || enabled ? 0 : 350);
+  }, [
+    props.prompt,
+    props.current.length,
+    props.paused,
+    props.disabled,
+    props.autoEditKey,
+    props.attachmentEditKey,
+    props.draftKey,
+    props.excludeNodeId,
+    props.document?.id,
+    props.modelId,
+    auto,
+    owner,
+  ]);
+
+  const disabled = props.disabled || busy;
+  const dark = !!notice && !!root.current?.closest('.studio-dark');
+  return (
+    <>
+      <span ref={root} className={['smart-ref', props.compact ? 'is-compact' : '', props.className].filter(Boolean).join(' ')} data-canvas-ui>
+        <button
+          type="button"
+          className="smart-ref-trigger"
+          onClick={() => void run()}
+          disabled={disabled}
+          title="按提示词中的名称静默匹配并绑定素材（优先当前画板）"
+          aria-label="智能引用"
+        >
+          {busy ? <LoaderCircle size={14} className="animate-spin" /> : <Sparkles size={14} />}智能引用
+        </button>
+        <button
+          type="button"
+          className="smart-ref-auto"
+          role="switch"
+          aria-label="自动匹配素材"
+          aria-checked={auto}
+          title="输入后自动静默识别并引用素材，无弹窗打断"
+          onClick={() => {
+            enableHere.current = !auto;
+            setAuto(!auto);
+          }}
+        >
+          自动<i />
+        </button>
+        {!props.inlineNotice && notice && createPortal(<span className={'smart-ref-notice' + (dark ? ' is-dark' : '')} role="status" data-canvas-ui>{notice}</span>, document.body)}
+      </span>
+      {props.inlineNotice && notice && <span role="status" className="smart-ref-inline-notice">{notice}</span>}
+    </>
+  );
 }

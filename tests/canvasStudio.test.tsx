@@ -1459,7 +1459,7 @@ describe('smart canvas references', () => {
     expect(streamGeneration).toHaveBeenCalledOnce();
   });
 
-  it('creates a target only after choosing an identically named asset in another project and undoes the whole edit', async () => {
+  it('silently binds the current-board asset without opening any dialog even when another project has an identically named asset, and undoes the whole edit', async () => {
     const portrait = { ...newNode('image',{x:0,y:0}), title:'小红.png', src:'/local.png' };
     const initial = { ...newDocument('本地场景'), nodes:[portrait] };
     const other = { ...newDocument('另一部短片'), nodes:[{ ...portrait, src:'/other.png' }] };
@@ -1470,17 +1470,12 @@ describe('smart canvas references', () => {
     fireEvent.change(screen.getByLabelText('你想创作什么？'), {target:{value:'小红站在海边。'}});
     fireEvent.click(screen.getByRole('button', {name:'展开编辑'}));
     fireEvent.click(smart);
-    const dialog = await screen.findByRole('dialog', {name:'确认引用素材'});
-    expect(board.current().nodes).toHaveLength(1);
-    expect(within(dialog).getByRole('button',{name:'确认引用'}).hasAttribute('disabled')).toBe(true);
-    fireEvent.click(within(dialog).getByRole('button',{name:/另一部短片/}));
-    fireEvent.click(within(dialog).getByRole('button',{name:'确认引用'}));
+    expect(screen.queryByRole('dialog', {name:'确认引用素材'})).toBeNull();
     await waitFor(() => expect(board.current().edges).toHaveLength(1));
     const { from, to } = board.current().edges[0];
-    expect(from).not.toBe(portrait.id);
-    expect(board.current().nodes).toHaveLength(3);
-    expect(board.current().nodes.find(n => n.id === from)).toMatchObject({src:'/other.png',origin:{projectId:other.id,nodeId:portrait.id}});
-    expect(board.current().drafts?.[to]).toMatchObject({prompt:'小红 @Image1 站在海边。',referenceBindings:{图片1:from}});
+    expect(from).toBe(portrait.id);
+    expect(board.current().nodes).toHaveLength(2);
+    expect(board.current().drafts?.[to]).toMatchObject({prompt:'小红 @Image1 站在海边。',referenceBindings:{图片1:portrait.id}});
     expect(streamGeneration).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', {name:'撤销', exact:true}));
     expect(board.current().edges).toHaveLength(0);

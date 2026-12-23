@@ -158,33 +158,28 @@ it('switches to image mode for a matched library reference, deduplicates its ori
   expect(mocks.images).not.toHaveBeenCalled();
 });
 
-it('does not insert partial mentions or trigger a form submission when matches exceed the total model limit', async () => {
+it('silently caps matches to the model limit without opening any dialog or submitting the form', async () => {
   mocks.library.mockResolvedValueOnce({ entries: [scene, portrait, { ...portrait, id: 'other', title: '松树.jpg', src: '/api/media/tree' }], warning: '' });
   render(<MemoryRouter><ImageGenPage /></MemoryRouter>);
   const prompt = screen.getByRole('textbox', { name: '图片描述' });
   fireEvent.change(prompt, { target: { value: '院子里的小红和松树' } });
   await match();
-  await screen.findByRole('dialog', { name: '确认引用素材' });
-  expect(screen.getByRole('button', { name: '确认引用' })).toBeDisabled();
-  fireEvent.click(screen.getByRole('button', { name: '取消' }));
-  expect(prompt).toHaveValue('院子里的小红和松树');
-  expect(mocks.reference).not.toHaveBeenCalled();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  await waitFor(() => expect(prompt).toHaveValue('院子 @Image1 里的小红 @Image2 和松树'));
+  expect(mocks.reference).toHaveBeenCalledTimes(2);
   expect(mocks.images).not.toHaveBeenCalled();
 });
 
-it('requires a choice when two library portraits share a name and uses only the selected source', async () => {
+it('silently picks the first/newest source without opening any dialog when two library portraits share a name', async () => {
   mocks.library.mockResolvedValueOnce({ entries: [
-    { ...portrait, projectTitle: '草稿' },
     { ...portrait, id: 'p2', src: '/api/media/other', projectTitle: '定稿' },
+    { ...portrait, projectTitle: '草稿' },
   ], warning: '' });
   render(<MemoryRouter><ImageGenPage /></MemoryRouter>);
   const prompt = screen.getByRole('textbox', { name: '图片描述' });
   fireEvent.change(prompt, { target: { value: '小红' } });
   await match();
-  await screen.findByRole('dialog', { name: '确认引用素材' });
-  expect(screen.getByRole('button', { name: '确认引用' })).toBeDisabled();
-  fireEvent.click(screen.getByRole('button', { name: /小红.*定稿/ }));
-  fireEvent.click(screen.getByRole('button', { name: '确认引用' }));
+  expect(screen.queryByRole('dialog')).toBeNull();
   await waitFor(() => expect(prompt).toHaveValue('小红 @Image1'));
   expect(mocks.reference.mock.calls.map(([src]) => src)).toEqual(['/api/media/other']);
   expect(mocks.images).not.toHaveBeenCalled();
@@ -229,25 +224,19 @@ it.each([false,true])('recognizes all three types added after the prompt without
   });
 });
 
-it('binds the unambiguous part of a paste while blocking generation until a duplicate is resolved', async () => {
-  mocks.library.mockResolvedValue({ entries: [scene, portrait, { ...portrait, id: 'p2', src:'/api/media/other', projectTitle:'定稿' }], warning:'' });
+it('silently binds all matched assets on paste without blocking generation or opening any dialog even when duplicates exist', async () => {
+  mocks.library.mockResolvedValue({ entries: [scene, { ...portrait, id: 'p2', src:'/api/media/other', projectTitle:'定稿' }, portrait], warning:'' });
   render(<MemoryRouter><ImageGenPage /></MemoryRouter>);
   const prompt = screen.getByRole('textbox', { name: '图片描述' });
   fireEvent.input(prompt,{ target: { value: '小红走进院子' }, inputType:'insertFromPaste' });
-  await waitFor(() => expect(prompt).toHaveValue('小红走进院子 @Image1'));
-  expect(screen.getByRole('button',{name:'智能引用'})).toHaveTextContent('待确认');
-  expect(screen.getByRole('button',{name:'开始改图'})).toBeDisabled();
-  fireEvent.keyDown(prompt,{key:'Enter'});
-  expect(mocks.images).not.toHaveBeenCalled();
-  await match();
-  fireEvent.click(await screen.findByRole('button',{name:/小红.*定稿/}));
-  fireEvent.click(screen.getByRole('button',{name:'确认引用'}));
-  await waitFor(()=>expect(prompt).toHaveValue('小红 @Image2 走进院子 @Image1'));
-  expect(mocks.images).not.toHaveBeenCalled();
+  await waitFor(() => expect(prompt).toHaveValue('小红 @Image1 走进院子 @Image2'));
+  expect(screen.queryByRole('dialog', { name: '确认引用素材' })).toBeNull();
+  expect(screen.getByRole('button',{name:'智能引用'})).not.toHaveTextContent('待确认');
+  expect(screen.getByRole('button',{name:'开始改图'})).toBeEnabled();
   fireEvent.click(screen.getByRole('button',{name:'开始改图'}));
   await waitFor(()=>expect(mocks.images).toHaveBeenCalledOnce());
   expect(mocks.images.mock.calls[0][0]).toMatchObject({
-    prompt:'小红 @Image2 走进院子 @Image1',reference_images:['data:image/png;base64,scene','data:image/png;base64,other'],
+    prompt:'小红 @Image1 走进院子 @Image2',reference_images:['data:image/png;base64,other','data:image/png;base64,scene'],
   });
 });
 

@@ -215,24 +215,16 @@ it('bounds a blocked library read and does not apply a late result', async () =>
   expect(guard.current).toBeNull();
 });
 
-it('requires confirmation without auto-opening dialogs, and releases the guard on cancellation or disabling', async () => {
+it('silently resolves duplicate library names without opening any dialog and prefers the first/newest match', async () => {
   library.mockResolvedValue({entries:[portrait,{...portrait,id:'alt',src:'/uploads/b.png'}],warning:''});
   const { props, apply, guard, pending } = fixture();
   const page=render(<SmartReference {...props}/>);
   page.rerender(<SmartReference {...props} prompt="小红"/>);
   await act(async()=> { expect(await guard.current!()).toBe(false); });
   expect(screen.queryByRole('dialog')).toBeNull();
-  expect(pending).toHaveBeenLastCalledWith(true);
-  await act(async()=> { fireEvent.click(screen.getByRole('button',{name:'智能引用'})); });
-  fireEvent.click(screen.getByRole('button',{name:'取消'}));
-  expect(pending).toHaveBeenLastCalledWith(false);
-  expect(guard.current).toBeNull();
-  page.rerender(<SmartReference {...props} prompt="小红走"/>);
-  await tick();
-  expect(pending).toHaveBeenLastCalledWith(true);
-  fireEvent.click(toggle());
-  expect(pending).toHaveBeenLastCalledWith(false);
-  expect(apply).not.toHaveBeenCalled();
+  expect(pending).not.toHaveBeenCalledWith(true);
+  expect(apply).toHaveBeenCalledOnce();
+  expect(apply.mock.calls[0][0].additions[0].src).toBe(portrait.src);
 });
 
 it.each(['owner','draft','prompt','disable','unmount'])('never releases a stale draft for generation after %s changes mid-query', async reason => {
@@ -262,10 +254,10 @@ it('shares in-flight reads across batch creatives, skips failed caches, and neve
   expect(library).toHaveBeenCalledTimes(1);
   page.rerender(<><SmartReference {...a.props} prompt="小红"/></>);
   await act(async()=>{finish({...libraryData,warning:'未读取全部素材'});});
-  expect(a.pending).toHaveBeenLastCalledWith(true);
+  expect(a.apply).toHaveBeenCalledOnce();
   expect(b.apply).not.toHaveBeenCalled();
   page.rerender(<><SmartReference {...a.props} prompt="小红回头"/></>);
   await tick();
   expect(library).toHaveBeenCalledTimes(2);
-  expect(a.apply).toHaveBeenCalledOnce();
+  expect(a.apply).toHaveBeenCalledTimes(2);
 });
