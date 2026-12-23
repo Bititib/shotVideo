@@ -2522,10 +2522,15 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
       }
       videoId = extractSnumomTaskId(job, createResp.headers);
       if (!videoId) {
-        if (contentId !== null) endVideoSubmission(contentId, 'unknown');
         const reason = job
           ? 'snumom 已受理请求，但响应中没有可识别的任务 ID'
           : 'snumom 已受理请求，但返回了无法解析的任务响应';
+        if (shouldAutoRefundUnconfirmedSubmission()) {
+          refundFailedTask(reason, true);
+          res.write('data: [DONE]\n\n');
+          return res.end();
+        }
+        if (contentId !== null) endVideoSubmission(contentId, 'unknown');
         const diagnostics = {
           submissionReviewReason: reason,
           progressText: '上游已受理，任务编号待核实，请勿重复提交',
@@ -3377,6 +3382,9 @@ export async function failHmQueuedVideo(contentId: number, error: unknown, confi
   let metadata: Record<string, any> = {};
   try { metadata = JSON.parse(record.metadata || '{}'); } catch { }
   const rawMessage = error instanceof Error ? error.message : String(error || '视频任务失败');
+  if (!confirmedUpstreamFailure && shouldAutoRefundUnconfirmedSubmission() && !savedVideoTaskId(metadata) && !record.resultUrl) {
+    confirmedUpstreamFailure = true;
+  }
   const pollingChannel = metadata.channelId ? ChannelService.getChannelRaw(Number(metadata.channelId), Number(metadata.channelApiKeyId) || null) : null;
   if (!confirmedUpstreamFailure && metadata.videoId && protectsVideoPolling(pollingChannel, metadata)) {
     noteVideoQueryProblem(contentId, rawMessage, true); return;
@@ -3718,6 +3726,12 @@ export function resumePollForTask(contentId: number, record: any): Promise<void>
   }
   if (!videoId) {
     activePolls.delete(contentId);
+    if (shouldAutoRefundUnconfirmedSubmission() && !record.resultUrl) {
+      const reason = '上游提交被中断且未取得任务 ID，已自动失败并退款';
+      if (recordBatchFailure(contentId, reason, true)) return Promise.resolve();
+      if (metadata.zonghengSubmissionStarted) { refundConfirmedZonghengVideo(contentId, reason); return Promise.resolve(); }
+      if (failLegacyVideo(contentId, reason, true)) return Promise.resolve();
+    }
     if (metadata.zonghengSubmissionStarted) {
       reviewZonghengTask(contentId, '纵横科技提交被中断，请核实原订单，禁止重复提交');
     } else if (metadata.hayaSubmissionStarted) {
@@ -4269,18 +4283,26 @@ export function resumeAllPendingVideoTasks() {
       if (videoSubmissionPending(contentId, metadata)) return;
       if (record.status === 'review') return;
       if (metadata.billingReservationId && metadata.billingSubmissionStarted && !metadata.videoId) {
+        if (shouldAutoRefundUnconfirmedSubmission() && !record.resultUrl) {
+          failLegacyVideo(contentId, '上游提交被中断且未取得任务 ID，已自动失败并退款', true);
+          return;
+        }
         finalizeLegacyVideo(contentId, 'review', { error: '上游提交被中断且未保存任务 ID，请核实原任务，禁止重复提交' }); return;
       }
       // A server interruption after POST but before saving its task ID is not a
       // confirmed failure. Never re-submit that batch attempt automatically.
       if (metadata.zonghengSubmissionStarted && !metadata.videoId) {
-        if (metadata.zonghengSubmissionDiagnostics?.requestNotSent === true) {
-          refundConfirmedZonghengVideo(contentId, '连接生成服务失败，请求未发送');
+        if (metadata.zonghengSubmissionDiagnostics?.requestNotSent === true || (shouldAutoRefundUnconfirmedSubmission() && !record.resultUrl)) {
+          refundConfirmedZonghengVideo(contentId, metadata.zonghengSubmissionDiagnostics?.requestNotSent === true ? '连接生成服务失败，请求未发送' : '纵横科技提交被中断且未取得任务 ID，已自动失败并退款');
           return;
         }
         reviewZonghengTask(contentId, '纵横科技提交被中断，请核实原订单，禁止重复提交'); return;
       }
       if (metadata.hayaSubmissionStarted && !metadata.videoId) {
+        if (shouldAutoRefundUnconfirmedSubmission() && !record.resultUrl) {
+          failLegacyVideo(contentId, 'Haya 提交被中断且未取得任务 ID，已自动失败并退款', true);
+          return;
+        }
         reviewHayaTask(contentId, 'Haya 提交被中断，未保存任务 ID，请核实原任务');
         return;
       }

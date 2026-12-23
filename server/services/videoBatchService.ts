@@ -13,6 +13,7 @@ import { hasDispatchEvidence } from './videoCancellationEligibility.js';
 import { logSiYueTianSettlement } from './siYueTianSubmissionAudit.js';
 import type { TierRequest } from '../middleware/tier.js';
 import { v6kManualBinding } from './v6kApprovedBindings.js';
+import { shouldAutoRefundUnconfirmedSubmission } from './submissionReviewPolicy.js';
 
 function ownsContent(item: any, row: any, meta: any) {
   return item && row && item.content_id === row.id && item.user_id === row.user_id && item.id === meta.batchItemId
@@ -198,8 +199,14 @@ function reconcile() {
       // Old HM workers could overwrite the submission markers on a key swap.
       // Once the queue reported running there is no proof it was never sent.
       if (meta.queueStatus === 'running' || hasDispatchEvidence(c.id, meta, c.result_url)) {
-        recordBatchFailure(c.id, '服务器重启前的提交回执待核实，保留原预扣，请勿重复生成');
-        batchStore.fail(i.id, '服务器重启前的提交回执待核实');
+        if (shouldAutoRefundUnconfirmedSubmission() && !c.result_url && !meta.hussIdempotencyKey && !meta.yinheReference) {
+          const reason = '服务器重启时提交中断且未取得上游任务 ID，已自动失败并退款';
+          recordBatchFailure(c.id, reason, true);
+          batchStore.fail(i.id, reason, false, true, i);
+        } else {
+          recordBatchFailure(c.id, '服务器重启前的提交回执待核实，保留原预扣，请勿重复生成');
+          batchStore.fail(i.id, '服务器重启前的提交回执待核实');
+        }
       } else if (c.status !== 'queued' && i.status === 'running' && !c.result_url) {
         const reason = '服务器重启，任务尚未提交上游，已退款';
         recordBatchFailure(c.id, reason, true);

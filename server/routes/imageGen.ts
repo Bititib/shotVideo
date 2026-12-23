@@ -654,7 +654,7 @@ router.post('/generate', authMiddleware, canvasRequestMiddleware, tierMiddleware
         persistJob({ submissionFailure: { stage: diagnostic.stage, index: diagnostic.index, httpStatus: e.status,
           upstreamCode: e.upstreamCode, taskId: e.upstreamTaskId, confirmedFailure, message, at: new Date().toISOString() } });
         if ((confirmedFailure || (shouldAutoRefundUnconfirmedSubmission() && !e.upstreamTaskId)) && !persistedMetadata.pidoiImageJobs.length) persistFailure(message);
-        else if (confirmedFailure) {
+        else if (confirmedFailure || (shouldAutoRefundUnconfirmedSubmission() && !e.upstreamTaskId)) {
           // The remaining sequential POSTs were never sent. Mark only these slots
           // failed, then settle accepted jobs individually without resubmission.
           for (let index = Number(diagnostic.index); index < count; index++) {

@@ -34,6 +34,35 @@ export default function BillingReviewPage({ embedded = false }: { embedded?: boo
   const [error, setError] = useState('');
   const [autoRefundMissingId, setAutoRefundMissingId] = useState(true);
   const [savingPolicy, setSavingPolicy] = useState(false);
+  const [batchNotice, setBatchNotice] = useState('');
+
+  const handleBatchRefundMissingId = async () => {
+    if (busy) return;
+    if (!window.confirm('确定一键全额退回所有「未取得上游任务 ID 且无生成结果」的历史待核对账单吗？（已有上游任务 ID 的账单会自动跳过）')) {
+      return;
+    }
+    setBusy(true);
+    setError('');
+    setBatchNotice('');
+    try {
+      const res = await api.post<{
+        refundedCount: number;
+        totalRefundedAmount: number;
+        skippedWithIdCount: number;
+        errors: string[];
+      }>('/admin/billing-reservations/refund-missing-id', {});
+      setBatchNotice(
+        `已自动退回 ${res.refundedCount} 笔无任务 ID 的待核对单（共退 ¥${res.totalRefundedAmount.toFixed(2)}）`
+          + (res.skippedWithIdCount ? `，跳过 ${res.skippedWithIdCount} 笔已有上游任务 ID/结果的订单` : '')
+          + (res.errors.length ? `；${res.errors.length} 笔需人工查看` : ''),
+      );
+      await load();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const loadPolicy = async () => {
     try {
@@ -113,6 +142,11 @@ export default function BillingReviewPage({ embedded = false }: { embedded?: boo
       </div>
 
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+      {batchNotice && (
+        <div role="status" className="admin-panel border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-500">
+          {batchNotice}
+        </div>
+      )}
 
       <div className="admin-panel px-4 py-3 flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -123,16 +157,26 @@ export default function BillingReviewPage({ embedded = false }: { embedded?: boo
             开启后（默认开启），未提交到上游或上游报错/超时且未返回任何任务 ID（且无回执找回协议）的请求将直接标记失败并自动退回用户预扣款，不再产生「未取得上游任务 ID」的待核对账单。已取得任务 ID 的请求仍会保留并在后台继续查询。
           </p>
         </div>
-        <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-medium text-[var(--lx-text)] shrink-0">
-          <input
-            type="checkbox"
-            checked={autoRefundMissingId}
-            disabled={savingPolicy}
-            onChange={e => void toggleAutoRefundPolicy(e.target.checked)}
-            className="h-4 w-4 rounded accent-[var(--earth-primary)]"
-          />
-          <span>{autoRefundMissingId ? '已开启自动失败退款' : '已关闭（进入人工待核对）'}</span>
-        </label>
+        <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleBatchRefundMissingId()}
+            className="admin-btn-primary admin-compact-btn px-3 py-1.5 text-xs disabled:opacity-40"
+          >
+            一键退回历史无任务 ID 待核对单
+          </button>
+          <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-medium text-[var(--lx-text)]">
+            <input
+              type="checkbox"
+              checked={autoRefundMissingId}
+              disabled={savingPolicy}
+              onChange={e => void toggleAutoRefundPolicy(e.target.checked)}
+              className="h-4 w-4 rounded accent-[var(--earth-primary)]"
+            />
+            <span>{autoRefundMissingId ? '已开启自动失败退款' : '已关闭（进入人工待核对）'}</span>
+          </label>
+        </div>
       </div>
 
       <div className="admin-panel overflow-x-auto">
@@ -209,6 +253,11 @@ export default function BillingReviewPage({ embedded = false }: { embedded?: boo
             </label>
             <p className="text-sm">将退回原账户：<strong>¥{Math.max(0, selected.amount - Number(actual || 0)).toFixed(2)}</strong></p>
             {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+      {batchNotice && (
+        <div role="status" className="admin-panel border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-500">
+          {batchNotice}
+        </div>
+      )}
 
       <div className="admin-panel px-4 py-3 flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -219,16 +268,26 @@ export default function BillingReviewPage({ embedded = false }: { embedded?: boo
             开启后（默认开启），未提交到上游或上游报错/超时且未返回任何任务 ID（且无回执找回协议）的请求将直接标记失败并自动退回用户预扣款，不再产生「未取得上游任务 ID」的待核对账单。已取得任务 ID 的请求仍会保留并在后台继续查询。
           </p>
         </div>
-        <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-medium text-[var(--lx-text)] shrink-0">
-          <input
-            type="checkbox"
-            checked={autoRefundMissingId}
-            disabled={savingPolicy}
-            onChange={e => void toggleAutoRefundPolicy(e.target.checked)}
-            className="h-4 w-4 rounded accent-[var(--earth-primary)]"
-          />
-          <span>{autoRefundMissingId ? '已开启自动失败退款' : '已关闭（进入人工待核对）'}</span>
-        </label>
+        <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleBatchRefundMissingId()}
+            className="admin-btn-primary admin-compact-btn px-3 py-1.5 text-xs disabled:opacity-40"
+          >
+            一键退回历史无任务 ID 待核对单
+          </button>
+          <label className="inline-flex items-center gap-2 cursor-pointer text-xs font-medium text-[var(--lx-text)]">
+            <input
+              type="checkbox"
+              checked={autoRefundMissingId}
+              disabled={savingPolicy}
+              onChange={e => void toggleAutoRefundPolicy(e.target.checked)}
+              className="h-4 w-4 rounded accent-[var(--earth-primary)]"
+            />
+            <span>{autoRefundMissingId ? '已开启自动失败退款' : '已关闭（进入人工待核对）'}</span>
+          </label>
+        </div>
       </div>
             <div className="flex gap-3 justify-end">
               <button className="border rounded-lg px-4 py-2 text-sm" disabled={busy} onClick={() => setSelected(null)}>取消</button>

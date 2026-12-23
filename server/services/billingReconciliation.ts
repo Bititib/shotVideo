@@ -64,9 +64,75 @@ export function resolveBillingReservation(id: string, adminId: number, actual: n
     sqlite.prepare('INSERT INTO billing_resolution_audit(reservation_id,admin_id,actual,refunded,note) VALUES(?,?,?,?,?)').run(id,adminId,actual,difference,note.trim());
     // Historical content displays must agree with the authoritative reservation ledger.
     if (sqlite.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='contents'").get()) {
-      sqlite.prepare(`UPDATE contents SET cost=?,metadata=json_set(metadata,'$.billingStatus',?,'$.refundAmount',?)
-        WHERE json_valid(metadata) AND json_extract(metadata,'$.billingReservationId')=?`).run(actual,state,difference,id);
+      if (state === 'refunded') {
+        sqlite.prepare(`UPDATE contents
+          SET cost=0,
+              status=CASE WHEN status='review' AND (result_url IS NULL OR result_url='') THEN 'failed' ELSE status END,
+              metadata=json_set(metadata,'$.billingStatus',?,'$.refundAmount',?,'$.requiresReview',json('false'),'$.reviewKind',null)
+          WHERE json_valid(metadata) AND json_extract(metadata,'$.billingReservationId')=?`).run(state,difference,id);
+      } else {
+        sqlite.prepare(`UPDATE contents SET cost=?,metadata=json_set(metadata,'$.billingStatus',?,'$.refundAmount',?)
+          WHERE json_valid(metadata) AND json_extract(metadata,'$.billingReservationId')=?`).run(actual,state,difference,id);
+      }
     }
     return { id, state, refunded: difference };
   })();
+}
+
+function contentHasUpstreamReceiptOrResult(contentId: number | undefined, meta: Record<string, any>, resultUrl?: string | null): boolean {
+  if (resultUrl) return true;
+  if (meta.videoId || meta.upstreamTaskId || meta.taskId || meta.task_id || meta.mjAsyncImage || meta.upstreamResultUrl) return true;
+  if (Array.isArray(meta.upstreamImageUrls) && meta.upstreamImageUrls.length > 0) return true;
+  if (Array.isArray(meta.nativeImageBatch?.sourceUrls) && meta.nativeImageBatch.sourceUrls.length > 0) return true;
+  if (Array.isArray(meta.imageJobs) && meta.imageJobs.some((j: any) => j?.taskId || j?.sourceUrl || j?.localUrl)) return true;
+  if (Array.isArray(meta.pidoiImageJobs) && meta.pidoiImageJobs.some((j: any) => j?.taskId || j?.sourceUrl || j?.localUrl)) return true;
+  if (contentId && sqlite.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='video_submission_receipts'").get()) {
+    const receipt = sqlite.prepare('SELECT upstream_task_id FROM video_submission_receipts WHERE content_id=?').get(contentId) as any;
+    if (receipt?.upstream_task_id) return true;
+  }
+  return false;
+}
+
+export function batchRefundMissingIdReservations(adminId: number) {
+  ensureBillingReservations();
+  const rows = sqlite.prepare("SELECT id,amount,context FROM billing_reservations WHERE state='review' ORDER BY created_at ASC").all() as Array<{
+    id: string;
+    amount: number;
+    context: string;
+  }>;
+  const hasContents = Boolean(sqlite.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='contents'").get());
+  let refundedCount = 0;
+  let totalRefundedAmount = 0;
+  let skippedWithIdCount = 0;
+  const errors: string[] = [];
+
+  for (const r of rows) {
+    try {
+      const ctx = JSON.parse(r.context || '{}');
+      const contentId = reservationContentId(r.id, ctx);
+      if (hasContents && contentId) {
+        const content = sqlite.prepare('SELECT status,result_url,metadata FROM contents WHERE id=?').get(contentId) as any;
+        if (content) {
+          if (content.status === 'completed') {
+            skippedWithIdCount++;
+            continue;
+          }
+          const meta = JSON.parse(content.metadata || '{}');
+          if (contentHasUpstreamReceiptOrResult(contentId, meta, content.result_url)) {
+            skippedWithIdCount++;
+            continue;
+          }
+        }
+      }
+      const res = resolveBillingReservation(r.id, adminId, 0, '管理员一键批量退回未取得上游任务ID的待核对账单');
+      if (!('alreadyResolved' in res && res.alreadyResolved)) {
+        refundedCount++;
+        totalRefundedAmount = Math.round((totalRefundedAmount + (Number(res.refunded) || 0)) * 1e6) / 1e6;
+      }
+    } catch (err: any) {
+      errors.push(`${r.id.slice(0, 8)}: ${err?.message || '处理失败'}`);
+    }
+  }
+
+  return { refundedCount, totalRefundedAmount, skippedWithIdCount, errors };
 }

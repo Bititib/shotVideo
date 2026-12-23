@@ -293,18 +293,30 @@ function hasRecoverableVideoSubmissionReceipt(meta: Record<string, any>): boolea
   return false;
 }
 
+function isAsyncPollableImageChannel(channelType?: string | null, hasFunAiRoute = false): boolean {
+  return Boolean(
+    hasFunAiRoute
+    || ['muye', 'snumom', 'image2pro', 'minikey', 'pidoi', 'hmstudio', 'funai', 'mingfei', 'siyuetian'].includes(
+      String(channelType || '').toLowerCase(),
+    ),
+  );
+}
+
 function handleUnexpectedGenerationError(id: number, message: string) {
   const record = db.select().from(contents).where(eq(contents.id, id)).get();
   if (!record || ['completed', 'failed'].includes(record.status || '')) return;
   const meta = metadata(id);
   const autoRefundMissingId = shouldAutoRefundUnconfirmedSubmission();
   if (record.type !== 'video') {
+    const channelType = meta.actualChannel || ChannelService.getChannelRaw(Number(meta.channelId))?.type;
+    const asyncPollable = isAsyncPollableImageChannel(channelType, Boolean(meta.funAiImage));
     const hasAcceptedImage = Boolean(
-      meta.upstreamTaskId
-      || meta.imageJobs?.length
-      || meta.mjAsyncImage
+      meta.mjAsyncImage
+      || meta.hussImage && meta.upstreamTaskId
       || meta.nativeImageBatch?.sourceUrls?.length
-      || meta.upstreamImageUrls?.length,
+      || meta.upstreamImageUrls?.length
+      || meta.imageJobs?.some((j: any) => Boolean(j?.sourceUrl) || (asyncPollable && Boolean(j?.taskId)))
+      || (!autoRefundMissingId && (meta.upstreamTaskId || meta.imageJobs?.length)),
     );
     if (hasAcceptedImage || !autoRefundMissingId) holdForReview(id, message, hasAcceptedImage ? 'query' : 'submission');
     else failTask(id, message);
@@ -642,6 +654,13 @@ async function pollVideo(id: number, channel: any, taskId: string, onEvent: (dat
     patch(id, { wanfengResumeAt: Date.now() + 60_000 });
     return;
   }
+  if (shouldAutoRefundUnconfirmedSubmission()) {
+    const startedMs = Number(metadata(id).startedAt) || 0;
+    if (!startedMs || Date.now() - startedMs < 3 * 60 * 60_000) {
+      patch(id, { videoQueryResumeAt: Date.now() + 30_000, progressText: '原任务仍在排队或生成中，将在后台继续查询，请勿重复提交' });
+      return;
+    }
+  }
   const reviewMessage = (metadata(id).upstreamQueryError || '') + '；原任务查询达到时限，费用保留，请核查原任务，请勿重复提交';
   holdForReview(id, reviewMessage, 'query');
   onEvent({ type: 'status', message: reviewMessage });
@@ -902,10 +921,18 @@ async function runImages(id: number, candidates: RouteCandidate[], request: Spec
           onEvent({type:'status',message:detail,contentId:id});
           return;
         }
-        if ((accepted && !(e instanceof SpecificationUpstreamError && e.confirmedFailure))
-          || (!shouldAutoRefundUnconfirmedSubmission() && e instanceof SpecificationUpstreamError && e.uncertain)) {
+        const acceptedJob = jobs.find(j => j.index === index);
+        const recoverableAccepted = accepted && Boolean(
+          acceptedJob?.sourceUrl
+          || isAsyncPollableImageChannel(target.channel.type, Boolean(target.route.funai)),
+        );
+        if ((recoverableAccepted && !(e instanceof SpecificationUpstreamError && e.confirmedFailure))
+          || (!shouldAutoRefundUnconfirmedSubmission() && (
+            (accepted && !(e instanceof SpecificationUpstreamError && e.confirmedFailure))
+            || (e instanceof SpecificationUpstreamError && e.uncertain)
+          ))) {
           noteRouteResult(target.healthKey, false, e.message);
-          holdForReview(id, '图片提交或结果待核实，请勿重复提交：' + e.message, accepted ? 'query' : 'submission');
+          holdForReview(id, '图片提交或结果待核实，请勿重复提交：' + e.message, recoverableAccepted ? 'query' : 'submission');
           uncertain = true;
           break;
         }
@@ -1698,6 +1725,7 @@ export function resumeSpecificationTasks() {
     let meta: any; try { meta = JSON.parse(row.metadata || '{}'); } catch { continue; }
     if (!meta.managedSpecification || active.has(row.id)) continue;
     if (Number(meta.funAiResumeAt || 0) > Date.now()) continue;
+    if (Number(meta.videoQueryResumeAt || 0) > Date.now()) continue;
     if (row.type === 'video' && meta.funAiCredential && meta.videoId && row.status === 'review' && meta.reviewKind === 'query') {
       const original = ChannelService.getChannelRaw(Number(meta.channelId), Number(meta.channelApiKeyId) || null);
       if (original?.type !== 'funai' || funAiCredential(original) !== meta.funAiCredential) continue;

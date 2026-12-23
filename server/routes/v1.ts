@@ -977,7 +977,11 @@ export async function handleChatCompletion(req: Request, res: Response, website?
       const errBody = await upstreamRes.text();
       if(isImage2proChannel(channel)){
         let raw:any;try{raw=JSON.parse(errBody);}catch{}
-        const rejected=[400,401,402,403,404,405,413,415,429].includes(upstreamRes.status)&&typeof raw?.error?.message==='string';
+        const errCode = typeof raw?.error?.code === 'string' ? raw.error.code.trim() : '';
+        const rejected=([400,401,402,403,404,405,413,415,422,429].includes(upstreamRes.status)
+          || (upstreamRes.status === 503 && ['origin_draining', 'no_available_channel', 'model_not_found', 'channel_not_found', 'service_unavailable'].includes(errCode)))
+          && typeof raw?.error?.message==='string'
+          || shouldAutoRefundUnconfirmedSubmission();
         if(!rejected)reservation.review();else reservation.cancel();
         db.insert(apiLogs).values({tokenId,channelId:channel.id,model,upstreamModel,durationMs:Date.now()-startTime,status:'error',errorMessage:upstreamDiagnostic('Image2Pro','文本提交',raw||{message:'非 JSON 响应'},channel.apiKey,upstreamRes.status),clientIp}).run();
         return replyError(upstreamRes.status, {message:upstreamDiagnostic('Image2Pro','文本提交',raw||{message:'上游未返回 JSON 错误体'},channel.apiKey,upstreamRes.status),type:raw?.error?.type||'upstream_error',code:raw?.error?.code}, !rejected, website ? [...privateChannelNames(), channel.apiKey] : undefined);
@@ -992,7 +996,8 @@ export async function handleChatCompletion(req: Request, res: Response, website?
       if (website) {
         let error: { error?: { message?: string; code?: string } } = {};
         try { error = JSON.parse(errBody); } catch { /* Non-JSON responses may contain private HTML. */ }
-        const review = upstreamRes.status < 400 || upstreamRes.status >= 500 || typeof error?.error?.message !== 'string';
+        const review = !shouldAutoRefundUnconfirmedSubmission()
+          && (upstreamRes.status < 400 || upstreamRes.status >= 500 || typeof error?.error?.message !== 'string');
         if (review) reservation.review();
         else reservation.cancel();
         return replyError(upstreamRes.status, error?.error || '上游未返回结构化错误详情', review, [...privateChannelNames(), channel.apiKey]);
@@ -2735,8 +2740,9 @@ async function handleVideoCreation(req: Request, res: Response) {
         status_url: req.protocol + '://' + req.get('host') + '/v1/videos/task_' + contentId, retry_after: job.pollDelay / 1000 });
     } catch (error: any) {
       recordZonghengSubmissionError(contentId!, error);
-      endVideoSubmission(contentId!, error instanceof ZonghengSubmissionError && error.uncertain || taskId ? 'unknown' : 'rejected');
-      if (error instanceof ZonghengSubmissionError && error.uncertain || taskId) {
+      const keepUnknown = Boolean(taskId) || (!shouldAutoRefundUnconfirmedSubmission() && error instanceof ZonghengSubmissionError && error.uncertain);
+      endVideoSubmission(contentId!, keepUnknown ? 'unknown' : 'rejected');
+      if (keepUnknown) {
         reviewZonghengTask(contentId!, error.message || '提交结果待核实，上游未提供具体原因');
         return res.status(202).json({ id: 'task_' + contentId, task_id: 'task_' + contentId, object: 'video', model,
           status: 'queued', progress: 0, requires_review: true,
@@ -2779,7 +2785,8 @@ async function handleVideoCreation(req: Request, res: Response) {
         status: 'processing', phase: 'accepted', progress: 0, progress_known: false, retry_after: 12 });
     } catch (error: any) {
       releaseHayaSubmission(contentId!);
-      if ((error instanceof HayaSubmissionError && error.uncertain) || submittedTaskId) {
+      const keepUnknown = Boolean(submittedTaskId) || (!shouldAutoRefundUnconfirmedSubmission() && error instanceof HayaSubmissionError && error.uncertain);
+      if (keepUnknown) {
         reviewHayaTask(contentId!, 'Haya 提交结果待核实，请勿重复创建任务');
         return res.status(202).json({ id: 'task_' + contentId, task_id: 'task_' + contentId, object: 'video', model,
           status: 'queued', progress: 0, requires_review: true, message: '提交结果待核实，请勿重提', retry_after: 12 });
@@ -3209,6 +3216,15 @@ async function handleVideoCreation(req: Request, res: Response) {
       responseBody = responseText ? JSON.parse(responseText) : null;
     } catch {
       const reason = 'Upstream accepted the request but returned malformed JSON without a task ID';
+      if (shouldAutoRefundUnconfirmedSubmission()) {
+        endVideoSubmission(contentId!, 'rejected');
+        confirmedSubmissionRejection = true;
+        refundUnreservedVideo(contentId!, reason);
+        balanceDeducted = false;
+        db.insert(apiLogs).values({ tokenId: token.id, channelId, model, upstreamModel,
+          cost: 0, durationMs, status: 'error', errorMessage: reason, clientIp }).run();
+        return res.status(502).json({ error: reason });
+      }
       endVideoSubmission(contentId!, 'unknown');
       db.insert(apiLogs).values({ tokenId: token.id, channelId, model, upstreamModel,
         cost: totalCost, durationMs, status: 'review', errorMessage: reason, clientIp }).run();
@@ -3245,8 +3261,17 @@ async function handleVideoCreation(req: Request, res: Response) {
       : extractVideoUpstreamTaskId(responseBody, upstreamRes.headers);
     recognizedUpstreamTaskId = upstreamTaskId;
     if (!upstreamTaskId) {
-      endVideoSubmission(contentId!, 'unknown');
       const reason = 'Upstream accepted the request but did not return a recognizable task ID';
+      if (shouldAutoRefundUnconfirmedSubmission()) {
+        endVideoSubmission(contentId!, 'rejected');
+        confirmedSubmissionRejection = true;
+        refundUnreservedVideo(contentId!, reason);
+        balanceDeducted = false;
+        db.insert(apiLogs).values({ tokenId: token.id, channelId, model, upstreamModel,
+          cost: 0, durationMs, status: 'error', errorMessage: reason, clientIp }).run();
+        return res.status(502).json({ error: reason });
+      }
+      endVideoSubmission(contentId!, 'unknown');
       db.insert(apiLogs).values({ tokenId: token.id, channelId, model, upstreamModel,
         cost: totalCost, durationMs, status: 'review', errorMessage: reason, clientIp }).run();
       persistVideoContentReview(contentId, reason, {
@@ -3339,8 +3364,9 @@ async function handleVideoCreation(req: Request, res: Response) {
       return res.status(202).json({ id: `task_${contentId}`, status: 'queued', requires_review: true, review_kind: 'settlement', generation_status: 'failed', message: videoReviewMessage({ reviewKind: 'settlement', upstreamStatus: 'failed' }) });
     }
     const submissionUncertain = contentId !== null && (Boolean(recognizedUpstreamTaskId)
-      || upstreamSubmissionStarted && !videoRequestNotSent(err)
-        && !(err instanceof SpecificationUpstreamError && err.confirmedFailure));
+      || (!shouldAutoRefundUnconfirmedSubmission()
+        && upstreamSubmissionStarted && !videoRequestNotSent(err)
+        && !(err instanceof SpecificationUpstreamError && err.confirmedFailure)));
     if (contentId !== null) endVideoSubmission(contentId, submissionUncertain ? 'unknown' : 'rejected');
     db.insert(apiLogs).values({
       tokenId: token.id, channelId, model, upstreamModel,

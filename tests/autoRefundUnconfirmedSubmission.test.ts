@@ -15,6 +15,7 @@ import { saveModelSpecification } from '../server/services/modelRoutingService.j
 import { handleSpecificationGeneration, resumeSpecificationTasks } from '../server/services/specificationGenerationService.js';
 import { finishWebImages } from '../server/services/webImageResults.js';
 import { reserveUserCharge, linkReservationContent } from '../server/services/billingReservation.js';
+import { batchRefundMissingIdReservations } from '../server/services/billingReconciliation.js';
 import { videoRequestNotSent } from '../server/services/videoSubmissionErrors.js';
 import { defaultRoutingLimits } from '../shared/modelRouting.js';
 
@@ -408,5 +409,137 @@ describe('autoRefundUnconfirmedSubmission & explicit rejection upgrades', () => 
     expect(meta.videoId).toBe(acceptedId);
     expect(row.status).not.toBe('failed');
     expect(db.select().from(users).get()!.balance).toBe(96); // Reserved funds preserved because taskId exists!
+  });
+
+  it('auto-fails and refunds synchronous OpenAI image HTTP 200 missing data[0].url even when x-request-id trace header is present', async () => {
+    const channelId = ChannelService.createChannel({
+      name: 'SyncOpenAIImage',
+      type: 'openai',
+      baseUrl: 'https://sync-image.example.test',
+      apiKey: 'sk_sync_img',
+      supportedModels: ['gpt-image-1'],
+      maxRetries: 1,
+    });
+    db.insert(models)
+      .values({ modelId: 'gpt-image-1', provider: 'openai', displayName: 'GPT Image', capabilities: '["image"]', isActive: 1 })
+      .run();
+    db.insert(modelPricing)
+      .values({ modelPattern: 'gpt-image-1', billingType: 'per_call', inputPrice: 0.5, outputPrice: 0 })
+      .run();
+    const limits = { ...defaultRoutingLimits(), resolutions: ['1K'], ratios: ['1:1'] };
+    saveModelSpecification({
+      modelId: 'gpt-image-1',
+      kind: 'image',
+      enabled: true,
+      aliases: [],
+      limits,
+      routes: [
+        {
+          id: 'sync-img-r1',
+          channelId,
+          upstreamModel: 'gpt-image-1',
+          executionModel: 'gpt-image-1',
+          enabled: true,
+          limits,
+          cost: null,
+          costUnit: 'unknown',
+          resolutionCosts: {},
+          priority: 0,
+        },
+      ],
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ data: [] }, { status: 200, headers: { 'x-request-id': 'req_trace_999' } })),
+    );
+
+    await handleSpecificationGeneration(
+      {
+        userId: 1,
+        headers: {},
+        protocol: 'https',
+        get: () => 'video.zhubo.asia',
+        body: { model: 'gpt-image-1', prompt: 'cat', resolution: '1K', aspect_ratio: '1:1' },
+      } as any,
+      mockResponse(),
+      'image',
+    );
+
+    const row = db.select().from(contents).get()!;
+    const meta = JSON.parse(row.metadata!);
+    expect(row.status).toBe('failed');
+    expect(meta.requiresReview).toBe(false);
+    expect(meta.billingStatus).toBe('refunded');
+    expect(db.select().from(users).get()!.balance).toBe(100);
+  });
+
+  it('batchRefundMissingIdReservations refunds historical missing-ID review orders while skipping orders with an upstream task ID', () => {
+    // 1. Historical missing-ID review order -> should be refunded and transitioned to failed
+    const rMissing = reserveUserCharge(1, 3, 'generate_video', { model: 'v-missing' });
+    const idMissing = Number(
+      db
+        .insert(contents)
+        .values({
+          userId: 1,
+          type: 'video',
+          status: 'review',
+          modelId: 'v-missing',
+          title: 'missing id review',
+          cost: 3,
+          metadata: JSON.stringify({
+            billingReservationId: rMissing.id,
+            billingStatus: 'review',
+            requiresReview: true,
+            reviewKind: 'submission',
+          }),
+        })
+        .run().lastInsertRowid,
+    );
+    linkReservationContent(rMissing.id, idMissing);
+    rMissing.review();
+
+    // 2. Historical review order WITH an upstream videoId -> must be skipped!
+    const rAccepted = reserveUserCharge(1, 5, 'generate_video', { model: 'v-accepted' });
+    const idAccepted = Number(
+      db
+        .insert(contents)
+        .values({
+          userId: 1,
+          type: 'video',
+          status: 'review',
+          modelId: 'v-accepted',
+          title: 'accepted review',
+          cost: 5,
+          metadata: JSON.stringify({
+            billingReservationId: rAccepted.id,
+            videoId: 'upstream_vid_888',
+            billingStatus: 'review',
+            requiresReview: true,
+            reviewKind: 'query',
+          }),
+        })
+        .run().lastInsertRowid,
+    );
+    linkReservationContent(rAccepted.id, idAccepted);
+    rAccepted.review();
+
+    expect(db.select().from(users).get()!.balance).toBe(92);
+
+    const res = batchRefundMissingIdReservations(1);
+    expect(res.refundedCount).toBe(1);
+    expect(res.totalRefundedAmount).toBe(3);
+    expect(res.skippedWithIdCount).toBe(1);
+    expect(res.errors).toEqual([]);
+
+    const rows = db.select().from(contents).all();
+    const updatedMissing = rows.find(r => r.id === idMissing)!;
+    const updatedAccepted = rows.find(r => r.id === idAccepted)!;
+    expect(updatedMissing.status).toBe('failed');
+    expect(updatedMissing.cost).toBe(0);
+    expect(JSON.parse(updatedMissing.metadata!).requiresReview).toBe(false);
+    expect(updatedAccepted.status).toBe('review');
+    expect(updatedAccepted.cost).toBe(5);
+    expect(db.select().from(users).get()!.balance).toBe(95);
   });
 });
