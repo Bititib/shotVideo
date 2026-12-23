@@ -17,7 +17,7 @@ import { validateSnumomConfiguration } from '../../shared/snumomConfiguration.js
 import { enrichImage2proCatalog } from './image2proPublicCapabilities.js';
 import { image2proModels } from './image2proAdapter.js';
 import { image2proLimits, image2proMediaSupported, image2proImageOptions, validImage2proRatio, validImage2proResolution } from './image2proCapabilities.js';
-import { buildImage2proVideoPayload, buildImage2proImagePayload } from './image2proPayload.js';
+import { image2proImagePath, buildImage2proVideoPayload, buildImage2proImagePayload } from './image2proPayload.js';
 import { wanfengVideoCatalog, wanfengVideoLimits } from '../../shared/wanfengVideo.js';
 import { allowsDuration } from '../../shared/modelRouting.js';
 import { buildWanfengVideoPayload } from './wanfengVideoAdapter.js';
@@ -862,7 +862,7 @@ export async function previewAuthorizedChannelModelRequest(channelId: number, dr
   const mismatches=routingMismatches(l,input,draft.kind); if(mismatches.length)throw fail(mismatches.join('；'));
   const urls=(count:number,ext:string)=>Array.from({length:count},(_,i)=>'https://example.invalid/'+ext+'-'+(i+1)+'.'+ext);
   const images=urls(input.images,'jpg');
-  if(draft.kind==='image')return {method:'POST',path:'/v1/images/tasks',body:buildImage2proImagePayload(model.id,{prompt,input,images})};
+  if(draft.kind==='image')return {method:'POST',path:'/v1' + image2proImagePath(model.id, images.length > 0),body:buildImage2proImagePayload(model.id,{prompt,input,images})};
   const built=buildImage2proVideoPayload(model,{prompt,input,images,videos:urls(input.videos,'mp4'),audios:urls(input.audios,'wav'),firstFrame:input.firstFrame?'https://example.invalid/first.jpg':'',lastFrame:input.lastFrame?'https://example.invalid/last.jpg':''});
   return {method:'POST',path:'/v1/videos',body:built.payload,...(built.standard?{headers:{'X-Xiaojuzi-Media-Contract':'1'}}:{})};
 }

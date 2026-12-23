@@ -1,3 +1,4 @@
+import { image2proImagePath } from './image2proPayload.js';
 import { createHash } from 'node:crypto';
 import { upstreamDiagnostic, transportDiagnostic } from './upstreamDiagnostic.js';
 export type Image2proChannel = { type?: string; baseUrl: string; apiKey: string; timeout?: number | null };
@@ -27,22 +28,39 @@ export async function submitImage2pro(c: Image2proChannel, kind: Image2proKind, 
   if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{5,99}$/.test(key)) throw new Image2proError('Image2Pro 逻辑请求编号无效', 'submit', 0, true);
   const body = JSON.stringify(payload);
   if (kind === 'image' && Buffer.byteLength(body,'utf8') > 8*1024*1024) throw new Image2proError('Image2Pro 图片 JSON 请求体不能超过 8MiB','submit',0,true);
+  const path = kind === 'image' ? image2proImagePath(String(payload.model), Boolean(payload.input_image)) : endpoint(kind);
+  const synchronous = kind === 'image' && path !== '/images/tasks';
+  const timeout = Math.max(c.timeout || 120000, synchronous ? 15 * 60_000 : 0);
   beforeSend();
   let response: Response;
-  try { response = await transport(image2proBase(c.baseUrl) + endpoint(kind), { method: 'POST', headers: {
+  try { response = await transport(image2proBase(c.baseUrl) + path, { method: 'POST', headers: {
     Authorization: 'Bearer ' + c.apiKey, 'Content-Type': 'application/json', 'Idempotency-Key': key,
-    ...(mediaContract ? { 'X-Xiaojuzi-Media-Contract': '1' } : {}) }, body, redirect: 'error', signal: AbortSignal.timeout(c.timeout || 120000) }); }
+    ...(mediaContract ? { 'X-Xiaojuzi-Media-Contract': '1' } : {}) }, body, redirect: 'error', signal: AbortSignal.timeout(timeout) }); }
   catch (e) { throw new Image2proError(transportDiagnostic('Image2Pro', '提交结果未知；保留原编号', e, c.apiKey), 'submit'); }
   let raw: any;
   try { raw = await response.json(); } catch { throw new Image2proError('Image2Pro 提交响应不完整；HTTP ' + response.status, 'submit', response.status); }
-  if (validId(raw?.id)) { persistId(raw.id); return { id: raw.id, raw }; }
+  if (synchronous && response.ok && !raw?.error && Array.isArray(raw?.data) && raw.data.length === 1) {
+    const item = raw.data[0];
+    if (typeof item?.url === 'string' && /^https?:\/\//i.test(item.url)) {
+      return { id: '', raw, imageUrl: item.url as string };
+    }
+    const encoded = item?.b64_json;
+    if (typeof encoded === 'string' && encoded.length && !/[^A-Za-z0-9+/=]/.test(encoded)) {
+      const mime = encoded.startsWith('/9j/') ? 'jpeg' : encoded.startsWith('UklGR') ? 'webp' : encoded.startsWith('iVBOR') ? 'png' : '';
+      if (mime) return { id: '', raw, imageUrl: 'data:image/' + mime + ';base64,' + encoded };
+    }
+  }
+  if (!synchronous && validId(raw?.id)) { persistId(raw.id); return { id: raw.id, raw, imageUrl: '' }; }
+  if (synchronous && (response.ok || raw?.data?.length) && !raw?.error) {
+    throw new Image2proError('Image2Pro ' + path + ' 同步回执缺少唯一有效图片，HTTP ' + response.status, 'submit', response.status);
+  }
   // Documented structured request rejections (including explicit uncharged 503 origin_draining).
   const errCode = typeof raw?.error?.code === 'string' ? raw.error.code.trim() : '';
-  const rejected = !raw?.id && !raw?.status && typeof raw?.error?.message === 'string' && (
+  const rejected = !(synchronous && raw?.data?.length) && !raw?.id && !raw?.status && typeof raw?.error?.message === 'string' && (
     [400,401,402,403,404,405,413,415,422,429].includes(response.status)
     || (response.status === 503 && ['origin_draining', 'no_available_channel', 'model_not_found', 'channel_not_found', 'service_unavailable'].includes(errCode))
   );
-  throw new Image2proError(detail(c, '提交', raw, response.status), 'submit', response.status, rejected);
+  throw new Image2proError(detail(c, synchronous ? '提交 ' + path : '提交', raw, response.status), 'submit', response.status, rejected);
 }
 export function normalizeImage2pro(c: Image2proChannel, kind: Image2proKind, id: string, raw: any) {
   if (!validId(id) || raw?.id !== id) throw new Image2proError('Image2Pro 查询任务编号不一致', 'query');

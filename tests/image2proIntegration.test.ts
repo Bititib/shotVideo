@@ -188,3 +188,59 @@ it('finishes an original video after an in-flight rename and conversion to text 
  expect(db.select().from(models).get()).toMatchObject({modelId:'renamed-video-as-text',isActive:0});
  expect(posts).toBe(1);expect(db.select().from(users).get()?.balance).toBe(98);expect(db.select().from(contents).get()?.modelId).toBe('30video');
 });
+
+function seedreamRequest(count = 0) {
+  const request = imageRequest();
+  const spec = getModelSpecification('test-image')!;
+  const limits = { ...spec.limits, maxImages: 4 };
+  const upstreamModel = count ? '无限制-Seedream-5.5-2K' : '无限制-Seedream-5.5';
+  saveModelSpecification({ ...spec, limits, routes: spec.routes.map(route => ({ ...route, limits, upstreamModel })) });
+  request.body.images = Array.from({ length: count }, (_, i) => 'https://cdn.example/ref-' + i + '.png');
+  return request;
+}
+
+it.each([0, 1, 3])('Seedream synchronous request with %i references settles once', async count => {
+  const request = seedreamRequest(count);
+  const fetcher = vi.fn(async (_url: string, _init: RequestInit) => Response.json({
+    data: [count ? { b64_json: 'iVBORw0KGgo=' } : { url: 'https://cdn.example/result.png' }]
+  }));
+  vi.stubGlobal('fetch', fetcher);
+  await handleSpecificationGeneration(request, res(), 'image');
+  resumeSpecificationTasks();
+  expect(fetcher).toHaveBeenCalledOnce();
+  const [url, init] = fetcher.mock.calls[0];
+  expect(url).toBe('https://api.image2pro.top/v1/images/' + (count ? 'edits' : 'generations'));
+  const payload = JSON.parse(String(init.body));
+  expect(payload.input_image).toEqual(count ? request.body.images : undefined);
+  expect(payload.n).toBe(1);
+  expect(db.select().from(contents).get()?.status).toBe('completed');
+  expect(db.select().from(users).get()?.balance).toBe(98);
+});
+
+it.each(['disconnect','rejection','excess'])('Seedream protects the original charge on %s', async scenario => {
+  const request = seedreamRequest(scenario === 'excess' ? 4 : 0);
+  const fetcher = vi.fn(async () => {
+    if (scenario === 'disconnect') throw new Error('disconnect');
+    return Response.json({error:{message:'参数无效'}}, {status:400});
+  });
+  vi.stubGlobal('fetch', fetcher);
+  await handleSpecificationGeneration(request, res(), 'image');
+  resumeSpecificationTasks();
+  resumeSpecificationTasks();
+  expect(fetcher).toHaveBeenCalledTimes(scenario === 'excess' ? 0 : 1);
+  const row = db.select().from(contents).get()!;
+  if (scenario === 'disconnect') expect(JSON.parse(row.metadata).requiresReview).toBe(true);
+  else expect(row.status).toBe('failed');
+  expect(db.select().from(users).get()?.balance).toBe(scenario === 'disconnect' ? 98 : 100);
+});
+
+it('Seedream retries saving the returned image without polling or reposting', async () => {
+  const request = seedreamRequest();
+  vi.mocked(localizeGeneratedImage).mockRejectedValueOnce(new Error('temporary storage error'));
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({data:[{url:'https://cdn.example/result.png'}]})));
+  await handleSpecificationGeneration(request, res(), 'image');
+  resumeSpecificationTasks();
+  await vi.waitFor(() => expect(db.select().from(contents).get()?.status).toBe('completed'));
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(db.select().from(users).get()?.balance).toBe(98);
+});

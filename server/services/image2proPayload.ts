@@ -29,12 +29,27 @@ export function buildImage2proVideoPayload(model: any, request: {prompt:string; 
     return { payload, standard, legacy, md };
 }
 
+export function isImage2proSeedream55(model: string) {
+  return /^(?:无限制-)?seedream[- ]5\.5(?:-2k)?$/i.test(model);
+}
+
+export function image2proImagePath(model: string, hasReferences: boolean) {
+  if (!isImage2proSeedream55(model)) return '/images/tasks';
+  return hasReferences ? '/images/edits' : '/images/generations';
+}
+
 export function buildImage2proImagePayload(model: string, request: {prompt:string;images:string[];input:{ratio:string;resolution:string};body?:Record<string,unknown>}) {
  if(request.images.length>16)throw new Error('Image2Pro 图片接口最多接收 16 张参考图');
  const payload:Record<string,unknown>={model,prompt:request.prompt,n:1,response_format:'url'};
  if(request.input.ratio&&request.input.ratio!=='auto')payload.aspect_ratio=request.input.ratio;
  if(request.input.resolution&&request.input.resolution!=='auto')payload.resolution=request.input.resolution;
  if(request.body?.size && request.body.size!=='auto')payload.size=request.body.size;
- if(request.images.length)payload.images=request.images;
+ if (isImage2proSeedream55(model)) {
+   if (request.images.length > 3) throw new Error('Image2Pro Seedream 5.5 最多接受 3 张参考图');
+   if (request.images.length) payload.input_image = request.images;
+   for (const field of ['background', 'output_format']) {
+     if (request.body?.[field] !== undefined) payload[field] = request.body[field];
+   }
+ } else if (request.images.length) payload.images = request.images;
  return payload;
 }

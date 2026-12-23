@@ -1,3 +1,4 @@
+import { isImage2proSeedream55 } from './image2proPayload.js';
 import type { Image2proImageOptions } from '../../shared/channelModelConfiguration.js';
 import { defaultRoutingLimits, type ModelInputLimits } from '../../shared/modelRouting.js';
 export function image2proMediaSupported(m:any) { return m.metadata?.type === 'image' || m.metadata?.type === 'video' && (m.metadata.media_contract === 1 || typeof m.metadata.supports_frame_control === 'boolean' || Number.isInteger(m.metadata.duration_min) && Number.isInteger(m.metadata.duration_max)); }
@@ -10,6 +11,7 @@ export function image2proLimits(m:any): ModelInputLimits {
         minImages: Number.isSafeInteger(md.min_images) ? md.min_images : 0, maxOutputs: 1,
         resolutions: Array.isArray(md.resolutions) ? md.resolutions.length ? md.resolutions : ['auto'] : typeof md.size==='string'?[md.size]:['auto'], ratios: Array.isArray(md.aspect_ratios) ? md.aspect_ratios.length ? md.aspect_ratios : ['auto'] : ['auto'],
         duration: kind === 'video' ? { mode:'options', min: Math.min(...durationValues), max: Math.max(...durationValues), step:1, values:durationValues } : defaultRoutingLimits().duration };
+ if (kind === 'image' && isImage2proSeedream55(m.id)) limits.maxImages = image2proImageOptions(m).maxImages;
  if (kind === 'image') { limits.firstFrame = false; limits.lastFrame = false; limits.maxVideos = 0; limits.maxAudios = 0; }
  else if (md.media_contract === 1) { limits.firstFrame = false; limits.lastFrame = false; limits.maxVideos = 0; limits.maxAudios = 0; }
  else if (typeof md.supports_frame_control === 'boolean') { limits.maxVideos = 0; limits.maxAudios = 0; }
@@ -20,9 +22,11 @@ export function image2proLimits(m:any): ModelInputLimits {
 // Missing catalog enumerations must not disable documented configurable fields.
 export function image2proImageOptions(m: any): Image2proImageOptions {
  const md=m.metadata;
- return {referenceLimitPublished:Number.isSafeInteger(md.max_images),customRatios:!Array.isArray(md.aspect_ratios)||!md.aspect_ratios.length,
+ const seedream = isImage2proSeedream55(m.id);
+ const limit = seedream ? 3 : 16;
+ return {referenceLimitPublished:seedream || Number.isSafeInteger(md.max_images),customRatios:!Array.isArray(md.aspect_ratios)||!md.aspect_ratios.length,
  customResolutions:!Array.isArray(md.resolutions)||!md.resolutions.length,
- maxImages:Number.isSafeInteger(md.max_images)?Math.min(16,md.max_images):16};
+ maxImages:Number.isSafeInteger(md.max_images)?Math.min(limit,md.max_images):limit};
 }
 export function validImage2proRatio(v:string) { return v==='auto'||/^[1-9]\d{0,3}:[1-9]\d{0,3}$/.test(v); }
 export function validImage2proResolution(v:string) { return v==='auto'||/^[1-9]\d?K$/i.test(v)||/^[1-9]\d{2,4}p$/i.test(v); }

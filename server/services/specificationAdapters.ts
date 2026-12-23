@@ -4,7 +4,7 @@ import { pollSnumomImage, submitSnumomImage, SnumomImageError, snumomImageCreden
 import { originalZhiyingTransport } from './zhiyingTransport.js';
 import type { ZhiyingTransport } from '../../shared/zhiyingModelConfiguration.js';
 import { validateConfiguredSnumomRequest } from './snumomConfiguredExecution.js';
-import { buildImage2proVideoPayload, buildImage2proImagePayload } from './image2proPayload.js';
+import { isImage2proSeedream55, buildImage2proVideoPayload, buildImage2proImagePayload } from './image2proPayload.js';
 import { image2proCredential, isImage2proChannel, submitImage2pro, pollImage2pro, normalizeImage2pro, image2proModels, Image2proError } from './image2proAdapter.js';
 import { isMinikeyChannel, submitMinikey, pollMinikey, MinikeyError, minikeyCredential, normalizeMinikeyTask } from './minikeyAdapter.js';
 import { minikeyImageSize } from '../../shared/minikeyModelConfiguration.js';
@@ -1041,13 +1041,18 @@ export async function generateSpecificationImage(target: RouteCandidate, request
   }
   if(isImage2proChannel(c)) {
     if(request.videos.length||request.audios.length||request.firstFrame||request.lastFrame)throw new SpecificationUpstreamError('Image2Pro 图片不接受视频音频或独立首尾帧',true);
-    for(const key of ['quality','background','output_format','output_compression','mask'])if(request.body[key]!==undefined)throw new SpecificationUpstreamError('Image2Pro 当前入口未接入 '+key,true);
+    const unsupported = ['quality', 'output_compression', 'mask'];
+    if (!isImage2proSeedream55(model)) unsupported.push('background', 'output_format');
+    for (const key of unsupported) if (request.body[key] !== undefined) throw new SpecificationUpstreamError('Image2Pro 当前入口未接入 '+key,true);
     let payload: Record<string,unknown>;
     try { payload=buildImage2proImagePayload(model,{...request,images:request.images.map(s=>publishSpecificationAsset(s,request.publicBaseUrl))}); }
     catch(error){throw new SpecificationUpstreamError((error as Error).message,true);}
     const key=randomUUID();
     try {
       const job=await submitImage2pro(c,'image',payload,key,()=>onStarting({image2proRequest:{key,payload,credential:image2proCredential(target.channel)}}),onSubmitted);
+      if (job.imageUrl) {
+        return { imageUrl: job.imageUrl, reportedImageUrl: job.imageUrl, taskId: '', raw: job.raw };
+      }
       let task=normalizeImage2pro(c,'image',job.id,job.raw);
       let firstQueryErrorAt: number | undefined;
       let delay = task.pollAfterMs;

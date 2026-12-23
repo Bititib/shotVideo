@@ -1,3 +1,4 @@
+import { isImage2proSeedream55 } from './image2proPayload.js';
 import { muyeCredential } from './muyeAdapter.js';
 import { snumomImageData, snumomImageCredential } from './snumomImageAdapter.js';
 import { snumomImagePayload } from '../../shared/snumomImage.js';
@@ -927,6 +928,8 @@ async function runImages(id: number, candidates: RouteCandidate[], request: Spec
           || isAsyncPollableImageChannel(target.channel.type, Boolean(target.route.funai)),
         );
         if ((recoverableAccepted && !(e instanceof SpecificationUpstreamError && e.confirmedFailure))
+          || (target.channel.type === 'image2pro' && isImage2proSeedream55(target.route.upstreamModel)
+            && e instanceof SpecificationUpstreamError && e.uncertain)
           || (!shouldAutoRefundUnconfirmedSubmission() && (
             (accepted && !(e instanceof SpecificationUpstreamError && e.confirmedFailure))
             || (e instanceof SpecificationUpstreamError && e.uncertain)
@@ -1870,6 +1873,11 @@ export function resumeSpecificationTasks() {
       continue;
     }
     if (!meta.videoId || row.type !== 'video') {
+      const savedImage = meta.image2proRequests?.[meta.imageSubmissionIndex];
+      if (row.type === 'image' && meta.submissionStartedAt && savedImage && isImage2proSeedream55(savedImage.payload?.model)) {
+        if (!meta.requiresReview) holdForReview(row.id, 'Seedream 5.5 同步提交中断，需核对原请求', 'submission');
+        continue;
+      }
       if (
         shouldAutoRefundUnconfirmedSubmission()
         && row.status !== 'review'
