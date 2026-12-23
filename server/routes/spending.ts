@@ -182,6 +182,51 @@ router.get('/recent', (req: AuthRequest, res: Response) => {
   }
 });
 
+// Only use explicit ledger IDs. Neither a shared model nor matching amounts identify a reservation.
+function chargeLabels(rows: any[], userId: number) {
+  const ids = rows.filter(row => row.kind === 'charge').map(row => row.id);
+  const labels = new Map<number,string>();
+  if (!ids.length) return labels;
+  const has = (name:string) => sqlite.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
+  const list = ids.map(() => '?').join(',');
+  if (has('billing_reservations')) {
+    const matches = sqlite.prepare(`SELECT e.value AS entry, r.state, r.actual, r.amount
+      FROM billing_reservations r, json_each(CASE WHEN json_valid(r.context) THEN r.context END,'$.fundLedgerEntryIds') e
+      WHERE e.value IN (${list}) AND (CASE WHEN json_valid(r.context) THEN json_extract(r.context,'$.userId') END IS NULL
+        OR CAST(json_extract(r.context,'$.userId') AS INTEGER)=?)`).all(...ids,userId) as any[];
+    for (const r of matches) {
+      const label = r.state==='reserved' ? '预扣' : r.state==='review' ? '预扣待核实'
+        : r.state==='refunded' ? '预扣已退' : r.state==='settled' ? (r.actual < r.amount ? '扣费（部分退回）' : '扣费') : '待核实';
+      labels.set(r.entry,label);
+    }
+  }
+  if (has('video_batch_items') && rows.some(r=>r.operation==='video_batch_prededuct')) {
+    const batches = sqlite.prepare(`SELECT e.value AS entry,
+      SUM(i.billing_state='reserved') AS held, SUM(i.billing_state='charged') AS charged,
+      SUM(i.billing_state='refunded') AS refunded
+      FROM video_batch_items i, json_each(CASE WHEN json_valid(i.receipt) THEN i.receipt END,'$.fundLedgerEntryIds') e
+      WHERE i.user_id=? AND e.value IN (${list}) GROUP BY e.value`).all(userId,...ids) as any[];
+    for (const b of batches) labels.set(b.entry,b.held ? (b.charged ? '部分扣费，部分预扣' : '预扣')
+      : b.charged ? (b.refunded ? '扣费（部分退回）' : '扣费') : b.refunded ? '预扣已退' : '待核实');
+  }
+  return labels;
+}
+
+function historyLabel(row:any,labels:Map<number,string>) {
+  if (row.kind!=='charge') return FUND_KINDS[row.kind] || row.kind;
+  if (labels.has(row.id)) return labels.get(row.id);
+  // Legacy tasks can predate reservation receipts.
+  if (row.operation?.endsWith('_prededuct') || row.operation==='api_call') {
+    if (row.billing==='refunded') return '预扣已退';
+    if (['charged','settled'].includes(row.billing)) return '扣费';
+    if (row.billing==='review' || row.task_status==='review') return '预扣待核实';
+    if (['reserved','batch_reserved'].includes(row.billing) || ['processing','queued','pending','undo_wait'].includes(row.task_status)) return '预扣';
+    if (row.task_status==='completed') return '扣费';
+    if (row.operation?.endsWith('_prededuct') || row.task_status) return '待核实';
+  }
+  return '扣费';
+}
+
 /** GET /api/spending/balance-history?page=1&pageSize=20 — 用户余额变动流水 */
 router.get('/balance-history', (req: AuthRequest, res: Response) => {
   try {
@@ -203,20 +248,22 @@ router.get('/balance-history', (req: AuthRequest, res: Response) => {
 
     const rows = sqlite.prepare(
       `SELECT l.id, l.kind, l.delta, l.balance_before, l.balance_after,
-              l.operation, l.content_id, l.created_at,
+              l.operation, l.content_id, l.created_at, c.status AS task_status,
+              CASE WHEN json_valid(c.metadata) THEN json_extract(c.metadata,'$.billingStatus') END AS billing,
               c.type AS content_type, c.title AS content_title, c.model_id AS content_model
        FROM fund_ledger l
-       LEFT JOIN contents c ON c.id = l.content_id
+       LEFT JOIN contents c ON c.id = l.content_id AND c.user_id=l.account_id
        WHERE l.account_type='user' AND l.account_id=?
          AND l.kind NOT IN ('opening','initial')
        ORDER BY l.id DESC
        LIMIT ? OFFSET ?`
     ).all(userId, pageSize, offset) as any[];
 
+    const labels = chargeLabels(rows,userId);
     const items = rows.map(row => ({
       id: row.id,
       kind: row.kind,
-      kindLabel: FUND_KINDS[row.kind] || row.kind,
+      kindLabel: historyLabel(row,labels),
       delta: row.delta,
       balanceBefore: row.balance_before,
       balanceAfter: row.balance_after,

@@ -26,6 +26,8 @@ import spendingRouter from '../server/routes/spending.js';
 
 function setupTables() {
   testDb.exec(`
+    DROP TABLE IF EXISTS billing_reservations;
+    DROP TABLE IF EXISTS video_batch_items;
     DROP TABLE IF EXISTS fund_ledger_content_links;
     DROP TABLE IF EXISTS fund_ledger;
     DROP TABLE IF EXISTS fund_ledger_context;
@@ -38,7 +40,7 @@ function setupTables() {
       user_id INTEGER NOT NULL,
       type TEXT NOT NULL,
       title TEXT,
-      model_id TEXT,
+      model_id TEXT, metadata TEXT,
       cost REAL NOT NULL DEFAULT 0,
       status TEXT NOT NULL DEFAULT 'completed',
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -64,6 +66,31 @@ describe('spending routes: fund_ledger source & Beijing timezone', () => {
   afterEach(async () => {
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
+  });
+
+  it('distinguishes equal holds, settled charges, batch and refund without duplicating any debit',async()=>{
+    testDb.exec(`
+      CREATE TABLE billing_reservations(context TEXT,state TEXT,actual REAL,amount REAL);
+      CREATE TABLE video_batch_items(user_id INTEGER,receipt TEXT,billing_state TEXT);
+      INSERT INTO contents(id,user_id,type,status,metadata) VALUES(1,1,'video','processing','{"billingStatus":"reserved"}');
+      INSERT INTO fund_ledger(id,account_type,account_id,account_name,user_id,kind,delta,balance_before,balance_after,operation,content_id)
+      VALUES (10,'user',1,'tester',1,'charge',-5,100,95,'api_call',1),
+             (11,'user',1,'tester',1,'charge',-5,95,90,'api_call',NULL),
+             (12,'user',1,'tester',1,'charge',-5,90,85,'specification_generate_prededuct',NULL),
+             (13,'user',1,'tester',1,'refund',5,85,90,'refund',NULL),
+             (14,'user',1,'tester',1,'charge',-5,90,85,'video_batch_prededuct',NULL);
+      INSERT INTO billing_reservations VALUES
+        ('{"userId":1,"fundLedgerEntryIds":[11]}','settled',5,5),
+        ('{"userId":1,"fundLedgerEntryIds":[12,13]}','refunded',0,5);
+      INSERT INTO video_batch_items VALUES(1,'{"fundLedgerEntryIds":[14]}','reserved'),(1,'{"fundLedgerEntryIds":[14]}','charged');
+    `);
+    const read=async()=> (await (await fetch(baseUrl+'/balance-history')).json() as any).items;
+    const first=await read();
+    expect(first.map((i:any)=>i.kindLabel)).toEqual(['部分扣费，部分预扣','退款','预扣已退','扣费','预扣']);
+    testDb.exec("UPDATE contents SET status='completed',metadata=NULL; UPDATE video_batch_items SET billing_state='charged'");
+    const last=await read();
+    expect(last.map((i:any)=>i.kindLabel)).toEqual(['扣费','退款','预扣已退','扣费','扣费']);
+    expect(last.map((i:any)=>[i.id,i.delta,i.balanceAfter])).toEqual(first.map((i:any)=>[i.id,i.delta,i.balanceAfter]));
   });
 
   it('computes net spending from fund_ledger (charge - refund), ignoring contents.cost drift and recharges', async () => {

@@ -53,6 +53,9 @@ const TYPE_CONFIG: Record<string, { label: string; color: string; icon: React.Co
 };
 
 const OPERATION_LABELS: Record<string, string> = {
+  api_call: 'API 调用',
+  specification_generate_prededuct: '模型生成',
+  video_batch_prededuct: '批量视频',
   website_chat: 'AI 对话',
   api_chat: 'API 对话',
   chat_completion: 'AI 对话',
@@ -287,6 +290,7 @@ export default function SpendingPanel() {
               <div className="spending-loading"><RefreshCw className="w-4 h-4 animate-spin" /><span>加载流水中…</span></div>
             ) : balanceHistory.length > 0 ? (
               <>
+                <p className="spending-ledger-note">预扣会暂时减少可用余额。结算后原记录更新为扣费，不会再次扣款。退款单独列出。</p>
                 <div className="spending-table-wrap ph-ledger">
                   <table className="spending-table">
                     <thead>
@@ -303,7 +307,8 @@ export default function SpendingPanel() {
                         const isPositive = item.delta != null && item.delta > 0;
                         const isNegative = item.delta != null && item.delta < 0;
                         const typeInfo = item.contentType ? getTypeInfo(item.contentType) : null;
-                        const opLabel = formatOperationLabel(item.operation);
+                        const opLabel = item.operation === 'specification_generate_prededuct' && typeInfo ? typeInfo.label : formatOperationLabel(item.operation);
+                        const pending = item.kindLabel !== '预扣已退' && (item.kindLabel.includes('预扣') || item.kindLabel === '待核实');
                         const primaryDesc = item.contentTitle || typeInfo?.label || opLabel || item.kindLabel;
                         return (
                           <tr key={item.id}>
@@ -311,7 +316,7 @@ export default function SpendingPanel() {
                               {formatBeijingTime(item.createdAt, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })}
                             </td>
                             <td>
-                              <span className={`spending-kind-pill ${isPositive ? 'is-credit' : isNegative ? 'is-debit' : ''}`}>
+                              <span className={`spending-kind-pill ${pending ? 'is-pending' : isPositive ? 'is-credit' : isNegative ? 'is-debit' : ''}`}>
                                 {isPositive ? <ArrowDownLeft className="w-3 h-3" /> : <ArrowUpRight className="w-3 h-3" />}
                                 {item.kindLabel}
                               </span>
