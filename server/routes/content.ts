@@ -197,6 +197,19 @@ router.post('/:id/recover-image', async (req: AuthRequest, res: Response) => {
     if (item.status === 'undo_wait' || metadata.cancelledBeforeSubmission || metadata.billingStatus === 'refunded') {
       return res.status(409).json({ error: '图片任务尚未发送、已撤销或已退款，无法恢复成品' });
     }
+    // Completed images keep their original URLs and slot order. Never re-enter settlement.
+    if (item.status === 'completed') {
+      const { uploadPath } = await import('../services/uploadAccess.js');
+      const { ensureHistoryImage,imageResource } = await import('../services/historyImageRestore.js');
+      const urls:string[] = Array.isArray(metadata.imageUrls) && metadata.imageUrls.length
+        ? metadata.imageUrls : [item.resultUrl || metadata.imageUrl].filter(Boolean);
+      const resources = urls.map(url=>uploadPath(url)).filter((p):p is string=>!!p && imageResource(p));
+      if (resources.length) {
+        try { for (const resource of new Set(resources)) await ensureHistoryImage(resource); }
+        catch { return res.status(502).json({error:'暂时无法取回原图，请稍后重试'}); }
+        return res.json({ id:contentId,resultUrl:item.resultUrl || urls[0],imageUrls:urls,recovered:true });
+      }
+    }
     if (metadata.upstreamWebImages) {
       const result = await recoverWebImageResults(contentId);
       if (result.pending || !result.urls.length) return res.status(409).json({

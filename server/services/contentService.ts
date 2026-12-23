@@ -71,7 +71,7 @@ const INTERNAL_VIDEO_ROUTING_FIELDS = [
   'channelName',
   'channelApiKeyId',
   'upstreamModel',
-  'routingRouteId', 'routingHealthKey', 'routingAttempts', 'submissionStartedAt', 'managedSpecification', 'imageJobs', 'imageSubmissionIndex',
+  'routingRouteId', 'routingHealthKey', 'routingAttempts', 'submissionStartedAt', 'managedSpecification', 'imageJobs', 'imageResultSlots', 'imageSubmissionIndex',
 ];
 
 /** Content responses and live events use the same projection of provider diagnostics. */

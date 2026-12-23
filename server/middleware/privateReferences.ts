@@ -7,12 +7,13 @@ import { isConfiguredZhiyingModel } from '../services/zhiyingModelRegistry.js';
 import { zhiyingVideoInternalId } from '../../shared/zhiyingVideo.js';
 
 /** Resolve owned stable media IDs before provider adapters; never forward a login token. */
-export function resolvePrivateReferences(body: unknown, getOwner: () => number | undefined) {
+export function resolvePrivateReferences(body: unknown, getOwner: () => number | undefined, resources?: Set<string>) {
   const cache=new Map<string,string>();let total=0;
   const walk=(value: any):any=>{
     if(typeof value==='string'&&(value.startsWith('/uploads/')||value.startsWith('/api/uploads/')||/^https?:/.test(value))) {
       const resource=uploadPath(value);
       if(resource) {
+        resources?.add(resource);
         const parsed=new URL(value,'http://local.invalid'),owner=getOwner();
         if(!(owner&&(ownsUpload(owner,value)||canReviewResultUrl(owner,value)))&&!validMediaSignature(resource,parsed.searchParams.get('expires'),parsed.searchParams.get('signature'))) throw new Error('参考素材不存在或无权访问，请重新选择');
       }
@@ -34,10 +35,20 @@ export function resolvePrivateReferences(body: unknown, getOwner: () => number |
   return walk(body);
 }
 
-export const privateReferences: RequestHandler = (req,res,next) => {
+export async function preparePrivateReferences(body:unknown,getOwner:()=>number|undefined) {
+  const resources=new Set<string>();
+  const resolved=resolvePrivateReferences(body,getOwner,resources);
+  if(resources.size) {
+    const {ensureHistoryImage}=await import('../services/historyImageRestore.js');
+    for(const resource of resources) await ensureHistoryImage(resource);
+  }
+  return resolved;
+}
+
+export const privateReferences: RequestHandler = async (req,res,next) => {
   if(req.method!=='POST'||!req.body) {next();return;}
   // These routes resolve assets after API-key authentication, including multipart fields.
   if (req.baseUrl === '/v1' && (zhiyingVideoInternalId(req.body.model) || isConfiguredZhiyingModel(req.body.model))
     && /^\/(?:videos|videos\/generations|video\/generations)\/?$/.test(req.path)) return next();
-  try {req.body=resolvePrivateReferences(req.body, () => mediaUser(req));next();}catch(e){res.status(400).json({error:(e as Error).message});}
+  try {req.body=await preparePrivateReferences(req.body, () => mediaUser(req));next();}catch(e){res.status(400).json({error:(e as Error).message});}
 };

@@ -1,6 +1,8 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import type { RequestHandler } from 'express';
 import { getConfirmedR2ObjectUrl } from '../services/r2StorageService.js';
-import { archivedPreviewPath, createMediaPreview, resolvePreviewSource } from '../services/mediaPreviewService.js';
+import { preserveUploadPreview, archivedPreviewPath, createMediaPreview, resolvePreviewSource } from '../services/mediaPreviewService.js';
 
 /** Mounted after protectUploads, before video conversion and original-file serving. */
 export const mediaPreviews = (root: string, cacheRoot?: string): RequestHandler => async (req, res, next) => {
@@ -21,6 +23,18 @@ export const mediaPreviews = (root: string, cacheRoot?: string): RequestHandler 
   } catch (error: any) {
     if (error.code === 'ENOENT') {
       const key = 'uploads' + decodeURIComponent(req.path);
+      if (kind==='image' && root===path.resolve('data/uploads')) {
+        const {withImageFile,imageResource}=await import('../services/historyImageRestore.js');
+        if (!imageResource('/'+key)) {res.status(404).end();return;}
+        const archived=archivedPreviewPath(key,kind,cacheRoot);
+        try {
+          if (!fs.existsSync(archived)) {
+            await withImageFile('/'+key,file=>preserveUploadPreview(file,key,cacheRoot));
+          }
+          res.type('image/webp').sendFile(archived,{cacheControl:false},err=>{if(err&&!res.headersSent) res.status(404).end();});
+        } catch {res.status(404).end();}
+        return;
+      }
       if (getConfirmedR2ObjectUrl(key)) {
         res.type(kind === 'image' ? 'image/webp' : 'image/jpeg');
         res.sendFile(archivedPreviewPath(key, kind, cacheRoot), { cacheControl: false }, e => {

@@ -66,11 +66,11 @@ export function archivedPreviewPath(key: string, kind: MediaPreviewKind, root = 
   return path.join(root, 'archived', id + (kind === 'image' ? '.webp' : '.jpg'));
 }
 
-export async function preserveUploadPreview(file: string, key: string) {
+export async function preserveUploadPreview(file: string, key: string, cacheRoot?:string) {
   const kind = /\.(mp4|mov|mkv|m4v|webm)$/i.test(key) ? 'poster' : /\.(png|jpe?g|webp|gif|avif|tiff?)$/i.test(key) ? 'image' : null;
   if (!kind) return;
-  const source = await createMediaPreview(file, kind);
-  const target = archivedPreviewPath(key, kind);
+  const source = await createMediaPreview(file, kind, cacheRoot);
+  const target = archivedPreviewPath(key, kind, cacheRoot);
   await fs.mkdir(path.dirname(target), {recursive:true});
   await fs.copyFile(source, target);
 }

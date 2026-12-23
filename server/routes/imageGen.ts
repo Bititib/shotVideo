@@ -177,6 +177,24 @@ function detectedImageExtension(buffer: Buffer): string | null {
   return null;
 }
 
+export function imageSourceHeaders(absoluteSource:URL,channel?:{baseUrl?:string;apiKey?:string;type?:string}) {
+  const headers: Record<string, string> = {};
+  if (channel?.apiKey && channel.baseUrl && channel.type !== 'muye' && channel.type !== 'image2pro' && !isPidoiImageChannel(channel)) {
+    try {
+      const channelOrigin = new URL(channel.baseUrl).origin;
+      const authorizedOrigins = new Set([channelOrigin]);
+      if (isSiYueTianImageChannel(channel)) {
+        authorizedOrigins.add(new URL(SI_YUE_TIAN_IMAGE_CONTENT_BASE_URL).origin);
+      }
+      if (authorizedOrigins.has(absoluteSource.origin)) {
+        headers.Authorization = `Bearer ${channel.apiKey}`;
+      }
+    } catch { /* signed CDN URLs generally require no channel header */ }
+  }
+
+  return headers;
+}
+
 export async function localizeGeneratedImage(
   sourceUrl: string,
   prefix: string,
@@ -208,20 +226,7 @@ export async function localizeGeneratedImage(
 
   const absoluteSource = new URL(sourceUrl, channel?.baseUrl || siteBase);
   if (!['http:', 'https:'].includes(absoluteSource.protocol)) throw new Error('不支持的图片 URL 协议');
-  const headers: Record<string, string> = {};
-  if (channel?.apiKey && channel.baseUrl && channel.type !== 'muye' && channel.type !== 'image2pro' && !isPidoiImageChannel(channel)) {
-    try {
-      const channelOrigin = new URL(channel.baseUrl).origin;
-      const authorizedOrigins = new Set([channelOrigin]);
-      if (isSiYueTianImageChannel(channel)) {
-        authorizedOrigins.add(new URL(SI_YUE_TIAN_IMAGE_CONTENT_BASE_URL).origin);
-      }
-      if (authorizedOrigins.has(absoluteSource.origin)) {
-        headers.Authorization = `Bearer ${channel.apiKey}`;
-      }
-    } catch { /* signed CDN URLs generally require no channel header */ }
-  }
-
+  const headers = imageSourceHeaders(absoluteSource,channel);
   const response = await fetch(absoluteSource, {
     headers,
     signal: AbortSignal.timeout(60_000),
@@ -265,6 +270,16 @@ router.get('/download', authMiddleware, async (req: TierRequest, res: Response) 
   if (!ownedRecord) return res.status(403).json({ error: 'Image does not belong to the current user' });
 
   try {
+    const resource=uploadPath(rawUrl);
+    if (resource) {
+      const {imageResource,deliverImage}=await import('../services/historyImageRestore.js');
+      if (imageResource(resource)) {
+        const name=typeof req.query.filename==='string' ? path.basename(req.query.filename).replace(/[^\w.\-\u4e00-\u9fff]/g,'_') : '';
+        try { await deliverImage(resource,res,name || 'generated-image.png'); }
+        catch { if (!res.headersSent) res.status(502).json({error:'图片原件暂不可用，请稍后重试'}); else res.destroy(); }
+        return;
+      }
+    }
     const requestUrl = new URL(rawUrl, `${req.protocol}://${req.get('host')}`);
     if (!['http:', 'https:'].includes(requestUrl.protocol)) {
       return res.status(400).json({ error: 'Unsupported image URL protocol' });

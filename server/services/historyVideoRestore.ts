@@ -1,12 +1,9 @@
+import { readHistoryReplica } from './historyReplica.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { pipeline } from 'node:stream/promises';
-import { Readable } from 'node:stream';
 import { sqlite } from '../db/index.js';
 import { uploadPath } from './uploadAccess.js';
 import { isCompatible } from './videoCompatibilityService.js';
-import { buildR2ObjectKey, buildR2PublicUrl, historyBuckets, signR2Request } from './r2StorageService.js';
-import { verifyReplica } from './verifiedReplica.js';
 import { findVideoSubmissionReceipt } from './videoSubmissionReceiptService.js';
 import { isTaskIdPlaceholder } from '../../shared/upstreamTaskId.js';
 
@@ -33,46 +30,6 @@ function original(source:string) {
     .all('%/' + path.basename(source) + '%') as Row[];
   const matches = rows.filter(r => uploadPath(r.result_url) === source);
   return matches.length === 1 ? matches[0] : undefined;
-}
-
-async function fromBucket(key:string, dir:string, current:()=>boolean) {
-  const buckets = historyBuckets();
-  if (!buckets.length) return;
-  const mapping = sqlite.prepare('SELECT bucket_id,size_bytes,public_url FROM r2_object_locations WHERE relative_path=?')
-    .get(key) as {bucket_id:number;size_bytes:number;public_url:string}|undefined;
-  for (const b of buckets) {
-    const objectKey = buildR2ObjectKey(key,b.keyPrefix);
-    const url = buildR2PublicUrl(b.publicBaseUrl,objectKey);
-    if (mapping && (mapping.bucket_id !== b.id || mapping.public_url !== url)) continue;
-    const file = path.join(dir,'origin-'+b.id+path.extname(key));
-    try {
-      const signed = signR2Request({method:'GET',accountId:b.accountId,bucket:b.bucket,
-        accessKeyId:b.accessKeyId,secretAccessKey:b.secretAccessKey,objectKey});
-      const res = await fetch(signed.url,{headers:signed.headers,redirect:'error',signal:AbortSignal.timeout(120000)});
-      const length = Number(res.headers.get('content-length'));
-      const disk = fs.statfsSync(dir);
-      if (res.status !== 200 || !res.body || res.headers.has('content-range') ||
-          !Number.isSafeInteger(length) || length <= 0 || (mapping && mapping.size_bytes !== length)
-          || length > disk.bavail * disk.bsize - 256*1024**2) {
-        await res.body?.cancel();
-        continue;
-      }
-      await pipeline(Readable.fromWeb(res.body as any),fs.createWriteStream(file,{flags:'wx'}));
-      if (fs.statSync(file).size !== length) continue;
-      await isCompatible(file); // ffprobe must find a video stream, any codec is accepted
-      if (!mapping) {
-        try {
-          // Only verify. Never invoke the removal callback for a restored file.
-          await verifyReplica(file,url,signed);
-          if (current() && historyBuckets().includes(b)) {
-            sqlite.prepare("INSERT OR IGNORE INTO r2_object_locations(relative_path,bucket_id,public_url,size_bytes,created_at) VALUES(?,?,?,?,datetime('now'))")
-              .run(key,b.id,url,length);
-          }
-        } catch { console.warn('[history-video] public verification failed, retaining local copy', b.id); }
-      }
-      return file;
-    } catch { console.warn('[history-video] origin unavailable',b.id); }
-  }
 }
 
 async function fromTask(row:Row,dir:string) {
@@ -133,7 +90,7 @@ async function restore(source:string,target:string) {
   const dir = fs.mkdtempSync(path.resolve('data','.video-restore-'));
   let stage = 'R2';
   try {
-    let file = await fromBucket(source.slice(1),dir,current);
+    let file = await readHistoryReplica(source.slice(1),dir,current,isCompatible);
     if (!file && current()) {
       stage = 'original-task';
       file = await fromTask(row,dir);

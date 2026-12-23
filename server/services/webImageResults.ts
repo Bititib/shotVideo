@@ -105,14 +105,17 @@ export function finishWebImages(id: number, slots: WebImageSlot[], durationMs?: 
     const success = urls.length > 0;
     const message = success ? '图片生成完成' : reason || '图片生成未成功';
     finalizeReservedContent(id, success ? 'completed' : 'failed', {
-      ...patch, upstreamWebImages: undefined, upstreamImageRetryAt: undefined,
+      ...patch, imageResultSlots: slots.flatMap((slot,index) => slot.localUrl ? [{
+        localUrl:slot.localUrl, taskId:slot.taskId, pollPath:slot.pollPath,
+        sourceIndex:slot.sourceUrl ? slots.slice(0,index).filter(s=>s.sourceUrl).length : undefined,
+      }] : []), upstreamWebImages: undefined, upstreamImageRetryAt: undefined,
       progressText: message, ...(success ? { completedAt: now } : { failedAt: now }),
     }, urls[0], success ? urls.length / slots.length : 1);
     return { pending: false, urls, message };
   }).immediate();
 }
 
-async function queryOriginal(channel: Channel, provider: string, slot: WebImageSlot) {
+export async function queryOriginal(channel: Channel, provider: string, slot: WebImageSlot) {
   const id = slot.taskId!;
   const base = channel.baseUrl.replace(/\/+$/, '');
   const path = provider === 'mingfei' ? '/v1/videos/' : '/v1/images/generations/';

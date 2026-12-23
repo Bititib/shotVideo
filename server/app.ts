@@ -1,3 +1,4 @@
+import { historyImageRead } from './services/historyImageRestore.js';
 import { serveReplica } from './services/r2VideoDelivery.js';
 import videoUploads from './routes/videoUploads.js';
 import { referenceImageRoutes } from './routes/referenceImages.js';
@@ -123,8 +124,8 @@ export async function createApp() {
   };
   // Completed video results are public; other uploads still require authorization.
   // Confirmed R2 uploads redirect 302 directly to R2 CDN first for fast playback.
-  app.use('/uploads', protectUploads, mediaPreviews(uploadDir), r2PreferredRedirect, h264Uploads(uploadDir), express.static(uploadDir, { fallthrough:true, cacheControl:false }), r2UploadFallback);
-  app.use('/api/uploads', protectUploads, mediaPreviews(uploadDir), r2PreferredRedirect, h264Uploads(uploadDir), express.static(uploadDir, { fallthrough:true, cacheControl:false }), r2UploadFallback);
+  app.use('/uploads', protectUploads, mediaPreviews(uploadDir), historyImageRead, r2PreferredRedirect, h264Uploads(uploadDir), express.static(uploadDir, { fallthrough:true, cacheControl:false }), r2UploadFallback);
+  app.use('/api/uploads', protectUploads, mediaPreviews(uploadDir), historyImageRead, r2PreferredRedirect, h264Uploads(uploadDir), express.static(uploadDir, { fallthrough:true, cacheControl:false }), r2UploadFallback);
 
   // OpenAI 兼容代理层（不走 /api 前缀）
   app.use('/v1', privateReferences, v1Routes);

@@ -12,7 +12,7 @@ import { prepareMediaSubmission } from '../../shared/mediaReferences.js';
 import { publicApiModelId } from '../../shared/publicApiModelId.js';
 import { ZHIYING_CHANNEL_TYPE } from '../../shared/zhiyingVideo.js';
 import { isConfiguredZhiyingModel as isZhiyingVideoModel } from '../services/zhiyingModelRegistry.js';
-import { resolvePrivateReferences } from '../middleware/privateReferences.js';
+import { preparePrivateReferences } from '../middleware/privateReferences.js';
 import { publicApiModelMetadata } from '../services/publicModelMetadataService.js';
 import { videoCapabilities, normalizeVideoParameters } from '../services/videoCapabilities.js';
 import { zonghengProtocol, zonghengProtocolSnapshot } from '../services/zonghengProtocol.js';
@@ -1145,7 +1145,7 @@ export async function handleChatCompletion(req: Request, res: Response, website?
 router.post('/chat/completions', (req, res) => handleChatCompletion(req, res));
 
 /** Original image results remain available to their issuing token even when exhausted. */
-router.get('/images/tasks/:id', (req: Request, res: Response) => {
+router.get('/images/tasks/:id', async (req: Request, res: Response) => {
   const key = extractToken(req);
   if (!key) return res.status(401).json({error:'Missing API key'});
   const auth = TokenService.validateToken(key, {allowExhausted:true});
@@ -1154,6 +1154,16 @@ router.get('/images/tasks/:id', (req: Request, res: Response) => {
   const row = match ? db.select().from(contents).where(eq(contents.id,Number(match[1]))).get() : undefined;
   const meta = row ? JSON.parse(row.metadata || '{}') : {};
   if (!row || row.type !== 'image' || (!meta.hussImage && !meta.muyeImageRequest && !meta.snumomImageRequest && !meta.funAiImage) || meta.tokenId !== auth.token.id || row.userId !== (auth.token.userId || 0)) return res.status(404).json({error:'Task not found'});
+  if (row.status==='completed' && Array.isArray(meta.imageUrls)) {
+    try {
+      const {ensureHistoryImage}=await import('../services/historyImageRestore.js');
+      const {uploadPath}=await import('../services/uploadAccess.js');
+      for (const url of meta.imageUrls) {
+        const resource=uploadPath(url);
+        if(resource) await ensureHistoryImage(resource);
+      }
+    } catch {return res.status(502).json({error:'图片原件暂不可用，请稍后重试'});}
+  }
   return res.json({task_id:req.params.id,status:row.status,
     phase:row.status === 'completed' ? 'completed' : meta.upstreamGenerated ? 'saving' : row.status,
     poll_after_ms:5000, ...(row.status === 'completed' ? {data:(meta.imageUrls || []).map((url:string) => ({url:issueUploadUrl(url,req.protocol+'://'+req.get('host'))}))} : {}),
@@ -1848,7 +1858,7 @@ async function handleVideoCreation(req: Request, res: Response) {
     try {
       const ownerId = Number(token!.userId);
       const active = sqlite.prepare('SELECT is_active FROM users WHERE id=?').get(ownerId) as {is_active:number} | undefined;
-      req.body = resolvePrivateReferences(req.body, () => active?.is_active ? ownerId : undefined);
+      req.body = await preparePrivateReferences(req.body, () => active?.is_active ? ownerId : undefined);
     } catch (error) {
       cleanupFiles(req.files);
       return res.status(400).json({error:(error as Error).message});
