@@ -1380,6 +1380,11 @@ export function confirmedReplica(relativePath: string) {
   }
 }
 
+// Historical reads do not consume new quota, including on buckets above the write watermark.
+export function historyBuckets() {
+  return getGlobalSettings().enabled ? listR2Buckets().filter(b => b.isActive && isR2BucketConfigured(b)) : [];
+}
+
 export function getR2FallbackUrl(relativePath: string): string | null {
   const settings = getGlobalSettings();
   if (!settings.enabled) return null;

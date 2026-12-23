@@ -73,7 +73,9 @@ export async function downloadAndLocalizeVideo(
   originalWanfengCredential?: string,
   originalYinheCredential?: string,
   zhiyingTransport?: ZhiyingTransport,
+  stagingDir?: string,
 ): Promise<string> {
+  if (stagingDir && !/^https?:\/\//i.test(url)) throw new Error("Invalid original delivery URL");
   const originalZhiying = Boolean(originalCredential) || isZhiyingVideoModel(model);
   if (!url && !originalZhiying) throw new Error('Upstream completed without a video URL');
   if (url?.startsWith('/uploads/') && !originalZhiying && !originalMinikeyCredential && !originalSiYueTianCredential) {
@@ -91,6 +93,7 @@ export async function downloadAndLocalizeVideo(
   if (originalSiYueTianCredential && (!exactChannel || siYueTianVideoCredential(exactChannel) !== originalSiYueTianCredential))
     throw new Error('四月天原任务渠道或凭据已变化，停止下载');
   if (originalZhiying && exactChannel?.type !== 'zhiying') throw new Error('智赢原任务渠道不可用，停止下载原结果');
+  if (stagingDir && (!exactChannel || (channelApiKeyId && exactChannel.apiKeyId !== channelApiKeyId))) throw new Error("Original channel unavailable");
   const channel = exactChannel || ChannelService.findChannelForModel(model);
   if (channel?.type === 'zhiying') assertZhiyingOriginalChannel(channel, { channelId, zhiyingCredential:originalCredential });
   const snumomContent = channel && isSnumomWanChannel(channel) && url === snumomContentUrl(channel.baseUrl,videoId);
@@ -109,7 +112,8 @@ export async function downloadAndLocalizeVideo(
           : isSameOriginAsChannel(url, channel?.baseUrl || '');
   if (channel?.apiKey && maySendAuthorization) headers.Authorization = `Bearer ${channel.apiKey}`;
 
-  const uploadDir = path.join(process.cwd(), 'data', 'uploads', 'videos');
+  const publish = stagingDir ? (file:string) => file : localVideoUrl;
+  const uploadDir = stagingDir || path.join(process.cwd(), 'data', 'uploads', 'videos');
   fs.mkdirSync(uploadDir, { recursive: true });
 
   const safeId = channel?.type === 'yinhe'
@@ -123,12 +127,12 @@ export async function downloadAndLocalizeVideo(
     const existingName = `video_${safeId}.${extension}`;
     const existingPath = path.join(uploadDir, existingName);
     if (fs.existsSync(existingPath) && fs.statSync(existingPath).size > 0) {
-      return localVideoUrl(await prepareVideoForDelivery(existingPath));
+      return publish(await prepareVideoForDelivery(existingPath));
     }
   }
 
   if (isHussChannel(channel)) {
-    return localVideoUrl(await saveHussVideo({ ...channel, id: channelId || undefined, apiKeyId: channelApiKeyId }, videoId,
+    return publish(await saveHussVideo({ ...channel, id: channelId || undefined, apiKeyId: channelApiKeyId }, videoId,
       path.join(uploadDir, `video_${safeId}`), onProgress));
   }
   let buffer: Buffer;
@@ -170,6 +174,9 @@ export async function downloadAndLocalizeVideo(
       throw new Error(`Failed to fetch video from upstream: ${primaryFailure ? `${primaryFailure}; fallback ${detail}` : detail}`);
     }
 
+    if (stagingDir && (response.status !== 200 || response.headers.has("content-range"))) {
+      await response.body?.cancel(); throw new Error("Incomplete upstream response");
+    }
     buffer = Buffer.from(await response.arrayBuffer());
     contentType = (response.headers.get('content-type') || '').toLowerCase();
   }
@@ -189,7 +196,7 @@ export async function downloadAndLocalizeVideo(
     fs.writeFileSync(tempPath, buffer);
     fs.renameSync(tempPath, finalPath);
     const compatiblePath = await prepareVideoForDelivery(finalPath);
-    return localVideoUrl(compatiblePath);
+    return publish(compatiblePath);
   } finally {
     if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
   }

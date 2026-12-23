@@ -19,7 +19,7 @@ function fingerprint(file: string) {
   return `${file}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
 }
 
-async function isCompatible(file: string): Promise<boolean> {
+export async function isCompatible(file: string): Promise<boolean> {
   const key = fingerprint(file);
   let pending = probes.get(key);
   if (!pending) {

@@ -300,7 +300,7 @@ export class VideoRecoveryService {
     };
   }
 
-  static async inspect(contentId: number, candidateTaskId?: string): Promise<RecoveryInspection> {
+  static async inspect(contentId: number, candidateTaskId?: string, refreshDelivery = false): Promise<RecoveryInspection> {
     const record = db.select().from(contents).where(eq(contents.id, contentId)).get();
     if (!record) throw { status: 404, message: '任务记录不存在' };
     if (record.type !== 'video') throw { status: 400, message: '只有视频任务可以重新获取' };
@@ -319,7 +319,7 @@ export class VideoRecoveryService {
       if (configuredChannel?.type !== 'muye' || metadata.muyeRequest?.credential !== muyeCredential(configuredChannel)
         || videoId !== (upstreamTaskId(metadata) || receipt?.upstreamTaskId))
         throw { status:409, message:'牧野仅允许原配置查询已关联的任务编号' };
-      const saved = metadata.muyeCompletedTask || metadata.muyeInitialTask;
+      const saved = !refreshDelivery && (metadata.muyeCompletedTask || metadata.muyeInitialTask);
       const task = saved?.taskId === videoId ? saved : await pollMuyeVideo(configuredChannel,videoId);
       return { status:task.status === 'completed' ? 'completed' : task.status === 'failed' ? 'failed' : 'processing',
         message:task.error || '牧野原任务状态为 ' + task.status, upstreamResultUrl:task.resultUrl || undefined,
@@ -328,7 +328,7 @@ export class VideoRecoveryService {
     if (metadata.yinheCredential || configuredChannel?.type === 'yinhe') {
       if (!matchesYinheCredential(configuredChannel, metadata.yinheCredential) || videoId !== (upstreamTaskId(metadata) || receipt?.upstreamTaskId))
         throw { status:409, message:'银河仅允许原配置查询已关联的任务编号' };
-      const task = metadata.yinheCompletedReceipt?.taskId === videoId ? { ...metadata.yinheCompletedReceipt, status:'completed' } : await pollYinhe(configuredChannel!, videoId);
+      const task = !refreshDelivery && metadata.yinheCompletedReceipt?.taskId === videoId ? { ...metadata.yinheCompletedReceipt, status:'completed' } : await pollYinhe(configuredChannel!, videoId);
       return { status:task.status === 'completed' ? 'completed' : ['canceled','failed'].includes(task.status) ? 'failed' : 'processing',
         message:task.error || '银河原任务状态：' + task.status, upstreamResultUrl:task.resultUrl || undefined,
         videoId, channelId:configuredChannel!.id, channelApiKeyId:configuredChannel!.apiKeyId };
@@ -337,7 +337,7 @@ export class VideoRecoveryService {
       assertZhiyingOriginalChannel(configuredChannel, metadata);
       if (candidateTaskId && candidateTaskId !== (upstreamTaskId(metadata) || receipt?.upstreamTaskId)) throw { status: 409, message: '智赢仅允许查询已关联的原任务' };
       const context = { videoId, channelId: configuredChannel!.id, channelApiKeyId: configuredChannel!.apiKeyId };
-      const completed = metadata.zhiyingCompletedReceipt;
+      const completed = !refreshDelivery && metadata.zhiyingCompletedReceipt;
       if (completed?.taskId === videoId && completed.resultUrl) return { ...context, status: 'completed', progress: 100, message: '原任务已生成，继续保存成品', upstreamResultUrl: completed.resultUrl };
       const task = await pollZhiyingVideo(configuredChannel!, videoId, metadata.upstreamModel || metadata.actualModel, metadata.zhiyingTransport);
       if (task.status === 'completed' && task.resultUrl) return { ...context, status: 'completed', message: '原任务已生成', progress: 100, upstreamResultUrl: task.resultUrl };
@@ -353,7 +353,7 @@ export class VideoRecoveryService {
 
     if (isApipathChannel(channel)) {
       if(metadata.apipathBaseUrl && metadata.apipathBaseUrl!==apipathBase(channel.baseUrl))throw {status:409,message:'Vx-魅影原任务渠道地址已变化，请恢复原地址后查询'};
-      const receipt = metadata.apipathCompletedReceipt;
+      const receipt = !refreshDelivery && metadata.apipathCompletedReceipt;
       const task = receipt?.taskId === videoId && receipt.resultUrl
         ? { status: 'completed', progress: 100, resultUrl: receipt.resultUrl, error: '' }
         : await pollApipathVideo(channel, videoId);
@@ -368,7 +368,7 @@ export class VideoRecoveryService {
     }
     const siYueTianMinimax = Boolean(configuredSiYueTian) || isSiYueTianManagedVideoModel(metadata.actualModel || record.modelId);
     const completedReceipt = siYueTianMinimax ? metadata.siYueTianMinimaxCompletedReceipt : metadata.megabyCompletedReceipt;
-    if ((isMegabyChannel(channel) || siYueTianMinimax) && completedReceipt?.taskId === videoId && completedReceipt.resultUrl) {
+    if (!refreshDelivery && (isMegabyChannel(channel) || siYueTianMinimax) && completedReceipt?.taskId === videoId && completedReceipt.resultUrl) {
       const task = siYueTianMinimax ? normalizeSiYueTianMinimaxTask({ status: 'completed', video_url: completedReceipt.resultUrl }, channel, videoId)
         : normalizeMegabyTask({ status: 'completed', video_url: completedReceipt.resultUrl }, channel.baseUrl, videoId);
       return { status: 'completed', message: '原任务已完成，继续保存原结果', progress: 100,

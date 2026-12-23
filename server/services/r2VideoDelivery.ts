@@ -76,9 +76,15 @@ export async function videoForArchive(source: string, root: string) {
   try {
     return await prepareVideoForDelivery(resolveBatchArchiveFile(local, root));
   } catch (error) {
-    const key = videoKey(local);
+    const { uploadPath } = await import('./uploadAccess.js');
+    const key = videoKey(uploadPath(local) || local);
     const url = key && getConfirmedR2ObjectUrl(key);
-    if (!url || !url.startsWith('https://')) throw error;
-    return cacheVideoForDelivery(url, {});
+    if (url?.startsWith('https://')) {
+      try { return await cacheVideoForDelivery(url, {}); } catch { /* try original below */ }
+    }
+    if (!key || root !== path.resolve('data/uploads')) throw error;
+    const { restoreMissingVideo } = await import('./historyVideoRestore.js');
+    await restoreMissingVideo('/' + key);
+    return prepareVideoForDelivery(resolveBatchArchiveFile(local, root));
   }
 }

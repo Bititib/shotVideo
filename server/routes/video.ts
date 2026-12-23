@@ -3220,6 +3220,10 @@ router.get('/download', protectVideoSource, async (req: Request, res: Response) 
   try {
     const filename = typeof req.query.filename === 'string' ? req.query.filename : 'video.mp4';
     if (await serveReplica(req, res, url, filename)) return;
+    if (req.method === 'GET' && url.startsWith('/uploads/videos/') && !fs.existsSync(path.join('data',url))) {
+      const { restoreMissingVideo } = await import('../services/historyVideoRestore.js');
+      await restoreMissingVideo(url);
+    }
 
     const local = /^\/(?:api\/)?uploads\//.test(url) || /^https?:\/\//.test(url) && new URL(url).pathname.startsWith('/uploads/');
     const compatiblePath = local
