@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { edgeEnabled, existingTransfer, transferImage } from '../services/r2Edge.js';
-import { publishReferenceUrl } from '../services/publicReferenceService.js';
+import { publishUpstreamReference } from '../services/publicReferenceService.js';
 import { activeWebImages, finishWebImages, openAiImageReceipt, webImageCredential, type WebImageSlot } from '../services/webImageResults.js';
 import { publicGenerationError, publicGenerationEvent } from '../../shared/generationMessages.js';
 import { generationErrorResponse } from '../middleware/generationErrorResponse.js';
@@ -58,9 +58,9 @@ router.use('/generate', generationErrorResponse);
  */
 function convertBase64ToPublicUrl(dataUrl: string, prefix: string, req: Request, strict = false): string {
   if (!dataUrl) return '';
-  if (!strict && /^data:/i.test(dataUrl)) {
-    if (!/^data:image\//i.test(dataUrl)) throw new Error('参考图格式无效');
-    return publishReferenceUrl(dataUrl, process.env.BACKEND_URL || publicBaseUrl(req));
+  if (!strict) {
+    if (/^data:/i.test(dataUrl) && !/^data:image\//i.test(dataUrl)) throw new Error('参考图格式无效');
+    return publishUpstreamReference(dataUrl, process.env.BACKEND_URL || publicBaseUrl(req));
   }
   if (uploadPath(dataUrl)) return issueUploadUrl(dataUrl, process.env.BACKEND_URL || `${req.protocol}://${req.get('host')}`);
   if (dataUrl.startsWith('http://') || dataUrl.startsWith('https://')) {

@@ -1,6 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
-vi.mock('../server/services/publicReferenceService.js', () => ({ publishReferenceUrl: () => 'https://app.invalid/reference.png' }));
+vi.mock('../server/services/publicReferenceService.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../server/services/publicReferenceService.js')>(),
+  publishReferenceUrl: () => 'https://app.invalid/reference.png',
+}));
 vi.mock('../server/db/index.js', async () => {
   const { default: Database } = await import('better-sqlite3');
   const { drizzle } = await import('drizzle-orm/better-sqlite3');

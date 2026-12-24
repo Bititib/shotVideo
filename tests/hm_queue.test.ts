@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { HmStudioQueueFullError, HmStudioQueueService } from '../server/services/hmStudioQueueService.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
 
 const originalEnv = {
   concurrency: process.env.HM_STUDIO_CONCURRENCY,
@@ -28,6 +29,18 @@ async function flushQueue() {
 }
 
 describe('HM Studio fair queue', () => {
+  it('preserves the submitting account when another user releases a queue slot', async () => {
+    process.env.HM_STUDIO_CONCURRENCY = '1';
+    const queue = new HmStudioQueueService(), owner = new AsyncLocalStorage<number>();
+    const blocked = deferred();
+    const first = owner.run(1, () => queue.enqueue({ id:'first', userKey:1, task:() => blocked.promise }));
+    await flushQueue();
+    const second = owner.run(2, () => queue.enqueue({ id:'next', userKey:2, task:async () => owner.getStore() }));
+    await flushQueue();
+    blocked.resolve();
+    await first.completion;
+    expect(await second.completion).toBe(2);
+  });
   it('allows one user to consume available HM pool capacity', async () => {
     process.env.HM_STUDIO_CONCURRENCY = '2';
     const queue = new HmStudioQueueService();

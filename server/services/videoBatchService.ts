@@ -141,7 +141,9 @@ async function dispatch(item: any) {
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
         Host: origin.host, 'X-Forwarded-Proto': origin.protocol.slice(0, -1),
         'X-Video-Batch-Key': internalSecret, 'X-Video-Batch-Item': String(item.id), 'X-Video-Batch-Attempt': String(item.attempts) },
-      body: JSON.stringify(context.body),
+      // The handler reloads the authoritative body after checking the batch
+      // credentials. Send only the model needed by the access middleware.
+      body: JSON.stringify({ model: context.body.model }),
       signal: AbortSignal.timeout(BATCH_DISPATCH_TIMEOUT_MS),
     });
     if (!response.ok) {

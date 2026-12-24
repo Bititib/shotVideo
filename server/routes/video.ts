@@ -17,6 +17,7 @@ import { queryZonghengTask } from '../services/zonghengTaskQueryService.js';
 import { recordV6kDeliveryUnavailable } from '../services/v6kDeliveryState.js';
 import { publicGenerationEvent, publicGenerationError } from '../../shared/generationMessages.js';
 import { generationErrorResponse } from '../middleware/generationErrorResponse.js';
+import { preparePrivateReferences } from '../middleware/privateReferences.js';
 import { canonicalZonghengModelId, ZONGHENG_VIDEO_MODELS, zonghengPublicModelId, getZonghengVideoSpec, normalizeZonghengVideoResolution } from '../../shared/zonghengVideo.js';
 import { isZonghengChannel, buildZonghengVideoPayload, submitZonghengVideo, ZonghengSubmissionError, zonghengTaskUrl, normalizeZonghengTask, readZonghengTaskResponse, zonghengTaskMetadata } from '../services/zonghengAdapter.js';
 import { prepareZonghengMedia, validateZonghengMedia } from '../services/zonghengMediaService.js';
@@ -31,8 +32,8 @@ import { handleSpecificationGeneration, isVideoValidationPath, resumeSpecificati
 import { getModelSpecification, specificationAvailable, selectModelRoutes } from '../services/modelRoutingService.js';
 import { normalizeConfiguredFunAiBody, specificationRequest } from '../services/specificationGenerationService.js';
 import { protectVideoSource } from '../middleware/uploadAccess.js';
-import { issueUploadUrl, uploadPath } from '../services/uploadAccess.js';
-import { publishReferenceUrl } from '../services/publicReferenceService.js';
+import { mediaOwnerContext, uploadPath } from '../services/uploadAccess.js';
+import { publishUpstreamReference } from '../services/publicReferenceService.js';
 import { prepareHmReferenceImages } from '../services/hmStudioReferenceService.js';
 import { canvasRequestMiddleware, recordCanvasEvent } from '../middleware/canvasRequest.js';
 import { getEnabledPublicModels } from '../services/modelCatalogService.js';
@@ -236,58 +237,20 @@ const RATIO_TO_SIZE: Record<string, string> = {
   '21:9': '1680x720',
 };
 
-/**
- * 将 base64 数据转换并存储为本地静态文件，返回可外网访问的公网 URL
- */
-function convertBase64ToPublicUrl(dataUrl: string, prefix: string, requestOrBaseUrl: Request | string): string {
-  if (!dataUrl) return '';
-  if (uploadPath(dataUrl)) return issueUploadUrl(dataUrl, process.env.BACKEND_URL || (typeof requestOrBaseUrl === 'string' ? requestOrBaseUrl : `${requestOrBaseUrl.protocol}://${requestOrBaseUrl.get('host')}`));
-  if (dataUrl.startsWith('http://') || dataUrl.startsWith('https://')) {
-    return dataUrl;
-  }
-
-  const requestBaseUrl = typeof requestOrBaseUrl === 'string'
+/** Prepare only the outbound copy. A signed link must never be written into the task. */
+function upstreamVideoAsset(source: string, requestOrBaseUrl: Request | string): string {
+  if (!source) return '';
+  const base = process.env.BACKEND_URL || (typeof requestOrBaseUrl === 'string'
     ? requestOrBaseUrl
-    : `${requestOrBaseUrl.headers['x-forwarded-proto'] || requestOrBaseUrl.protocol}://${requestOrBaseUrl.get('host')}`;
-  const baseUrl = process.env.BACKEND_URL || requestBaseUrl;
-  if (/^data:image\//i.test(dataUrl)) return publishReferenceUrl(dataUrl, baseUrl);
-  if (dataUrl.startsWith('/uploads/')) {
-    return baseUrl ? `${baseUrl.replace(/\/+$/, '')}${dataUrl}` : dataUrl;
-  }
-
-  try {
-    const matches = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
-    if (!matches) return dataUrl;
-
-    const mimeType = matches[1];
-    const base64Data = matches[2];
-    const buffer = Buffer.from(base64Data, 'base64');
-
-    // 获取后缀名
-    let ext = mimeType.split('/')[1] || 'jpg';
-    if (mimeType === 'audio/mpeg') {
-      ext = 'mp3';
-    } else if (mimeType.includes('wav')) {
-      ext = 'wav';
-    }
-    const filename = `${prefix}_${Date.now()}_${Math.random().toString(36).substring(2, 8)}.${ext}`;
-    const destPath = path.join(process.cwd(), 'data/uploads', filename);
-
-    fs.writeFileSync(destPath, buffer);
-
-    // 优先使用环境变量配置的公网基准 URL
-    return issueUploadUrl(`${baseUrl.replace(/\/+$/, '')}/uploads/${filename}`);
-  } catch (err: any) {
-    console.error('[video] convertBase64ToPublicUrl 失败:', err.message);
-    return dataUrl;
-  }
+    : `${requestOrBaseUrl.headers['x-forwarded-proto'] || requestOrBaseUrl.protocol}://${requestOrBaseUrl.get('host')}`);
+  return publishUpstreamReference(source, base);
 }
 
 /**
  * 将参考素材保存为本站公开 URL，供 SudaShui 上游读取
  */
 async function uploadToSudaShui(source: string, publicBaseUrl: string): Promise<string> {
-  return source ? publishReferenceUrl(source, publicBaseUrl) : '';
+  return source ? publishUpstreamReference(source, publicBaseUrl) : '';
 }
 
 /** 模型系列信息：计费、时长限制、是否强制参考图 */
@@ -729,7 +692,9 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
   let batchContext: ReturnType<typeof batchContextForRequest> = null;
   try {
     batchContext = batchContextForRequest(req);
-    if (batchContext) req.body = batchContext.body;
+    // Always use the authenticated queue snapshot, resolving its stable IDs
+    // at dispatch time rather than storing temporary links in the batch.
+    if (batchContext) req.body = await preparePrivateReferences(batchContext.body, () => req.userId);
   } catch (error: any) { return res.status(409).json({ error: error.message }); }
   if (typeof req.body?.model === 'string') {
     try {
@@ -1697,8 +1662,8 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
     return preparedWxImagesPromise;
   };
   const wxMediaBaseUrl = env.WX_HAIDIYUE_IMAGE_BASE_URL || requestPublicBaseUrl;
-  const getPreparedWxVideos = () => finalVideos.map(source => publishReferenceUrl(source, wxMediaBaseUrl));
-  const getPreparedWxAudios = () => finalAudios.map(source => publishReferenceUrl(source, wxMediaBaseUrl));
+  const getPreparedWxVideos = () => finalVideos.map(source => publishUpstreamReference(source, wxMediaBaseUrl));
+  const getPreparedWxAudios = () => finalAudios.map(source => publishUpstreamReference(source, wxMediaBaseUrl));
   const size = RATIO_TO_SIZE[aspect_ratio] || '1280x720';
   let isHmStudio = isHmStudioChannel(channel);
   let isWxHaidiYue = isWxHaidiYueChannel(channel);
@@ -1883,7 +1848,7 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
         } else {
           sendEvent({ type: 'status', message: '正在通过 MJNewAPI 备用线路提交视频任务...' });
           const imageUrls = (reference_images || [])
-            .map((item: string) => convertBase64ToPublicUrl(item, 'mj_img', req))
+            .map((item: string) => upstreamVideoAsset(item, req))
             .filter(Boolean);
           if (findInvalidMjNewApiMaterialUrls(imageUrls).length > 0) {
             refundFailedTask('参考素材必须是外网可访问的 HTTPS URL，请检查 BACKEND_URL 配置');
@@ -2025,13 +1990,13 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
       sendEvent({ type: 'status', message: '正在处理素材并提交视频任务...' });
 
       const imageUrls = (reference_images || [])
-        .map((item: string) => convertBase64ToPublicUrl(item, 'mj_img', req))
+        .map((item: string) => upstreamVideoAsset(item, req))
         .filter(Boolean);
       const videoUrls = finalVideos
-        .map(item => convertBase64ToPublicUrl(item, 'mj_video', req))
+        .map(item => upstreamVideoAsset(item, req))
         .filter(Boolean);
       const audioUrls = finalAudios
-        .map(item => convertBase64ToPublicUrl(item, 'mj_audio', req))
+        .map(item => upstreamVideoAsset(item, req))
         .filter(Boolean);
       const invalidUrls = findInvalidMjNewApiMaterialUrls(imageUrls, videoUrls, audioUrls);
 
@@ -2177,12 +2142,12 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
       // 将 base64 素材保存到本地并生成自托管公网 URL
       const imageUrls: string[] = [];
       for (const img of reference_images) {
-        const url = convertBase64ToPublicUrl(img, 'sora_ref', req);
+        const url = upstreamVideoAsset(img, req);
         if (url) imageUrls.push(url);
       }
-      const videoUrl = finalVideos.length ? convertBase64ToPublicUrl(finalVideos[0], 'sora_vid', req) : undefined;
-      const firstFrameUrl = first_frame ? convertBase64ToPublicUrl(first_frame, 'sora_ff', req) : undefined;
-      const lastFrameUrl = last_frame ? convertBase64ToPublicUrl(last_frame, 'sora_lf', req) : undefined;
+      const videoUrl = finalVideos.length ? upstreamVideoAsset(finalVideos[0], req) : undefined;
+      const firstFrameUrl = first_frame ? upstreamVideoAsset(first_frame, req) : undefined;
+      const lastFrameUrl = last_frame ? upstreamVideoAsset(last_frame, req) : undefined;
 
       // 确定参考模式和要传入的图片列表
       let referenceMode = 'auto';
@@ -2243,7 +2208,7 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
 
       const imageUrls: string[] = [];
       for (const img of (reference_images || [])) {
-        const url = convertBase64ToPublicUrl(img, 'veo_ref', req);
+        const url = upstreamVideoAsset(img, req);
         if (url) imageUrls.push(url);
       }
 
@@ -2283,8 +2248,8 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
     } else if (isVeoOmniEdit) {
       sendEvent({ type: 'status', message: '正在处理素材并提交 Veo Omni Flash 视频编辑任务...' });
       const imageUrls = (reference_images || [])
-        .map((item: string) => convertBase64ToPublicUrl(item, 'veo_edit_ref', req));
-      const videoUrl = convertBase64ToPublicUrl(finalVideos[0], 'veo_edit_video', req);
+        .map((item: string) => upstreamVideoAsset(item, req));
+      const videoUrl = upstreamVideoAsset(finalVideos[0], req);
       const payload = buildNewTokenVideoPayload({
         model,
         upstreamModel,
@@ -2316,11 +2281,11 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
 
       const imageUrls: string[] = [];
       for (const img of (reference_images || [])) {
-        const url = convertBase64ToPublicUrl(img, 'veo31_ref', req);
+        const url = upstreamVideoAsset(img, req);
         if (url) imageUrls.push(url);
       }
-      const firstFrameUrl = first_frame ? convertBase64ToPublicUrl(first_frame, 'veo31_ff', req) : undefined;
-      const lastFrameUrl = last_frame ? convertBase64ToPublicUrl(last_frame, 'veo31_lf', req) : undefined;
+      const firstFrameUrl = first_frame ? upstreamVideoAsset(first_frame, req) : undefined;
+      const lastFrameUrl = last_frame ? upstreamVideoAsset(last_frame, req) : undefined;
 
       const payload: Record<string, any> = {
         model: 'veo-3-1',
@@ -2367,7 +2332,7 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
       // 将 base64 素材保存到本地并生成自托管公网 URL
       const imageUrls: string[] = [];
       for (const img of (reference_images || [])) {
-        const url = convertBase64ToPublicUrl(img, 'seedance_ref', req);
+        const url = upstreamVideoAsset(img, req);
         if (url) imageUrls.push(url);
       }
 
@@ -2414,13 +2379,13 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
     } else if (isJulunMinimaxH3Model(model)) {
       sendEvent({ type: 'status', message: '正在提交巨轮 MiniMax H3 768p 任务...' });
       const imageUrls = reference_images.slice(0, 9)
-        .map((item: string) => convertBase64ToPublicUrl(item, 'julun_h3_img', req))
+        .map((item: string) => upstreamVideoAsset(item, req))
         .filter(Boolean);
       const videoUrls = finalVideos.slice(0, 3)
-        .map(item => convertBase64ToPublicUrl(item, 'julun_h3_video', req))
+        .map(item => upstreamVideoAsset(item, req))
         .filter(Boolean);
       const audioUrls = finalAudios.slice(0, 3)
-        .map(item => convertBase64ToPublicUrl(item, 'julun_h3_audio', req))
+        .map(item => upstreamVideoAsset(item, req))
         .filter(Boolean);
       const payload = buildJulunMinimaxH3Payload({
         model: upstreamModel,
@@ -2459,21 +2424,21 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
       const maxAudios = model === SNUMOM_SD_MINI_MODEL ? SNUMOM_SD_MINI_MAX_AUDIOS
         : model === SNUMOM_GROK_IMAGINE_VIDEO_MODEL ? 0 : 5;
       const imageUrls = (reference_images || []).slice(0, maxImages)
-        .map((item: string) => convertBase64ToPublicUrl(item, 'snumom_wan3_img', req))
+        .map((item: string) => upstreamVideoAsset(item, req))
         .filter(Boolean);
       const videoUrls = finalVideos.slice(0, maxVideos)
-        .map(item => convertBase64ToPublicUrl(item, 'snumom_wan3_video', req))
+        .map(item => upstreamVideoAsset(item, req))
         .filter(Boolean);
       const audioUrls = finalAudios.slice(0, maxAudios)
-        .map(item => convertBase64ToPublicUrl(item, 'snumom_wan3_audio', req))
+        .map(item => upstreamVideoAsset(item, req))
         .filter(Boolean);
       const frameImages: Array<{ url: string; role: 'first_frame' | 'last_frame' }> = [];
       if (first_frame) {
-        const url = convertBase64ToPublicUrl(first_frame, 'snumom_wan3_first', req);
+        const url = upstreamVideoAsset(first_frame, req);
         if (url) frameImages.push({ url, role: 'first_frame' });
       }
       if (last_frame) {
-        const url = convertBase64ToPublicUrl(last_frame, 'snumom_wan3_last', req);
+        const url = upstreamVideoAsset(last_frame, req);
         if (url) frameImages.push({ url, role: 'last_frame' });
       }
       const payload = buildSnumomWanPayload({
@@ -2562,11 +2527,11 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
       sendEvent({ type: 'status', message: '正在整理 WAN3.0 多模态参考素材...' });
 
       const imageUrls = (reference_images || []).slice(0, 10)
-        .map((item: string) => convertBase64ToPublicUrl(item, 'wan3_img', req));
+        .map((item: string) => upstreamVideoAsset(item, req));
       const videoUrls = finalVideos.slice(0, 5)
-        .map(item => convertBase64ToPublicUrl(item, 'wan3_video', req));
+        .map(item => upstreamVideoAsset(item, req));
       const audioUrls = finalAudios.slice(0, 5)
-        .map(item => convertBase64ToPublicUrl(item, 'wan3_audio', req));
+        .map(item => upstreamVideoAsset(item, req));
 
       const createResp = await submitVideoRequest(`${baseUrl}/v1/videos`, {
         method: 'POST',
@@ -2598,7 +2563,7 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
     } else if (isJulunSd25) {
       sendEvent({ type: 'status', message: '正在通过 Julun sd2.5 备用线路提交视频任务...' });
       const imageUrls = reference_images.slice(0, 9)
-        .map((item: string) => convertBase64ToPublicUrl(item, 'julun_sd25_img', req))
+        .map((item: string) => upstreamVideoAsset(item, req))
         .filter(Boolean);
       const overflowPlan = findSiYueTianOverflowPlan(overflowInput);
       if (!overflowPlan) {
@@ -2627,17 +2592,17 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
       // 将 base64 素材保存到本地并生成自托管公网 URL
       const imageUrls: string[] = [];
       for (const img of (reference_images || [])) {
-        const url = convertBase64ToPublicUrl(img, 'sd2_ref', req);
+        const url = upstreamVideoAsset(img, req);
         if (url) imageUrls.push(url);
       }
       const videoRefUrls: string[] = [];
       for (const v of finalVideos) {
-        const url = convertBase64ToPublicUrl(v, 'sd2_vid', req);
+        const url = upstreamVideoAsset(v, req);
         if (url) videoRefUrls.push(url);
       }
       const audioRefUrls: string[] = [];
       for (const a of finalAudios) {
-        const url = convertBase64ToPublicUrl(a, 'sd2_aud', req);
+        const url = upstreamVideoAsset(a, req);
         if (url) audioRefUrls.push(url);
       }
 
@@ -3456,7 +3421,7 @@ export function enqueueHmStudioVideoContent(contentId: number): HmStudioQueueSna
     userKey: metadata.queueUserKey || `user:${record.userId}`,
     poolKey: hmStudioPoolKey(channel),
     onUpdate: snapshot => persistHmQueueSnapshot(contentId, snapshot),
-    task: async () => {
+    task: () => mediaOwnerContext.run(record.userId, async () => {
       let claimed = false;
       try {
         const dispatch = sqlite.transaction(() => {
@@ -3587,8 +3552,8 @@ export function enqueueHmStudioVideoContent(contentId: number): HmStudioQueueSna
                     || latestMeta.publicBaseUrl
                     || process.env.BACKEND_URL,
                 }),
-                videos: referenceVideos.map((source: string) => publishReferenceUrl(source, latestMeta.publicBaseUrl || process.env.BACKEND_URL)),
-                audios: referenceAudios.map((source: string) => publishReferenceUrl(source, latestMeta.publicBaseUrl || process.env.BACKEND_URL)),
+                videos: referenceVideos.map((source: string) => publishUpstreamReference(source, latestMeta.publicBaseUrl || process.env.BACKEND_URL)),
+                audios: referenceAudios.map((source: string) => publishUpstreamReference(source, latestMeta.publicBaseUrl || process.env.BACKEND_URL)),
                 faceSplit: latestMeta.local_face_processed
                   ? false
                   : model === WX_HAIDIYUE_FACE_SPLIT_MODEL
@@ -3603,7 +3568,7 @@ export function enqueueHmStudioVideoContent(contentId: number): HmStudioQueueSna
               });
             } else {
               const imageUrls = referenceImages
-                .map((item: string) => convertBase64ToPublicUrl(item, 'mj_overflow_img', latestMeta.publicBaseUrl || ''))
+                .map((item: string) => upstreamVideoAsset(item, latestMeta.publicBaseUrl || ''))
                 .filter(Boolean);
               if (findInvalidMjNewApiMaterialUrls(imageUrls).length > 0) {
                 throw new Error('视频任务暂时无法提交，请检查 BACKEND_URL');
@@ -3673,7 +3638,7 @@ export function enqueueHmStudioVideoContent(contentId: number): HmStudioQueueSna
         await failHmQueuedVideo(contentId, error, rejected);
         throw error;
       } finally { if (claimed) releaseVideoSubmission(contentId); }
-    },
+    }),
   });
   return queued.snapshot;
 }

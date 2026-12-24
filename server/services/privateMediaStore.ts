@@ -4,6 +4,20 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 
 export type PrivateMedia = { id: string; user_id: number; mime: string; bytes: number; filename: string; digest: string };
+
+/** Match only original URLs on our own site. Never forward a caller's query
+ * string (including credentials) or silently substitute an original for a preview. */
+export function siteMediaId(source: string, base = process.env.BACKEND_URL) {
+  const relative = source.startsWith('/api/media/');
+  if (!relative && (!base || !/^https?:\/\//i.test(source) || !source.includes('/api/media/'))) return;
+  const url = new URL(source, relative ? 'https://local.invalid' : base);
+  if (!relative && (url.origin !== new URL(base!).origin || !url.pathname.startsWith('/api/media/'))) return;
+  const id = /^\/api\/media\/([a-f0-9-]{36})$/.exec(url.pathname)?.[1];
+  if (!id || url.username || url.password || url.searchParams.has('preview'))
+    throw new Error('请使用本站参考素材原件地址');
+  return id;
+}
+
 export function detectedMediaMime(bytes: Buffer, declared: string): string | null {
   if (bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) return 'image/png';
   if (bytes[0]===255&&bytes[1]===216&&bytes[2]===255) return 'image/jpeg';

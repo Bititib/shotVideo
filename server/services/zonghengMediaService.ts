@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { publishReferenceBytesAsync } from './publicReferenceService.js';
+import { publishReferenceBytesAsync, upstreamReferenceUrl } from './publicReferenceService.js';
 import type { ZonghengProtocol } from './zonghengProtocol.js';
 export type ZonghengMediaKind = 'image' | 'video' | 'audio';
 export interface ZonghengMediaOptions { baseUrl: string; apiKey: string; publicBaseUrl: string; uploadsRoot?: string; timeout?: number; protocol?: ZonghengProtocol }
@@ -14,6 +14,7 @@ function publicUrl(source: string) {
 }
 async function readMedia(source: string, kind: ZonghengMediaKind, options: ZonghengMediaOptions) {
   if (typeof source !== 'string' || !source.trim()) throw new Error('素材地址不能为空');
+  if (/^\/(?:api\/media|reference-assets|v1\/videos)\//.test(source)) source = new URL(source, options.publicBaseUrl).href;
   let mime: string, bytes: Buffer, filename: string;
   if (source.startsWith('data:')) {
     const match = /^data:([^;,]+);base64,([A-Za-z0-9+/=\s]+)$/.exec(source);
@@ -45,12 +46,12 @@ async function readMedia(source: string, kind: ZonghengMediaKind, options: Zongh
 export async function validateZonghengMedia(sources: string[], kind: ZonghengMediaKind, options: ZonghengMediaOptions) {
   for (const source of sources) await readMedia(source, kind, options);
 }
-/** Publish references as stable public links for the unified video API. */
+/** This provider does not follow 302s. Resolve originals at dispatch. */
 export async function prepareZonghengMedia(sources: string[], kind: ZonghengMediaKind, options: ZonghengMediaOptions): Promise<string[]> {
   const urls: string[] = [];
   for (const source of sources) {
     const media = await readMedia(source, kind, options);
-    if (media.url) { urls.push(media.url); continue; }
+    if (media.url) { urls.push(publicUrl(upstreamReferenceUrl(media.url, options.publicBaseUrl, kind, MAX_BYTES))); continue; }
     urls.push(publicUrl(await publishReferenceBytesAsync(media.bytes!, media.mime!, options.publicBaseUrl)));
   }
   return urls;

@@ -1,4 +1,4 @@
-import { publishReferenceBytes } from './publicReferenceService.js';
+import { publishReferenceBytes, upstreamReferenceUrl } from './publicReferenceService.js';
 import { createHash } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import fs from 'node:fs/promises';
@@ -285,7 +285,8 @@ export async function wxHaidiYueImageToPublicUrl(
     if (error?.code !== 'EEXIST') throw error;
   }
 
-  return publishReferenceBytes(image.buffer, `image/${image.extension}`, resolveMediaBaseUrl(options));
+  const base = resolveMediaBaseUrl(options);
+  return upstreamReferenceUrl(publishReferenceBytes(image.buffer, `image/${image.extension}`, base), base, 'image');
 }
 
 /** Cache every image behind one controlled HTTPS origin and only send URLs supported by wx-海底月. */

@@ -16,6 +16,8 @@ import v1Router, { persistApiImages } from '../server/routes/v1.js';
 import adminRouter from '../server/routes/admin.js';
 import { edgeRecord, edgeReadUrl, requireStorageReady, readEdgeBytes, acceptMusicSource, forgetMusicSource, directGrant, completeDirect, edgePreview, transferMedia } from '../server/services/r2Edge.js';
 import { createPrivateMediaStore } from '../server/services/privateMediaStore.js';
+import { mediaOwnerContext } from '../server/services/uploadAccess.js';
+import { publishUpstreamReference, publishReferenceUrl, upstreamReferenceUrl } from '../server/services/publicReferenceService.js';
 import { ChannelService } from '../server/services/channelService.js';
 import { downloadAndLocalizeVideo } from '../server/services/videoLocalizationService.js';
 import { localizeGeneratedImage } from '../server/routes/imageGen.js';
@@ -612,6 +614,47 @@ it('switches new image and video saves through the admin route without moving ei
     process.chdir(previous);
     fs.rmSync(tmp,{recursive:true,force:true});
   }
+});
+
+it('issues grants only for owned matching originals and only on the outbound copy',async()=>{
+  const base = 'https://studio.example';
+  const grant = directGrant(7,{mime:'image/png',size:image.length,digest:hash(image),filename:'art.png'}) as any;
+  const reply = await invoke(grant.endpoint,{method:'PUT',headers:{'X-Upload-Ticket':grant.grant},body:image});
+  const media = completeDirect(7,(await reply.json() as any).receipt);
+  const local = '/api/media/' + media.id, inline = 'data:image/png;base64,'+image.toString('base64');
+  const foreign = 'https://unrelated.example' + local;
+  expect(upstreamReferenceUrl(foreign,base)).toBe(foreign);
+  expect(() => mediaOwnerContext.run(9,()=>publishUpstreamReference(base+local+'?t=9',base))).toThrow(/无权/);
+  await mediaOwnerContext.run(7,async()=>{
+    expect(publishReferenceUrl(inline,base)).toBe(base+local);
+    expect(()=>upstreamReferenceUrl(local+'?preview=image',base)).toThrow(/原件/);
+    expect(()=>upstreamReferenceUrl(local,base,'video')).toThrow(/类型/);
+    expect(()=>upstreamReferenceUrl(local,base,'image',1)).toThrow(/超过/);
+    for (const input of [inline, local, base+local+'?t=9#ignore']) {
+      const direct=publishUpstreamReference(input,base);
+      expect(direct.startsWith(host+'/read?ticket=')).toBe(true);
+      const response=await invoke(direct,{redirect:'error'});
+      expect(response.status).toBe(200);
+      expect(Buffer.from(await response.arrayBuffer())).toEqual(image);
+    }
+    sqlite.prepare('UPDATE r2_edge_objects SET digest=? WHERE path=?').run('a'.repeat(64),'media/'+media.id+'.bin');
+    expect(()=>upstreamReferenceUrl(local,base)).toThrow(/不匹配/);
+  });
+});
+
+it('reuses the indexed original of a completed API video without changing its download URL', async () => {
+  transcode=true;
+  const original=await downloadAndLocalizeVideo(source,randomUUID(),'model');
+  const {lastInsertRowid:id}=sqlite.prepare("INSERT INTO contents(user_id,type,status,result_url,model_id,input_text) VALUES(1,'video','completed',?,'model','test')").run(original);
+  const base='https://studio.example', api=base+'/v1/videos/task_'+id+'/content';
+  expect(publishReferenceUrl(api,base)).toBe(api);
+  const direct=upstreamReferenceUrl(api,base,'video');
+  expect(direct.startsWith(host+'/read?ticket=')).toBe(true);
+  const response=await invoke(direct,{redirect:'error'});
+  expect(response.status).toBe(200);
+  expect(Buffer.from(await response.arrayBuffer())).toEqual(video);
+  sqlite.prepare("UPDATE contents SET status='failed' WHERE id=?").run(id);
+  expect(()=>upstreamReferenceUrl(api,base,'video')).toThrow(/未生成/);
 });
 
 it('keeps private upload receipts valid when the switch changes before completion',async()=>{

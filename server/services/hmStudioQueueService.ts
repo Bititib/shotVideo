@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 
 export type HmStudioQueueSnapshot = {
   jobId: string;
@@ -123,7 +124,8 @@ export class HmStudioQueueService {
       userKey,
       poolKey: options.poolKey || 'default',
       createdAt: Date.now(),
-      task: options.task,
+      // Draining may be triggered by another user's completed request.
+      task: AsyncLocalStorage.bind(options.task),
       onUpdate: options.onUpdate,
       resolve,
       reject,

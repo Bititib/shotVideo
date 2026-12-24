@@ -77,7 +77,7 @@ export function validateBatchInput(body: any): VideoBatchInput {
     const accepts = (v: unknown) => typeof v === 'string' && v.length <= 20_000_000 && (
       /^https?:\/\//i.test(v) || /^\/(?:api\/)?uploads\//.test(v)
       || ((kind === 'image' || zhiying) && v.slice(0, kind.length + 6).toLowerCase() === 'data:' + kind + '/')
-      || ((kind==='image' || zhiying) && /^\/api\/media\/[a-f0-9-]{36}$/.test(v)));
+      || /^\/api\/media\/[a-f0-9-]{36}$/.test(v));
     if (!Array.isArray(value) || value.length > max || !value.every(accepts)) throw new Error('素材格式或数量不正确，请使用支持的文件或可访问的素材链接');
     return value;
   };

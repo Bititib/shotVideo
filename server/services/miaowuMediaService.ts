@@ -1,5 +1,5 @@
 import { verifiedFile } from './r2StorageService.js';
-import { publishReferenceUrl } from './publicReferenceService.js';
+import { publishUpstreamReference, upstreamReferenceUrl } from './publicReferenceService.js';
 import fs from 'fs';
 import path from 'path';
 
@@ -109,7 +109,7 @@ function saveDataUrl(source: string, kind: MiaowuMediaKind, uploadsRoot: string)
 }
 
 function publicUrlForPath(baseUrl: URL, pathname: string, uploadsRoot: string): string {
-  return publishReferenceUrl(new URL(pathname, `${baseUrl.origin}/`).toString(),baseUrl.origin,uploadsRoot);
+  return publishUpstreamReference(new URL(pathname, `${baseUrl.origin}/`).toString(),baseUrl.origin,uploadsRoot);
 }
 
 export function prepareMiaowuPublicMediaUrls(
@@ -141,7 +141,7 @@ export function prepareMiaowuPublicMediaUrls(
         localUploadPath(parsed.pathname, uploadsRoot);
         return publicUrlForPath(publicBaseUrl, `${parsed.pathname}${parsed.search}`, uploadsRoot);
       }
-      return parsed.toString();
+      return upstreamReferenceUrl(parsed.toString(), publicBaseUrl.origin, kind, MAX_BYTES[kind]);
     } catch (error: any) {
       if (error instanceof InvalidMiaowuMediaError) throw error;
       throw new InvalidMiaowuMediaError(kind, index, error?.message || '素材地址无效');

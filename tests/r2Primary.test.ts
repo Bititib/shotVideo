@@ -13,7 +13,7 @@ import { deleteR2Bucket, ensureR2StorageTable, getConfirmedR2ObjectUrl, invalida
 import { ensureWorkingFile } from '../server/services/r2WorkingFiles.js';
 import { mirrorPrivate, ensurePrivateFile } from '../server/services/r2PrivateFiles.js';
 import { runR2Maintenance, trimMediaCache } from '../server/services/r2Maintenance.js';
-import { publicReferenceRoot, publishReferenceBytesAsync, publishReferenceUrl } from '../server/services/publicReferenceService.js';
+import { publicReferenceRoot, publishReferenceBytesAsync, publishReferenceUrl, publishUpstreamReference } from '../server/services/publicReferenceService.js';
 import { mediaPreviews } from '../server/middleware/mediaPreviews.js';
 import { historyImageRead } from '../server/services/historyImageRestore.js';
 import { configureUploadAccess, registerUpload } from '../server/services/uploadAccess.js';
@@ -169,6 +169,7 @@ it('keeps reference addresses stable and evicts only disposable cache entries',a
   expect(url).toMatch(/^https:\/\/cdn.example.org\/reference-assets\//);
   await expect(fs.access(path.join(publicReferenceRoot(),path.basename(url)))).rejects.toThrow();
   expect(await publishReferenceBytesAsync(png,'image/png','https://app.example.org')).toBe(url);
+  expect(publishUpstreamReference('https://app.example.org'+new URL(url).pathname,'https://app.example.org')).toBe(url);
   const cache=await local('video_cache/'+'a'.repeat(64)+'.mp4');
   const original=await local('uploads/videos/protected.mp4');
   await trimMediaCache(Date.now()+3600000,1);

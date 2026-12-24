@@ -114,6 +114,9 @@ export function edgeRecord(path:string) {
 export function edgeReadUrl(path:string,download?:string) {
   const row=edgeRecord(path);
   if (!row) return;
+  return readUrlForRecord(row, download);
+}
+function readUrlForRecord(row: Stored, download?: string) {
   // Resolve by the recorded bucket ID, never by the current write preference.
   // Older native records still work even if they have no S3 index.
   const bucket=row.private?undefined:storage.mappedBucket(row.object_key);
@@ -304,13 +307,36 @@ export function existingDirectInput(owner:number|undefined,digest:string) {
   if (row) return '/api/media/'+row.id;
 }
 
+type PrivateOriginal = { mime: string; bytes: number; digest: string };
+function checkPrivateOriginal(row: Stored, media: PrivateOriginal) {
+  if (!row.private || row.digest !== media.digest || row.size !== media.bytes || row.mime !== media.mime)
+    throw Error('R2 参考素材与原件记录不匹配');
+}
+
+// Resolve the original, never a thumbnail, playback transcode or the active
+// write bucket. A signed read grant is for the outgoing request only.
+export function upstreamMediaReadUrl(id: string, owner: number | undefined, kind?: Kind, maxBytes?: number) {
+  if (!owner || !/^[a-f0-9-]{36}$/.test(id)) throw Error('参考素材不存在或无权访问，请重新选择');
+  const media = sqlite.prepare('SELECT mime,bytes,digest FROM private_media WHERE id=? AND user_id=?')
+    .get(id, owner) as PrivateOriginal | undefined;
+  if (!media) throw Error('参考素材不存在或无权访问，请重新选择');
+  if (kind && !media.mime.startsWith(kind + '/')) throw Error('参考素材类型不匹配');
+  if (maxBytes && media.bytes > maxBytes) throw Error('参考素材超过 ' + maxBytes / MB + 'MB');
+  const key = 'media/' + id + '.bin';
+  const original = edgeRecord(key);
+  if (!original) return; // The local media route already serves the file directly.
+  checkPrivateOriginal(original, media);
+  return readUrlForRecord(original);
+}
+
 // Used only for protocols that require the actual bytes, e.g. an explicit
 // b64_json response or a multipart-only reference. No disk cache is created.
-export async function readEdgeBytes(path:string) {
+export async function readEdgeBytes(path:string, expected?: PrivateOriginal) {
   const row=edgeRecord(path);
   if (!row) return;
+  if (expected) checkPrivateOriginal(row, expected);
   if (row.size>100*MB) throw Error('R2 素材超出处理上限');
-  const response=await fetch(edgeReadUrl(path)!,{signal:AbortSignal.timeout(120000),redirect:'error'});
+  const response=await fetch(readUrlForRecord(row),{signal:AbortSignal.timeout(120000),redirect:'error'});
   if (response.status!==200 || Number(response.headers.get('content-length'))!==row.size) {
     await response.body?.cancel();
     throw Error('R2 素材读取失败');

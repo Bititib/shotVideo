@@ -13,7 +13,6 @@ import { createMusicTask, getMusicTask, getMusicTaskByRequest, listMusicTasks, m
 import { prepareMediaSubmission } from '../../shared/mediaReferences.js';
 import { publicApiModelId } from '../../shared/publicApiModelId.js';
 import { ZHIYING_CHANNEL_TYPE } from '../../shared/zhiyingVideo.js';
-import { isConfiguredZhiyingModel as isZhiyingVideoModel } from '../services/zhiyingModelRegistry.js';
 import { preparePrivateReferences } from '../middleware/privateReferences.js';
 import { publicApiModelMetadata } from '../services/publicModelMetadataService.js';
 import { videoCapabilities, normalizeVideoParameters } from '../services/videoCapabilities.js';
@@ -36,8 +35,8 @@ import { getModelSpecification } from '../services/modelRoutingService.js';
 import { CHANNEL_MODEL_ROUTE_PREFIX } from '../../shared/channelModelConfiguration.js';
 import { resolveApiModelId } from '../services/publicModelNameService.js';
 import { mirrorFileToR2InBackground } from '../services/r2StorageService.js';
-import { issueUploadUrl } from '../services/uploadAccess.js';
-import { publishReferenceUrl } from '../services/publicReferenceService.js';
+import { issueUploadUrl, mediaOwnerContext } from '../services/uploadAccess.js';
+import { publishUpstreamReference } from '../services/publicReferenceService.js';
 import { reserveCharge } from '../services/billingReservation.js';
 import { withFundContext } from '../db/fundLedger.js';
 import { getHayaVideoSpec, HAYA_XG_SEEDANCE_20_MODEL, validateHayaVideoInput } from '../../shared/hayaVideo.js';
@@ -1205,6 +1204,23 @@ router.get('/images/tasks/:id', async (req: Request, res: Response) => {
     ...(row.status === 'failed' || meta.requiresReview ? {error:publicGenerationError(meta.error || meta.failureReason || '上游未提供具体原因', privateFunAiIdentifiers(meta))} : {})});
 });
 
+// API keys are not website JWTs. Resolve references only after authentication
+// and (for video) the idempotency claim. Never use the billing fallback user.
+type ApiGeneration = { token: ReturnType<typeof TokenService.validateToken>['token']; startTime: number; clientIp: string };
+async function withApiReferences(req: Request, res: Response, context: ApiGeneration,
+  submit: (req: Request, res: Response, context: ApiGeneration) => Promise<unknown>) {
+  const id = Number(context.token.userId);
+  let owner: number | undefined;
+  try {
+    if (Number.isSafeInteger(id) && id > 0 && sqlite.prepare('SELECT 1 FROM users WHERE id=? AND is_active=1').get(id)) owner = id;
+    req.body = await preparePrivateReferences(req.body, () => owner);
+  } catch (error) {
+    cleanupFiles(req.files);
+    return res.status(400).json({error:(error as Error).message});
+  }
+  return owner ? mediaOwnerContext.run(owner, submit, req, res, context) : submit(req, res, context);
+}
+
 /** POST /v1/images/generations — 图片生成代理转发 */
 router.post('/images/generations', async (req: Request, res: Response) => {
   const startTime = Date.now();
@@ -1217,6 +1233,10 @@ router.post('/images/generations', async (req: Request, res: Response) => {
   if (!valid) return res.status(401).json({ error: { message: error, type: 'invalid_request_error' } });
 
   if (!normalizeApiModel(req, res)) return;
+  return withApiReferences(req, res, { token, startTime, clientIp }, submitApiImage);
+});
+
+async function submitApiImage(req: Request, res: Response, { token, startTime, clientIp }: ApiGeneration) {
   if (await handleSpecificationGeneration(req, res, 'image', { token, reserve: (amount, id, snapshot) => reserveApiCharge(token, amount, id, snapshot) })) return;
   const { model, prompt, n = 1, size = '1024x1024', response_format = 'url', ...otherParams } = req.body;
   if (!model) return res.status(400).json({ error: { message: 'model is required', type: 'invalid_request_error' } });
@@ -1603,7 +1623,7 @@ router.post('/images/generations', async (req: Request, res: Response) => {
     const status = err.status || 502;
     res.status(status).json({ error: { message: status === 429 ? errorMessage : `Upstream error: ${errorMessage}`, type: status === 429 ? 'queue_full_error' : 'server_error' } });
   } finally { reservation?.cancel(); }
-});
+}
 
 /** POST /v1/images/edits — 图像编辑与图生图代理转发 */
 router.post('/images/edits', upload.any(), async (req: Request, res: Response) => {
@@ -1623,6 +1643,10 @@ router.post('/images/edits', upload.any(), async (req: Request, res: Response) =
   }
 
   if (!normalizeApiModel(req, res)) return;
+  return withApiReferences(req, res, { token, startTime, clientIp }, submitApiImageEdit);
+});
+
+async function submitApiImageEdit(req: Request, res: Response, { token, startTime, clientIp }: ApiGeneration) {
   if (await handleSpecificationGeneration(req, res, 'image', { token, reserve: (amount, id, snapshot) => reserveApiCharge(token, amount, id, snapshot) })) return;
   const { model, prompt, n = 1, size = '1024x1024', response_format = 'url', ...otherParams } = req.body;
   if (!model) {
@@ -1851,7 +1875,7 @@ router.post('/images/edits', upload.any(), async (req: Request, res: Response) =
     const status = err.status || 502;
     res.status(status).json({ error: { message: status === 429 ? errorMessage : `Upstream error: ${errorMessage}`, type: status === 429 ? 'queue_full_error' : 'server_error' } });
   } finally { reservation?.cancel(); }
-});
+}
 
 /** 统一视频任务创建核心逻辑 (Unified Video Creation Controller) */
 async function handleVideoCreation(req: Request, res: Response) {
@@ -1890,16 +1914,10 @@ async function handleVideoCreation(req: Request, res: Response) {
 
   if (typeof req.body?.model === 'string') req.body.model = canonicalSnumomVideoModel(req.body.model);
   if (!normalizeApiModel(req, res)) return;
-  if (isZhiyingVideoModel(req.body?.model)) {
-    try {
-      const ownerId = Number(token!.userId);
-      const active = sqlite.prepare('SELECT is_active FROM users WHERE id=?').get(ownerId) as {is_active:number} | undefined;
-      req.body = await preparePrivateReferences(req.body, () => active?.is_active ? ownerId : undefined);
-    } catch (error) {
-      cleanupFiles(req.files);
-      return res.status(400).json({error:(error as Error).message});
-    }
-  }
+  return withApiReferences(req, res, { token, startTime, clientIp }, submitApiVideo);
+}
+
+async function submitApiVideo(req: Request, res: Response, { token, startTime, clientIp }: ApiGeneration) {
   if (isBlockedRetiredVideoModel(sqlite, req.body?.model)) { cleanupFiles(req.files);return res.status(410).json({error:RETIRED_VIDEO_MODEL_MESSAGE}); }
   // Discovery hides disabled models; direct video submissions must honor that same switch.
   const registeredVideoModel = db.select().from(models).where(eq(models.modelId, String(req.body?.model || ''))).get();
@@ -2863,12 +2881,21 @@ async function handleVideoCreation(req: Request, res: Response) {
   let upstreamSubmissionStarted = false;
   let recognizedUpstreamTaskId = '';
   let confirmedSubmissionRejection = false;
+  const stableReferences = { image_urls, video_urls, audio_urls };
   const submitUpstream: typeof fetch = (url, options) => {
     upstreamSubmissionStarted = true;
     return fetch(url, options);
   };
   try {
     claimVideoSubmission(contentId!, channel.timeout || 120_000);
+    // URL-only adapters consume a separate copy. The specialized adapters below
+    // validate their own formats before publishing, so keep their input intact.
+    const base = process.env.BACKEND_URL || `${req.protocol}://${req.get('host')}`;
+    const toProvider = (source: string) => isHmStudio || isWxHaidiYue || isMiaowu || isSudaShuiModel
+      ? source : publishUpstreamReference(source, base);
+    const image_urls = stableReferences.image_urls.map(toProvider);
+    const video_urls = stableReferences.video_urls.map(toProvider);
+    const audio_urls = stableReferences.audio_urls.map(toProvider);
     billingDeduction = sqlite.transaction(() => {
       const receipt = deductTokenOrUserBalance(token, totalCost, model, contentId!);
       db.update(contents).set({ metadata: JSON.stringify({ ...JSON.parse(db.select().from(contents).where(eq(contents.id, contentId!)).get()?.metadata || '{}'), billingStatus: 'reserved', billingBalanceSource: receipt.balanceDeduction?.source, billingOrgId: receipt.balanceDeduction?.orgId }) }).where(eq(contents.id, contentId!)).run();
@@ -2932,8 +2959,8 @@ async function handleVideoCreation(req: Request, res: Response) {
         duration: seconds,
         aspectRatio: ratio,
         images: preparedImages,
-        videos: video_urls.map(source => publishReferenceUrl(source, env.WX_HAIDIYUE_IMAGE_BASE_URL || requestPublicBaseUrl)),
-        audios: audio_urls.map(source => publishReferenceUrl(source, env.WX_HAIDIYUE_IMAGE_BASE_URL || requestPublicBaseUrl)),
+        videos: video_urls.map(source => publishUpstreamReference(source, env.WX_HAIDIYUE_IMAGE_BASE_URL || requestPublicBaseUrl)),
+        audios: audio_urls.map(source => publishUpstreamReference(source, env.WX_HAIDIYUE_IMAGE_BASE_URL || requestPublicBaseUrl)),
         faceSplit: model === WX_HAIDIYUE_FACE_SPLIT_MODEL
           ? true
           : resolveWxHaidiYueFaceSplit(channel, body.face_split),
@@ -3124,8 +3151,8 @@ async function handleVideoCreation(req: Request, res: Response) {
           return res.status(400).json({ error: 'snumom last_frame_url requires first_frame_url' });
         }
         const frameImages: Array<{ url: string; role: 'first_frame' | 'last_frame' }> = [];
-        if (firstFrame) frameImages.push({ url: firstFrame, role: 'first_frame' });
-        if (lastFrame) frameImages.push({ url: lastFrame, role: 'last_frame' });
+        if (firstFrame) frameImages.push({ url: toProvider(firstFrame), role: 'first_frame' });
+        if (lastFrame) frameImages.push({ url: toProvider(lastFrame), role: 'last_frame' });
         payload = buildSnumomWanPayload({
           model: upstreamModel,
           prompt,
@@ -3148,9 +3175,9 @@ async function handleVideoCreation(req: Request, res: Response) {
           prompt,
           duration: seconds,
           aspectRatio: ratio,
-          imageUrls: image_urls.map(source => publishReferenceUrl(source, referenceBase)),
-          videoUrls: video_urls.map(source => publishReferenceUrl(source, referenceBase)),
-          audioUrls: audio_urls.map(source => publishReferenceUrl(source, referenceBase)),
+          imageUrls: image_urls.map(source => publishUpstreamReference(source, referenceBase)),
+          videoUrls: video_urls.map(source => publishUpstreamReference(source, referenceBase)),
+          audioUrls: audio_urls.map(source => publishUpstreamReference(source, referenceBase)),
         });
         console.log(`[v1-video] SudaShui create: model=${model} upstreamModel=${upstreamModel} duration=${seconds} images=${image_urls.length} videos=${video_urls.length} audios=${audio_urls.length}`);
       } else if (model.includes('grok-imagine-video') || model.includes('grok-video')) {
@@ -3352,9 +3379,9 @@ async function handleVideoCreation(req: Request, res: Response) {
       requestedSeconds: seconds,
       ratio,
       resolution,
-      image_urls: persistedMeta.image_urls || image_urls,
-      video_urls: persistedMeta.video_urls || video_urls,
-      audio_urls: persistedMeta.audio_urls || audio_urls,
+      image_urls: persistedMeta.image_urls || stableReferences.image_urls,
+      video_urls: persistedMeta.video_urls || stableReferences.video_urls,
+      audio_urls: persistedMeta.audio_urls || stableReferences.audio_urls,
       videoId: upstreamTaskId,
       channelId: channel.id,
       channelApiKeyId: channel.apiKeyId,

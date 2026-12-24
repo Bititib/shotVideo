@@ -1,5 +1,5 @@
 import { renderMediaReferences } from '../../shared/mediaReferences.js';
-import { publishReferenceUrl } from './publicReferenceService.js';
+import { publishUpstreamReference } from './publicReferenceService.js';
 import { HmSubmissionError } from './hmStudioSubmission.js';
 import { transportDiagnostic } from './upstreamDiagnostic.js';
 import { isTaskIdPlaceholder } from '../../shared/upstreamTaskId.js';
@@ -95,7 +95,7 @@ function appendFileOrUrl(
   form: FormData, _fileField: string, urlField: string, source: string,
   _fallbackExtension: string, localMediaBaseUrl?: string,
 ): void {
-  if (source) form.append(urlField, publishReferenceUrl(source, localMediaBaseUrl));
+  if (source) form.append(urlField, publishUpstreamReference(source, localMediaBaseUrl));
 }
 
 function replaceReferenceMarkers(prompt: string, options: HmPromptOptions): string {
@@ -125,7 +125,7 @@ function appendOmniReferences(
 
   const appendMaterial = (type: 'image' | 'video' | 'audio', source: string, index: number) => {
     const name = `${type === 'image' ? 'Image' : type === 'video' ? 'Video' : 'Audio'}${index + 1}`;
-    if (source) materials.push({ type, name, url: publishReferenceUrl(source, localMediaBaseUrl) });
+    if (source) materials.push({ type, name, url: publishUpstreamReference(source, localMediaBaseUrl) });
   };
 
   images.forEach((source, index) => appendMaterial('image', source, index));
@@ -240,7 +240,7 @@ export function buildHmStudioVideoForm(options: HmStudioVideoOptions): FormData 
   } else if (functionMode === 'multi_frame') {
     const frameUrls: string[] = [];
     orderedImages.forEach(source => {
-      if (source) frameUrls.push(publishReferenceUrl(source, options.localMediaBaseUrl));
+      if (source) frameUrls.push(publishUpstreamReference(source, options.localMediaBaseUrl));
     });
     if (frameUrls.length > 0) form.append('multi_frames', JSON.stringify(frameUrls));
   } else {
@@ -286,7 +286,7 @@ export function buildHmStudioImageForm(options: HmStudioImageOptions): FormData 
 
   const imageUrls: string[] = [];
   for (const source of (options.imageSources || []).filter(Boolean).slice(0, 10)) {
-    imageUrls.push(publishReferenceUrl(source, options.localMediaBaseUrl));
+    imageUrls.push(publishUpstreamReference(source, options.localMediaBaseUrl));
   }
   if (imageUrls.length === 1) form.append('image_url', imageUrls[0]);
   if (imageUrls.length > 1) form.append('image_urls', JSON.stringify(imageUrls));

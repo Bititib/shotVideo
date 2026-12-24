@@ -30,6 +30,12 @@ import { V6K_STABLE_720_MODEL as WD, V6K_STABLE_720_UPSTREAM as STABLE, v6kStabl
 import { ensureV6kStable720Model, enableV6kStable720Entry } from '../server/services/v6kStable720Catalog';
 import { V6K_FULL_720_MODEL as FULL, V6K_FULL_720_UPSTREAM as FULL_UPSTREAM, V6K_FULL_720_DESCRIPTION, V6K_FULL_720_LEGACY_UPSTREAM as OLD_FULL, V6K_FULL_720_LEGACY_DESCRIPTION, v6kFull720Limits } from '../shared/v6kFullReferenceVideo';
 import { ensureV6kFull720Model, enableV6kFull720Entry } from '../server/services/v6kFull720Catalog';
+import { ensureR2StorageTable } from '../server/services/r2StorageService';
+import { mediaOwnerContext } from '../server/services/uploadAccess';
+import { ContentService } from '../server/services/contentService';
+import { createHash } from 'node:crypto';
+import jwt from 'jsonwebtoken';
+import worker from '../cloudflare/r2-media/worker.mjs';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import express from 'express';
@@ -90,9 +96,10 @@ vi.mock('../server/services/balanceService.js', async () => {
     refundToSource: (_id: number, amount: number) => { sqlite.prepare('UPDATE users SET balance=balance+? WHERE id=1').run(amount); },
   } };
 });
-vi.mock('../server/services/contentService.js', async () => {
+vi.mock('../server/services/contentService.js', async importOriginal => {
   const { db } = await import('../server/db/index.js'); const { contents } = await import('../server/db/schema');
-  return { ContentService: { save: (input: any) => Number(db.insert(contents).values({ ...input, metadata: JSON.stringify(input.metadata) }).run().lastInsertRowid) } };
+  const { materializeContentMetadataAssets } = await importOriginal<typeof import('../server/services/contentService')>();
+  return { materializeContentMetadataAssets, ContentService: { save: (input: any) => Number(db.insert(contents).values({ ...input, metadata: JSON.stringify(input.metadata) }).run().lastInsertRowid) } };
 });
 vi.mock('../server/services/videoLocalizationService.js', () => ({ downloadAndLocalizeVideo: vi.fn(async () => '/uploads/videos/zongheng-test.mp4'), preferredVideoDownloadPath: (p: string) => p }));
 
@@ -662,6 +669,176 @@ describe('full multimodal 720P entry',()=>{
     expect(list.find(m=>m.id===FULL)).toMatchObject({id:FULL,name:FULL,description:V6K_FULL_720_DESCRIPTION,available:true,billingType:'per_call',rates:{'720p':5.8},routingLimits:{maxImages:30,maxVideos:10,maxAudios:10,resolutions:['720p'],duration:{min:5,max:30,step:1}}});
     expect(standardModelWithPrivatePricing(FULL)).toMatchObject({id:FULL,name:FULL,description:V6K_FULL_720_DESCRIPTION,available:true,limits:{maxImages:30,maxVideos:10,maxAudios:10},pricing:{billing_type:'per_call',unit:'request',unit_price:5.8}});
     for(const seconds of [5,30])expect(quoteVideoRequest({model:FULL,resolution:'720p',seconds},1)).toMatchObject({model:FULL,billingType:'per_call',cost:5.8});
+  });
+  describe('R2 direct references in V6K submissions', () => {
+    const base = 'https://app.example', edge = 'https://edge.example', secret = 'r2-reference-test-secret-32-characters';
+    let http: Server, local: string;
+    beforeAll(async () => {
+      const { default: media, privateMediaStore } = await import('../server/routes/media');
+      const { privateReferences } = await import('../server/middleware/privateReferences');
+      const { webUndoMiddleware } = await import('../server/services/generationUndo');
+      const { default: batches } = await import('../server/routes/videoBatches');
+      const { default: api } = await import('../server/routes/v1');
+      ensureR2StorageTable(sqlite);
+      privateMediaStore();
+      const app = express();
+      app.use(express.json());
+      app.use('/api/media', media);
+      // Restore the website auth middleware's owner context in this isolated test server.
+      app.use('/api', (_req, _res, next) => mediaOwnerContext.run(1, next));
+      app.use('/api/video', privateReferences, webUndoMiddleware, video.default);
+      app.use('/api/video-batches', batches);
+      app.use('/v1', privateReferences, api);
+      http = await new Promise<Server>(resolve => {
+        const s = app.listen(0, '127.0.0.1', () => resolve(s));
+      });
+      local = 'http://127.0.0.1:' + (http.address() as AddressInfo).port;
+    });
+    afterAll(async () => {
+      http.closeAllConnections();
+      await new Promise<void>(resolve => http.close(() => resolve()));
+    });
+    afterEach(() => { sqlite.exec('DELETE FROM private_media; DELETE FROM r2_edge_objects'); });
+    beforeEach(async () => {
+      await install();
+      vi.stubEnv('BACKEND_URL', base);
+      vi.stubEnv('R2_WORKER_URL', edge);
+      vi.stubEnv('R2_WORKER_SECRET', secret);
+      sqlite.exec("INSERT INTO settings(key,value) VALUES('generation_undo_seconds','0')");
+      const actual = await vi.importActual<typeof import('../server/services/contentService')>('../server/services/contentService');
+      vi.spyOn(ContentService, 'save').mockImplementation(actual.ContentService.save);
+    });
+    function seed(mime: string, ext: string, bytes: Buffer, owner = 1) {
+      const id = crypto.randomUUID(), key = 'private/media/' + id + ext;
+      const digest = createHash('sha256').update(bytes).digest('hex');
+      sqlite.prepare('INSERT INTO private_media(id,user_id,mime,bytes,filename,digest) VALUES(?,?,?,?,?,?)')
+        .run(id, owner, mime, bytes.length, 'input' + ext, digest);
+      sqlite.prepare("INSERT INTO r2_edge_objects(path,object_key,bucket,prefix,mime,private,size,digest) VALUES(?,?,'','',?,1,?,?)")
+        .run('media/' + id + '.bin', key, mime, bytes.length, digest);
+      return { path: '/api/media/' + id, key, mime, bytes };
+    }
+    it.each(['relative', 'absolute'])('rejects another owner’s %s R2 references before any API submission or charge', async form => {
+      const file = seed('audio/mpeg', '.mp3', Buffer.from('ID3-other-audio'), 2);
+      vi.mocked(fetch).mockClear();
+      const response = await nativeFetch(local + '/v1/videos', {
+        method: 'POST', headers: { Authorization: 'Bearer test', 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
+        body: JSON.stringify({ model: FULL, seconds: 5, resolution: '720p', prompt: 'cross-owner input',
+          audio_urls: [(form === 'absolute' ? base : '') + file.path] }),
+      });
+      const body = await response.text();
+      expect([400, 403, 404], body).toContain(response.status);
+      expect(body).toMatch(/无权访问|不存在|无权使用/);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(latest()).toBeUndefined();
+      expect(balance()).toBe(100);
+    });
+    it('rejects an R2 index mismatch before downloading, charging or publishing any bytes', async () => {
+      const file = seed('audio/mpeg', '.mp3', Buffer.from('ID3-mismatch'));
+      sqlite.prepare('UPDATE r2_edge_objects SET digest=? WHERE object_key=?').run('f'.repeat(64), file.key);
+      vi.mocked(fetch).mockClear();
+      const response = await nativeFetch(local + '/v1/video/generations', {
+        method: 'POST', headers: { Authorization: 'Bearer test', 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
+        body: JSON.stringify({ model: FULL, seconds: 5, resolution: '720p', prompt: 'index mismatch',
+          audio_urls: [base + file.path + '?v=1'] }),
+      });
+      expect(response.status).toBe(400);
+      expect(await response.text()).toContain('原件记录不匹配');
+      expect(fetch).not.toHaveBeenCalled();
+      expect(latest()).toBeUndefined();
+      expect(balance()).toBe(100);
+    });
+    it.each(['website', 'canvas', 'API relative', 'API absolute', 'batch'])('sends a signed first-hop 200 for each R2 media type via %s', async entry => {
+      // The web picker stores a normalized JPEG. Re-encoded PNGs have different digests.
+      const sharp = (await import('sharp')).default;
+      const jpeg = await sharp(Buffer.from(reference.split(',')[1], 'base64')).jpeg({ quality: 88, mozjpeg: true }).toBuffer();
+      const files = {
+        images: seed('image/jpeg', '.jpg', jpeg),
+        videos: seed('video/mp4', '.mp4', Buffer.from('000000206674797069736f6d00000000', 'hex')),
+        audios: seed('audio/mpeg', '.mp3', Buffer.from('ID3-reference-audio')),
+      };
+      const objects = new Map(Object.values(files).map(file => [file.key, file.bytes]));
+      const read = (url: string, init?: RequestInit) => worker.fetch(new Request(url, init), {
+        SIGNING_SECRET: secret, PRIVATE: {
+          async get(key: string) {
+            const bytes = objects.get(key);
+            return bytes ? { size: bytes.length, body: new Response(bytes).body } : null;
+          },
+        },
+      });
+      const submissions: Record<string, string[]>[] = [];
+      upstream = async (url, init) => {
+        if (url.startsWith(edge + '/read?')) return read(url, init);
+        if (url.startsWith('http://127.0.0.1:9876/api/video/')) return nativeFetch(local + new URL(url).pathname, init);
+        expect(url).toBe('https://www.v6k.top/v1/videos');
+        submissions.push(JSON.parse(init.body));
+        return Response.json({ id: 'r2_' + entry.replace(' ', '_'), status: 'completed' });
+      };
+      const canvasRequestId = crypto.randomUUID(), key = crypto.randomUUID();
+      const api = entry.startsWith('API');
+      const prefix = entry === 'API absolute' ? base : '';
+      const creative = {
+        prompt: 'R2 multimodal ' + entry,
+        reference_images: [entry === 'canvas' || entry === 'batch' ? 'data:image/jpeg;base64,' + jpeg.toString('base64') : prefix + files.images.path],
+        reference_videos: [prefix + files.videos.path], audio_urls: [prefix + files.audios.path],
+      };
+      const config = { model: FULL, aspect_ratio: '16:9', resolution: '720p', video_length: 5 };
+      const body = entry === 'batch'
+        ? { ...config, requestKey: key, expectedUnitCost: 5.8, autoRetry: false, maxRetries: 0, creatives: [{ ...creative, count: 1 }] }
+        : { ...config, ...creative, ...(entry === 'canvas' ? { canvasRequestId, expectedCost: 5.8 } : {}) };
+      const endpoint = entry === 'API absolute' ? '/v1/videos/generations'
+        : api ? '/v1/videos' : entry === 'batch' ? '/api/video-batches' : '/api/video/generate';
+      const token = api ? 'test' : jwt.sign({ userId: 1 }, 'test');
+      const response = await nativeFetch(local + endpoint, {
+        method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', 'Idempotency-Key': key },
+        body: JSON.stringify(body),
+      });
+      const result = await response.text();
+      expect(response.ok, result).toBe(true);
+      await vi.waitFor(() => {
+        const item = entry === 'batch' ? batchStore.item(JSON.parse(result).items[0].id) : null;
+        expect(latest()?.status, item?.last_error).toBe('completed');
+      });
+      if (entry === 'batch') {
+        tickVideoBatches();
+        const item = batchStore.item(JSON.parse(result).items[0].id);
+        expect(item).toMatchObject({ status: 'completed', billing_state: 'charged', charged: 5.8 });
+        expect(JSON.stringify(sqlite.prepare('SELECT * FROM video_batches').all())).not.toContain('ticket=');
+      }
+      if (entry === 'canvas') {
+        const row = sqlite.prepare('SELECT content_id FROM canvas_requests WHERE request_id=?').get(canvasRequestId);
+        expect(row).toMatchObject({ content_id: latest().id });
+      }
+      if (api) {
+        const replay = await nativeFetch(local + endpoint, {
+          method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json', 'Idempotency-Key': key },
+          body: JSON.stringify(body),
+        });
+        expect(replay.headers.get('x-idempotency-replayed')).toBe('true');
+        await replay.text();
+      }
+      expect(latest().metadata).not.toContain('ticket=');
+      expect(JSON.parse(latest().metadata)).toMatchObject({
+        reference_images: [files.images.path], reference_videos: [files.videos.path], audio_urls: [files.audios.path],
+      });
+      expect(balance()).toBeCloseTo(94.2);
+      expect(submissions).toHaveLength(1);
+      for (const [field, file] of Object.entries(files)) {
+        // A browser still gets its ordinary redirect. The upstream client refuses redirects.
+        const download = await nativeFetch(local + file.path, { redirect: 'manual' });
+        expect(download.status).toBe(302);
+        const destination = download.headers.get('location')!;
+        expect(destination).toMatch(/^https:\/\/edge\.example\/read\?ticket=/);
+        expect(Buffer.from(await (await read(destination)).arrayBuffer())).toEqual(file.bytes);
+        const urls = submissions[0][field];
+        expect(urls).toHaveLength(1);
+        expect(urls[0]).toMatch(/^https:\/\/edge\.example\/read\?ticket=/);
+        const direct = await read(urls[0], { redirect: 'error' });
+        expect(direct.status).toBe(200);
+        expect(direct.headers.has('location')).toBe(false);
+        expect(direct.headers.get('content-type')).toBe(file.mime);
+        expect(Buffer.from(await direct.arrayBuffer())).toEqual(file.bytes);
+      }
+    });
   });
   it.each(['/api/video/generate','/v1/videos'])('sends all 30 images, 10 videos and 10 audios to the exact upstream, retaining a flat 5.8 price at %s',async endpoint=>{
     await install();vi.stubEnv('BACKEND_URL','https://app.example');let posts=0;

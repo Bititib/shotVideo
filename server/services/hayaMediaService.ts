@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
-import { publishReferenceBytes } from './publicReferenceService.js';
+import { publishReferenceBytes, upstreamReferenceUrl } from './publicReferenceService.js';
 
 export type HayaMediaKind = 'image' | 'video' | 'audio';
 export const HAYA_MAX_FILE_BYTES = 20 * 1024 * 1024;
@@ -25,6 +25,7 @@ function publicMediaUrl(value: string): string {
 /** Resolve only this application's uploads, never arbitrary local paths or remote URLs. */
 async function readMedia(source: string, kind: HayaMediaKind, options: HayaMediaOptions) {
   source = source.replace(/^\/api\/uploads\//, '/uploads/');
+  if (/^\/(?:api\/media|reference-assets|v1\/videos)\//.test(source)) source = new URL(source, options.publicBaseUrl).href;
   const maxBytes = options.maxFileBytes ?? HAYA_MAX_FILE_BYTES;
   const maxLabel = maxBytes / 1024 / 1024 + ' MB';
   let mime = '';
@@ -78,8 +79,8 @@ export async function prepareHayaMedia(sources: string[], kind: HayaMediaKind, o
   const urls: string[] = [];
   for (const source of sources) {
     const media = await readMedia(source, kind, options);
-    if (media.url) { urls.push(media.url); continue; }
-    urls.push(publicMediaUrl(publishReferenceBytes(media.bytes!, media.mime!, options.publicBaseUrl)));
+    const url = media.url || publishReferenceBytes(media.bytes!, media.mime!, options.publicBaseUrl);
+    urls.push(publicMediaUrl(upstreamReferenceUrl(url, options.publicBaseUrl, kind, options.maxFileBytes ?? HAYA_MAX_FILE_BYTES)));
   }
   return urls;
 }

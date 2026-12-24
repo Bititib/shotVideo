@@ -85,7 +85,7 @@ import { HAYA_MO_MODEL } from '../../shared/hayaMoVideo.js';
 import { prepareHayaMedia } from './hayaMediaService.js';
 import { generateMingFeiImage, isMingFeiImageChannel, mingFeiImageContentUrl } from './mingFeiImageAdapter.js';
 import { generateSiYueTianImage, isSiYueTianImageChannel, siYueTianImageContentUrl } from './siYueTianImageAdapter.js';
-import { publishReferenceUrl } from './publicReferenceService.js';
+import { publishReferenceUrl, upstreamReferenceUrl } from './publicReferenceService.js';
 import { isHussChannel, submitHussVideo, pollHussVideo, HussApiError, hussVideoParameters } from './hussVideoAdapter.js';
 import { isSnumomSubmissionRejection } from './snumomSubmissionRejection.js';
 import { videoErrorTaskId, videoRequestNotSent, explicitVideoCreateError, isGatewayModelUnavailableRejection } from './videoSubmissionErrors.js';
@@ -201,6 +201,13 @@ export function submissionFailure(status: number, text: string, channel?: { type
     rejected, uncertain, blocked, status, !uncertain);
 }
 export function publishSpecificationAsset(source: string, baseUrl: string): string {
+  if (source.startsWith('/api/media/') || source.startsWith('/v1/videos/')) return upstreamReferenceUrl(source, baseUrl);
+  return upstreamReferenceUrl(publishStableSpecificationAsset(source, baseUrl), baseUrl);
+}
+
+// Image2pro records the exact request with its idempotency key. Keep that
+// snapshot independent of expiring grants.
+function publishStableSpecificationAsset(source: string, baseUrl: string): string {
   if (!source.startsWith('data:')) return publishReferenceUrl(source, baseUrl);
   const match = source.match(/^data:([\w.+/-]+);base64,([A-Za-z0-9+/=\s]+)$/);
   if (!match || !/^(image|video|audio)\//.test(match[1])) throw new Error('素材格式无效');
@@ -460,11 +467,11 @@ export async function submitSpecificationVideo(target: RouteCandidate, request: 
     if(!model || model.metadata.media_contract!==1 && typeof model.metadata.supports_frame_control!=='boolean' && !(Number.isInteger(model.metadata.duration_min)&&Number.isInteger(model.metadata.duration_max)))throw new SpecificationUpstreamError('Image2Pro 此视频型号尚未接入专属协议',true);
     let built: ReturnType<typeof buildImage2proVideoPayload>;
     try { built = buildImage2proVideoPayload(model, { ...request, mode:request.body.mode, videoOptions:request.body.image2proVideoOptions,
-      images: request.images.map(s => publishSpecificationAsset(s, request.publicBaseUrl)),
-      videos: request.videos.map(s => publishSpecificationAsset(s, request.publicBaseUrl)),
-      audios: request.audios.map(s => publishSpecificationAsset(s, request.publicBaseUrl)),
-      firstFrame: request.firstFrame ? publishSpecificationAsset(request.firstFrame, request.publicBaseUrl) : '',
-      lastFrame: request.lastFrame ? publishSpecificationAsset(request.lastFrame, request.publicBaseUrl) : '',
+      images: request.images.map(s => publishStableSpecificationAsset(s, request.publicBaseUrl)),
+      videos: request.videos.map(s => publishStableSpecificationAsset(s, request.publicBaseUrl)),
+      audios: request.audios.map(s => publishStableSpecificationAsset(s, request.publicBaseUrl)),
+      firstFrame: request.firstFrame ? publishStableSpecificationAsset(request.firstFrame, request.publicBaseUrl) : '',
+      lastFrame: request.lastFrame ? publishStableSpecificationAsset(request.lastFrame, request.publicBaseUrl) : '',
     }); } catch (error) { throw new SpecificationUpstreamError((error as Error).message, true); }
     const { payload, standard, legacy, md } = built;
     const key=randomUUID();
@@ -1045,7 +1052,7 @@ export async function generateSpecificationImage(target: RouteCandidate, request
     if (!isImage2proSeedream55(model)) unsupported.push('background', 'output_format');
     for (const key of unsupported) if (request.body[key] !== undefined) throw new SpecificationUpstreamError('Image2Pro 当前入口未接入 '+key,true);
     let payload: Record<string,unknown>;
-    try { payload=buildImage2proImagePayload(model,{...request,images:request.images.map(s=>publishSpecificationAsset(s,request.publicBaseUrl))}); }
+    try { payload=buildImage2proImagePayload(model,{...request,images:request.images.map(s=>publishStableSpecificationAsset(s,request.publicBaseUrl))}); }
     catch(error){throw new SpecificationUpstreamError((error as Error).message,true);}
     const key=randomUUID();
     try {
