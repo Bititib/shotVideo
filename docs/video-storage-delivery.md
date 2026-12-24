@@ -2,44 +2,32 @@
 
 ## 新文件的路径
 
-启用 R2 后，网站处理鉴权、任务进度、存储分配和作品索引。保存上游 HTTPS 成品时，网站只把签过名的下载任务交给自有 Cloudflare Worker。Worker 从上游读取文件，按 8 MiB 分片写入 R2 并校验 SHA-256 和长度。直接上传的私有素材如有已知长度，交由 R2 在写入时验证授权绑定的 SHA-256，随后检查文件头和对象元数据。公开桶还校验 CDN 全文和视频首字节 Range。免费版保留原始编码，浏览器播放能力取决于源文件。音频校验包括文件头、大小和摘要，不做完整解码。校验通过后，网站在同一事务内登记路径和对象信息，不为新成品创建本地副本。
+启用 R2 后，网站处理鉴权、任务进度、存储分配和作品索引。保存上游 HTTPS 成品时，网站只把签过名的下载任务交给自有 Cloudflare Worker。Worker 从上游读取文件，分片写入 R2（通常为 8 MiB，跨账号大文件或长度未知时为 32 MiB），并校验 SHA-256 和长度。直接上传的私有素材如有已知长度，交由 R2 在写入时验证授权绑定的 SHA-256，随后检查文件头和对象元数据。公开桶还校验 CDN 全文和视频首字节 Range。免费版保留原始编码，浏览器播放能力取决于源文件。音频校验包括文件头、大小和摘要，不做完整解码。校验通过后，网站在同一事务内登记路径和对象信息，不为新成品创建本地副本。
 
 画布、批量页、漫剧资产、生成参考素材和音乐上传先向网站申请授权，再由浏览器向 Worker 上传文件。直传授权绑定账号、随机对象路径、文件类型、字节数和摘要，有效期 10 分钟。网站只接受有效的签名回执，回执中的账号必须与会话一致。音色样本单独绑定原请求编号。只有明确关闭 R2 时，浏览器才可改用原上传接口。Worker 未配置、签名不一致或已知存储不可用时，主要生成入口在提交前返回错误。已受理任务沿用原查询和保存恢复流程，不因存储失败重发生成。
 
 ### 部署顺序
 
 1. 准备独立私有桶，关闭该桶所有公网域名和公共访问。公开桶使用已配置的 HTTPS 自定义域名，原件路径不要开启改写文件的自动优化。核对历史对象、数据库备份以及桶生命周期规则。
-2. 在 [Worker 配置](../cloudflare/r2-media/wrangler.jsonc) 替换示例桶名和账号。每个活跃公开桶都需要一个唯一的 STORE_ 绑定，并在 BUCKETS 中按「账号 ID/桶名」映射。PRIVATE 只绑定独立私有桶，不可复用公开桶。需验证当前 Worker 账号有权访问全部绑定。跨账号无法直接绑定的桶应先保留用于历史访问，不能启用为新的写入目标。
-3. 默认仅启用 [R2 绑定](https://developers.cloudflare.com/r2/api/workers/workers-api-reference/)，部署时无需 Docker、Containers 或转码服务。图片预览直接读取原图，未提供封面的视频保留播放入口。历史缩略图和已有兼容版继续使用原记录。注意 [Workers 免费版 CPU、请求数及子请求限制](https://developers.cloudflare.com/workers/platform/limits/)，上线前使用实际渠道的代表性文件验证。
+2. 在 [Worker 配置](../cloudflare/r2-media/wrangler.jsonc) 替换示例账号和桶名。升级时保留旧的 STORE_ 绑定、BUCKETS 映射和 PRIVATE 私有桶。新的公开桶不需要加入此配置。仓库根目录执行 `npm ci` 安装依赖。生产配置可保存在 Worker 目录下的 `wrangler.free.local.json`，已排除在版本控制之外。
+3. 现有桶沿用 [R2 绑定](https://developers.cloudflare.com/r2/api/workers/workers-api-reference/)，未绑定的公开桶使用 S3 API。部署时无需 Docker、Containers 或转码服务。图片预览直接读取原图，未提供封面的视频保留播放入口。历史缩略图和已有兼容版继续使用原记录。注意 [Workers 免费版 CPU、请求数及子请求限制](https://developers.cloudflare.com/workers/platform/limits/)，上线前使用实际渠道的代表性文件验证。
 4. 在 cloudflare/r2-media 下使用 Wrangler 配置 SIGNING_SECRET，并部署 Worker。使用至少 32 字节的随机密钥，在网站服务环境配置同一密钥 R2_WORKER_SECRET 和仅含 HTTPS 源站的 R2_WORKER_URL。Docker Compose 从 .env.production 加载配置。阻止日志记录请求体、签名参数和 Authorization。受上游权限限制的下载会将原下载凭据交给该 Worker，必须使用自己控制的服务，跳转至其他域名时不携带凭据。
-5. 先在独立测试桶验证授权、断点播放、原件、无缩略图时的显示、受保护附件下载和失败恢复，再切换网站。启用时会检查 Worker 签名和绑定可达性。后台原有桶测试仅验证桶与域名。两个测试都无法代替真实渠道和浏览器验收。已启用 R2 的站点应先把 Worker 部署好，再发布网站版本。缺少直传配置会阻止新增生成，不会切回服务器缓存。
+5. 先在独立测试桶验证授权、断点播放、原件、无缩略图时的显示、受保护附件下载和失败恢复，再切换网站。新版网站需要支持第二版就绪检查和连接测试的 Worker。部署顺序为先升级 Worker，再发布网站。旧版网站和已有读取票据可以继续使用原绑定。缺少直传配置会阻止新增生成，不会切回服务器缓存。
 
-### 以后新增公开存储桶
+### 通过网站后台添加同账号或其他账号的公开桶
 
-同一账号新增公开桶可以继续使用原 Worker 和签名密钥。保留旧桶、域名、路径前缀、绑定及映射，旧作品仍按原记录读取。请勿把私有桶加进公开桶列表。一个 Worker 目前只配置一个 `PRIVATE` 绑定，替换它会使已有私有素材无法读取。
+新增公开桶无需修改或重新发布 Worker。以下流程适用于使用默认 S3 端点的 R2 桶。EU、FedRAMP、US 等需要特殊管辖区端点的桶暂未接入。
 
-1. 在 Cloudflare 里新建 R2 桶，并为它[连接独立的 HTTPS 自定义域名](https://developers.cloudflare.com/r2/buckets/public-buckets/)。给网站配置有权访问新桶的 R2 凭据。同一账号下多个桶共享[标准存储免费额度](https://developers.cloudflare.com/r2/pricing/)，后台配额仅用于选择写入桶。
-2. 在现有 `r2-media` Worker 的[绑定](https://developers.cloudflare.com/r2/api/workers/workers-api-usage/)中添加新桶，例如 `STORE_2`。在变量 `BUCKETS` 的 JSON 对象里追加一条映射，键为 `账号ID/桶名`，值为绑定名。Worker 的桶绑定和映射都要发布。不能直接绑定的其他账号的桶请保持停用。
-3. 在网站后台的「R2 多桶对象存储」选择「添加 R2 桶」，填写账号、桶名、访问凭据、公开域名、配额和优先级。先点「测试连接」验证凭据、读写和公开域名。未完成配置时取消勾选「保存后立即启用该桶」，先存为停用。
-4. 启用新桶。已启用 R2 的网站会在保存前通过 Worker 的 `/ready` 检查绑定，检查失败不会写入新配置。若全局 R2 关闭，首次开启时会一起检查所有候选桶。验证新作品的播放、下载和旧作品读取。正常扩容不用重新发布网站。
+1. 在目标账号准备 R2 存储桶、[独立的 HTTPS 公开域名](https://developers.cloudflare.com/r2/buckets/public-buckets/)和[限制到该桶的 Object Read & Write 凭据](https://developers.cloudflare.com/r2/api/s3/tokens/)。存储域名须返回未改写的原件，视频需支持 Range。不要给私有素材桶开放公网。
+2. 网站后台进入「R2 多桶对象存储」，点击「添加 R2 桶」。填写目标账号 ID、桶名、Access Key ID、Secret Access Key、公开域名、路径前缀、配额和优先级。请使用 R2 的 S3 凭据，勿填写 Cloudflare 全局 API 密钥。不同账号可以使用相同的桶名。网站配额仅用于分配写入，同一账号的多个桶共享[免费额度](https://developers.cloudflare.com/r2/pricing/)。
+3. 点击「测试连接」。Worker 在目标前缀下创建随机的 _healthcheck 测试文件，检查桶内大小、内容摘要和公开域名返回的内容，再删除该测试文件。测试文件采用条件创建，不会覆盖旧文件。校验失败先检查账号、密钥、读写权限、域名和缓存规则，可取消勾选「保存后立即启用该桶」暂存配置。
+4. 保存并启用。启用 R2 时会逐桶检测，已启用 R2 时新增、激活或修改访问配置也会先检查对应目标。检查失败不保存此次启用变更。新作品按后台策略选桶，已有作品按其记录的桶和路径读取。不要删除旧桶、旧域名或仍被历史作品使用的凭据。轮换密钥时应先验证新凭据，待已签发的读链接过期再撤销旧凭据。
 
-以下是第二个桶的配置示例。把示例账号和桶名换成实际值，合并到当前部署配置，保留其他字段。若用 Wrangler 发布，复制 [wrangler.jsonc](../cloudflare/r2-media/wrangler.jsonc) 为同目录下的 `wrangler.free.local.json` 并同步所有线上绑定。在该目录运行 `npx wrangler deploy --config wrangler.free.local.json --keep-vars`。请勿用仓库里的占位配置直接覆盖生产 Worker。
+### 授权与兼容
 
-```json
-{
-  "r2_buckets": [
-    { "binding": "STORE_1", "bucket_name": "existing-public" },
-    { "binding": "STORE_2", "bucket_name": "new-public" },
-    { "binding": "PRIVATE", "bucket_name": "existing-private" }
-  ],
-  "vars": {
-    "BUCKETS": {
-      "account-id/existing-public": "STORE_1",
-      "account-id/new-public": "STORE_2"
-    }
-  }
-}
-```
+网站按[官方临时凭据协议](https://developers.cloudflare.com/r2/examples/authenticate-r2-temp-credentials/)在服务端签发短期授权，按账号、桶、操作和对象路径限制访问。读取仅限单个对象，最长一小时。写入限制到带随机任务编号的文件名前缀，有效期十分钟。测试限单个测试对象，有效期九十秒。临时授权加密后随签名请求传到 Worker，长期密钥留在网站服务端。Worker 仅向从账号 ID 推导的 R2 S3 域名发送 S3 签名，不向第三方域名转发签名。
+
+原绑定和私有桶继续工作，私人画布素材、音色和私有音频仍使用 PRIVATE。新公开桶负责公开成品。临时写入故障在启用故障转移时降低该桶后续写入的优先级，不会修改历史映射或重新提交付费任务。若需回滚，已有动态桶作品时须保留支持跨账号读取的 Worker。
 
 ### 边界
 
@@ -74,7 +62,13 @@
 
 tests/r2Primary.test.ts 使用隔离的 SQLite、临时目录、模拟 R2、真实 HTTP 路由和 FFmpeg 生成的无声测试片，覆盖旧策略迁移、历史权限、原件复用、封面独立校验、内容冲突、断网补传、加密恢复、流式大文件和直连回退。生产桶、跨域策略、浏览器与实际网络仍需在部署环境验证。
 
-### 直传版本的本地验证
+### 跨账号版本的验证
+
+- 基于 bb5be950 的跨账号版本通过 TypeScript 检查、前端生产构建和 47 个测试文件中的 544 项回归用例。覆盖后台测试、启用与密钥变更，不同账号的同名桶读写、错误域名拒绝、分片完成、中途失败清理、旧作品读取和 Range 请求。
+- 第二个账号使用模拟 R2 S3 服务验证，检查签名、临时凭据权限和对象路径。另在 Cloudflare 本地运行时验证跨账号请求。未连接第二个真实账号。首次启用实际新桶时，请以后台对目标桶和公开域名的实测结果为准。
+- 已部署的 Worker 使用原有绑定实测了新旧版本就绪检查、公开桶写入和校验、私有对象直传和范围读取。测试对象已清理。网站仅更新代码，生产网站尚未切换到此版本。
+
+### 早期直传版本的本地验证
 
 基于 b9f83203。TypeScript 检查和前端 Vite 生产构建通过。59 个测试文件的 798 项用例通过。测试包括浏览器上传授权、回执归属、签名校验、媒体请求隔离、跨域跳转凭据剥离、分片传输、校验失败、播放兼容版和历史权限。tests/r2Edge.test.ts 调用真实 Worker 入口并模拟上游、R2 与 Cloudflare 绑定。tests/r2MediaTools.test.ts 在本机运行真实 FFmpeg 检查无声 MP4 和 WebM，验证转码和无效输入。
 

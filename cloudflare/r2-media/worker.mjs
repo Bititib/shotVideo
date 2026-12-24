@@ -2,9 +2,10 @@
 // Only the server may describe a source. Browser grants are scoped to a single object.
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { Buffer } from 'node:buffer';
+import { sessionBucket, StorageFailure } from './r2S3.mjs';
 
 const MB = 1024 * 1024;
-const partSize = 8 * MB;
+const defaultPartSize = 8 * MB;
 const hash = value => createHash('sha256').update(value).digest('hex');
 const mac = (env, value) => createHmac('sha256',env.SIGNING_SECRET).update(value).digest('hex');
 const encode = data => Buffer.from(JSON.stringify(data)).toString('base64url');
@@ -76,7 +77,8 @@ function binding(env,job) {
     return env.PRIVATE;
   }
   const name=env.BUCKETS?.[job.bucket];
-  check(/^STORE_[A-Z0-9_]+$/.test(name || '') && env[name],'missing R2 binding');
+  if (!name) return sessionBucket(env.SIGNING_SECRET,job.bucket,job.session);
+  check(/^STORE_[A-Z0-9_]+$/.test(name) && env[name] && env[name]!==env.PRIVATE,'missing R2 binding');
   return env[name];
 }
 
@@ -93,7 +95,7 @@ async function verifyFile(bucket,job,file) {
   const obj=await bucket.get(key);
   check(obj?.size===file.size && await checksum(obj.body,file.size)===file.digest,'R2 original mismatch');
   if (job.private) return;
-  const url=safeURL(job.cdn+'/'+key);
+  const url=safeURL(job.cdn+'/'+key.split('/').map(encodeURIComponent).join('/'));
   const cdn=await fetch(url,{headers:{'Accept-Encoding':'identity','Cache-Control':'no-cache'},redirect:'manual'});
   check(cdn.status===200 && !cdn.headers.has('content-range') && cdn.body &&
     await checksum(cdn.body,file.size)===file.digest,'CDN integrity check failed');
@@ -135,6 +137,8 @@ async function store(bucket,job,stream,expected) {
   const metadata={customMetadata:{transfer:job.id}};
   let size=0,filled=0,upload,first,ext,key;
   const parts=[];
+  // Budget room for redirects, finalization and verification on Workers Free.
+  const partSize=bucket.dynamic && (!expected || expected>32*defaultPartSize)?32*MB:defaultPartSize;
   const block=Buffer.allocUnsafe(expected && expected<partSize?expected:partSize);
   async function flush(last) {
     const bytes=block.subarray(0,filled);
@@ -147,7 +151,8 @@ async function store(bucket,job,stream,expected) {
       metadata.httpMetadata={contentType:formats[ext],cacheControl:job.private?'private, no-store':'public, max-age=31536000, immutable'};
       // Random server-issued stems and a content-bound private upload ticket
       // prevent collisions with historical assets.
-      check(!await bucket.head(job.prefix+key),'target already exists');
+      // S3 uses atomic If-None-Match on both PUT and multipart completion.
+      if (!bucket.dynamic) check(!await bucket.head(job.prefix+key),'target already exists');
       if (last) {
         check(await bucket.put(job.prefix+key,bytes,{...metadata,onlyIf:{etagDoesNotMatch:'*'}}),'target conflict');
         return;
@@ -202,8 +207,7 @@ async function makePreview(env,bucket,job,file,playback) {
   return preview;
 }
 
-async function importFile(env,job,response) {
-  const bucket=binding(env,job);
+async function importFile(env,job,response,bucket=binding(env,job)) {
   check(response.status===200 && response.body && !response.headers.has('content-range'),'incomplete response');
   const size=Number(response.headers.get('content-length') || 0);
   check(!size || (Number.isSafeInteger(size) && size>0 && size<=job.max),'invalid length');
@@ -213,7 +217,7 @@ async function importFile(env,job,response) {
   let playback;
   try {
     await verifyFile(bucket,job,file);
-    if (job.kind==='video' && env.MEDIA_TOOLS) {
+    if (!bucket.dynamic && job.kind==='video' && env.MEDIA_TOOLS) {
       const original=await bucket.get(job.prefix+file.key);
       const tools=env.MEDIA_TOOLS.getByName('video-'+file.digest[0]);
       const response=await tools.fetch('https://decoder/video',{method:'POST',body:original.body});
@@ -235,7 +239,7 @@ async function importFile(env,job,response) {
     const wantsPreview=job.kind!=='audio';
     const service=job.kind==='video'?env.MEDIA:env.IMAGES;
     // An unavailable thumbnail service cannot invalidate a verified original.
-    const preview=wantsPreview && service?await makePreview(env,bucket,job,file,playback).catch(()=>undefined):undefined;
+    const preview=!bucket.dynamic && wantsPreview && service?await makePreview(env,bucket,job,file,playback).catch(()=>undefined):undefined;
     return {id:job.id,file,preview,playback,previewUnavailable:wantsPreview && !preview};
   } catch (error) {
     // Only this transfer's random newly created keys are eligible for rollback.
@@ -245,7 +249,7 @@ async function importFile(env,job,response) {
   }
 }
 async function pull(env,job) {
-  binding(env,job);
+  const bucket=binding(env,job);
   let url=safeURL(job.source);
   for(let hop=0;hop<=5;hop++) {
     const headers={'Accept-Encoding':'identity'};
@@ -271,7 +275,7 @@ async function pull(env,job) {
       } else await source.body?.cancel();
       return {upstream:source.status,error:error.slice(0,8192),retry:source.headers.get('retry-after'),requestId:source.headers.get('x-request-id')};
     }
-    return importFile(env,job,source);
+    return importFile(env,job,source,bucket);
   }
   throw new Failure('too many redirects');
 }
@@ -302,6 +306,28 @@ async function read(env,job,request) {
   } else headers.set('Content-Length',String(object.size));
   if (job.download) headers.set('Content-Disposition',"attachment; filename*=UTF-8''"+encodeURIComponent(job.download));
   return new Response(object.body || null,{status:part && range?206:200,headers});
+}
+
+// Admin checks only. A random, create-only probe is removed only if our own
+// conditional PUT succeeded. A failed test never rewrites a user's object.
+async function probe(env,job) {
+  check(job.action==='probe' && job.until>Date.now() && /^[a-f0-9-]{36}$/.test(job.id),'invalid probe');
+  const key=job.prefix+'_healthcheck/worker-'+job.id+'.txt';
+  // When the site supplies S3 credentials, verify them even for an existing
+  // native binding. Signed legacy diagnostics can still use the local binding.
+  const bucket=job.session && /^[a-f0-9]{32}\//.test(job.bucket)
+    ? sessionBucket(env.SIGNING_SECRET,job.bucket,job.session) : binding(env,job);
+  const bytes=Buffer.from('worker-'+job.id);
+  const options={onlyIf:{etagDoesNotMatch:'*'},httpMetadata:{contentType:'text/plain',cacheControl:'no-store'}};
+  check(await bucket.put(key,bytes,options),'probe conflict');
+  try {
+    const head=await bucket.head(key);
+    check(head?.size===bytes.length,'R2 probe HEAD failed');
+    await verifyFile(bucket,job,{key:key.slice(job.prefix.length),size:bytes.length,digest:hash(bytes),mime:'text/plain'});
+  } finally {
+    await bucket.delete(key);
+  }
+  return reply({proof:mac(env,'probe:'+job.id)});
 }
 
 async function boundedJob(request) {
@@ -340,19 +366,23 @@ async function handle(request,env) {
       !/^[a-f0-9]{64}$/.test(request.headers.get('X-Job-Signature')) ||
       Number(request.headers.get('content-length'))>65536))
     return reply({error:'invalid job'},403);
-  if (url.pathname==='/ready' && request.method==='POST') {
+  if ((url.pathname==='/ready' || url.pathname==='/probe') && request.method==='POST') {
     const body=await boundedJob(request);
     verify(env,body,request.headers.get('X-Job-Signature'));
     const job=JSON.parse(body);
+    if (url.pathname==='/probe') return probe(env,job);
     check(job.action==='ready' && job.until>Date.now(),'expired probe');
     check(env.PRIVATE,'missing Worker binding');
     await env.PRIVATE.head('probe/'+job.id);
     for (const bucket of job.buckets) {
+      // Dynamic credentials are verified at activation. One account's outage
+      // must not block every unrelated generation via the global health gate.
+      if (job.v===2 && !env.BUCKETS?.[bucket] && /^[a-f0-9]{32}\/[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(bucket)) continue;
       const target=binding(env,{bucket});
       check(target!==env.PRIVATE,'invalid private binding');
       await target.head('probe/'+job.id);
     }
-    return reply({proof:mac(env,'ready:'+job.id),mode:env.MEDIA_TOOLS?'compatibility':'original'});
+    return reply({proof:mac(env,(job.v===2?'ready-v2:':'ready:')+job.id),mode:env.MEDIA_TOOLS?'compatibility':'original'});
   }
   if (url.pathname==='/ingest' && request.method==='POST') {
     check(Number(request.headers.get('content-length'))<=65536,'invalid job size');
@@ -369,7 +399,7 @@ export default {
   async fetch(request,env) {
     let response;
     try { response=await handle(request,env); }
-    catch(e) {response=reply({error:e instanceof Failure?e.message:'edge transfer failed'},502);}
+    catch(e) {response=reply({error:(e instanceof Failure || e instanceof StorageFailure)?e.message:'edge transfer failed'},502);}
     // Redirected fetches may send Origin: null. Access is by short-lived ticket, never cookies.
     response.headers.set('Access-Control-Allow-Origin','*');
     response.headers.set('Access-Control-Allow-Methods','GET, HEAD, PUT, OPTIONS');

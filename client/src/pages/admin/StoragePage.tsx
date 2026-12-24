@@ -649,7 +649,7 @@ export default function StoragePage() {
               >
                 <option value={85}>85%（提前切桶）</option>
                 <option value={90}>90%</option>
-                <option value={95}>95%（推荐，防超 10GB 免费线）</option>
+                <option value={95}>95%（推荐）</option>
                 <option value={98}>98%</option>
                 <option value={100}>100%（用满配额）</option>
               </select>
@@ -670,7 +670,7 @@ export default function StoragePage() {
         ) : !config?.buckets.length ? (
           <div className="admin-panel py-12 px-4 text-center space-y-3">
             <Cloud className="w-8 h-8 text-[var(--lx-muted)] mx-auto opacity-60" />
-            <div className="text-xs text-[var(--lx-muted)]">尚未添加 R2 存储桶。请先在直传 Worker 绑定公开桶，再点击「添加 R2 桶」。</div>
+            <div className="text-xs text-[var(--lx-muted)]">点击「添加 R2 桶」即可接入当前或其他 Cloudflare 账号的公开桶。</div>
             <button
               type="button"
               onClick={openAddModal}
@@ -931,7 +931,7 @@ export default function StoragePage() {
           </h3>
           <ul className="list-disc pl-4 space-y-1.5 text-[var(--lx-muted)] leading-relaxed">
             <li>同一 Cloudflare 账号下的桶共享 R2 免费额度。本站配额用于分配写入，无法限制 Cloudflare 账单。</li>
-            <li>新公开桶需先绑定到现有 Worker，并加入 BUCKETS 映射。保留旧桶的绑定和域名，私有桶请保持非公开。</li>
+            <li>跨账号添加公开桶无需修改 Worker。请保留历史桶的绑定和域名，私有桶请保持非公开。</li>
             <li>历史链接保持不变。公开成片优先从 CDN 播放，受保护文件需先通过本站权限校验。请备份数据库和存储配置，私有素材解密需要原数据库。</li>
           </ul>
         </section>
@@ -965,7 +965,7 @@ export default function StoragePage() {
             </div>
 
             <p className="text-xs text-[var(--lx-muted)]">
-              先在 Worker 添加 R2 绑定并更新 BUCKETS，再测试连接。配置尚未完成时，请取消勾选「保存后立即启用该桶」。
+              可使用其他 Cloudflare 账号。填写该桶的账号 ID、R2 对象读写凭据和 HTTPS 域名后点「测试连接」。Worker 将写入、读取并清理测试文件。
             </p>
             {modalTestResult && (
               <div
@@ -976,7 +976,7 @@ export default function StoragePage() {
                 }`}
               >
                 <div className="font-medium">{modalTestResult.message}</div>
-                {modalTestResult.latencyMs > 0 && (
+                {modalTestResult.ok && modalTestResult.latencyMs > 0 && (
                   <div className="text-[11px] opacity-80">
                     Bucket 鉴权：{modalTestResult.bucketOk ? '✅' : '❌'} · 写入：{modalTestResult.uploadOk ? '✅' : '❌'} · 公网域名：
                     {modalTestResult.publicUrlOk === null ? '—' : modalTestResult.publicUrlOk ? '✅' : '❌'} · {modalTestResult.latencyMs}ms

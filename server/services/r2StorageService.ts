@@ -175,6 +175,12 @@ function normalizeSafetyThreshold(raw: unknown): number {
   return Math.min(100, Math.max(50, Math.round(num)));
 }
 
+export function noteEdgeStorageFailure(id:number) {
+  if (id>0 && getGlobalSettings().autoFailover) {
+    bucketCooldownUntil.set(id, Date.now()+BUCKET_FAILOVER_COOLDOWN_MS);
+  }
+}
+
 export function clearR2BucketCooldowns() {
   bucketCooldownUntil.clear();
 }
@@ -1578,8 +1584,7 @@ export function getR2FallbackUrl(relativePath: string): string | null {
   return buildR2PublicUrl(primary.publicBaseUrl, key);
 }
 
-export async function testR2Connection(override?: UpdateR2ConfigInput & { bucketId?: number }): Promise<R2ConnectionTestResult> {
-  const started = Date.now();
+export function r2ConnectionConfig(override?: UpdateR2ConfigInput & { bucketId?: number }): R2StorageConfig {
   const baseBucket = override?.bucketId
     ? listR2Buckets().find((b) => b.id === override.bucketId)
     : undefined;
@@ -1612,6 +1617,12 @@ export async function testR2Connection(override?: UpdateR2ConfigInput & { bucket
     enabled: true,
   };
 
+  return cfg;
+}
+
+export async function testR2Connection(override?: UpdateR2ConfigInput & { bucketId?: number }): Promise<R2ConnectionTestResult> {
+  const started = Date.now();
+  const cfg = r2ConnectionConfig(override);
   const validationError = validateR2ConfigInput(cfg);
   if (validationError) {
     return { ok: false, bucketOk: false, uploadOk: false, publicUrlOk: null, latencyMs: Date.now() - started, message: validationError };

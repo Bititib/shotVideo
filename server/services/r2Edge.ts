@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { sqlite } from '../db/index.js';
+import { r2Session, type EdgeBucket } from './r2Session.js';
 import * as storage from './r2StorageService.js';
 import { edgeTransport, mediaFetch } from './mediaTransport.js';
 
@@ -23,32 +24,74 @@ function settings() {
   return {url,secret};
 }
 let readiness:{fingerprint:string;until:number;pending:Promise<void>}|undefined;
-type ProposedBucket = {accountId:string;bucket:string;replaces?:number};
-export async function requireStorageReady(change?:{target?:ProposedBucket}) {
+type ProposedBucket = EdgeBucket & {replaces?:number};
+const bucketName=(b:EdgeBucket)=>b.accountId+'/'+b.bucket;
+const objectPrefix=(b:EdgeBucket)=>b.keyPrefix?b.keyPrefix+'/':'';
+
+async function probeBucket(bucket:EdgeBucket) {
+  const {url,secret}=settings();
+  const reason=storage.validateR2ConfigInput({...bucket,enabled:true});
+  if (reason) throw Error(reason);
+  const prefix=objectPrefix(bucket);
+  const id=randomUUID();
+  if (!/^https:\/\/[^/?#]+$/i.test(bucket.publicBaseUrl) || /[\\?#]|(?:^|\/)\.{1,2}(?:$|\/)/.test(prefix))
+    throw Error('请填写独立的 HTTPS 公开域名和有效路径前缀');
+  const body=JSON.stringify({action:'probe',id,until:Date.now()+60000,bucket:bucketName(bucket),prefix,
+    cdn:bucket.publicBaseUrl,session:r2Session(bucket,secret,'probe',prefix+'_healthcheck/worker-'+id+'.txt')});
+  let result;
+  try {
+    const res=await fetch(url+'/probe',{method:'POST',body,redirect:'error',
+      headers:{'X-Job-Signature':sign(body)},signal:AbortSignal.timeout(30000)});
+    result=await res.json() as {proof?:string;error?:string};
+    if (res.ok && result.proof===sign('probe:'+id)) return;
+  } catch { throw Error('Worker 连接测试超时或响应无效，请检查直传服务'); }
+  if (result?.error==='CDN integrity check failed') throw Error('公开域名未返回相同的测试文件，请核对域名绑定和缓存规则');
+  if (result?.error==='missing R2 session') throw Error('请核对 Cloudflare 账号 ID 和 R2 桶名');
+  const detail=/^R2 (HEAD|GET|PUT|DELETE|POST) HTTP \d{3}$/.test(result?.error || '')?'（'+result.error+'）':'';
+  throw Error('Worker 读写校验失败'+detail+'，请核对桶名、访问密钥、对象读写权限和公开域名');
+}
+
+export async function testEdgeConnection(input:storage.UpsertR2BucketInput & {bucketId?:number}):Promise<storage.R2ConnectionTestResult> {
+  const started=Date.now();
+  try {
+    if (input.bucketId!==undefined && !storage.listR2Buckets().some(b=>b.id===input.bucketId))
+      throw Error('R2 存储桶不存在');
+    const bucket=storage.r2ConnectionConfig(input);
+    await probeBucket(bucket);
+    return {ok:true,bucketOk:true,uploadOk:true,publicUrlOk:true,latencyMs:Date.now()-started,
+      message:'Worker 已验证存储桶读写、公开域名和测试文件清理'};
+  } catch(error) {
+    return {ok:false,bucketOk:false,uploadOk:false,publicUrlOk:null,latencyMs:Date.now()-started,message:(error as Error).message};
+  }
+}
+
+export async function requireStorageReady(change?:{target?:ProposedBucket;enableAll?:boolean}) {
   if (!change && !edgeEnabled()) return;
   const {url}=settings();
   const target=change?.target;
-  const names=storage.getOrderedWritableR2Buckets()
-    .filter(b=>b.id!==target?.replaces).map(b=>b.accountId+'/'+b.bucket);
-  if (target) names.push(target.accountId+'/'+target.bucket);
-  const buckets=[...new Set(names)].sort();
+  const candidates:EdgeBucket[]=storage.getOrderedWritableR2Buckets().filter(b=>b.id!==target?.replaces);
+  if (target) candidates.push(target);
+  const buckets=[...new Set(candidates.map(bucketName))].sort();
   if (!buckets.length) throw Error('R2 没有可写存储桶');
   const fingerprint=sign(JSON.stringify([url,buckets]));
   // A proposed configuration gets a fresh probe, isolated from the running site's cache.
   if (!change && readiness?.fingerprint===fingerprint && readiness.until>Date.now()) return readiness.pending;
   const id=randomUUID();
-  const body=JSON.stringify({id,action:'ready',buckets,until:Date.now()+60000});
+  const body=JSON.stringify({id,action:'ready',v:2,buckets,until:Date.now()+60000});
   const pending=(async()=>{
     try {
       const res=await fetch(url+'/ready',{method:'POST',body,headers:{'X-Job-Signature':sign(body)},
         redirect:'error',signal:AbortSignal.timeout(8000)});
-      if (res.ok && (await res.json() as any).proof===sign('ready:'+id)) return;
+      if (res.ok && (await res.json() as any).proof===sign('ready-v2:'+id)) return;
     } catch { /* Do not expose endpoint details or transfer credentials to clients. */ }
     if (!change && readiness?.fingerprint===fingerprint) readiness=undefined;
-    throw Error('R2 直传服务未就绪，请检查 Worker 地址、签名、存储桶绑定和 BUCKETS 映射');
+    throw Error('R2 直传服务未就绪，请检查 Worker 地址、签名和版本');
   })();
   if (!change) readiness={fingerprint,until:Date.now()+30000,pending};
   await pending;
+  if (change?.enableAll) {
+    for (const candidate of candidates) await probeBucket(candidate);
+  } else if (target) await probeBucket(target);
 }
 function ticket(fields:object) {
   const data=Buffer.from(JSON.stringify(fields)).toString('base64url');
@@ -69,7 +112,12 @@ export function edgeRecord(path:string) {
 export function edgeReadUrl(path:string,download?:string) {
   const row=edgeRecord(path);
   if (!row) return;
-  const grant=ticket({action:'read',until:Date.now()+3600_000,private:!!row.private,bucket:row.bucket,
+  // Resolve by the recorded bucket ID, never by the current write preference.
+  // Older native records still work even if they have no S3 index.
+  const bucket=row.private?undefined:storage.mappedBucket(row.object_key);
+  const session=bucket && bucketName(bucket)===row.bucket && objectPrefix(bucket)===row.prefix
+    ? r2Session(bucket,settings().secret,'read',row.prefix+row.object_key) : undefined;
+  const grant=ticket({action:'read',until:Date.now()+3600_000,private:!!row.private,bucket:row.bucket,session,
     prefix:row.prefix,key:row.object_key,mime:row.mime,download:download?.replace(/[\r\n/\\]/g,'_').slice(0,160)});
   return settings().url+'/read?ticket='+grant;
 }
@@ -123,21 +171,26 @@ export async function transferMedia(options:Transfer, download:(()=>Promise<unkn
     const id=randomUUID();
     const job:Destination={id,stem:prefix+'_'+id,kind,max:options.max || limits[kind],private:!!privatePath,
       bucket:bucket?bucket.accountId+'/'+bucket.bucket:'',prefix:bucket?.keyPrefix?bucket.keyPrefix+'/':'',cdn:bucket?.publicBaseUrl || ''};
+    const session=bucket?r2Session(bucket,settings().secret,'write',job.prefix+job.stem+'.'):undefined;
+    const storageError=(detail:string)=>{
+      if (bucket && /^(R2 |CDN |invalid R2 session|missing R2 session)/.test(detail)) storage.noteEdgeStorageFailure(bucket.id);
+      return Error('R2 直存失败 '+detail);
+    };
     let receipt:Receipt|undefined;
     if (Buffer.isBuffer(download)) {
       // Inline-only providers have already returned this data in the generation response.
-      const grant=ticket({...job,action:'upload',until:Date.now()+300_000,size:download.length,digest:hash(download)});
+      const grant=ticket({...job,session,action:'upload',until:Date.now()+300_000,size:download.length,digest:hash(download)});
       const res=await fetch(url+'/upload',{method:'PUT',body:new Uint8Array(download),headers:{'X-Upload-Ticket':grant},
         redirect:'error',signal:AbortSignal.timeout(300_000)});
       const result=await res.json() as any;
-      if (!res.ok) throw Error('R2 直存失败 '+(result.error || res.status));
+      if (!res.ok) throw storageError(result.error || String(res.status));
       receipt=unpack(result.receipt);
     } else {
       const transport:typeof fetch=async(input,init)=>{
         if (receipt || (init?.method || 'GET')!=='GET') throw Error('R2 下载请求无效');
         const source=input instanceof Request?input.url:String(input);
         const authorization=new Headers(init?.headers).get('authorization') || undefined;
-        const body=JSON.stringify({...job,action:'ingest',until:Date.now()+90_000,mp3:kind==='audio',validateAudio:options.validateAudio,
+        const body=JSON.stringify({...job,session,action:'ingest',until:Date.now()+90_000,mp3:kind==='audio',validateAudio:options.validateAudio,
           source,authorization,redirect:init?.redirect || 'follow'});
         const res=await fetch(url+'/ingest',{method:'POST',redirect:'error',body,
           headers:{'Content-Type':'application/json','X-Job-Signature':sign(body)},signal:options.validateAudio?AbortSignal.timeout(240_000):init?.signal || AbortSignal.timeout(300_000)});
@@ -146,7 +199,7 @@ export async function transferMedia(options:Transfer, download:(()=>Promise<unkn
           throw Error('R2 Worker 响应异常 HTTP '+res.status);
         }
         const result=await res.json() as any;
-        if (!res.ok) throw Error('R2 直存失败 '+(result.error || res.status));
+        if (!res.ok) throw storageError(result.error || String(res.status));
         if (result.upstream) {
           const headers=new Headers();
           if (result.location) headers.set('location',result.location);

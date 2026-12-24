@@ -1,4 +1,4 @@
-import { edgeEnabled, requireStorageReady } from '../services/r2Edge.js';
+import { edgeEnabled, requireStorageReady, testEdgeConnection } from '../services/r2Edge.js';
 import { readDiskCapacity } from '../services/diskCapacity.js';
 import fundLedgerRoutes from './fundLedger.js';
 import { withFundContext } from '../db/fundLedger.js';
@@ -25,7 +25,8 @@ import {
   saveR2Config,
   startR2BackfillJob,
   stopR2BackfillJob,
-  testR2Connection,
+  normalizeKeyPrefix,
+  normalizePublicBaseUrl,
   updateR2Bucket,
   type R2BucketRecord,
   type UpsertR2BucketInput,
@@ -305,20 +306,32 @@ router.get('/storage/r2', async (_req: AuthRequest, res: Response) => {
   }
 });
 
-// Verify the proposed bindings before any database write. Saving an inactive
-// bucket or adjusting quota/priority alone must not depend on the Worker.
-async function checkBucketChange(input: UpsertR2BucketInput, current?: R2BucketRecord, enabling = false) {
+// Do not publish a new destination until the Worker has verified it.
+// Disabled configurations and pure quota edits need no network access.
+async function checkBucketChange(input: UpsertR2BucketInput, current?: R2BucketRecord, enabling=false) {
   if (!enabling && !edgeEnabled()) return;
-  const active = input.isActive === undefined ? current?.isActive ?? true : Boolean(input.isActive);
-  const accountId = input.accountId === undefined ? current?.accountId : String(input.accountId).trim();
-  const bucket = input.bucket === undefined ? current?.bucket : String(input.bucket).trim();
-  const changed = !current?.isActive || accountId !== current.accountId || bucket !== current.bucket;
+  const active=input.isActive===undefined ? current?.isActive ?? true : Boolean(input.isActive);
+  const value=(v:unknown,old?:string)=>String(v===undefined?old||'':v).trim();
+  const proposed={
+    accountId:value(input.accountId,current?.accountId),
+    bucket:value(input.bucket,current?.bucket),
+    accessKeyId:value(input.accessKeyId,current?.accessKeyId),
+    secretAccessKey:typeof input.secretAccessKey==='string' && input.secretAccessKey.trim() || current?.secretAccessKey || '',
+    publicBaseUrl:normalizePublicBaseUrl(value(input.publicBaseUrl,current?.publicBaseUrl)),
+    keyPrefix:normalizeKeyPrefix(value(input.keyPrefix,current?.keyPrefix)),
+  };
+  const fields=Object.keys(proposed) as Array<keyof typeof proposed>;
+  const changed=!current?.isActive || fields.some(k=>current[k]!==proposed[k]);
   if (!enabling && (!active || !changed)) return;
-  const target = active && accountId && bucket ? {accountId, bucket, replaces: current?.id} : undefined;
+  const target=active && (current || proposed.bucket || proposed.accountId) ? {...proposed,replaces:current?.id} : undefined;
   try {
-    await requireStorageReady({target});
+    await requireStorageReady({target,enableAll:enabling});
   } catch (error) {
-    throw Object.assign(error as Error, {status: 400});
+    throw Object.assign(error as Error, {status:400});
+  }
+  if (current && !listR2Buckets().some(b=>b.id===current.id && b.updatedAt===current.updatedAt && b.isActive===current.isActive &&
+      fields.every(k=>b[k]===current[k]))) {
+    throw Object.assign(Error('校验期间存储桶配置已变化，请刷新后重试'),{status:409});
   }
 }
 
@@ -327,8 +340,8 @@ router.put('/storage/r2', async (req: AuthRequest, res: Response) => {
     const input = req.body || {};
     const enabling = Boolean(input.enabled) && !edgeEnabled();
     // The legacy single-bucket endpoint updates the first bucket by priority.
-    if (enabling || input.accountId !== undefined || input.bucket !== undefined) {
-      await checkBucketChange({accountId: input.accountId, bucket: input.bucket}, listR2Buckets()[0], enabling);
+    if (enabling || ['accountId','bucket','accessKeyId','secretAccessKey','publicBaseUrl','keyPrefix'].some(k=>input[k]!==undefined)) {
+      await checkBucketChange({...input,isActive:undefined},listR2Buckets()[0],enabling);
     }
     const updated = saveR2Config(input);
     res.json({ message: 'R2 存储配置已保存', config: updated });
@@ -339,8 +352,8 @@ router.put('/storage/r2', async (req: AuthRequest, res: Response) => {
 
 router.post('/storage/r2/test', async (req: AuthRequest, res: Response) => {
   try {
-    const result = await testR2Connection(req.body || {});
-    res.status(result.ok ? 200 : 400).json(result);
+    const result = await testEdgeConnection(req.body || {});
+    res.status(result.ok ? 200 : 400).json(result.ok ? result : {...result,error:result.message});
   } catch (err: any) {
     res.status(500).json({ ok: false, message: err.message || 'R2 连接测试失败' });
   }
@@ -385,8 +398,8 @@ router.post('/storage/r2/buckets/:id/test', async (req: AuthRequest, res: Respon
   try {
     const id = parseInt(req.params.id, 10);
     if (!Number.isFinite(id)) return res.status(400).json({ ok: false, message: '无效的桶 ID' });
-    const result = await testR2Connection({ ...(req.body || {}), bucketId: id });
-    res.status(result.ok ? 200 : 400).json(result);
+    const result = await testEdgeConnection({ ...(req.body || {}), bucketId: id });
+    res.status(result.ok ? 200 : 400).json(result.ok ? result : {...result,error:result.message});
   } catch (err: any) {
     res.status(500).json({ ok: false, message: err.message || 'R2 桶连接测试失败' });
   }

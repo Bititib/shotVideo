@@ -1,7 +1,8 @@
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID, createHash } from 'node:crypto';
+import jwt from 'jsonwebtoken';
+import { randomUUID, createHash, createHmac } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import worker from '../cloudflare/r2-media/worker.mjs';
 import { sqlite } from '../server/db/index.js';
@@ -30,7 +31,7 @@ const webp=Buffer.from('RIFF0000WEBPimage');
 const edge=new AsyncLocalStorage<boolean>();
 const appRequests:string[]=[];
 const pulls:{url:string;auth:string|null}[]=[];
-let corrupt=false,large=false,transcode=false,upstreamError=0;
+let corrupt=false,paddingMiB=0,knownLength=false,transcode=false,upstreamError=0;
 function storage(){
   const objects=new Map<string,Buffer>();
   return {
@@ -86,10 +87,11 @@ const request=async(input:any,init:RequestInit={})=>{
   if (upstreamError) return Response.json({reason:'expired'},{status:upstreamError});
   if (url.endsWith('/content') || url.endsWith('/file')) return new Response(null,{status:307,headers:{Location:source}});
   if (url.endsWith('png')) return new Response(image);
-  return new Response(large?Buffer.concat([video,Buffer.alloc(8*1024*1024)]):video);
+  const body=paddingMiB?Buffer.concat([video,Buffer.alloc(paddingMiB*1024**2)]):video;
+  return new Response(body,knownLength?{headers:{'Content-Length':String(body.length)}}:undefined);
 };
 beforeEach(()=>{
-  appRequests.length=0;pulls.length=0;corrupt=large=transcode=false;upstreamError=0;
+  appRequests.length=0;pulls.length=0;corrupt=knownLength=transcode=false;paddingMiB=0;upstreamError=0;
   vi.stubEnv('R2_WORKER_URL',host);
   vi.stubEnv('R2_WORKER_SECRET',secret);
   vi.stubGlobal('fetch',request);
@@ -108,7 +110,7 @@ function response() {
   return {set:vi.fn().mockReturnThis(),redirect:vi.fn(),status:vi.fn().mockReturnThis(),end:vi.fn(),setHeader:vi.fn()} as any;
 }
 it('pulls a multipart result once through the Worker, reuses the receipt and redirects even proxy/local requests',async()=>{
-  large=true;
+  paddingMiB=8;
   const id=randomUUID();
   const localize=()=>downloadAndLocalizeVideo(source,id,'model');
   const [url,concurrent]=await Promise.all([localize(),localize()]);
@@ -284,11 +286,11 @@ async function changeStorage(method:'post'|'put',suffix:string,body:object,id?:n
 const second={accountId:'account12345678',bucket:'second',accessKeyId:'access12345',
   secretAccessKey:'secret-testing-12345',publicBaseUrl:'https://second.example.org',priority:0};
 
-it('rejects unbound buckets before admin writes, including partial edits and the single-bucket route',async()=>{
+it('rejects invalid account identifiers before admin writes, including partial edits and the single-bucket route',async()=>{
   const first=listR2Buckets()[0];
   const create=await changeStorage('post','/buckets',second);
   expect(create.statusCode).toBe(400);
-  expect(create.payload.error).toContain('BUCKETS');
+  expect(create.payload.error).toContain('直传服务未就绪');
   expect((await changeStorage('put','/buckets/:id',{bucket:'second'},first.id)).statusCode).toBe(400);
   expect((await changeStorage('put','',{bucket:'second'})).statusCode).toBe(400);
   expect(listR2Buckets().map(b=>b.bucket)).toEqual(['testbucket']);
@@ -315,4 +317,206 @@ it('stages a disabled bucket, checks activation and keeps existing signed reads 
   expect(edgeRecord(old)?.bucket).toBe('account12345678/testbucket');
   expect(Buffer.from(await (await invoke(edgeReadUrl(old)!)).arrayBuffer())).toEqual(video);
   expect((await changeStorage('put','/buckets/:id',{isActive:false},first.id)).statusCode).toBe(409);
+});
+
+// A second S3 account uses the same bucket name as the native binding.
+// Accept only scoped local JWTs and the matching temporary SigV4 credentials.
+const remoteBucket={...second,bucket:'testbucket',accountId:'b'.repeat(32),keyPrefix:'tenant',
+  accessKeyId:'c'.repeat(32),secretAccessKey:'for-tests-only-'.repeat(4),publicBaseUrl:'https://foreign.example.org'};
+function foreignStorage() {
+  const hostName=remoteBucket.accountId+'.r2.cloudflarestorage.com';
+  const objects=new Map<string,Buffer>();
+  const parts=new Map<number,Buffer>();
+  const calls:string[]=[];
+  const envelopes:string[]=[];
+  let deny=false,failPart=false,aborts=0,wrongCdn=false;
+  const respond=(key:string,headers:Headers,head=false)=>{
+    const data=objects.get(key);
+    if (!data) return new Response(null,{status:404});
+    if (headers.has('Range')) {
+      const [,first,last]=/^bytes=(\d+)-(\d+)$/.exec(headers.get('Range')!)!;
+      const bytes=data.subarray(Number(first),Number(last)+1);
+      return new Response(bytes,{status:206,headers:{'Content-Length':String(bytes.length),
+        'Content-Type':'video/mp4','Content-Range':'bytes '+first+'-'+last+'/'+data.length}});
+    }
+    return new Response(head?null:data,{headers:{'Content-Length':String(data.length)}});
+  };
+  vi.stubGlobal('fetch',async(input:any,init:RequestInit={})=>{
+    if (!edge.getStore()) {
+      envelopes.push(JSON.stringify([input,init.headers,typeof init.body==='string'?init.body:'']));
+      return request(input,init);
+    }
+    if (String(input).startsWith(remoteBucket.publicBaseUrl+'/')) {
+      const headers=new Headers(init.headers);
+      expect(headers.has('authorization')||headers.has('x-amz-security-token')).toBe(false);
+      if (wrongCdn) return new Response('wrong data');
+      return respond(decodeURIComponent(new URL(input).pathname.slice(1)),headers);
+    }
+    if (!(input instanceof Request)) return request(input,init);
+    const {headers,method}=input;
+    const url=new URL(input.url);
+    expect(url.origin).toBe('https://'+hostName);
+    expect(input.redirect).toBe('manual');
+    expect(url.pathname.startsWith('/testbucket/tenant/')).toBe(true);
+    const key=decodeURIComponent(url.pathname.slice('/testbucket/'.length));
+    const session=Buffer.from(headers.get('x-amz-security-token')!,'base64').toString();
+    expect(session.startsWith('jwt/')).toBe(true);
+    if (deny) return new Response('private upstream diagnostic',{status:403});
+    let claims:any;
+    try {
+      claims=jwt.verify(session.slice(4),remoteBucket.secretAccessKey,{algorithms:['HS256'],issuer:remoteBucket.accessKeyId,
+        audience:hostName,subject:remoteBucket.accountId});
+    } catch {return new Response(null,{status:403});}
+    expect(claims.bucket).toBe('testbucket');
+    expect(claims.exp-claims.iat).toBeLessThanOrEqual(3600);
+    expect(claims.scope).toBeUndefined();
+    const {prefixPaths,objectPaths}=claims.paths;
+    expect(objectPaths.includes(key) || prefixPaths.some((p:string)=>p.endsWith('.') && key.startsWith(p))).toBe(true);
+    expect(headers.get('Authorization')).toContain('Credential='+remoteBucket.accessKeyId+'/');
+    expect(headers.get('Authorization')).toContain('x-amz-security-token');
+    // Independently verify the actual HTTP signature using the temporary
+    // key derived from this JWT, not the account's long-lived secret.
+    const auth=headers.get('Authorization')!;
+    const names=/SignedHeaders=([^,]+)/.exec(auth)![1];
+    const canonical=names.split(';').map(name=>name+':'+(name==='host'?hostName:headers.get(name))+'\n').join('');
+    const date=headers.get('x-amz-date')!;
+    const scope=date.slice(0,8)+'/auto/s3/aws4_request';
+    const query=Array.from(url.searchParams).sort(([a],[b])=>a.localeCompare(b))
+      .map(([k,v])=>encodeURIComponent(k)+'='+encodeURIComponent(v)).join('&');
+    const requestText=[method,url.pathname,query,canonical,names,headers.get('x-amz-content-sha256')].join('\n');
+    let derived=Buffer.from('AWS4'+hash(Buffer.from(session.slice(4))));
+    for(const field of scope.split('/')) derived=createHmac('sha256',derived).update(field).digest();
+    const signature=createHmac('sha256',derived).update(['AWS4-HMAC-SHA256',date,scope,hash(Buffer.from(requestText))].join('\n')).digest('hex');
+    expect(auth.endsWith('Signature='+signature)).toBe(true);
+    expect(claims.actions).not.toContain('ListObjectsV2');
+    if (!claims.actions.includes('PutObject')) {
+      expect(claims.actions).toEqual(['HeadObject','GetObject']);
+      expect(objectPaths).toEqual([key]);
+    }
+    const action=method==='HEAD'?'HeadObject':method==='GET'?'GetObject':
+      method==='POST'?url.searchParams.has('uploads')?'CreateMultipartUpload':'CompleteMultipartUpload':
+      method==='DELETE'?url.searchParams.has('uploadId')?'AbortMultipartUpload':'DeleteObject':
+      url.searchParams.has('partNumber')?'UploadPart':'PutObject';
+    expect(claims.actions).toContain(action);
+    calls.push(action);
+    if (method==='GET'||method==='HEAD') return respond(key,headers,method==='HEAD');
+    if (action==='CreateMultipartUpload') return new Response('<InitiateMultipartUploadResult><UploadId>x+/=</UploadId></InitiateMultipartUploadResult>');
+    if (url.searchParams.has('uploadId')) expect(url.searchParams.get('uploadId')).toBe('x+/=');
+    if (action==='UploadPart') {
+      if (failPart) return new Response(null,{status:503});
+      const n=Number(url.searchParams.get('partNumber'));
+      parts.set(n,Buffer.from(await input.arrayBuffer()));
+      return new Response(null,{headers:{ETag:'"abcd'+n+'"'}});
+    }
+    if (action==='AbortMultipartUpload') {aborts++;parts.clear();return new Response(null,{status:204});}
+    if (method==='DELETE') {objects.delete(key);return new Response(null,{status:204});}
+    expect(headers.get('if-none-match')).toBe('*');
+    if (objects.has(key)) return new Response(null,{status:412});
+    if (action==='CompleteMultipartUpload') {
+      expect(await input.text()).toContain('<PartNumber>2</PartNumber><ETag>"abcd2"</ETag>');
+      objects.set(key,Buffer.concat([...parts.values()]));
+      return new Response('<CompleteMultipartUploadResult><ETag>"abcd-2"</ETag></CompleteMultipartUploadResult>');
+    }
+    objects.set(key,Buffer.from(await input.arrayBuffer()));
+    return new Response(null);
+  });
+  return {objects,parts,calls,envelopes,get aborts(){return aborts;}, block(){deny=true;},badCdn(v:boolean){wrongCdn=v;},failPart(){failPart=true;}};
+}
+
+it('activates another account through the admin API without a binding, verifies multipart and separates signed reads',async()=>{
+  const foreign=foreignStorage();
+  const first=listR2Buckets()[0];
+  const old=(await downloadAndLocalizeVideo(source,randomUUID(),'model')).slice(1);
+  const check=await changeStorage('post','/test',remoteBucket);
+  expect(check.payload.ok).toBe(true);
+  expect(foreign.objects.size).toBe(0);
+  const created=await changeStorage('post','/buckets',remoteBucket);
+  expect(created.statusCode).toBe(201);
+  expect(JSON.stringify(created.payload)).not.toContain(remoteBucket.secretAccessKey);
+  expect(foreign.objects.size).toBe(0);
+  expect(foreign.calls).toContain('DeleteObject');
+  await changeStorage('put','/buckets/:id',{priority:4},first.id);
+  saveR2Config({allocationStrategy:'priority_fill'});
+  await requireStorageReady();
+  paddingMiB=8;knownLength=true;
+  const url=(await downloadAndLocalizeVideo(source,randomUUID(),'model')).slice(1);
+  expect(foreign.objects.get('tenant/'+url)?.length).toBe(video.length+8*1024**2);
+  expect(foreign.calls).toContain('CompleteMultipartUpload');
+  expect(edgeRecord(url)?.bucket).toBe(remoteBucket.accountId+'/testbucket');
+  expect(env.STORE_1.objects.has('test/'+url)).toBe(false);
+  expect(Buffer.from(await (await invoke(edgeReadUrl(old)!)).arrayBuffer())).toEqual(video);
+  const readUrl=edgeReadUrl(url)!;
+  const ticket=Buffer.from(new URL(readUrl).searchParams.get('ticket')!.split('.')[0],'base64url').toString();
+  for(const raw of [ticket,...foreign.envelopes]){
+    expect(raw).not.toContain(remoteBucket.secretAccessKey);
+    expect(raw).not.toContain(remoteBucket.accessKeyId);
+    expect(raw).not.toContain('jwt/');
+  }
+  const head=await invoke(readUrl,{method:'HEAD'});
+  expect(head.headers.get('content-length')).toBe(String(video.length+8*1024**2));
+  const part=await invoke(readUrl,{headers:{Range:'bytes=4-7'}});
+  expect(part.status).toBe(206);
+  expect(await part.text()).toBe('ftyp');
+  expect((await invoke(readUrl+'x')).ok).toBe(false);
+  const path=await transferMedia({kind:'image',prefix:'uploads/inline',identity:randomUUID()},image);
+  expect(foreign.objects.get('tenant/'+path)).toEqual(image);
+});
+
+it('blocks incorrect credentials, mismatched domain and revoked access before making the destination active',async()=>{
+  const foreign=foreignStorage();
+  const bad=await changeStorage('post','/buckets',{...remoteBucket,secretAccessKey:'wrong'});
+  expect(bad.statusCode).toBe(400);
+  expect(bad.payload.error).toContain('403');
+  foreign.badCdn(true);
+  expect((await changeStorage('post','/buckets',remoteBucket)).statusCode).toBe(400);
+  expect(foreign.objects.size).toBe(0);
+  foreign.badCdn(false);
+  const created=await changeStorage('post','/buckets',{...remoteBucket,isActive:false});
+  expect(created.statusCode).toBe(201);
+  const id=created.payload.bucket.id;
+  expect((await changeStorage('put','/buckets/:id',{isActive:true},id)).statusCode).toBe(200);
+  foreign.block();
+  const result=await changeStorage('put','/buckets/:id',{secretAccessKey:'changed'},id);
+  expect(result.statusCode).toBe(400);
+  expect(result.payload.error).not.toContain('private upstream diagnostic');
+  expect(listR2Buckets().find(b=>b.id===id)?.secretAccessKey).toBe(remoteBucket.secretAccessKey);
+  await requireStorageReady();
+});
+
+it.each([true,false])('aborts failed cross-account multipart writes without indexing or retrying the provider (known length %s)',async(hasLength)=>{
+  const foreign=foreignStorage();
+  const first=listR2Buckets()[0];
+  await changeStorage('put','/buckets/:id',{priority:4},first.id);
+  saveR2Config({allocationStrategy:'priority_fill'});
+  expect((await changeStorage('post','/buckets',remoteBucket)).statusCode).toBe(201);
+  foreign.failPart();
+  knownLength=hasLength;
+  paddingMiB=hasLength?8:32;
+  await expect(downloadAndLocalizeVideo(source,randomUUID(),'model')).rejects.toThrow('503');
+  expect(pulls.length).toBe(1);
+  expect(foreign.aborts).toBe(1);
+  expect(foreign.parts.size).toBe(0);
+  expect(sqlite.prepare('SELECT * FROM r2_edge_objects').all()).toHaveLength(0);
+  paddingMiB=0;
+  const saved=await downloadAndLocalizeVideo(source,randomUUID(),'model');
+  expect(edgeRecord(saved.slice(1))?.bucket).toBe('account12345678/testbucket');
+});
+
+it('checks staged accounts on global activation and returns useful test failures to the admin client',async()=>{
+  const foreign=foreignStorage();
+  saveR2Config({enabled:false});
+  const created=await changeStorage('post','/buckets',remoteBucket);
+  expect(created.statusCode).toBe(201);
+  expect(foreign.calls).toHaveLength(0);
+  foreign.badCdn(true);
+  const test=await changeStorage('post','/buckets/:id/test',{},created.payload.bucket.id);
+  expect(test.statusCode).toBe(400);
+  expect(test.payload.error).toContain('公开域名');
+  expect((await changeStorage('put','',{enabled:true})).statusCode).toBe(400);
+  expect(foreign.objects.size).toBe(0);
+  foreign.badCdn(false);
+  const enabled=await changeStorage('put','',{enabled:true});
+  expect(enabled.statusCode).toBe(200);
+  expect(enabled.payload.config.enabled).toBe(true);
+  expect(foreign.objects.size).toBe(0);
 });

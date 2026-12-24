@@ -19,6 +19,7 @@
     "@google/genai": "^1.29.0",
     "@tailwindcss/vite": "^4.1.14",
     "@vitejs/plugin-react": "^5.0.4",
+    "aws4fetch": "1.0.20",
     "bcryptjs": "^2.4.3",
     "better-sqlite3": "^13.0.3",
     "compression": "^1.8.1",
