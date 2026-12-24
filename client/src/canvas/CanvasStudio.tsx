@@ -32,6 +32,7 @@ import GeneratorPanel from './GeneratorPanel';
 import CanvasNodeCard, { type CanvasNodeActions } from './CanvasNodeCard';
 import CanvasConnections, { connectionPath, connectionPort, prefersVerticalPorts } from './CanvasConnections';
 import CanvasMinimapNodes from './CanvasMinimapNodes';
+import { resizeMedia, useMediaFrames } from './mediaFrames';
 import CanvasImagePreview from './CanvasImagePreview';
 import MjImagePicker, { latestMjImages } from './MjImagePicker';
 
@@ -58,6 +59,11 @@ const playable = (src: string) => src.startsWith('data:') || src.startsWith('blo
 export default function CanvasStudio({ signedIn, initial, projects, status, onSync, onImportGuest, onPersist, onChange, onSwitch, onCreate }: Props) {
   const [doc, setDoc] = useState(() => parseDocument(initial));
   const docRef = useRef(doc);
+  const { frames, frameFor, sizes, report } = useMediaFrames(doc.nodes);
+  const connected = useMemo(() => ({
+    inputs: new Set(doc.edges.map(edge => edge.to)),
+    outputs: new Set(doc.edges.map(edge => edge.from)),
+  }), [doc.edges]);
   const [selected, setSelected] = useState<string[]>([]);
   const [selectedSectionId, setSelectedSectionId] = useState<string | null>(null);
   const [sectionDraft, setSectionDraft] = useState<{ a: Point; b: Point } | null>(null);
@@ -95,7 +101,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
   const [connecting, setConnecting] = useState<string | null>(null);
   const linkDrag = useRef<{ id: string; side: 'in' | 'out'; pointer: number; start: Point; moved: boolean } | null>(null);
   const suppressPortClick = useRef(false);
-  const [linkPreview, setLinkPreview] = useState<{ from: Point; to: Point; target?: string; valid: boolean } | null>(null);
+  const [linkPointer, setLinkPointer] = useState<Point | null>(null);
   const [marquee, setMarquee] = useState<{ a: Point; b: Point } | null>(null);
   const [context, setContext] = useState<(Point & { nodeId?: string; link?: { id: string; side: 'in' | 'out'; at: Point } }) | null>(null);
   useCanvasContextDismiss(!!context, () => setContext(null));
@@ -498,7 +504,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
     setConnecting(null);
     setNotice(`已连接 ${added} 项素材到「${target.title}」${existing ? `，${existing} 项已连接` : ''}${skipped ? `，跳过 ${skipped} 项未就绪或会形成循环的素材` : ''}。生成前可在视频节点中确认参考和模型限制。`);
   };
-  const portPoint = (node: CanvasNode, side: 'in' | 'out') => connectionPort(node, side, vertical);
+  const portPoint = (node: CanvasNode, side: 'in' | 'out') => connectionPort(frameFor(node), side, vertical);
   const linkTarget = (point: Point, drag: NonNullable<typeof linkDrag.current>) => {
     const opposite = drag.side === 'out' ? 'in' : 'out';
     const {nodes, view} = docRef.current;
@@ -520,7 +526,23 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
     // Capture on the port: a short press still produces its ordinary accessible click.
     event.currentTarget.setPointerCapture(event.pointerId);
   };
-  const cancelLink = () => { linkDrag.current = null; setLinkPreview(null); };
+  const cancelLink = () => { linkDrag.current = null; setLinkPointer(null); };
+  // A poster can finish loading while the pointer stays still. Resolve both
+  // endpoints against the same current frames as the final drop.
+  const previewLink = (point: Point, drag: NonNullable<typeof linkDrag.current>) => {
+    const source = doc.nodes.find(n => n.id === drag.id);
+    if (!source) return null;
+    const target = linkTarget(point, drag), fixed = portPoint(source, drag.side);
+    const moving = target ? portPoint(target, drag.side === 'out' ? 'in' : 'out') : point;
+    const from = drag.side === 'out' ? drag.id : target?.id, to = drag.side === 'out' ? target?.id : drag.id;
+    const batchVideo = drag.side === 'out' && target?.kind === 'video' && selected.length > 1 && selectedIds.has(drag.id);
+    const valid = batchVideo ? target.job?.status !== 'running' && doc.nodes.some(n => selectedIds.has(n.id)
+      && n.job?.status !== 'running' && (n.kind === 'text' ? n.text.trim() : n.src)
+      && canConnect(doc.edges, n.id, target.id) && !connectionError(n, target))
+      : Boolean(from && to && canConnect(doc.edges, from, to) && !linkError(from, to));
+    return { from: drag.side === 'out' ? fixed : moving, to: drag.side === 'out' ? moving : fixed,
+      target: target?.id, valid };
+  };
   const useTemplate = (type: 'story' | 'product' | 'mood') => {
     const at = center(); const existing = docRef.current.nodes;
     if (existing.length) at.x = bounds(existing).x + bounds(existing).width + 100;
@@ -958,18 +980,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
       const local = localPoint(event.clientX, event.clientY);
       if (!drag.moved && Math.hypot(local.x - drag.start.x, local.y - drag.start.y) < 4) return;
       drag.moved = true; suppressPortClick.current = true; setConnecting(null);
-      const point = screenToWorld(local, docRef.current.view), source = docRef.current.nodes.find(n => n.id === drag.id);
-      if (!source) { cancelLink(); return; }
-      const target = linkTarget(point, drag), fixed = portPoint(source, drag.side);
-      const moving = target ? portPoint(target, drag.side === 'out' ? 'in' : 'out') : point;
-      const from = drag.side === 'out' ? drag.id : target?.id, to = drag.side === 'out' ? target?.id : drag.id;
-      const batchVideo = drag.side === 'out' && target?.kind === 'video' && selected.length > 1 && selectedIds.has(drag.id);
-      const valid = batchVideo ? target.job?.status !== 'running' && docRef.current.nodes.some(n => selectedIds.has(n.id)
-        && n.job?.status !== 'running' && (n.kind === 'text' ? n.text.trim() : n.src)
-        && canConnect(docRef.current.edges, n.id, target.id) && !connectionError(n, target))
-        : Boolean(from && to && canConnect(docRef.current.edges, from, to) && !linkError(from, to));
-      setLinkPreview({ from: drag.side === 'out' ? fixed : moving, to: drag.side === 'out' ? moving : fixed,
-        target: target?.id, valid });
+      setLinkPointer(local);
       return;
     }
     const touch = touches.current.has(event.pointerId) ? localPoint(event.clientX, event.clientY) : undefined;
@@ -1067,8 +1078,12 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
       updateInteraction({ ...d, nodes: d.nodes.map(n => {
         const original = g.originals.get(n.id);
         if (!original) return n;
-        return g.kind === 'resize' ? { ...n, width: clamp(original.width + dx / d.view.zoom, 220, 1000), height: clamp(original.height + dy / d.view.zoom, 160, 1000) }
-          : { ...n, x: snap ? Math.round((original.x + moveDx / d.view.zoom) / 24) * 24 : original.x + moveDx / d.view.zoom, y: snap ? Math.round((original.y + moveDy / d.view.zoom) / 24) * 24 : original.y + moveDy / d.view.zoom };
+        if (g.kind === 'resize') {
+          const frame = frameFor(original);
+          if (frame !== original) return { ...n, ...resizeMedia(original, frame, dx / d.view.zoom, dy / d.view.zoom) };
+          return { ...n, width: clamp(original.width + dx / d.view.zoom, 220, 1000), height: clamp(original.height + dy / d.view.zoom, 160, 1000) };
+        }
+        return { ...n, x: snap ? Math.round((original.x + moveDx / d.view.zoom) / 24) * 24 : original.x + moveDx / d.view.zoom, y: snap ? Math.round((original.y + moveDy / d.view.zoom) / 24) * 24 : original.y + moveDy / d.view.zoom };
       }) });
     }
   };
@@ -1102,7 +1117,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
       } else if (target) setNotice('不能重复连接或形成循环，请选择其他节点。');
       else {
         const hit = document.elementFromPoint?.(event.clientX, event.clientY);
-        const overNode = docRef.current.nodes.some(n => at.x >= n.x && at.x <= n.x + n.width && at.y >= n.y && at.y <= n.y + n.height);
+        const overNode = docRef.current.nodes.some(n => intersects(frameFor(n), at, at));
         if (!overNode && local.x >= 0 && local.y >= 0 && local.x <= size.width && local.y <= size.height && (!hit || hit.closest('.studio-stage'))) {
           setContext({ ...local, link: { id: drag.id, side: drag.side, at } });
           setPanel(false);
@@ -1135,7 +1150,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
       else if (g.shiftToggleOff) setSelected(current => current.filter(id => id !== g.shiftToggleOff));
     } else if (g?.kind === 'box' && g.checkpointed && event?.type === 'pointerup') {
       const a = screenToWorld(g.start, docRef.current.view), b = screenToWorld(g.last, docRef.current.view);
-      const ids = docRef.current.nodes.filter(n => intersects(n, a, b)).map(n => n.id);
+      const ids = docRef.current.nodes.filter(n => intersects(frameFor(n), a, b)).map(n => n.id);
       setSelectedSectionId(null);
       setSelected(current => [...new Set([...(g.additive ? current : []), ...ids])]);
     }
@@ -1437,6 +1452,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
   const anchor = originals?.get(doc.nodes[0]?.id);
   const offset = anchor ? { x: doc.nodes[0].x - anchor.x, y: doc.nodes[0].y - anchor.y } : null;
   const { left, top, right, bottom } = cardViewport(doc.view, size, overview);
+  const linkPreview = linkPointer && linkDrag.current ? previewLink(screenToWorld(linkPointer, doc.view), linkDrag.current) : null;
   const linkMoving = Boolean(linkPreview);
   const linkTo = linkPreview?.target;
   const linkValid = linkPreview?.valid;
@@ -1468,12 +1484,14 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
       const source = isStory ? storySources?.get(node.id) : undefined;
       const draft = isStory ? storyDrafts?.[node.id] : undefined;
       return <CanvasNodeCard key={node.id} phone={phone} vertical={vertical} overview={overview && !(single && isSelected)}
+        mediaRatio={sizes.get(node.src)?.ratio} reportSize={report}
+        incomingConnected={connected.inputs.has(node.id)} outgoingConnected={connected.outputs.has(node.id)}
         storyImage={source?.image} storyCount={source?.count} storyText={draft?.prompt} storySeconds={draft?.seconds}
         referenceLabel={labels.get(node.id)} node={card} isSelected={isSelected}
         incomingReady={Boolean(connecting || linkMoving)} outgoingReady={connecting === node.id || linkMoving}
         linkState={linkTo === node.id ? linkValid ? 'valid' : 'invalid' : ''} actions={nodeActions}/>;
     });
-  }, [storySources, storyDrafts, doc.nodes, left, top, right, bottom, selectedIds, phone, vertical, overview, originals, labels, connecting, linkMoving, linkTo, linkValid]);
+  }, [storySources, storyDrafts, doc.nodes, left, top, right, bottom, selectedIds, phone, vertical, overview, originals, labels, connecting, linkMoving, linkTo, linkValid, sizes, report, connected]);
   let gridWorld = 24;
   while (gridWorld * doc.view.zoom < 17) gridWorld *= 2;
   while (gridWorld * doc.view.zoom > 38) gridWorld /= 2;
@@ -1494,7 +1512,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
   const halfToolbar = active ? 192 : Math.min(370, size.width / 2 - 16);
   const minToolbarLeft = (library ? 335 : 16) + halfToolbar;
   const selToolbarLeft = clamp(selCenterX, Math.min(minToolbarLeft, workSize.width / 2 + (library ? 156 : 0)), workSize.width - 16 - halfToolbar);
-  const selToolbarTop = selBounds ? selectionToolbarTop(selBounds, doc.view, size.height, mjClearance) : 84;
+  const selToolbarTop = selBounds ? selectionToolbarTop(active ? frameFor(active) : selBounds, doc.view, size.height, mjClearance) : 84;
   const secCenterX = selectedSection ? (selectedSection.x + selectedSection.width / 2) * doc.view.zoom + doc.view.x : size.width / 2;
   const halfSection = Math.min(size.width / 2 - 14, 345);
   const secToolbarLeft = clamp(secCenterX, halfSection + 14, workSize.width - halfSection - 14);
@@ -1537,6 +1555,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
     if (panel && active) focusActive(false);
   }, [panel, active?.id, phone, library, assistant]);
   const highlighted = highlightId && panel ? references.find(n => n.id === highlightId) : undefined;
+  const highlightFrame = highlighted && frameFor(highlighted);
   const contextNode = context?.nodeId ? doc.nodes.find(n => n.id === context.nodeId) : undefined;
   const historyNode = nodeHistory ? doc.nodes.find(n => n.id === nodeHistory) : undefined;
   const twoSelectedImages = selection.filter(n => n.kind === 'image' && n.src);
@@ -1624,13 +1643,13 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
               </div>;
             })()}
             {groups.map(g => { const b = g.bounds; return <div key={g.id} className="studio-group" style={{ left: b.x - 20, top: b.y - 45, width: b.width + 40, height: b.height + 65 }}><button onPointerDown={e => begin(e, g.nodes.map(n => n.id))}><Frame size={13} /> 素材分组 · {g.nodes.length} 项</button></div>; })}
-            <CanvasConnections vertical={vertical} nodes={doc.nodes} edges={doc.edges} view={doc.view} viewport={size} visible={showConnections || Boolean(linkPreview)} color={dark ? '#777e98' : '#899775'} activeTargetId={active?.id}/><svg className="studio-connections" aria-label="正在连接素材">{linkPreview && <path className={`studio-link-preview ${linkPreview.target && !linkPreview.valid ? 'invalid' : ''}`} data-testid="connection-preview" d={connectionPath(linkPreview.from, linkPreview.to, vertical)} />}</svg>
+            <CanvasConnections vertical={vertical} nodes={frames} edges={doc.edges} view={doc.view} viewport={size} visible={showConnections || Boolean(linkPreview)} color={dark ? '#777e98' : '#899775'} activeTargetId={active?.id}/><svg className="studio-connections" aria-label="正在连接素材">{linkPreview && <path className={`studio-link-preview ${linkPreview.target && !linkPreview.valid ? 'invalid' : ''}`} data-testid="connection-preview" d={connectionPath(linkPreview.from, linkPreview.to, vertical)} />}</svg>
             <div className="studio-card-layer" style={offset ? {transform: `translate(${offset.x}px,${offset.y}px)`} : undefined}>{cards}</div>
             {highlighted && <>
               {active && usesIncoming && <svg className="studio-connections studio-ref-trace" aria-hidden="true">
                 <path d={connectionPath(portPoint(highlighted,'out'), portPoint(active,'in'), vertical)} />
               </svg>}
-              <div aria-hidden="true" className="studio-ref-outline" style={{left: highlighted.x, top: highlighted.y, width: highlighted.width, height: highlighted.height}}/>
+              <div aria-hidden="true" className="studio-ref-outline" style={{left: highlightFrame.x, top: highlightFrame.y, width: highlightFrame.width, height: highlightFrame.height}}/>
             </>}
           </div>
           {!doc.nodes.length && !sections.length && mode !== 'section' && !panel && <CanvasWelcome phone={phone} importing={importing}
@@ -1782,7 +1801,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
             onPointerUp={e => { flushInteraction(); if (minimapDrag.current === e.pointerId) minimapDrag.current = null; }}
             onPointerCancel={() => { flushInteraction(); minimapDrag.current = null; }}
             onLostPointerCapture={() => { flushInteraction(); minimapDrag.current = null; }}
-          ><svg viewBox="0 0 168 98" aria-label="画布缩略图">{sections.map(s => <rect key={s.id} x={10 + (s.x - miniBounds.x) * miniScale} y={10 + (s.y - miniBounds.y) * miniScale} width={s.width * miniScale} height={s.height * miniScale} rx="3" className={`section color-${s.color}`} />)}<CanvasMinimapNodes nodes={doc.nodes} selected={selected} origin={miniBounds} scale={miniScale} /><rect className="viewport" x={10 + (-doc.view.x / doc.view.zoom - miniBounds.x) * miniScale} y={10 + (-doc.view.y / doc.view.zoom - miniBounds.y) * miniScale} width={size.width / doc.view.zoom * miniScale} height={size.height / doc.view.zoom * miniScale} /></svg></div>}
+          ><svg viewBox="0 0 168 98" aria-label="画布缩略图">{sections.map(s => <rect key={s.id} x={10 + (s.x - miniBounds.x) * miniScale} y={10 + (s.y - miniBounds.y) * miniScale} width={s.width * miniScale} height={s.height * miniScale} rx="3" className={`section color-${s.color}`} />)}<CanvasMinimapNodes nodes={frames} selected={selected} origin={miniBounds} scale={miniScale} /><rect className="viewport" x={10 + (-doc.view.x / doc.view.zoom - miniBounds.x) * miniScale} y={10 + (-doc.view.y / doc.view.zoom - miniBounds.y) * miniScale} width={size.width / doc.view.zoom * miniScale} height={size.height / doc.view.zoom * miniScale} /></svg></div>}
         </div>
       {active && mjImages.length === 4 && <MjImagePicker key={active.id + ':' + mjImages[0].id} node={active} versions={mjImages} view={doc.view} viewport={size} onSelect={version => selectImageVersion(active.id, version)} />}
       {panel && <div ref={composerElement} className="studio-composer-anchor" data-canvas-ui style={composerStyle}><GeneratorPanel onPreviewReference={setPreview}

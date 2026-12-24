@@ -1,4 +1,4 @@
-/* Keep the measured rectangle and port hit positions stable in existing projects. */
+/* Ports are centered on the rendered rectangle in world coordinates. */
 .studio-shell.studio-node-first.studio-redesign {
   --node-accent: #61784f;
   --node-line: #82936e;
@@ -361,4 +361,64 @@
   border: 10px solid transparent;
   border-left: 16px solid currentColor;
   margin-left: 8px;
+}
+
+/* Loaded visuals fill their fitted frame. Empty generators, audio and text
+   keep their card surfaces. Status and controls must not shrink the player. */
+.studio-shell.studio-node-first.studio-redesign .studio-node.has-media:is(.kind-image,.kind-video) {
+  background: transparent !important;
+  border-radius: 7px;
+  box-shadow: none !important;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node.has-media:is(.kind-image,.kind-video).is-selected {
+  outline: 1.5px solid var(--node-accent) !important;
+  outline-offset: 2px;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node.has-media:is(.kind-image,.kind-video) .studio-media {
+  background: transparent !important;
+  overflow: visible;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node .studio-media > :is(img,video) {
+  border-radius: inherit;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node.has-media:is(.kind-image,.kind-video) .studio-node-job {
+  position: absolute;
+  inset: auto 0 0;
+  padding: 5px 8px;
+  border-radius: 0 0 7px 7px;
+  background: var(--s-surface);
+  grid-template-columns: minmax(0,1fr);
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node.has-media:is(.kind-image,.kind-video):not(:is(:hover,.is-selected,:focus-within)) .studio-node-media-actions,
+.studio-shell.studio-node-first.studio-redesign .studio-node.has-media:is(.kind-image,.kind-video):not(:is(:hover,.is-selected,:focus-within)) .studio-node-media-actions button {
+  opacity: 0;
+  pointer-events: none;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node.has-media:is(.kind-image,.kind-video):not(:is(:hover,.is-selected,:focus-within)) .studio-port:not(.ready,[data-connected]) {
+  opacity: 0;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-narrow] .studio-node-media-actions {
+  right: 50%;
+  transform: translateX(50%);
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-narrow] > header,
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-narrow] footer.studio-node-summary {
+  width: 170px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-narrow]:not([data-vertical]) > header {
+  left: 0;
+  width: max(100%, 130px);
+  transform: none;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-narrow] footer.studio-node-summary {
+  width: 220px;
+  gap: 6px;
+}
+.studio-shell.studio-node-first.studio-redesign .studio-node[data-narrow] .studio-node-retry {
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  white-space: nowrap;
 }

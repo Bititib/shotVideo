@@ -56,6 +56,114 @@ function controlledFrames() {
   return () => act(() => { const callbacks = [...pending.values()]; pending.clear(); callbacks.forEach(callback => callback(16)); });
 }
 
+describe('borderless media in saved layouts', () => {
+  const image = {...newNode('image',{x:0,y:0}),title:'参考图',width:320,height:200,src:'/api/media/image'};
+  const movie = {...newNode('video',{x:500,y:0}),title:'竖版',width:400,height:200,src:'/api/media/clip'};
+  const edge = {id:'ref',from:image.id,to:movie.id};
+  const path = () => screen.getByLabelText('素材关联线').querySelector('path')?.getAttribute('d');
+  function load(el: Element, width: number, height: number) {
+    Object.defineProperties(el,{naturalWidth:{value:width,configurable:true},naturalHeight:{value:height,configurable:true}});
+    fireEvent.load(el);
+  }
+
+  it('centers thumbnails and posters, corrects dimensions at playback and never edits the project', () => {
+    const flush = controlledFrames();
+    const board = mount({...newDocument(),nodes:[image,{...movie,ratio:'16:9'}],edges:[edge]});
+    const photo = screen.getByRole('article',{name:image.title});
+    const clip = screen.getByRole('article',{name:movie.title});
+    const poster = clip.querySelector('img')!;
+    load(photo.querySelector('img')!,1600,800);
+    load(poster,320,640);
+    flush();
+    expect(photo.style.top).toBe('20px');
+    expect(photo.style.height).toBe('160px');
+    expect(clip.style.left).toBe('650px');
+    expect(clip.style.width).toBe('100px');
+    expect(path()).toBe('M320,100 C485,100 485,100 650,100');
+    expect(photo.querySelector('.port-out')?.hasAttribute('data-connected')).toBe(true);
+    expect(photo.querySelector('.port-in')?.hasAttribute('data-connected')).toBe(false);
+    const video = clip.querySelector('video')!;
+    Object.defineProperties(video,{videoWidth:{value:1080},videoHeight:{value:1920}});
+    fireEvent.loadedMetadata(video);
+    flush();
+    load(poster,320,640);
+    flush();
+    expect(clip.querySelector('video')).toBe(video);
+    expect(clip.style.width).toBe('112.5px');
+    expect(path()).toMatch(/ 643\.75,100$/);
+    expect(board.onChange).not.toHaveBeenCalled();
+  });
+
+  it('snaps to fitted borders under zoom and undoes only the new link', () => {
+    const flush = controlledFrames();
+    const board = mount({...newDocument(),nodes:[image,movie],view:{x:15,y:30,zoom:.5}});
+    load(screen.getByAltText(image.title),400,800);
+    flush();
+    const stage = screen.getByLabelText('无限画布编辑区');
+    fireEvent.pointerDown(screen.getByLabelText('从 参考图 连接'),{button:0,pointerId:4,clientX:120,clientY:80});
+    fireEvent.pointerMove(stage,{pointerId:4,clientX:335,clientY:80});
+    expect(screen.getByTestId('connection-preview').getAttribute('d')).toMatch(/ 640,100$/);
+    load(screen.getByRole('article',{name:movie.title}).querySelector('img')!,400,800);
+    flush();
+    const d = screen.getByTestId('connection-preview').getAttribute('d');
+    expect(d).toBe('M210,100 C430,100 430,100 650,100');
+    fireEvent.pointerUp(stage,{pointerId:4,clientX:335,clientY:80});
+    expect(path()).toBe(d);
+    expect(board.current().edges).toEqual([expect.objectContaining({from:image.id,to:movie.id})]);
+    expect(board.current().nodes).toMatchObject([image,movie]);
+    fireEvent.click(screen.getByRole('button',{name:'撤销',exact:true}));
+    expect(board.current().edges).toHaveLength(0);
+    expect(board.current().nodes).toMatchObject([image,movie]);
+  });
+
+  it('keeps vertical phone handles on the visible top and bottom', () => {
+    vi.stubGlobal('matchMedia',(q:string)=>({matches:q==='(max-width: 767px)',addEventListener(){},removeEventListener(){}}));
+    const flush = controlledFrames();
+    const board = mount({...newDocument(),nodes:[image,{...movie,x:0,y:400}],edges:[edge]});
+    load(screen.getByAltText(image.title),1600,800);
+    load(screen.getByRole('article',{name:movie.title}).querySelector('img')!,1200,480);
+    flush();
+    expect(path()).toBe('M160,180 C160,300 200,300 200,420');
+    expect(board.onChange).not.toHaveBeenCalled();
+  });
+
+  it('redraws dense canvas paths at fitted edges without mutating the layout', () => {
+    const flush = controlledFrames();
+    const ctx = {setTransform:vi.fn(),clearRect:vi.fn(),setLineDash:vi.fn(),beginPath:vi.fn(),moveTo:vi.fn(),bezierCurveTo:vi.fn(),stroke:vi.fn()};
+    const getContext = vi.spyOn(HTMLCanvasElement.prototype,'getContext').mockReturnValue(ctx as any);
+    try {
+      const others = Array.from({length:300},(_,i)=>({...newNode('image',{x:-2000,y:0}),id:'source'+i}));
+      const board = mount({...newDocument(),nodes:[image,movie,...others],edges:[edge,...others.map(n=>({id:n.id,from:n.id,to:movie.id}))]});
+      load(screen.getByAltText(image.title),400,800);
+      load(screen.getByRole('article',{name:movie.title}).querySelector('img')!,400,800);
+      flush();
+      expect(ctx.moveTo).toHaveBeenCalledWith(210,100);
+      expect(ctx.bezierCurveTo).toHaveBeenCalledWith(430,100,430,100,650,100);
+      expect(board.onChange).not.toHaveBeenCalled();
+    } finally { getContext.mockRestore(); }
+  });
+
+  it('resizes a portrait from its visible corner and restores the original slot and link on undo', () => {
+    const flush = controlledFrames();
+    const board = mount({...newDocument(),nodes:[image,movie],edges:[edge]});
+    const photo = screen.getByRole('article',{name:image.title});
+    load(screen.getByAltText(image.title),400,800);
+    flush();
+    const stage = screen.getByLabelText('无限画布编辑区');
+    fireEvent.pointerDown(photo,{button:0,pointerId:1,clientX:160,clientY:100});
+    fireEvent.pointerUp(stage,{pointerId:1});
+    fireEvent.pointerDown(screen.getByLabelText('调整素材大小'),{button:0,pointerId:2,clientX:210,clientY:200});
+    fireEvent.pointerMove(stage,{pointerId:2,clientX:260,clientY:300});
+    fireEvent.pointerUp(stage,{pointerId:2});
+    expect(photo.style.left).toBe('110px');
+    expect(photo.style.width).toBe('150px');
+    expect(path()).toMatch(/^M260,150 /);
+    fireEvent.click(screen.getByRole('button',{name:'撤销',exact:true}));
+    expect(path()).toMatch(/^M210,100 /);
+    expect(board.current().nodes).toMatchObject([image,movie]);
+  });
+});
+
 describe('uploaded media and undo history', () => {
   it.each(['past', 'future', 'pending drag', 'pending text'] as const)('retains uploaded URLs in %s snapshots without changing the edit being undone', mode => {
     controlledFrames();
