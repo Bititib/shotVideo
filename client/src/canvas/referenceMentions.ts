@@ -1,5 +1,5 @@
 import type { CanvasNode, Edge, GenerationDraft } from './model';
-import { MEDIA_REFERENCE_LABELS, MEDIA_REFERENCE_NAMES, parseMediaReferences } from '../../../shared/mediaReferences';
+import { MEDIA_REFERENCE_LABELS, MEDIA_REFERENCE_NAMES, parseMediaReferences, type MediaReference } from '../../../shared/mediaReferences';
 
 export type ReferenceBindings = Record<string, string>;
 export const referenceKinds = MEDIA_REFERENCE_LABELS;
@@ -44,13 +44,38 @@ export function insertReference(prompt: string, start: number, end: number, labe
   const token = '@' + label.replace(/^(图片|视频|音频)/, kind => nativeNames[kind as keyof typeof nativeNames]) + ' ';
   return { prompt: prompt.slice(0, start) + token + prompt.slice(end), caret: start + token.length };
 }
+
+function canvasMentions(prompt: string) {
+  if (!/[@＠]|参考(?:图片|视频|音频)\d/.test(prompt)) return [];
+  // Historical [ref_*] placeholders keep the numbering of their own adapter.
+  return parseMediaReferences(prompt).filter(ref => ref.syntax === 'mention' || ref.syntax === 'canvas');
+}
+
+function boundNodeId(bindings: ReferenceBindings, { kind, index }: MediaReference) {
+  return bindings[referenceKinds[kind] + index] || bindings[MEDIA_REFERENCE_NAMES[kind] + index];
+}
+
+/** Only remove broken bindings. A connected node can still be generating its source. */
+export function cleanInvalidMentions(prompt: string, bindings: ReferenceBindings, nodes: CanvasNode[]): string {
+  const mentions = canvasMentions(prompt);
+  if (!mentions.length) return prompt;
+  const connected = new Map(nodes.map(node => [node.id, node.kind]));
+  let cursor = 0, cleaned = '';
+  for (const ref of mentions) {
+    if (connected.get(boundNodeId(bindings, ref)) === ref.kind) continue;
+    cleaned += prompt.slice(cursor, ref.start);
+    cursor = ref.start + ref.text.length;
+    // Drop at most one redundant separator, leaving indentation and newlines intact.
+    if (prompt[cursor] === ' ' && (!cleaned || /[ \r\n]$/.test(cleaned))) cursor++;
+    if ((cursor === prompt.length || /[\r\n，。、：；！？,.:;!?]/.test(prompt[cursor])) && /\S $/.test(cleaned)) cleaned = cleaned.slice(0, -1);
+  }
+  return cleaned + prompt.slice(cursor);
+}
+
 /** Match the per-media order actually submitted by CanvasStudio, not visual position. */
 export function resolveReferenceMentions(prompt: string, bindings: ReferenceBindings, nodes: CanvasNode[], options: Pick<GenerationDraft, 'kind' | 'videoMode' | 'firstFrameId' | 'lastFrameId'>) {
   let error = '';
-  if (!/[@＠]|参考(?:图片|视频|音频)\d/.test(prompt)) return { prompt, error };
-  // Use the same aliases and token boundaries as the submission endpoint.
-  // Historical [ref_*] placeholders keep the numbering of their own adapter.
-  const mentions = parseMediaReferences(prompt).filter(ref => ref.syntax === 'mention' || ref.syntax === 'canvas');
+  const mentions = canvasMentions(prompt);
   if (!mentions.length) return { prompt, error };
   const positions = new Map<string, { node: CanvasNode; ordinal: number }>();
   const counts = { image: 0, video: 0, audio: 0 };
@@ -58,9 +83,9 @@ export function resolveReferenceMentions(prompt: string, bindings: ReferenceBind
     if (node.kind !== 'text' && node.src) positions.set(node.id, { node, ordinal: ++counts[node.kind] });
   }
   let cursor = 0, resolved = '';
-  for (const { kind, index, text, start } of mentions) {
-    const id = bindings[referenceKinds[kind] + index] || bindings[MEDIA_REFERENCE_NAMES[kind] + index];
-    const position = positions.get(id);
+  for (const ref of mentions) {
+    const { kind, text, start } = ref;
+    const position = positions.get(boundNodeId(bindings, ref));
     const node = position?.node;
     let token = text;
     if (!node || node.kind !== kind || node.job?.status === 'running') {

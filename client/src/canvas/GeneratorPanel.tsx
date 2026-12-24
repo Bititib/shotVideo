@@ -6,13 +6,14 @@ import { modelAvailabilityMessage } from '../../../shared/upstreamAvailability';
 import { publicCanvasJobMessage } from '../../../shared/generationMessages';
 import { useVideoQuote } from '../hooks/useVideoQuote';
 import { useDraftMatching } from '../hooks/useDraftMatching';
+import { useSmartReferenceAuto } from '../hooks/useSmartReferenceAuto';
 import type { ModelInputLimits } from '../../../shared/modelRouting';
 import { ttsVoices } from '../../../shared/tts';
 import ReferencePrompt from './ReferencePrompt';
 import SmartReference, { type SmartReferenceResult } from '../components/SmartReference';
 import { mediaExtension } from '../../../shared/mediaReferences';
 import { candidateFilter, currentAssets, smartLimits, type CanvasSmartLimits } from './smartReferences';
-import { bindReferences, referenceLabel, insertReference, resolveReferenceMentions, type ReferenceBindings } from './referenceMentions';
+import { bindReferences, cleanInvalidMentions, referenceLabel, insertReference, resolveReferenceMentions, type ReferenceBindings } from './referenceMentions';
 import type { CSSProperties } from 'react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, AudioLines, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Image as ImageIcon, Maximize2,
@@ -90,8 +91,9 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
   const user = useAuthStore(s => s.user);
   const [kind, setKind] = useState<GenerationDraft['kind']>(draft?.kind ?? (selected?.kind === 'video' ? 'video' : selected?.kind === 'audio' ? 'audio' : 'image'));
   const [prompt, setPrompt] = useState(draft?.prompt ?? selected?.text ?? '');
+  const [smartAuto, setSmartAuto] = useSmartReferenceAuto(user?.id, 'canvas');
   const matching = useDraftMatching();
-  const editPrompt = (value: string, event?: Event) => { setPrompt(value); if (event) matching.edited(event); };
+  const editPrompt = (value: string, event?: Event) => { setPrompt(value); if (event && smartAuto) matching.edited(event); };
   const checking = useRef(false);
   const [savedBindings, setBindings] = useState<ReferenceBindings>(draft?.referenceBindings ?? {});
   const bindings = useMemo(() => bindReferences(savedBindings, references), [savedBindings, references]);
@@ -150,7 +152,7 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
     // The target can have just been created by the upload. Signal only once
     // and only if an added node is an active input (including frame roles).
     const linked = targetId && takeManualLinks?.(targetId);
-    if (linked && current.some(asset => linked.has(asset.id))) matching.attached();
+    if (smartAuto && linked && current.some(asset => linked.has(asset.id))) matching.attached();
   }, [targetId, canvasDocument?.edges]);
   const video = kind === 'video' ? videos.find(m => m.id === model) : undefined;
   const managedLimits = (activeModel as ImageModel | VideoModel | undefined)?.routingLimits;
@@ -182,11 +184,16 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
   const inputError = unsupportedSeconds ? `此模型不支持分镜时长 ${seconds} 秒。请在生成参数中选择时长，或切换模型。`
     : videoInputError({ kind, videoMode, model, ratio, seconds, resolution, count: outputCount, firstFrameId, lastFrameId }, references, managedLimits);
   const referenceLimits = kind === 'video' && videoMode === 'multimodal' ? managedLimits ? { images: managedLimits.maxImages, videos: managedLimits.maxVideos, audios: managedLimits.maxAudios, wavOnly: false } : canvasVideoReferenceLimits(model) : undefined;
-  const textRefs = references.filter(n => n.kind === 'text' && n.text.trim());
+  const textRefs = useMemo(() => references.filter(n => n.kind === 'text' && n.text.trim()), [references]);
   const combined = [...textRefs.map(n => n.text), prompt.trim()].filter(Boolean).join('\n\n');
   const mentionResult = useMemo(() => resolveReferenceMentions(combined, bindings, references,
     {kind, videoMode, firstFrameId, lastFrameId}),
     [combined, bindings, references, kind, videoMode, firstFrameId, lastFrameId]);
+  // A connected text node can feed several generators. Only edit this draft.
+  const cleanedPrompt = useMemo(() => mentionResult.error ? cleanInvalidMentions(prompt, bindings, references) : prompt,
+    [mentionResult.error, prompt, bindings, references]);
+  const invalidSource = useMemo(() => mentionResult.error && textRefs.find(n => cleanInvalidMentions(n.text, bindings, references) !== n.text),
+    [mentionResult.error, textRefs, bindings, references]);
   const hasPrompt = Boolean(combined);
   const missingRef = Boolean(video?.requireRef && !imageRefs.length);
   const supportsFrames = managedLimits ? managedLimits.firstFrame : /^(veo|wan3\.0)/i.test(model);
@@ -219,11 +226,11 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
     // selection, model or set of inputs if the user changes them meanwhile.
     return () => { submissionVersion.current++; };
   }, [user?.id, selected?.id, references, prompt, model, kind, ratio, resolution, seconds, outputCount,
-    videoMode, firstFrameId, lastFrameId, voice, mjOptions, videoPrice, busy, importing]);
+    videoMode, firstFrameId, lastFrameId, voice, mjOptions, videoPrice, busy, importing, smartAuto]);
   const submit = async (button: HTMLButtonElement) => {
-    if (checking.current) return;
-    const check = user && kind !== 'audio' && matching.props.beforeSubmitRef.current;
+    const check = user && smartAuto && kind !== 'audio' && matching.props.beforeSubmitRef.current;
     if (check) {
+      if (checking.current) return;
       const version = submissionVersion.current;
       checking.current = true;
       try {
@@ -329,6 +336,14 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
     '¥' + estimatedCost.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 6 }) : '';
   const billingDetail = kind === 'image' && (isMj || managedLimits?.outputsPerTask) ? ' · 完整保留原结果，仅收一次费用'
     : kind === 'image' && outputCount > 1 ? ' · 按成功张数结算' : '';
+  const smartSwitch = kind !== 'audio' && onSmartReferences && <button type="button" className="studio-smart-switch"
+    role="switch" aria-checked={smartAuto} aria-label="智能引用"
+    title={smartAuto ? '自动匹配素材并插入 @ 标记，关闭后保留已有引用' : '开启后按提示词中的名称自动引用素材，关闭时仍可手动输入 @'}
+    onClick={() => {
+      setSmartAuto(!smartAuto);
+      // Scan on an explicit opt-in here, never just because a draft was opened.
+      if (!smartAuto) matching.edited();
+    }}>智能引用<span aria-hidden="true"/></button>;
   const addReferences = <section className="studio-attachments" ref={files} aria-label={`已连接 ${references.length} 项`}
     onDragOver={e => { e.preventDefault(); e.stopPropagation(); }}
     onDrop={e => { e.preventDefault(); e.stopPropagation(); onDropReferences?.(kind, Array.from(e.dataTransfer.files)); }}>
@@ -419,6 +434,7 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
     {onUploadReferences && <button type="button" className="studio-quick-upload" aria-label="上传参考图片 / 视频 / 音频"
       title="上传或拖入参考素材" disabled={importing} onClick={() => onUploadReferences(kind)}>
       {importing ? '导入中…' : <Paperclip size={15}/>}</button>}
+    {smartSwitch}
     {hoverPreview && !openReference && hoverPreview.node.src && createPortal(
       <div className="studio-attachment-hover-card" style={hoverPreview.style} aria-hidden="true" data-canvas-ui>
         <ImageThumbnail src={hoverPreview.node.src} alt="" />
@@ -449,7 +465,14 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
       {importing && <p className="studio-hint" role="status">正在导入素材，请等待完成后再生成。</p>}
       {kind === 'image' && activeModel && !activeModel.available && <p className="studio-inline-error" role="status">{modelAvailabilityMessage(activeModel)}</p>}
       {error && <div className="studio-inline-error" role="alert">{error}<button disabled={refreshing} onClick={refresh}><RefreshCw size={13} /> 重试</button></div>}
-      {mentionResult.error && <p className="studio-inline-error" role="alert">{mentionResult.error}</p>}
+      {mentionResult.error && <p className="studio-inline-error" role="alert">
+        {mentionResult.error}
+        {invalidSource && <>请检查文本节点「{invalidSource.title}」。
+          {onLocateReference && <button type="button" onClick={() => onLocateReference(invalidSource.id)}>定位文本节点</button>}
+        </>}
+        {cleanedPrompt !== prompt && <button type="button" disabled={busy} title="只删除当前提示词中已失效的素材标记"
+          onClick={() => setPrompt(cleanedPrompt)}>清理失效引用</button>}
+      </p>}
       {missingRef && <p className="studio-inline-error">此模型需要参考图，请先选中或连接一张图片。</p>}
   </div>;
   return <aside ref={inspector} className="studio-inspector" aria-label="创作面板">
@@ -472,7 +495,7 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
             setVideoMode(next.videoMode ?? 'reference');
             setFrames({ firstFrameId: next.firstFrameId ?? '', lastFrameId: next.lastFrameId ?? '' });
           }} />}
-        toolbar={toolbar} attachments={addReferences} notices={notices}
+        toolbar={toolbar} attachments={addReferences} expandedAction={smartSwitch} notices={notices}
         counter={<div className="studio-prompt-count" aria-label="提示词字数">{activeModel?.promptMax ?
           prompt.length.toLocaleString('zh-CN') + ' / ' + activeModel.promptMax.toLocaleString('zh-CN') : prompt.length + ' 字符'}</div>}
         panelActions={<>{onFocus && <button type="button" className="studio-prompt-panel-action" onClick={onFocus} aria-label="聚焦节点" title="聚焦节点"><Crosshair size={15}/></button>}<button type="button" className="studio-prompt-panel-action" onClick={onClose} aria-label="收起创作面板" title="收起创作面板"><X size={16}/></button></>}

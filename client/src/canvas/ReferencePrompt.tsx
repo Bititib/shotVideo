@@ -18,6 +18,7 @@ type Props = {
   onPick: (node: CanvasNode, start: number, end: number) => number | {error: string} | undefined;
   toolbar?: ReactNode;
   attachments?: ReactNode;
+  expandedAction?: ReactNode;
   notices?: ReactNode;
   counter?: ReactNode;
   panelActions?: ReactNode;
@@ -377,6 +378,7 @@ export default function ReferencePrompt(props: Props) {
     {!expanded && props.notices}
     <div className="studio-prompt-editor-bottom">
       {props.kind !== 'audio' && smartControl}
+      {expanded && props.expandedAction}
       {expanded ? <span className="studio-prompt-editor-count">{props.value.length.toLocaleString('zh-CN')} 字符 · 编辑同步到画布草稿</span> : props.counter}
     </div>
     {peek && previewNode?.src && createPortal(<div className="studio-reference-peek" ref={peekRef} data-canvas-ui

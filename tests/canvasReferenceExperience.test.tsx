@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import GeneratorPanel from '../client/src/canvas/GeneratorPanel';
@@ -10,6 +10,8 @@ import { useAuthStore } from '../client/src/stores/authStore';
 import { defaultRoutingLimits } from '../shared/modelRouting';
 
 const quote = vi.hoisted(() => vi.fn());
+const library = vi.hoisted(() => vi.fn());
+vi.mock('../client/src/utils/smartAssetLibrary', () => ({ loadSmartLibrary: library }));
 vi.mock('../client/src/hooks/useVideoQuote', () => ({useVideoQuote: quote}));
 vi.mock('../client/src/canvas/useCanvasModels', () => ({
   useCanvasModels: () => ({models: [{
@@ -23,18 +25,22 @@ const video = {...newNode('video', {x:0,y:100}), title:'列车', src:'/uploads/t
 const audio = {...newNode('audio', {x:0,y:200}), title:'海浪声.wav', src:'/uploads/sea.wav'};
 const prompt = '林夏 @Image1 在 @Video1 中，背景是 @Audio1。';
 const key = 'lx.smart-reference.auto.user-389';
+const canvasKey = 'lx.canvas.smart-reference.auto.user-389';
+const smartSwitch = () => screen.getByRole('switch', { name: '智能引用' });
 beforeEach(() => {
+  library.mockReset().mockResolvedValue({entries: [], warning: ''});
   useAuthStore.setState({user:{id:389} as any, isAuthenticated:true});
   quote.mockReturnValue({quote:{cost:1},loading:false,refresh:vi.fn()});
 });
 afterEach(() => {
-  cleanup(); vi.unstubAllGlobals(); useAuthStore.setState(auth); localStorage.removeItem(key);
+  cleanup(); vi.unstubAllGlobals(); useAuthStore.setState(auth); localStorage.removeItem(key); localStorage.removeItem(canvasKey);
 });
 function mount(phone=false, seconds=6, storyboard=true) {
   vi.stubGlobal('matchMedia', () => ({matches:phone,addEventListener(){},removeEventListener(){}}));
   const actions = {
     onGenerate:vi.fn(), onConnect:vi.fn(), onClose:vi.fn(), onHighlightReference:vi.fn(), onDraft:vi.fn(),
-    onLocateReference:vi.fn(), onPreviewReference:vi.fn(), onSmartReferences:vi.fn(),
+    onLocateReference:vi.fn(), onPreviewReference:vi.fn(), onPickReferences:vi.fn(),
+    onSmartReferences:vi.fn((draft, result) => ({...draft, prompt:result.prompt})),
   };
   const selected = {...newNode('video', {x:0,y:200}), generator:true,
     storyboardId:storyboard ? 'story-001' : undefined,settings:{resolution:'720p',seconds}};
@@ -86,15 +92,92 @@ it('previews a hovered source and lets the native editor select just its numeric
   expect(input.value).toBe(prompt);
   expect(view.onGenerate).not.toHaveBeenCalled();
 });
-it('runs silent automatic matching headlessly without showing smart-reference toolbar buttons', () => {
+it.each([false,true])('keeps the canvas switch off by default and allows manual @ and generation (phone=%s)', phone => {
+  localStorage.setItem(key, 'true');
+  const view = mount(phone);
+  expect(smartSwitch()).toHaveAttribute('aria-checked', 'false');
+  expect(smartSwitch().closest('.studio-attachments')).toContainElement(screen.getByRole('button', {name:'从素材库引用'}));
+  const input = screen.getByLabelText('你想创作什么？');
+  fireEvent.change(input, {target:{value:'林夏看海。@林夏'}});
+  fireEvent.click(screen.getByRole('option', {name:/林夏/}));
+  expect(input).toHaveValue('林夏看海。@Image1 ');
+  fireEvent.input(input, {target:{value:'林夏看海。@Image1 海浪声'}, inputType:'insertFromPaste'});
+  fireEvent.click(screen.getByRole('button', {name:'生成视频'}));
+  expect(view.onGenerate).toHaveBeenCalledWith(expect.objectContaining({prompt:'林夏看海。@Image1 海浪声'}));
+  expect(library).not.toHaveBeenCalled();
+  expect(view.onSmartReferences).not.toHaveBeenCalled();
+});
+it('matches the current text only on explicit opt-in and keeps a separate per-account setting in both editors', async () => {
   localStorage.setItem(key, 'false');
   const view = mount();
-  expect(screen.queryByRole('button', { name: '引用设置' })).toBeNull();
-  expect(screen.queryByRole('switch', { name: '自动匹配素材' })).toBeNull();
-  expect(screen.queryByRole('button', { name: '智能引用' })).toBeNull();
   const input = screen.getByLabelText('你想创作什么？');
-  fireEvent.change(input, { target: { value: '林夏看海。' } });
+  fireEvent.change(input, {target:{value:'林夏看海。'}});
+  fireEvent.click(smartSwitch());
+  expect(smartSwitch()).toHaveAttribute('aria-checked', 'true');
+  await waitFor(() => expect(input).toHaveValue('林夏 @Image1 看海。'));
+  expect(view.onSmartReferences).toHaveBeenCalledOnce();
+  expect(localStorage.getItem(key)).toBe('false');
+  expect(localStorage.getItem(canvasKey)).toBe('true');
+  view.unmount();
+  mount();
+  expect(smartSwitch()).toHaveAttribute('aria-checked', 'true');
+  act(() => { useAuthStore.setState({user:{id:390} as any}); });
+  expect(smartSwitch()).toHaveAttribute('aria-checked', 'false');
+  act(() => { useAuthStore.setState({user:{id:389} as any}); });
+  fireEvent.click(screen.getByRole('button',{name:'展开编辑'}));
+  expect(smartSwitch()).toHaveAttribute('aria-checked', 'true');
+  fireEvent.click(smartSwitch());
+  fireEvent.click(screen.getByRole('button',{name:'完成编辑'}));
+  expect(smartSwitch()).toHaveAttribute('aria-checked', 'false');
+  expect(screen.getByLabelText('你想创作什么？')).toHaveValue(prompt);
+  expect(localStorage.getItem(canvasKey)).toBe('false');
+});
+it('discards an in-flight match on disable and allows a fresh submit without a late rewrite or duplicate', async () => {
+  localStorage.setItem(canvasKey, 'true');
+  let finish!: () => void;
+  library.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({ entries:[], warning:'' }); }));
+  const view = mount();
+  const input = screen.getByLabelText('你想创作什么？');
+  fireEvent.change(input, {target:{value:'林夏看海。'}});
+  const submit = screen.getByRole('button',{name:'生成视频'});
+  fireEvent.click(submit);
+  await waitFor(() => expect(library).toHaveBeenCalledOnce());
+  expect(view.onGenerate).not.toHaveBeenCalled();
+  fireEvent.click(smartSwitch());
+  fireEvent.click(submit);
+  expect(view.onGenerate).toHaveBeenCalledWith(expect.objectContaining({prompt:'林夏看海。'}));
+  await act(async () => { finish(); });
+  expect(view.onGenerate).toHaveBeenCalledOnce();
   expect(view.onSmartReferences).not.toHaveBeenCalled();
+  expect(input).toHaveValue('林夏看海。');
+});
+it('only removes stale draft mentions on request and preserves links and valid media in the submitted prompt', () => {
+  const view = mount();
+  const input = screen.getByLabelText('你想创作什么？');
+  const submit = screen.getByRole('button',{name:'生成视频'});
+  const stale = '@Image8 ' + prompt + ' @Video9';
+  fireEvent.change(input, {target:{value:stale}});
+  expect(screen.getByRole('alert')).toHaveTextContent('@Image8');
+  expect(submit).toBeDisabled();
+  expect(input).toHaveValue(stale);
+  fireEvent.click(screen.getByRole('button',{name:'清理失效引用'}));
+  expect(input).toHaveValue(prompt);
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(view.container.querySelectorAll('.studio-attachment')).toHaveLength(3);
+  fireEvent.click(submit);
+  expect(view.onGenerate).toHaveBeenCalledWith(expect.objectContaining({prompt, inputPrompt:prompt,
+    referenceBindings:{图片1:image.id, 视频1:video.id, 音频1:audio.id}}));
+});
+it('locates a disconnected mention from a shared text node without editing it', () => {
+  const view = mount();
+  const source = {...newNode('text',{x:0,y:0}),title:'镜头描述',text:'推近 @Image8'};
+  view.rerender(<MemoryRouter><GeneratorPanel {...view.props} references={[...view.props.references, source]}/></MemoryRouter>);
+  expect(screen.queryByRole('button',{name:'清理失效引用'})).toBeNull();
+  expect(screen.getByRole('alert')).toHaveTextContent('镜头描述');
+  fireEvent.click(screen.getByRole('button',{name:'定位文本节点'}));
+  expect(view.onLocateReference).toHaveBeenCalledWith(source.id);
+  expect(source.text).toBe('推近 @Image8');
+  expect(screen.getByLabelText('你想创作什么？')).toHaveValue(prompt);
 });
 it('preserves the planned shot length while the default model loads, without changing regular generation defaults', () => {
   const view = mount();

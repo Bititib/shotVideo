@@ -567,6 +567,49 @@
     background: transparent;
   }
   & .studio-attach-button:hover { background: var(--editor-chip); }
+  & .studio-smart-switch {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+    gap: 7px;
+    padding: 0 4px;
+    min-height: 36px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--editor-subtle);
+    font-size: 12px;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  & .studio-attachments .studio-smart-switch { margin-left: auto; }
+  & .studio-smart-switch:is(:hover, [aria-checked="true"]) { color: var(--editor-title); }
+  & .studio-smart-switch:focus-visible { outline: 2px solid var(--editor-accent); }
+  & .studio-smart-switch span {
+    width: 28px;
+    height: 16px;
+    padding: 2px;
+    box-sizing: border-box;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--editor-subtle) 65%, var(--editor-edge));
+  }
+  & .studio-smart-switch span::before {
+    content: "";
+    display: block;
+    width: 12px;
+    height: 12px;
+    background: white;
+    border-radius: 50%;
+    box-shadow: 0 1px 2px #0003;
+  }
+  & .studio-smart-switch[aria-checked="true"] span { background: var(--editor-accent); }
+  & .studio-smart-switch[aria-checked="true"] span::before {
+    background: var(--editor-button);
+    transform: translateX(12px);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    & .studio-smart-switch span::before { transition: transform .15s; }
+  }
   & .studio-prompt-count {
     flex: none;
     margin-left: auto;

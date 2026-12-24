@@ -172,8 +172,7 @@ function resolveSilentChoices(
 
 export default function SmartReference(props: Props) {
   const owner = useAuthStore(state => state.user?.id);
-  const [storedAuto, setAuto] = useSmartReferenceAuto(owner);
-  const auto = props.headless ? true : storedAuto;
+  const [auto, setAuto] = useSmartReferenceAuto(owner, props.headless ? 'canvas' : 'generation');
   const [phase, setPhase] = useState<'auto' | 'manual' | 'apply'>();
   const busy = !!phase;
   const [notice, setNotice] = useState('');
@@ -390,7 +389,7 @@ export default function SmartReference(props: Props) {
       revision.current++;
       working.current = false;
       setPhase(undefined);
-      if (switched) setNotice('');
+      if (switched || !auto) setNotice('');
     }
     deferred.current = false;
     if (switched || !auto || applied || prev.current.length > props.current.length || !props.prompt.trim()) return;

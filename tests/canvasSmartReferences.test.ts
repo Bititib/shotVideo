@@ -176,6 +176,8 @@ describe('canvas smart reference planning', () => {
       { from: actor.id, to: target.id },
       { from: scene.id, to: target.id },
     ]);
-    expect(planned.draft.prompt).toBe('人物：@海波东 @Image1、场景：@铁锁城门 @Image2。');
+    // Explicit @names are replaced in place. Plain names keep their text and gain a marker.
+    expect(planned.draft.prompt).toBe('人物：@Image1、场景：@Image2。');
+    expect(planned.draft.referenceBindings).toEqual({ 图片1:actor.id, 图片2:scene.id });
   });
 });

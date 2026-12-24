@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import GeneratorPanel from '../client/src/canvas/GeneratorPanel';
@@ -1314,8 +1314,41 @@ describe('project library folders', () => {
 });
 
 
+function enableCanvasSmartReferences() {
+  const key = 'lx.canvas.smart-reference.auto.user-1';
+  localStorage.setItem(key, 'true');
+  onTestFinished(() => localStorage.removeItem(key));
+}
+
 describe('smart canvas references', () => {
+  it('defaults to plain text and submits only manually connected assets even when names match', async () => {
+    const boat = {...newNode('image',{x:0,y:0}),title:'白舟.png',src:'data:image/png;base64,aGVsbG8='};
+    const sea = {...newNode('image',{x:0,y:300}),title:'大海.png',src:'/sea.png'};
+    const target = {...newNode('image',{x:400,y:0}),title:'画面',generator:true};
+    const draft = {kind:'image' as const,prompt:'白舟出航',model:'test-image',ratio:'16:9',resolution:'1K',seconds:5};
+    const board = mount({...newDocument(),nodes:[boat,sea,target],drafts:{[target.id]:draft}});
+    fireEvent.click(screen.getByRole('button',{name:'从 白舟.png 连接'}));
+    fireEvent.click(screen.getByRole('button',{name:'连接到 画面'}));
+    fireEvent.doubleClick(screen.getByRole('article',{name:target.title}));
+    expect(screen.getByRole('switch',{name:'智能引用'}).getAttribute('aria-checked')).toBe('false');
+    const input = screen.getByLabelText('你想创作什么？') as HTMLTextAreaElement;
+    const submit = screen.getByRole('button',{name:'生成图像',exact:true});
+    await waitFor(()=>expect(submit.hasAttribute('disabled')).toBe(false));
+    expect(input.value).toBe(draft.prompt);
+    const prompt = '白舟驶向大海。';
+    fireEvent.change(input,{target:{value:prompt}});
+    await act(async()=>{await new Promise(r=>setTimeout(r,500));});
+    expect(input.value).toBe(prompt);
+    expect(board.current().edges).toMatchObject([{from:boat.id,to:target.id}]);
+    vi.mocked(streamGeneration).mockImplementationOnce(async (_kind,_params,_signal,cb)=>cb({type:'complete',imageUrl:'/result.png'}));
+    fireEvent.click(submit);
+    await waitFor(()=>expect(streamGeneration).toHaveBeenCalledOnce());
+    expect(vi.mocked(streamGeneration).mock.calls[0][1]).toMatchObject({prompt,reference_images:[boat.src]});
+    expect(board.current().edges).toMatchObject([{from:boat.id,to:target.id}]);
+  });
+
   it('treats a pasted @name in Chinese prose as a script, while typed @ still opens search', async () => {
+    enableCanvasSmartReferences();
     const photo = {...newNode('image',{x:0,y:0}),title:'小红.png',src:'/red.png'};
     const target = {...newNode('image',{x:400,y:0}),title:'画面',generator:true};
     const board = mount({...newDocument(),nodes:[photo,target]});
@@ -1331,6 +1364,7 @@ describe('smart canvas references', () => {
   });
 
   it.each([false,true])('matches a finished prompt when adding video and audio without an extra click, phone=%s', async phone => {
+    enableCanvasSmartReferences();
     vi.stubGlobal('matchMedia', () => ({ matches:phone, addEventListener() {}, removeEventListener() {} }));
     const target = {...newNode('video',{x:400,y:0}),title:'画面',generator:true};
     const board = mount({...newDocument(),nodes:[target]});
@@ -1352,6 +1386,7 @@ describe('smart canvas references', () => {
   });
 
   it('consumes a link made with the panel closed only once and does not re-apply it on undo', async () => {
+    enableCanvasSmartReferences();
     const photo = {...newNode('image',{x:0,y:0}),title:'船',src:'/boat.png'};
     const other = {...newNode('image',{x:0,y:300}),title:'海',src:'/sea.png'};
     const target = {...newNode('image',{x:400,y:0}),title:'画面',generator:true};
@@ -1371,6 +1406,7 @@ describe('smart canvas references', () => {
   });
 
   it('leaves a restored draft untouched, then imports a local named asset once and reuses its edge', async () => {
+    enableCanvasSmartReferences();
     vi.stubGlobal('indexedDB',{});
     const src = 'data:image/png;base64,aGVsbG8=';
     const read = vi.spyOn(localLibrary, 'getAssets').mockResolvedValue([
@@ -1402,6 +1438,7 @@ describe('smart canvas references', () => {
   });
 
   it('discards a pending generate click after a prompt change, then permits an unmatched draft once', async () => {
+    enableCanvasSmartReferences();
     vi.stubGlobal('indexedDB',{});
     let resolve!: (assets:localLibrary.Asset[])=>void;
     const read = vi.spyOn(localLibrary, 'getAssets').mockReturnValue(new Promise(done=>{resolve=done;}));
@@ -1427,6 +1464,7 @@ describe('smart canvas references', () => {
   });
 
   it('sends interleaved, reordered references with matching ordinals even when the first image finishes last', async () => {
+    enableCanvasSmartReferences();
     const media = (kind:'image'|'video'|'audio', title:string, src:string) => ({...newNode(kind,{x:0,y:0}),title,src});
     const a=media('image','甲','/a.png'), b=media('image','乙','/b.png');
     const walk=media('video','慢走','/walk.mp4'), run=media('video','快跑','/run.mp4');
@@ -1457,6 +1495,7 @@ describe('smart canvas references', () => {
   });
 
   it('pauses automatic insertion until a manual choice finishes and does not repeat the result', async () => {
+    enableCanvasSmartReferences();
     const first = {...newNode('image',{x:0,y:0}),title:'甲',src:'/a.png'};
     const second = {...newNode('image',{x:0,y:300}),title:'乙',src:'/b.png'};
     const target = {...newNode('video',{x:400,y:0}),title:'目标',generator:true};
@@ -1525,6 +1564,7 @@ describe('smart canvas references', () => {
   });
 
   it.each([false, true])('links image, video and audio by identity and sends the actual per-media ordinals, phone=%s', async phone => {
+    enableCanvasSmartReferences();
     vi.stubGlobal('matchMedia', () => ({ matches: phone, addEventListener() {}, removeEventListener() {} }));
     const background = { ...newNode('image', {x:0,y:0}), title:'街景', src:'/scene.png' };
     const portrait = { ...newNode('image', {x:0,y:330}), title:'张三.png', src:'/actor.png' };
@@ -1563,6 +1603,7 @@ describe('smart canvas references', () => {
   });
 
   it('silently binds the current-board asset without opening any dialog even when another project has an identically named asset, and undoes the whole edit', async () => {
+    enableCanvasSmartReferences();
     const portrait = { ...newNode('image',{x:0,y:0}), title:'小红.png', src:'/local.png' };
     const initial = { ...newDocument('本地场景'), nodes:[portrait] };
     const other = { ...newDocument('另一部短片'), nodes:[{ ...portrait, src:'/other.png' }] };
@@ -1587,6 +1628,7 @@ describe('smart canvas references', () => {
   });
 
   it('never reads candidate media during regular typing and skips descendants when auto matching', async () => {
+    enableCanvasSmartReferences();
     let reads = 0;
     const target = { ...newNode('image',{x:350,y:0}), title:'编辑节点', generator:true };
     const unrelated = { ...newNode('image',{x:0,y:0}), title:'星空', get src(){ reads++; return '/sky.png'; } };
@@ -2219,6 +2261,7 @@ describe.each([false, true])('reference and section workflows on phone=%s', phon
   }
 
   it('matches the added asset after the upload creates a new generator for an existing image', async () => {
+    enableCanvasSmartReferences();
     const {board, source} = await openSource();
     fireEvent.change(screen.getByLabelText('创作类型'), {target:{value:'video'}});
     fireEvent.change(screen.getByLabelText('你想创作什么？'), {target:{value:'使用小青的声音。'}});
