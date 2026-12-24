@@ -1,3 +1,4 @@
+import { edgeTransport, mediaFetch } from './mediaTransport.js';
 /** HUSS content GET: inactivity deadline, not a five-minute body deadline. */
 export async function fetchHussDownload(url: string, key: string, range?: { offset: number; etag: string }): Promise<Response> {
   const abort = new AbortController();
@@ -10,13 +11,13 @@ export async function fetchHussDownload(url: string, key: string, range?: { offs
     bodyController?.error(error);
     clearTimeout(idle); clearTimeout(total);
   };
-  const touch = () => { clearTimeout(idle); idle = setTimeout(() => fail('连续 90 秒无数据'), 90_000); };
+  const touch = () => { if (edgeTransport.getStore()) return; clearTimeout(idle); idle = setTimeout(() => fail('连续 90 秒无数据'), 90_000); };
   const total = setTimeout(() => fail('超过 30 分钟上限'), 30 * 60_000);
   const clear = () => { clearTimeout(idle); clearTimeout(total); };
   touch();
   try {
     for (let hop = 0; hop <= 5; hop++) {
-      const response = await fetch(url, { method: 'GET', redirect: 'manual', signal: abort.signal, cache: 'no-store',
+      const response = await mediaFetch(url, { method: 'GET', redirect: 'manual', signal: abort.signal, cache: 'no-store',
         headers: { ...(hop === 0 ? { Authorization: 'Bearer ' + key } : {}),
           ...(range ? { Range: `bytes=${range.offset}-`, 'If-Range': range.etag } : {}) } });
       touch();

@@ -5,7 +5,8 @@ import { localizeRecoveredImages } from '../server/services/pidoiImageStorage';
 import { mirrorFileToR2InBackground } from '../server/services/r2StorageService';
 
 vi.mock('../server/services/uploadAccess.js', () => ({ registerUpload: vi.fn() }));
-vi.mock('../server/services/r2StorageService.js', () => ({ mirrorFileToR2InBackground: vi.fn() }));
+vi.mock('../server/db/index.js',async ()=>(await import('./helpers/memoryDatabase.js')).createMemoryDatabase());
+vi.mock('../server/services/r2StorageService.js', () => ({ getR2Config:()=>({enabled:false}), mirrorFileToR2InBackground: vi.fn() }));
 vi.mock('../server/services/pidoiImageResult.js', () => ({ downloadPidoiContent: vi.fn() }));
 afterEach(() => { vi.restoreAllMocks(); vi.clearAllMocks(); });
 

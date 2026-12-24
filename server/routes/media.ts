@@ -1,3 +1,5 @@
+import { completeDirect, directGrant, edgeEnabled, edgePreview, edgeReadUrl, edgeRecord, playbackKey } from '../services/r2Edge.js';
+import { ensurePrivateFile, mirrorPrivate } from '../services/r2PrivateFiles.js';
 import { raw, Router } from 'express';
 import jwt from 'jsonwebtoken';
 import path from 'node:path';
@@ -19,6 +21,22 @@ export function mediaUser(req: AuthRequest): number | undefined {
     return user?.is_active ? decoded.userId : undefined;
   } catch {return undefined;}
 }
+router.post('/direct',authMiddleware,(req:AuthRequest,res)=>{
+  try {
+    privateMediaStore();
+    res.set('Cache-Control','no-store').json(directGrant(req.userId!,req.body));
+  } catch(e) { res.status(400).json({error:(e as Error).message}); }
+});
+router.post('/direct/complete',authMiddleware,(req:AuthRequest,res)=>{
+  try {
+    privateMediaStore();
+    res.status(201).json(completeDirect(req.userId!,req.body.receipt));
+  } catch(e) { res.status(400).json({error:(e as Error).message}); }
+});
+router.post(['/','/image'],(_req,res,next)=>{
+  if (edgeEnabled()) return res.status(409).json({error:'已启用 R2 直传，请刷新网页后上传'});
+  next();
+});
 // Compressed canvas imports only. Never accept the raw 500 MiB original here.
 router.post('/image', authMiddleware, raw({ type: 'image/jpeg', limit: '10mb', inflate: false }), (req: AuthRequest, res) => {
   if (!Buffer.isBuffer(req.body) || req.body.toString('hex', 0, 3) !== 'ffd8ff') {
@@ -26,6 +44,7 @@ router.post('/image', authMiddleware, raw({ type: 'image/jpeg', limit: '10mb', i
   }
   try {
     const media = privateMediaStore().put(req.userId!, req.body, 'image/jpeg', String(req.query.filename || 'image.jpg'));
+    void mirrorPrivate(privateMediaStore().filePath(media));
     res.status(201).json({ url: '/api/media/' + media.id, bytes: media.bytes });
   } catch (e) { res.status(400).json({ error: (e as Error).message }); }
 });
@@ -36,6 +55,7 @@ router.post('/',authMiddleware,(req:AuthRequest,res,next)=>{
     const match=/^data:([a-z0-9/+.-]+);base64,([a-zA-Z0-9+/\r\n]*={0,2})$/.exec(dataUrl);
     if(!match) {res.status(400).json({error:'素材格式无效'});return;}
     const media=privateMediaStore().put(req.userId!,Buffer.from(match[2],'base64'),match[1],String(filename||'素材'));
+    void mirrorPrivate(privateMediaStore().filePath(media));
     res.status(201).json({id:media.id,url:`/api/media/${media.id}`,mime:media.mime,bytes:media.bytes});
   } catch(e) {res.status(400).json({error:(e as Error).message});}
 });
@@ -53,7 +73,18 @@ router.get('/:id',async (req:AuthRequest,res)=>{
   res.vary('Cookie'); res.vary('Authorization');
   res.setHeader('X-Content-Type-Options','nosniff');
   try {
-    const source = privateMediaStore().filePath(media);
+    const key='media/'+media.id+'.bin';
+    const remote=edgeRecord(key);
+    if (remote) {
+      const preview=req.query.preview;
+      if (preview!==undefined && !(preview==='image' && media.mime.startsWith('image/') || preview==='poster' && media.mime.startsWith('video/')))
+        return res.status(415).end();
+      const url=edgeReadUrl(preview?edgePreview(remote.object_key,preview==='poster'):playbackKey(key))
+        ?? (preview==='image'?edgeReadUrl(key):undefined);
+      if (!url) return res.status(404).end();
+      return res.set({'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer'}).redirect(302,url);
+    }
+    const source = await ensurePrivateFile(privateMediaStore().filePath(media));
     if (req.query.preview !== undefined) {
       const kind = req.query.preview;
       if (!(kind === 'image' && media.mime.startsWith('image/') || kind === 'poster' && media.mime.startsWith('video/'))) {

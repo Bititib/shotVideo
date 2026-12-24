@@ -1,3 +1,4 @@
+import { directMusic } from '../../api/directMedia';
 import { useEffect, useState } from 'react';
 import { AudioLines, Mic, Music2, Play, RefreshCw, Search, Sparkles, Upload } from 'lucide-react';
 import { api } from '../../api/client';
@@ -135,8 +136,12 @@ function MusicWorkspace({storageKey}:{storageKey:string;key?:number}) {
       }
       if(draft.fileName) {
         if(!file||draft.fileHash!==await fileHash(file)){setError('请重新选择原文件，以同一请求编号恢复上传。');return;}
-        const data=new FormData();data.append('options',JSON.stringify(draft.options));data.append('file',file,draft.fileName);
-        await api.post<MusicTask>(draft.endpoint,data);
+        const directReceipt=await directMusic(file,draft.fileName,String(draft.options.client_request_id));
+        if (directReceipt) await api.post<MusicTask>(draft.endpoint,{options:draft.options,directReceipt});
+        else {
+          const data=new FormData();data.append('options',JSON.stringify(draft.options));data.append('file',file,draft.fileName);
+          await api.post<MusicTask>(draft.endpoint,data);
+        }
       } else await api.post<MusicTask>(draft.endpoint,draft.options);
       showSubmitted(draft.endpoint);
       clearPending();setFile(null);setRecorded(false);await refresh();

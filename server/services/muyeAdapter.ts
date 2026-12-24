@@ -1,3 +1,4 @@
+import { mediaFetch } from './mediaTransport.js';
 import { createHash } from 'node:crypto';
 import { MUYE_BASE_URL, type MuyeProfile } from '../../shared/muye.js';
 import { defaultRoutingLimits, type ModelInputLimits, type MediaKind } from '../../shared/modelRouting.js';
@@ -233,14 +234,14 @@ export async function fetchMuyeContent(c: Channel, id: string, source: string): 
   const endpoint = muyeBase(c.baseUrl) + '/videos/' + id + '/content';
   const signal = AbortSignal.timeout(300_000);
   if (source !== endpoint) {
-    const file = await fetch(resultUrl(source), {redirect:'manual', signal});
+    const file = await mediaFetch(resultUrl(source), {redirect:'manual', signal});
     if (file.ok) return file;
     await file.body?.cancel();
   }
   // Only the fixed API endpoint receives the key, never an object-store URL.
-  const res = await fetch(endpoint,{headers:{Authorization:'Bearer ' + c.apiKey.trim()},redirect:'manual',signal});
+  const res = await mediaFetch(endpoint,{headers:{Authorization:'Bearer ' + c.apiKey.trim()},redirect:'manual',signal});
   if (res.ok) return res;
   await res.body?.cancel();
   if (res.status !== 302) throw new MuyeError('牧野成片暂不可下载',res.status);
-  return fetch(resultUrl(res.headers.get('location')), {redirect:'error',signal});
+  return mediaFetch(resultUrl(res.headers.get('location')), {redirect:'error',signal});
 }

@@ -1,6 +1,7 @@
 import { preserveUploadPreview } from './mediaPreviewService.js';
 import { verifyReplica } from './verifiedReplica.js';
 import crypto from 'node:crypto';
+import { openAsBlob } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type Database from 'better-sqlite3';
@@ -201,7 +202,7 @@ export function ensureR2StorageTable(db: Database.Database = sqlite) {
       key_prefix TEXT NOT NULL DEFAULT '',
       store_references INTEGER NOT NULL DEFAULT 1,
       store_uploads INTEGER NOT NULL DEFAULT 1,
-      delete_local_after_upload INTEGER NOT NULL DEFAULT 0,
+      delete_local_after_upload INTEGER NOT NULL DEFAULT 1,
       allocation_strategy TEXT NOT NULL DEFAULT 'lowest_usage_ratio',
       safety_threshold_percent INTEGER NOT NULL DEFAULT 95,
       auto_failover INTEGER NOT NULL DEFAULT 1,
@@ -224,6 +225,19 @@ export function ensureR2StorageTable(db: Database.Database = sqlite) {
       priority INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS r2_private_files (
+      local_key TEXT PRIMARY KEY, object_key TEXT UNIQUE NOT NULL, secret BLOB NOT NULL,
+      digest TEXT NOT NULL, verified INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS r2_edge_objects (
+      path TEXT PRIMARY KEY, logical TEXT UNIQUE, object_key TEXT NOT NULL,
+      bucket TEXT NOT NULL, prefix TEXT NOT NULL, mime TEXT NOT NULL,
+      private INTEGER NOT NULL, size INTEGER NOT NULL, digest TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS r2_verified_files (
+      relative_path TEXT PRIMARY KEY, public_url TEXT NOT NULL, digest TEXT NOT NULL,
+      bucket_id INTEGER NOT NULL, size_bytes INTEGER NOT NULL
     );
     CREATE TABLE IF NOT EXISTS r2_object_locations (
       relative_path TEXT PRIMARY KEY,
@@ -252,6 +266,15 @@ export function ensureR2StorageTable(db: Database.Database = sqlite) {
     }
   } catch {
     // Non-critical migration guard
+  }
+
+  // Direct transfers do not require removing historical copies. Carry the
+  // site's existing cleanup preference through the initial upgrade.
+  if (!(db.prepare('PRAGMA table_info(r2_storage_config)').all() as {name:string}[]).some(c => c.name === 'primary_policy')) {
+    db.transaction(() => {
+      db.exec('ALTER TABLE r2_storage_config ADD COLUMN primary_policy INTEGER NOT NULL DEFAULT 1');
+      db.exec('UPDATE r2_storage_config SET store_uploads=1, store_references=1 WHERE enabled=1');
+    })();
   }
 
   // One-time lossless migration from legacy single-row r2_storage_config into r2_storage_buckets
@@ -345,7 +368,9 @@ export function signR2Request(params: {
   bucket: string;
   objectKey?: string;
   queryParams?: Record<string, string>;
+  presignGet?: boolean;
   body?: Buffer | string;
+  bodyHash?: string;
   contentType?: string;
   cacheControl?: string;
   now?: Date;
@@ -361,21 +386,32 @@ export function signR2Request(params: {
     ? `/${encodedBucket}/${encodeS3Path(params.objectKey)}`
     : `/${encodedBucket}`;
 
-  const canonicalQueryString = params.queryParams
-    ? Object.entries(params.queryParams)
+  const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
+  const presign = params.presignGet && params.method === 'GET';
+  const query = presign ? {
+    ...params.queryParams,
+    'X-Amz-Algorithm': 'AWS4-HMAC-SHA256',
+    'X-Amz-Credential': params.accessKeyId + '/' + credentialScope,
+    'X-Amz-Date': amzDate,
+    'X-Amz-Expires': '900',
+    'X-Amz-SignedHeaders': 'host',
+  } : params.queryParams;
+  const canonicalQueryString = query
+    ? Object.entries(query)
         .filter(([, v]) => v !== undefined && v !== null)
-        .sort(([a], [b]) => a.localeCompare(b))
+        .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
         .map(([k, v]) => `${encodeRfc3986(k)}=${encodeRfc3986(String(v))}`)
         .join('&')
     : '';
 
-  const payloadHash = params.body !== undefined ? sha256Hex(params.body) : sha256Hex('');
+  const payloadHash = presign ? 'UNSIGNED-PAYLOAD' : params.bodyHash ?? sha256Hex(params.body ?? '');
 
   const headerEntries: Array<[string, string]> = [
     ['host', host],
     ['x-amz-content-sha256', payloadHash],
     ['x-amz-date', amzDate],
   ];
+  if (presign) headerEntries.splice(1);
   if (params.contentType) headerEntries.push(['content-type', params.contentType]);
   if (params.cacheControl) headerEntries.push(['cache-control', params.cacheControl]);
   headerEntries.sort((a, b) => a[0].localeCompare(b[0]));
@@ -391,7 +427,6 @@ export function signR2Request(params: {
     payloadHash,
   ].join('\n');
 
-  const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
   const stringToSign = [
     'AWS4-HMAC-SHA256',
     amzDate,
@@ -405,6 +440,7 @@ export function signR2Request(params: {
   const kSigning = hmacSha256(kService, 'aws4_request');
   const signature = crypto.createHmac('sha256', kSigning).update(stringToSign, 'utf8').digest('hex');
 
+  if (presign) return {url:'https://' + host + canonicalUri + '?' + canonicalQueryString + '&X-Amz-Signature=' + signature, headers:{}};
   const headers: Record<string, string> = {
     Authorization: `AWS4-HMAC-SHA256 Credential=${params.accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
     'x-amz-content-sha256': payloadHash,
@@ -553,7 +589,7 @@ function getGlobalSettings(): {
       enabled: envCfg.enabled,
       storeReferences: envCfg.storeReferences,
       storeUploads: envCfg.storeUploads,
-      deleteLocalAfterUpload: false,
+      deleteLocalAfterUpload: true,
       allocationStrategy: 'lowest_usage_ratio',
       safetyThresholdPercent: 95,
       autoFailover: true,
@@ -566,7 +602,7 @@ function getGlobalSettings(): {
     enabled: false,
     storeReferences: true,
     storeUploads: true,
-    deleteLocalAfterUpload: false,
+    deleteLocalAfterUpload: true,
     allocationStrategy: 'lowest_usage_ratio',
     safetyThresholdPercent: 95,
     autoFailover: true,
@@ -848,6 +884,12 @@ export function createR2Bucket(input: UpsertR2BucketInput): R2BucketPublic {
   return toBucketPublic(created);
 }
 
+function protectStoredObjects(bucketId?:number) {
+  const used = sqlite.prepare('SELECT 1 FROM r2_object_locations WHERE (? IS NULL OR bucket_id=?) LIMIT 1')
+    .get(bucketId ?? null,bucketId ?? null);
+  if (used) throw Object.assign(Error('有历史作品依赖该存储桶，请先迁移对象与索引。可单独暂停上传或清理。'),{status:409});
+}
+
 export function updateR2Bucket(id: number, input: UpsertR2BucketInput): R2BucketPublic {
   ensureR2StorageTable(sqlite);
   const existing = listR2Buckets().find((b) => b.id === id);
@@ -871,6 +913,8 @@ export function updateR2Bucket(id: number, input: UpsertR2BucketInput): R2Bucket
     priority: input.priority !== undefined && Number.isFinite(Number(input.priority)) ? Number(input.priority) : existing.priority,
   };
 
+  if (existing.isActive && (!next.isActive || existing.accountId!==next.accountId || existing.bucket!==next.bucket ||
+      existing.publicBaseUrl!==next.publicBaseUrl || existing.keyPrefix!==next.keyPrefix)) protectStoredObjects(id);
   const err = validateR2ConfigInput(next);
   if (err) throw Object.assign(new Error(err), { status: 400 });
 
@@ -904,6 +948,7 @@ export function updateR2Bucket(id: number, input: UpsertR2BucketInput): R2Bucket
 
 export function deleteR2Bucket(id: number): void {
   ensureR2StorageTable(sqlite);
+  protectStoredObjects(id);
   const res = sqlite.prepare('DELETE FROM r2_storage_buckets WHERE id = ?').run(id);
   if (!res.changes) throw Object.assign(new Error('R2 存储桶不存在'), { status: 404 });
   bucketCooldownUntil.delete(id);
@@ -982,6 +1027,7 @@ export function saveR2Config(input: UpdateR2ConfigInput): R2StoragePublicConfig 
   }
 
   const nextEnabled = input.enabled !== undefined ? Boolean(input.enabled) : currentSettings.enabled;
+  if (!nextEnabled && currentSettings.enabled) protectStoredObjects();
   const nextStoreRefs = input.storeReferences !== undefined ? Boolean(input.storeReferences) : currentSettings.storeReferences;
   const nextStoreUploads = input.storeUploads !== undefined ? Boolean(input.storeUploads) : currentSettings.storeUploads;
   const nextDeleteLocalAfterUpload = input.deleteLocalAfterUpload !== undefined
@@ -1162,10 +1208,11 @@ export async function refreshAllR2BucketsUsage(): Promise<{
   return { results };
 }
 
-function recordObjectLocation(relativePath: string, bucketId: number, publicUrl: string, sizeBytes: number) {
+function recordObjectLocation(relativePath: string, bucketId: number, publicUrl: string, sizeBytes: number, required=false) {
   try {
     ensureR2StorageTable(sqlite);
     const cleanRel = relativePath.replace(/^\/+/, '');
+    sqlite.prepare("DELETE FROM r2_verified_files WHERE relative_path=?").run(cleanRel);
     const previous = sqlite.prepare('SELECT bucket_id, size_bytes FROM r2_object_locations WHERE relative_path=?')
       .get(cleanRel) as { bucket_id: number; size_bytes: number } | undefined;
     sqlite
@@ -1184,16 +1231,36 @@ function recordObjectLocation(relativePath: string, bucketId: number, publicUrl:
         .run(sizeBytes - (previous?.bucket_id === bucketId ? previous.size_bytes : 0), previous?.bucket_id === bucketId ? 0 : 1, bucketId);
       invalidateR2ConfigCache();
     }
-  } catch {
+  } catch (error) {
+    if (required) throw error;
     // Non-critical location index update
   }
 }
 
+// Commit Worker-verified objects in the same transaction as their delivery index.
+export function indexEdgeObject(bucket:R2BucketRecord, key:string, size:number, digest:string) {
+  const url=buildR2PublicUrl(bucket.publicBaseUrl,buildR2ObjectKey(key,bucket.keyPrefix));
+  if (sqlite.prepare('SELECT 1 FROM r2_object_locations WHERE relative_path=?').get(key))
+    throw Error('R2 对象路径已存在');
+  recordObjectLocation(key,bucket.id,url,size,true);
+  sqlite.prepare('INSERT INTO r2_verified_files(relative_path,public_url,bucket_id,digest,size_bytes) VALUES(?,?,?,?,?)')
+    .run(key,url,bucket.id,digest,size);
+}
+
+// Stream large originals from the same immutable disk snapshot for signing and PUT.
+async function uploadSource(file:string,size:number) {
+  if (size < 8*1024**2) return fs.readFile(file);
+  const blob=await openAsBlob(file);
+  const digest=crypto.createHash('sha256');
+  for await (const chunk of blob.stream() as unknown as AsyncIterable<Uint8Array>) digest.update(chunk);
+  return {blob,length:blob.size,hash:digest.digest('hex')};
+}
+
 export async function uploadBufferToR2(
-  buffer: Buffer,
+  buffer: Buffer | { blob:Blob; length:number; hash:string },
   relativePath: string,
   contentType: string,
-  options: { cacheControl?: string; configOverride?: R2StorageConfig; bucketId?: number; timeoutMs?: number } = {},
+  options: { deferIndex?: boolean; createOnly?: boolean; cacheControl?: string; configOverride?: R2StorageConfig; bucketId?: number; timeoutMs?: number } = {},
 ): Promise<string> {
   const candidates: Array<{ bucketId: number; cfg: R2StorageConfig }> = [];
 
@@ -1261,7 +1328,7 @@ export async function uploadBufferToR2(
       secretAccessKey: cfg.secretAccessKey,
       bucket: cfg.bucket,
       objectKey,
-      body: buffer,
+      bodyHash: Buffer.isBuffer(buffer) ? sha256Hex(buffer) : buffer.hash,
       contentType: contentType || 'application/octet-stream',
       cacheControl: options.cacheControl || 'public, max-age=31536000, immutable',
     });
@@ -1269,17 +1336,22 @@ export async function uploadBufferToR2(
     try {
       const res = await fetch(signed.url, {
         method: 'PUT',
-        headers: signed.headers,
-        body: new Uint8Array(buffer),
+        headers: options.createOnly ? { ...signed.headers, 'If-None-Match': '*' } : signed.headers,
+        redirect: 'error',
+        body: Buffer.isBuffer(buffer) ? new Uint8Array(buffer) : buffer.blob,
         signal: AbortSignal.timeout(options.timeoutMs ?? 60_000),
       });
+      if (options.createOnly && res.status === 412) {
+        await res.body?.cancel();
+        return buildR2PublicUrl(cfg.publicBaseUrl, objectKey);
+      }
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
         throw new Error(`R2 上传失败 (HTTP ${res.status})${errText ? `: ${errText.slice(0, 180)}` : ''}`);
       }
       if (bucketId > 0) bucketCooldownUntil.delete(bucketId);
       const publicUrl = buildR2PublicUrl(cfg.publicBaseUrl, objectKey);
-      if (!options.configOverride && !relativePath.startsWith('_healthcheck/')) {
+      if (!options.deferIndex && !options.configOverride && !relativePath.startsWith('_healthcheck/')) {
         recordObjectLocation(relativePath, bucketId, publicUrl, buffer.length);
       }
       return publicUrl;
@@ -1317,43 +1389,147 @@ export async function deleteObjectFromR2(
   }).catch(() => {});
 }
 
-// Never remove input history: local replay, editing and channel adapters can read it from disk.
-const eligibleReplica = (rel: string) => rel.startsWith('uploads/') && !rel.startsWith('uploads/history-assets/')
+const eligibleReplica = (rel: string) => /^(uploads|reference-assets|media-previews)\//.test(rel)
   && !rel.includes('..') && !rel.endsWith('.tmp.mp4') && !rel.includes('\\');
 
-function mappedBucket(rel: string) {
-  const url = getConfirmedR2ObjectUrl(rel);
-  return url && listR2Buckets().find(b => b.isActive &&
-    buildR2PublicUrl(b.publicBaseUrl, buildR2ObjectKey(rel, b.keyPrefix)) === url) || undefined;
+export function mappedBucket(rel: string) {
+  const record = confirmedReplica(rel);
+  if (!record) return;
+  return historyBuckets().find(b => b.id === record.bucket_id &&
+    buildR2PublicUrl(b.publicBaseUrl, buildR2ObjectKey(rel, b.keyPrefix)) === record.public_url);
 }
 
-async function removeVerifiedCopy(file: string, rel: string, url: string, cfg: R2StorageConfig, allowed: () => boolean) {
+export function verifiedFile(key: string) {
+  if (!getGlobalSettings().enabled) return;
+  return sqlite.prepare('SELECT v.* FROM r2_verified_files v JOIN r2_object_locations o USING(relative_path,public_url,bucket_id,size_bytes) WHERE relative_path=?')
+    .get(key) as { public_url:string; digest:string; bucket_id:number; size_bytes:number } | undefined;
+}
+
+export async function indexEncryptedCopy(file:string,key:string,url:string,bytes:number) {
+  const bucket = historyBuckets().find(b=>buildR2PublicUrl(b.publicBaseUrl,buildR2ObjectKey(key,b.keyPrefix))===url);
+  if (!key.startsWith('sealed/') || !bucket) throw Error('无法确认私有文件存储桶');
+  await verifyReplica(file,url,signR2Request({...bucket,method:'GET',objectKey:buildR2ObjectKey(key,bucket.keyPrefix)}));
+  if (!confirmedReplica(key)) recordObjectLocation(key,bucket.id,url,bytes);
+  if (mappedBucket(key)?.id!==bucket.id || confirmedReplica(key)?.size_bytes!==bytes) throw Error('加密对象索引不可用');
+}
+
+export function signedOrigin(key: string, method:'GET'|'HEAD'='GET') {
+  const bucket = mappedBucket(key);
+  if (!bucket) return;
+  return signR2Request({ ...bucket, method, objectKey: buildR2ObjectKey(key, bucket.keyPrefix) });
+}
+
+const retained = new Map<string,number>();
+export function expireLeases() {
+  for (const key of retained.keys()) leased(key);
+}
+// Synchronous adapters read these files after asynchronous preflight. Renew the
+// short working copy lease on each access, including when the file already exists.
+export function retainWorkingCopy(key: string) {
+  retained.set(key, Date.now() + 30 * 60_000);
+}
+
+export function leased(key: string) {
+  if ((retained.get(key) || 0) > Date.now()) return true;
+  retained.delete(key);
+  return false;
+}
+
+export function r2CleanupEnabled() {
+  return getGlobalSettings().enabled && getGlobalSettings().deleteLocalAfterUpload;
+}
+
+function canMirror(key: string) {
+  return key.startsWith('reference-assets/') ? isR2ActiveForReferences() : isR2ActiveForUploads();
+}
+
+export function previewKey(file: string) {
+  return 'media-previews/' + path.basename(file);
+}
+
+async function removeVerifiedCopy(file: string, rel: string, url: string, cfg: R2StorageConfig,
+  allowed: () => boolean, managed = true, manual = false) {
   const objectKey = buildR2ObjectKey(rel, cfg.keyPrefix);
   if (buildR2PublicUrl(cfg.publicBaseUrl, objectKey) !== url) throw new Error('R2 地址已变化，已保留本地文件');
   const remove = await verifyReplica(file, url, signR2Request({
     method: 'GET', accountId: cfg.accountId, bucket: cfg.bucket, accessKeyId: cfg.accessKeyId,
     secretAccessKey: cfg.secretAccessKey, objectKey,
   }));
-  await preserveUploadPreview(file, rel);
-  await remove(allowed);
+  if (rel.startsWith('uploads/')) {
+    const preview = await preserveUploadPreview(file, rel);
+    if (managed && preview) {
+      // A poster must remain reachable even when the full-size video leaves disk.
+      await mirrorOne(preview, previewKey(preview), path.extname(preview) === '.jpg' ? 'image/jpeg' : 'image/webp',manual);
+      if (!verifiedFile(previewKey(preview))) throw Error('预览尚未验证，保留原件');
+    }
+  }
+  await remove(digest => {
+    if (leased(rel) || !allowed()) return false;
+    if (!managed) return true;
+    const bucket = mappedBucket(rel);
+    const record = confirmedReplica(rel);
+    if (!bucket || !record || record.public_url !== url || bucket.bucket !== cfg.bucket ||
+        bucket.accountId !== cfg.accountId || record.size_bytes <= 0) return false;
+    sqlite.prepare('INSERT OR REPLACE INTO r2_verified_files(relative_path,public_url,bucket_id,digest,size_bytes) VALUES(?,?,?,?,?)')
+      .run(rel, url, bucket.id, digest, record.size_bytes);
+    return true;
+  });
 }
 
-let mirrorQueue = Promise.resolve();
-export function mirrorFileToR2InBackground(localPath: string, relativePath: string, contentType: string): void {
-  if (!isR2ActiveForUploads()) return;
-  mirrorQueue = mirrorQueue.then(async () => {
-    if (!isR2ActiveForUploads()) return;
-    const url = await uploadBufferToR2(await fs.readFile(localPath), relativePath, contentType);
-    if (!getGlobalSettings().deleteLocalAfterUpload || !eligibleReplica(relativePath)) return;
-    const bucket = mappedBucket(relativePath);
-    if (!bucket) throw new Error('未确认 R2 存储桶和文件索引，保留本地副本');
-    await removeVerifiedCopy(localPath, relativePath, url,
-      { ...bucket, enabled: true, storeUploads: true, storeReferences: true },
-      () => getGlobalSettings().deleteLocalAfterUpload && isR2ActiveForUploads()
-        && getConfirmedR2ObjectUrl(relativePath) === url && mappedBucket(relativePath)?.id === bucket.id);
-  }).catch(err => {
-    console.warn('[r2] 同步或校验失败，保留本地副本', err instanceof Error ? err.message : 'unknown');
+async function mirrorOne(file:string, key:string, mime:string, manual=false) {
+  const enabled = () => manual ? getGlobalSettings().enabled && !backfillStopRequested : canMirror(key);
+  const cleanup = () => manual ? enabled() : r2CleanupEnabled();
+  if (!enabled() || !eligibleReplica(key) || (leased(key) && verifiedFile(key))) return;
+  const stat = await fs.lstat(file);
+  if (!stat.isFile() || !stat.size) throw Error('本地文件无效');
+  const known = getConfirmedR2ObjectUrl(key);
+  const cleanNow = cleanup() && !leased(key);
+  if (known && !cleanNow) return;
+  const existingBucket = known ? mappedBucket(key) : undefined;
+  if (existingBucket) {
+    const cfg={...existingBucket,enabled:true,storeReferences:true,storeUploads:true};
+    if (!await objectExistsInR2(key,cfg)) {
+      const saved=verifiedFile(key);
+      const source=await uploadSource(file,stat.size);
+      const digest=Buffer.isBuffer(source)?sha256Hex(source):source.hash;
+      if (!saved || saved.digest!==digest) throw Error('原存储对象缺失且无法确认本地内容，保留待核对');
+      await uploadBufferToR2(source,key,mime,{createOnly:true,configOverride:cfg,timeoutMs:120000});
+    }
+  }
+  const url = known || await uploadBufferToR2(await uploadSource(file,stat.size),key,mime,{
+    createOnly:true,timeoutMs:120000,deferIndex:true,
   });
+  const bucket = known ? existingBucket : historyBuckets().find(b=>
+    buildR2PublicUrl(b.publicBaseUrl,buildR2ObjectKey(key,b.keyPrefix))===url);
+  if (!bucket) throw Error('原存储桶不可用，保留本地副本');
+  const publish = () => {
+    if (!enabled()) return false;
+    if (!getConfirmedR2ObjectUrl(key)) recordObjectLocation(key,bucket.id,url,stat.size);
+    return confirmedReplica(key)?.size_bytes===stat.size && getConfirmedR2ObjectUrl(key)===url
+      && mappedBucket(key)?.id===bucket.id;
+  };
+  if (!cleanNow) {
+    await verifyReplica(file,url,signR2Request({...bucket,method:'GET',objectKey:buildR2ObjectKey(key,bucket.keyPrefix)}));
+    publish();
+    return;
+  }
+  await removeVerifiedCopy(file,key,url,{...bucket,enabled:true,storeUploads:true,storeReferences:true},
+    () => cleanup() && publish());
+}
+
+const inFlight = new Map<string,Promise<void>>();
+let mirrorQueue = Promise.resolve();
+export function mirrorFileToR2InBackground(file: string, key: string, mime: string): Promise<void> {
+  if (!canMirror(key)) return Promise.resolve();
+  const current = inFlight.get(key);
+  if (current) return current;
+  const task = mirrorQueue.then(() => mirrorOne(file,key,mime)).catch(err => {
+    if (err?.code !== 'ENOENT') console.warn('[r2] 同步或校验失败，保留本地副本等待补传',
+      String(err?.message || 'unknown').split('<')[0].replace(/https?:\/\/\S+/g,'[url]').slice(0,140));
+  }).finally(() => inFlight.delete(key));
+  inFlight.set(key,task);
+  mirrorQueue = task;
+  return task;
 }
 
 /**
@@ -1370,10 +1546,9 @@ export function confirmedReplica(relativePath: string) {
   if (!settings.enabled) return null;
   const cleanRel = relativePath.replace(/^\/+/, '');
   try {
-    ensureR2StorageTable(sqlite);
     const located = sqlite
-      .prepare('SELECT public_url, size_bytes FROM r2_object_locations WHERE relative_path = ?')
-      .get(cleanRel) as { public_url: string; size_bytes: number } | undefined;
+      .prepare('SELECT public_url, size_bytes, bucket_id FROM r2_object_locations WHERE relative_path = ?')
+      .get(cleanRel) as { public_url: string; size_bytes: number; bucket_id: number } | undefined;
     return located || null;
   } catch {
     return null;
@@ -1382,7 +1557,7 @@ export function confirmedReplica(relativePath: string) {
 
 // Historical reads do not consume new quota, including on buckets above the write watermark.
 export function historyBuckets() {
-  return getGlobalSettings().enabled ? listR2Buckets().filter(b => b.isActive && isR2BucketConfigured(b)) : [];
+  return getGlobalSettings().enabled ? getOrderedWritableR2Buckets(0) : [];
 }
 
 export function getR2FallbackUrl(relativePath: string): string | null {
@@ -1390,7 +1565,6 @@ export function getR2FallbackUrl(relativePath: string): string | null {
   if (!settings.enabled) return null;
   const cleanRel = relativePath.replace(/^\/+/, '');
   try {
-    ensureR2StorageTable(sqlite);
     const located = sqlite
       .prepare('SELECT public_url FROM r2_object_locations WHERE relative_path = ?')
       .get(cleanRel) as { public_url: string } | undefined;
@@ -1534,7 +1708,8 @@ export async function testR2Connection(override?: UpdateR2ConfigInput & { bucket
   }
 }
 
-const BACKFILL_MIME_BY_EXT: Record<string, string> = {
+export const BACKFILL_MIME_BY_EXT: Record<string, string> = {
+  '.m4v': 'video/mp4', '.mkv': 'video/x-matroska', '.tif': 'image/tiff', '.tiff': 'image/tiff', '.flac': 'audio/flac',
   '.mp4': 'video/mp4',
   '.webm': 'video/webm',
   '.mov': 'video/quicktime',
@@ -1591,7 +1766,7 @@ let backfillJob: R2BackfillJobStatus = {
 };
 let backfillStopRequested = false;
 
-async function collectUploadFiles(rootDir: string): Promise<Array<{ fullPath: string; relPath: string; size: number; mtimeMs: number }>> {
+export async function collectUploadFiles(rootDir: string): Promise<Array<{ fullPath: string; relPath: string; size: number; mtimeMs: number }>> {
   const results: Array<{ fullPath: string; relPath: string; size: number; mtimeMs: number }> = [];
   const walk = async (dir: string) => {
     let entries;
@@ -1651,7 +1826,9 @@ export async function objectExistsInR2(
     headers: signed.headers,
     signal: AbortSignal.timeout(15_000),
   });
-  return res.ok;
+  if (res.status === 404) return false;
+  if (!res.ok) throw new Error('R2 对象查询失败 HTTP ' + res.status);
+  return true;
 }
 
 export function getR2BackfillStatus(): R2BackfillJobStatus {
@@ -1718,6 +1895,8 @@ export async function runR2BackfillSync(options: {
       const contentType = BACKFILL_MIME_BY_EXT[ext] || 'application/octet-stream';
 
       try {
+        if (!options.configOverride && confirmedReplica(file.relPath) && !mappedBucket(file.relPath))
+          throw Error('原桶不可用，保留原索引与本地文件');
         const targetBucket = options.configOverride ? null : mappedBucket(file.relPath) ?? selectWritableR2Bucket(file.size);
         const cfgForCheck: R2StorageConfig | undefined = options.configOverride
           ?? (targetBucket
@@ -1740,8 +1919,10 @@ export async function runR2BackfillSync(options: {
         if (confirmedOnR2) {
           backfillJob.skipped += 1;
         } else {
-          const buf = await fs.readFile(file.fullPath);
+          const buf = await uploadSource(file.fullPath,file.size);
           publicUrl = await uploadBufferToR2(buf, file.relPath, contentType, {
+            createOnly: true,
+            deferIndex: deleteLocalAfterUpload && eligibleReplica(file.relPath) && file.mtimeMs <= cutoffMs,
             configOverride: options.configOverride,
             bucketId: targetBucket?.id,
             timeoutMs: 120_000,
@@ -1755,11 +1936,11 @@ export async function runR2BackfillSync(options: {
             if (backfillStopRequested) return false;
             if (options.configOverride) return true;
             if (!targetBucket || !getGlobalSettings().enabled) return false;
-            if (!getConfirmedR2ObjectUrl(file.relPath) && confirmedOnR2) {
+            if (!getConfirmedR2ObjectUrl(file.relPath)) {
               recordObjectLocation(file.relPath, targetBucket.id, publicUrl, file.size);
             }
-            return getConfirmedR2ObjectUrl(file.relPath) === publicUrl && mappedBucket(file.relPath)?.id === targetBucket.id;
-          });
+            return confirmedReplica(file.relPath)?.size_bytes === file.size && getConfirmedR2ObjectUrl(file.relPath) === publicUrl && mappedBucket(file.relPath)?.id === targetBucket.id;
+          }, !options.configOverride,true);
           backfillJob.deletedLocal += 1;
           backfillJob.bytesFreed += file.size;
         }

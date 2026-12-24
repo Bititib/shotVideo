@@ -90,6 +90,7 @@ async function materialize(source: string, target: string, kind: MediaKind, maxB
 
   const localResource = uploadPath(source);
   if (localResource) {
+    await (await import('./r2WorkingFiles.js')).ensureWorkingFile(localResource);
     const root = await fs.realpath(path.resolve('data/uploads'));
     const relative = localResource.replace(/^\/uploads\//, '');
     const candidate = await fs.realpath(path.resolve(root, relative));

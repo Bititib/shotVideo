@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { edgeEnabled, transferImage } from '../services/r2Edge.js';
 import { publishReferenceUrl } from '../services/publicReferenceService.js';
 import { activeWebImages, finishWebImages, openAiImageReceipt, webImageCredential, type WebImageSlot } from '../services/webImageResults.js';
 import { publicGenerationError, publicGenerationEvent } from '../../shared/generationMessages.js';
@@ -204,7 +206,16 @@ export async function localizeGeneratedImage(
 ): Promise<string> {
   if (!sourceUrl) throw new Error('上游未返回图片 URL');
   const siteBase = publicBaseUrl(req);
+  const direct = async (source:string|Buffer, headers?:HeadersInit) => {
+    const uploaded = registerUpload(await transferImage(prefix.replace(/[^a-zA-Z0-9_-]/g,'_'),source,headers));
+    return options?.relative ? uploaded.replace(/^\/uploads\//,'/api/uploads/') : siteBase+uploaded;
+  };
   if (sourceUrl.startsWith('data:')) {
+    if (edgeEnabled()) {
+      const match=/^data:image\/[\w.+-]+;base64,([a-zA-Z0-9+/=\s]+)$/.exec(sourceUrl);
+      if (!match) throw Error('上游图片编码无效');
+      return direct(Buffer.from(match[1],'base64'));
+    }
     const publicUrl = convertBase64ToPublicUrl(sourceUrl, prefix, req, true);
     const pathname = new URL(publicUrl, siteBase).pathname;
     return options?.relative ? pathname.replace(/^\/uploads\//, '/api/uploads/') : `${siteBase}${pathname}`;
@@ -227,6 +238,7 @@ export async function localizeGeneratedImage(
   const absoluteSource = new URL(sourceUrl, channel?.baseUrl || siteBase);
   if (!['http:', 'https:'].includes(absoluteSource.protocol)) throw new Error('不支持的图片 URL 协议');
   const headers = imageSourceHeaders(absoluteSource,channel);
+  if (edgeEnabled()) return direct(absoluteSource.href,headers);
   const response = await fetch(absoluteSource, {
     headers,
     signal: AbortSignal.timeout(60_000),
@@ -275,6 +287,7 @@ router.get('/download', authMiddleware, async (req: TierRequest, res: Response) 
       const {imageResource,deliverImage}=await import('../services/historyImageRestore.js');
       if (imageResource(resource)) {
         const name=typeof req.query.filename==='string' ? path.basename(req.query.filename).replace(/[^\w.\-\u4e00-\u9fff]/g,'_') : '';
+        if (await (await import('../services/r2Delivery.js')).redirectMedia(req,res,resource.slice(1),name || 'generated-image'+path.extname(resource))) return;
         try { await deliverImage(resource,res,name || 'generated-image.png'); }
         catch { if (!res.headersSent) res.status(502).json({error:'图片原件暂不可用，请稍后重试'}); else res.destroy(); }
         return;
@@ -295,6 +308,13 @@ router.get('/download', authMiddleware, async (req: TierRequest, res: Response) 
       } catch { /* public signed URLs do not require the channel key */ }
     }
 
+    if (edgeEnabled() && !resource && requestUrl.protocol==='https:') {
+      const key=createHash('sha256').update(JSON.stringify([req.userId,rawUrl])).digest('hex');
+      const file=await transferImage('original_image_'+key,requestUrl.href,headers);
+      const name=typeof req.query.filename==='string'?path.basename(req.query.filename):'generated-image'+path.extname(file);
+      if (await (await import('../services/r2Delivery.js')).redirectMedia(req,res,file.slice(1),name)) return;
+      throw Error('R2 图片暂不可用');
+    }
     const upstream = await fetch(uploadPath(rawUrl) ? issueUploadUrl(rawUrl,publicBaseUrl(req)) : requestUrl, {
       headers,
       signal: AbortSignal.timeout(60_000),

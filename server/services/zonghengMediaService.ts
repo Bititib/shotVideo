@@ -29,6 +29,7 @@ async function readMedia(source: string, kind: ZonghengMediaKind, options: Zongh
       if (options.publicBaseUrl && url.origin === new URL(options.publicBaseUrl).origin && /^\/(?:api\/)?uploads\//.test(url.pathname)) local = url.pathname;
       else return { url: publicUrl(source) };
     }
+    if (!options.uploadsRoot) await (await import('./r2WorkingFiles.js')).ensureWorkingFile(decodeURIComponent(local.split("?")[0]));
     const root = await fs.realpath(options.uploadsRoot || path.resolve('data/uploads'));
     const candidate = path.resolve(root, decodeURIComponent(local.split('?')[0].replace(/^\/(?:api\/)?uploads\//,'')));
     if (!candidate.startsWith(root + path.sep)) throw new Error('素材路径不安全');

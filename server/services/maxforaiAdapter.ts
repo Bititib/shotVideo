@@ -1,3 +1,4 @@
+import { mediaFetch } from './mediaTransport.js';
 import { randomUUID } from 'node:crypto';
 import {
   inferMaxforaiKind,
@@ -269,7 +270,7 @@ export async function fetchMaxforaiVideoContent(c: ChannelLike, id: string, resu
     ? resultUrl
     : `${base}/v1/videos/${encodeURIComponent(id)}/content`;
   const sameOrigin = new URL(targetUrl).origin === baseOrigin;
-  const response = await fetch(targetUrl, {
+  const response = await mediaFetch(targetUrl, {
     method: 'GET',
     headers: sameOrigin ? { Authorization: `Bearer ${c.apiKey.trim()}` } : undefined,
     signal: AbortSignal.timeout(300_000),

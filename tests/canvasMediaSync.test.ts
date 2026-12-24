@@ -43,7 +43,7 @@ describe('durable media cloud sync',()=>{
     expect(mergeUploadedMedia(current,sent,undefined)).toBe(current);
   });
   it('uploads reused bytes once and persists stable media references without mutating local fallback',async()=>{
-    const post=vi.spyOn(api,'post').mockResolvedValue({url:'/api/media/example'});
+    const post=vi.spyOn(api,'post').mockResolvedValue({enabled:true,media:{url:'/api/media/example'}});
     const put=vi.spyOn(api,'put').mockResolvedValue({revision:4});
     const original=sample();const saved=await saveCloudWorkspace(original);
     expect(post).toHaveBeenCalledTimes(1);

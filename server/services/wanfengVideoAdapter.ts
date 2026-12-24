@@ -1,3 +1,4 @@
+import { mediaFetch } from './mediaTransport.js';
 import { createHash } from 'node:crypto';
 import { wanfengBaseUrl, wanfengVideoLimits } from '../../shared/wanfengVideo.js';
 import { diagnosticJson, responseDiagnostic, transportDiagnostic, upstreamDiagnostic } from './upstreamDiagnostic.js';
@@ -124,12 +125,12 @@ export async function fetchWanfengVideoContent(channel: Channel, id: string, sou
   const direct = deliveryUrl(source);
   if (direct && direct !== content) {
     try {
-      const response = await fetch(direct, { redirect: 'error', signal: AbortSignal.timeout(30_000) });
+      const response = await mediaFetch(direct, { redirect: 'error', signal: AbortSignal.timeout(30_000) });
       if (response.ok) return response;
       await response.body?.cancel();
     } catch { /* Fall back to the original task's authenticated download. */ }
   }
-  let response = await fetch(content, {
+  let response = await mediaFetch(content, {
     headers: { Authorization: 'Bearer ' + channel.apiKey }, redirect: 'manual', signal: AbortSignal.timeout(300_000),
   });
   if ([301, 302, 303, 307, 308].includes(response.status)) {
@@ -137,7 +138,7 @@ export async function fetchWanfengVideoContent(channel: Channel, id: string, sou
     await response.body?.cancel();
     const redirected = location && deliveryUrl(new URL(location, content).href);
     if (!redirected || redirected === content) throw new Error('晚风下载返回了未确认的重定向地址');
-    response = await fetch(redirected, { redirect: 'error', signal: AbortSignal.timeout(300_000) });
+    response = await mediaFetch(redirected, { redirect: 'error', signal: AbortSignal.timeout(300_000) });
   }
   if (!response.ok) throw new Error(await responseDiagnostic('晚风', '下载', response, channel.apiKey));
   return response;

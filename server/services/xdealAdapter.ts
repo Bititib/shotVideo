@@ -1,3 +1,4 @@
+import { mediaFetch } from './mediaTransport.js';
 import {
   XDEAL_BASE_URL,
   XDEAL_CHANNEL_TYPE,
@@ -358,7 +359,7 @@ export async function fetchXdealContent(c: ChannelLike, id: string, resultUrl: s
     ? resultUrl
     : `${base}/v1/videos/${encodeURIComponent(id)}/content`;
   const sameOrigin = new URL(targetUrl).origin === baseOrigin;
-  const response = await fetch(targetUrl, {
+  const response = await mediaFetch(targetUrl, {
     method: 'GET',
     headers: sameOrigin ? { Authorization: `Bearer ${cleanApiKey(c.apiKey)}` } : undefined,
     signal: AbortSignal.timeout(300_000),

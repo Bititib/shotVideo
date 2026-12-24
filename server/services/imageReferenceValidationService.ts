@@ -148,6 +148,7 @@ export async function validateAndNormalizeImageReferences(
 
       const localPath = resolveLocalUpload(source, trustedOrigins);
       if (localPath) {
+        await (await import('./r2WorkingFiles.js')).ensureWorkingFile('/uploads/'+path.relative(path.resolve('data/uploads'),localPath).split(path.sep).join('/'));
         if (!fs.existsSync(localPath) || !fs.statSync(localPath).isFile()) throw new Error('服务器中的图片文件不存在');
         const stat = fs.statSync(localPath);
         if (stat.size === 0) throw new Error('服务器中的图片文件为空');

@@ -1,3 +1,4 @@
+import { mediaFetch } from './mediaTransport.js';
 import { SNUMOM_WAN_NSFW_MODEL, SNUMOM_OUTPUT_ONLY_MODELS, snumomOutputOnlySpec, isSnumomWanVideoModel } from '../../shared/snumomWanNsfw.js';
 import { isRetiredVideoModel, RETIRED_VIDEO_MODEL_MESSAGE } from '../../shared/retiredVideoModels.js';
 import { SNUMOM_MUSE_MODEL, SNUMOM_MUSE_RATIOS } from '../../shared/snumomMuse.js';
@@ -344,7 +345,7 @@ export function extractSnumomTaskId(
 export async function fetchSnumomVideoContent(channel: {baseUrl:string; apiKey:string}, taskId:string) {
   const url = snumomContentUrl(channel.baseUrl, taskId);
   const signal = AbortSignal.timeout(300_000);
-  const response = await fetch(url, {headers:{Authorization:'Bearer '+channel.apiKey}, redirect:'manual', signal});
+  const response = await mediaFetch(url, {headers:{Authorization:'Bearer '+channel.apiKey}, redirect:'manual', signal});
   if (![301,302,303,307,308].includes(response.status)) return response;
   const location = response.headers.get('location');
   await response.body?.cancel();
@@ -352,7 +353,7 @@ export async function fetchSnumomVideoContent(channel: {baseUrl:string; apiKey:s
   const target = new URL(location,url);
   if (target.protocol !== 'https:' || target.username || target.password) throw new Error('snumom 视频成品重定向地址无效');
   // Even a same-origin signed object must not inherit the channel's Authorization.
-  return fetch(target.href,{signal});
+  return mediaFetch(target.href,{signal});
 }
 
 export function snumomContentUrl(baseUrl: string, taskId: string): string {

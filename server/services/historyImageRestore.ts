@@ -164,7 +164,7 @@ export async function ensureHistoryImage(resource:string,skipPublic=false) {
   if (!imageResource(resource)) return;
   const target=path.resolve('data',resource.slice(1));
   if (fs.existsSync(target)) return;
-  // Archived inputs are not evicted by the R2 cleanup policy.
+  // Archived inputs may have no generated content record.
   if (resource.startsWith('/uploads/history-assets/') && !confirmedReplica(resource.slice(1))) return;
   if (pending.has(resource)) return pending.get(resource);
   if (queue.length>=64 || (failed.get(resource)||0)>Date.now()) throw Error('图片原件暂不可用，请稍后重试');
@@ -239,6 +239,9 @@ export const historyImageRead:RequestHandler=async(req,res,next)=>{
   if(!['GET','HEAD'].includes(req.method)) return next();
   const resource=uploadPath(req.originalUrl);
   if(!resource || !imageResource(resource)) return next();
-  try { await deliverImage(resource,res); }
+  try {
+    if (await (await import('./r2Delivery.js')).redirectMedia(req,res,resource.slice(1))) return;
+    await deliverImage(resource,res);
+  }
   catch { if(!res.headersSent) res.status(404).end(); else res.destroy(); }
 };

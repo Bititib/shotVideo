@@ -1,3 +1,4 @@
+import { directReferences } from './directMedia';
 import { generationRequestId, notifyUndo } from './generationUndo';
 import { publicGenerationEvent } from '../../../shared/generationMessages';
 import { requestModelList, isGenerationModel } from './modelListRequest';
@@ -124,16 +125,24 @@ export function generateVideo(
   const controller = new AbortController();
   const token = localStorage.getItem('token');
 
-  fetch('/api/video/generate', {
+  let submitting=false;
+  directReferences(params,controller.signal).then(prepared=>{
+    if (localStorage.getItem('token')!==token) throw Error('登录状态已变化，请重新提交');
+    submitting=true;
+    return prepared;
+  }).catch(error=>{
+    if (!controller.signal.aborted) emit({type:'error',message:error.message});
+    throw error;
+  }).then(prepared=>fetch('/api/video/generate', {
     method: 'POST',
     headers: {
       'X-Generation-Request-Id': generationRequestId(),
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
     },
-    body: JSON.stringify(params),
+    body: JSON.stringify(prepared),
     signal: controller.signal,
-  })
+  }))
     .then(async (response) => {
       if (!response.ok) {
         const err = await response.json().catch(() => ({}));
@@ -172,7 +181,7 @@ export function generateVideo(
       }
     })
     .catch((err) => {
-      if (err.name !== 'AbortError') {
+      if (submitting && err.name !== 'AbortError') {
         // 网络闪断或连接中断时，触发 close 事件提升为后台轮询，防止硬报错误导用户
         emit({ type: 'close' });
       }

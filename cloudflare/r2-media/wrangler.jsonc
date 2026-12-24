@@ -1,0 +1,28 @@
+{
+  "name": "r2-media",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-04-01",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "observability": {
+    "enabled": false
+  },
+  "r2_buckets": [
+    {
+      "binding": "STORE_1",
+      "bucket_name": "replace-public-bucket"
+    },
+    {
+      "binding": "PRIVATE",
+      "bucket_name": "replace-private-bucket"
+    }
+  ],
+  "vars": {
+    "BUCKETS": {
+      "replace-account-id/replace-public-bucket": "STORE_1"
+    }
+  },
+  "workers_dev": true,
+  "preview_urls": false
+}

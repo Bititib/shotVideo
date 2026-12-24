@@ -1,3 +1,4 @@
+import { verifiedFile } from './r2StorageService.js';
 import { publishReferenceUrl } from './publicReferenceService.js';
 import fs from 'fs';
 import path from 'path';
@@ -70,6 +71,7 @@ function localUploadPath(pathname: string, uploadsRoot: string): string {
   const root = path.resolve(uploadsRoot);
   const resolved = path.resolve(root, relativePath);
   if (resolved === root || !resolved.startsWith(`${root}${path.sep}`)) throw new Error('素材路径不安全');
+  if (!fs.existsSync(resolved) && root===path.resolve('data/uploads') && verifiedFile(pathname.slice(1))) return resolved;
   if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) throw new Error('服务器中的素材文件不存在');
   if (fs.statSync(resolved).size === 0) throw new Error('服务器中的素材文件为空');
   return resolved;

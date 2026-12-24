@@ -1,3 +1,4 @@
+import { musicDeliveryFile, redirectMusic } from '../services/r2PrivateFiles.js';
 import { Router } from 'express';
 import { authMiddleware, type AuthRequest } from '../middleware/auth.js';
 import { tierMiddleware, type TierRequest } from '../middleware/tier.js';
@@ -17,13 +18,14 @@ for(const scope of ['history','org'] as const) {
       res.json(musicContentResults(Number(req.params.contentId),req.userId!,scope));
     }catch(e){next(e);}
   });
-  router.get('/'+scope+'/:contentId/file',(req:AuthRequest,res,next)=>{
+  router.get('/'+scope+'/:contentId/file',async (req:AuthRequest,res,next)=>{
     try {
       if(!/^[1-9]\d*$/.test(req.params.contentId))return res.status(400).json({error:'音乐记录编号无效'});
       if(req.query.result_id!==undefined && (typeof req.query.result_id!=='string'||!req.query.result_id))return res.status(400).json({error:'音乐结果编号无效'});
       const file=musicHistoryFile(Number(req.params.contentId),req.userId!,req.query.result_id as string|undefined,scope);
       res.setHeader('Cache-Control','private, no-store');res.setHeader('X-Content-Type-Options','nosniff');
-      res.type('audio/mpeg').sendFile(file,{cacheControl:false},error=>{if(error)next(error);});
+      if (redirectMusic(res,file)) return;
+      res.type('audio/mpeg').sendFile(await musicDeliveryFile(file),{cacheControl:false},error=>{if(error)next(error);});
     }catch(e){next(e);}
   });
 }
@@ -42,12 +44,12 @@ router.post('/',tierMiddleware('music'),(req:TierRequest,res,next)=>{
   }catch(e){next(e);}
 });
 router.get('/',(req:AuthRequest,res,next)=>{try{res.json(listMusicTasks({userId:req.userId}));}catch(e){next(e);}});
-router.get('/:id/results/:resultId/file',(req:AuthRequest,res,next)=>{
-  try{res.setHeader('Cache-Control','private, no-store');res.type('audio/mpeg').sendFile(musicFile(req.params.id,{userId:req.userId},req.params.resultId));}
+router.get('/:id/results/:resultId/file',async (req:AuthRequest,res,next)=>{
+  try{res.setHeader('Cache-Control','private, no-store');const file=musicFile(req.params.id,{userId:req.userId},req.params.resultId);if (redirectMusic(res,file)) return;res.type('audio/mpeg').sendFile(await musicDeliveryFile(file));}
   catch(e){next(e);}
 });
-router.get('/:id/file',(req:AuthRequest,res,next)=>{
-  try{res.setHeader('Cache-Control','private, no-store');res.type('audio/mpeg').sendFile(musicFile(req.params.id,{userId:req.userId}));}
+router.get('/:id/file',async (req:AuthRequest,res,next)=>{
+  try{res.setHeader('Cache-Control','private, no-store');const file=musicFile(req.params.id,{userId:req.userId});if (redirectMusic(res,file)) return;res.type('audio/mpeg').sendFile(await musicDeliveryFile(file));}
   catch(e){next(e);}
 });
 router.get('/by-request/:key',(req:AuthRequest,res,next)=>{try{res.json(getMusicTaskByRequest(req.params.key,{userId:req.userId}));}catch(e){next(e);}});

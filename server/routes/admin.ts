@@ -1,3 +1,4 @@
+import { edgeEnabled, requireStorageReady } from '../services/r2Edge.js';
 import { readDiskCapacity } from '../services/diskCapacity.js';
 import fundLedgerRoutes from './fundLedger.js';
 import { withFundContext } from '../db/fundLedger.js';
@@ -18,6 +19,7 @@ import {
   getLocalUploadsSummary,
   getR2BackfillStatus,
   getR2PublicConfig,
+  listR2Buckets,
   refreshAllR2BucketsUsage,
   refreshR2BucketUsage,
   saveR2Config,
@@ -25,6 +27,8 @@ import {
   stopR2BackfillJob,
   testR2Connection,
   updateR2Bucket,
+  type R2BucketRecord,
+  type UpsertR2BucketInput,
 } from '../services/r2StorageService.js';
 import { UserModelSettingsService } from '../services/userModelSettingsService.js';
 import { OrgService } from '../services/orgService.js';
@@ -301,9 +305,32 @@ router.get('/storage/r2', async (_req: AuthRequest, res: Response) => {
   }
 });
 
+// Verify the proposed bindings before any database write. Saving an inactive
+// bucket or adjusting quota/priority alone must not depend on the Worker.
+async function checkBucketChange(input: UpsertR2BucketInput, current?: R2BucketRecord, enabling = false) {
+  if (!enabling && !edgeEnabled()) return;
+  const active = input.isActive === undefined ? current?.isActive ?? true : Boolean(input.isActive);
+  const accountId = input.accountId === undefined ? current?.accountId : String(input.accountId).trim();
+  const bucket = input.bucket === undefined ? current?.bucket : String(input.bucket).trim();
+  const changed = !current?.isActive || accountId !== current.accountId || bucket !== current.bucket;
+  if (!enabling && (!active || !changed)) return;
+  const target = active && accountId && bucket ? {accountId, bucket, replaces: current?.id} : undefined;
+  try {
+    await requireStorageReady({target});
+  } catch (error) {
+    throw Object.assign(error as Error, {status: 400});
+  }
+}
+
 router.put('/storage/r2', async (req: AuthRequest, res: Response) => {
   try {
-    const updated = saveR2Config(req.body || {});
+    const input = req.body || {};
+    const enabling = Boolean(input.enabled) && !edgeEnabled();
+    // The legacy single-bucket endpoint updates the first bucket by priority.
+    if (enabling || input.accountId !== undefined || input.bucket !== undefined) {
+      await checkBucketChange({accountId: input.accountId, bucket: input.bucket}, listR2Buckets()[0], enabling);
+    }
+    const updated = saveR2Config(input);
     res.json({ message: 'R2 存储配置已保存', config: updated });
   } catch (err: any) {
     res.status(err.status || 500).json({ error: err.message || '保存 R2 存储配置失败' });
@@ -321,6 +348,7 @@ router.post('/storage/r2/test', async (req: AuthRequest, res: Response) => {
 
 router.post('/storage/r2/buckets', async (req: AuthRequest, res: Response) => {
   try {
+    await checkBucketChange(req.body || {});
     const bucket = createR2Bucket(req.body || {});
     res.status(201).json({ message: 'R2 存储桶已添加', bucket, config: getR2PublicConfig() });
   } catch (err: any) {
@@ -332,6 +360,9 @@ router.put('/storage/r2/buckets/:id', async (req: AuthRequest, res: Response) =>
   try {
     const id = parseInt(req.params.id, 10);
     if (!Number.isFinite(id)) return res.status(400).json({ error: '无效的桶 ID' });
+    const existing = listR2Buckets().find(b => b.id === id);
+    if (!existing) return res.status(404).json({error: 'R2 存储桶不存在'});
+    await checkBucketChange(req.body || {}, existing);
     const bucket = updateR2Bucket(id, req.body || {});
     res.json({ message: 'R2 存储桶已更新', bucket, config: getR2PublicConfig() });
   } catch (err: any) {

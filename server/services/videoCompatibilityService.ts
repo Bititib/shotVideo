@@ -141,7 +141,11 @@ export async function cacheVideoForDelivery(url: string, headers: Record<string,
         fs.renameSync(temp, source);
       } finally { fs.rmSync(temp, { force: true }); }
     }
-    return prepareVideoForDelivery(source);
+    const ready = await prepareVideoForDelivery(source);
+    // Renew the disposable cache before returning a path for an archive ticket.
+    const now = new Date();
+    await fs.promises.utimes(ready,now,now).catch(()=>{});
+    return ready;
   })();
   remoteLocks.set(hash, pending);
   try { return await pending; } finally { remoteLocks.delete(hash); }

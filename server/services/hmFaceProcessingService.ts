@@ -282,6 +282,7 @@ async function loadSource(source: string, publicBaseUrl?: string): Promise<Buffe
   }
   const localUploadPath = resolveHmLocalUploadPath(source, publicBaseUrl);
   if (localUploadPath) {
+    await (await import('./r2WorkingFiles.js')).ensureWorkingFile('/uploads/'+path.relative(path.resolve('data/uploads'),localUploadPath).split(path.sep).join('/'));
     if (!fs.existsSync(localUploadPath)) throw new Error('人物图片在服务器中不存在，请重新上传');
     return fs.readFileSync(localUploadPath);
   }
@@ -380,6 +381,7 @@ export async function processHmFaceImage(source: string, options: {
   const safeKey = String(options.outputKey || crypto.randomUUID()).replace(/[^a-zA-Z0-9_-]/g, '_');
   const filename = `hm_face_${safeKey}.jpg`;
   fs.writeFileSync(path.join(uploadDir, filename), output);
+  void import('./r2StorageService.js').then(m=>m.mirrorFileToR2InBackground(path.join(uploadDir,filename),'uploads/'+filename,m.BACKFILL_MIME_BY_EXT[path.extname(filename)]));
   const relativeUrl = `/uploads/${filename}`;
   return {
     // Keep the persisted reference compact and stable. The HM adapter reads

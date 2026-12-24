@@ -1,3 +1,4 @@
+import { directMedia } from '../api/directMedia';
 import CachedVideo from '../components/CachedVideo';
 import { getCachedVideoModels } from '../api/video';
 import { isZhiyingVideoModel, zhiyingVideoDisplayName } from '../../../shared/zhiyingVideo';
@@ -637,13 +638,17 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
           let src = image.dataUrl;
           if (persist && image.blob) {
             try {
-              const response = await fetch('/api/media/image?filename=' + encodeURIComponent(file.name), {
-                method: 'POST', redirect: 'error', body: image.blob, headers: { Authorization: 'Bearer ' + session.token },
-                signal: AbortSignal.timeout(60000),
-              });
-              if (response.ok) {
-                const media = await response.json();
-                if (media.bytes === image.blob.size && /^\/api\/media\/[\w-]+$/.test(media.url)) src = media.url;
+              const remote=await directMedia(image.blob,file.name);
+              if (remote) src=remote.url;
+              else {
+                const response = await fetch('/api/media/image?filename=' + encodeURIComponent(file.name), {
+                  method: 'POST', redirect: 'error', body: image.blob, headers: { Authorization: 'Bearer ' + session.token },
+                  signal: AbortSignal.timeout(60000),
+                });
+                if (response.ok) {
+                  const media = await response.json();
+                  if (media.bytes === image.blob.size && /^\/api\/media\/[\w-]+$/.test(media.url)) src = media.url;
+                }
               }
             } catch { /* Offline edits are persisted by normal canvas sync. */ }
             if (!stillCurrent()) break;

@@ -184,6 +184,7 @@ export class AIService {
       return { inlineData: { mimeType: match[1], data: match[2] } };
     }
     if (source.startsWith('/uploads/')) {
+      await (await import('./r2WorkingFiles.js')).ensureWorkingFile(source);
       const uploadsRoot = path.resolve(process.cwd(), 'data', 'uploads');
       const candidate = path.resolve(uploadsRoot, decodeURIComponent(source.slice('/uploads/'.length)).replace(/^[/\\]+/, ''));
       if (!candidate.startsWith(`${uploadsRoot}${path.sep}`) || !fs.existsSync(candidate)) throw new Error('质检图片不存在');
@@ -217,6 +218,7 @@ export class AIService {
       return { inlineData: { mimeType: match[1], data: match[2] } };
     }
     if (source.startsWith('/uploads/')) {
+      await (await import('./r2WorkingFiles.js')).ensureWorkingFile(source);
       const uploadsRoot = path.resolve(process.cwd(), 'data', 'uploads');
       const candidate = path.resolve(uploadsRoot, decodeURIComponent(source.slice('/uploads/'.length)).replace(/^[/\\]+/, ''));
       if (!candidate.startsWith(`${uploadsRoot}${path.sep}`) || !fs.existsSync(candidate)) throw new Error('质检视频不存在');

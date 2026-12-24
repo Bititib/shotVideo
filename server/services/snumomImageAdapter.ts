@@ -1,3 +1,5 @@
+import { transferMedia, edgeEnabled } from './r2Edge.js';
+import { mediaFetch } from './mediaTransport.js';
 import { createHash } from 'node:crypto';
 import { diagnosticJson, transportDiagnostic, upstreamDiagnostic } from './upstreamDiagnostic.js';
 import { downloadPublicMedia } from './publicImageDownload.js';
@@ -70,11 +72,23 @@ async function exchange(c:Channel, id?:string, payload?:object, accept?:(id:stri
 export const pollSnumomImage=(c:Channel,id:string)=>exchange(c,id);
 export const submitSnumomImage=(c:Channel,payload:object,accept:(id:string)=>void)=>exchange(c,undefined,payload,accept);
 
-export async function snumomImageData(c:Channel,id:string,source:string) {
+export async function snumomImageData(c:Channel,id:string,source:string,prefix?:string) {
   if(!validId(id)) throw new Error('snumom 图片任务编号无效');
   const signal=AbortSignal.timeout(90000), max=32*1024*1024;
   let bytes:Buffer|undefined;
   const content = endpoint(c)+'/'+id+'/content';
+  if (prefix && edgeEnabled()) {
+    const path=await transferMedia({kind:'image',identity:prefix,prefix:'uploads/'+prefix,max},async()=>{
+      if (source!==content) {
+        const res=await mediaFetch(source,{signal});
+        if (res.ok) return;
+        if (![400,401,403,404,410].includes(res.status)) throw Error('snumom 图片下载 HTTP '+res.status);
+      }
+      const res=await mediaFetch(content,{headers:{Authorization:'Bearer '+c.apiKey},signal});
+      if (!res.ok) throw Error('snumom 图片下载 HTTP '+res.status+'，未取得成品');
+    });
+    return (await import('./uploadAccess.js')).registerUpload('/'+path);
+  }
   if (source !== content) {
     try { bytes = await downloadPublicMedia(source,signal,max,'image',true); }
     catch (error:any) {

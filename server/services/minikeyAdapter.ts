@@ -1,3 +1,4 @@
+import { mediaFetch } from './mediaTransport.js';
 import { upstreamDiagnostic, transportDiagnostic } from './upstreamDiagnostic.js';
 import { createHash } from 'node:crypto';
 
@@ -58,7 +59,7 @@ export async function pollMinikey(c: MinikeyChannel, kind: MinikeyKind, id: stri
   return normalizeMinikeyTask(c, kind, id, raw);
 }
 /** Credentials are confined to the original task file endpoint, including redirects. */
-export async function fetchMinikeyFile(c: MinikeyChannel, kind: 'videos' | 'music', id: string, transport: typeof fetch = fetch) {
+export async function fetchMinikeyFile(c: MinikeyChannel, kind: 'videos' | 'music', id: string, transport: typeof fetch = mediaFetch) {
   if (!validId(id)) throw new MinikeyError('miniKey 原任务编号无效', 'query');
   const response = await transport(minikeyBase(c.baseUrl) + '/' + kind + '/' + id + '/file', { headers: { Authorization: 'Bearer ' + c.apiKey }, redirect: 'manual', signal: AbortSignal.timeout(300000) });
   if (response.status >= 300 && response.status < 400) {

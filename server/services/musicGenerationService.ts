@@ -1,3 +1,4 @@
+import { transferMedia, edgeEnabled } from './r2Edge.js';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -152,6 +153,15 @@ export function finishMusic(row:any,outcome:'completed'|'failed'|'cancelled',mes
   }).immediate();
 }
 async function saveAudio(c:MinikeyChannel,row:any) {
+  if (edgeEnabled()) {
+    const url='/uploads/music/'+row.id+'.mp3';
+    await transferMedia({kind:'audio',identity:row.id,prefix:'private/music',privatePath:url.slice(1),max:100*1024**2},async()=>{
+      const response=await fetchMinikeyFile(c,'music',row.upstream_id);
+      if (!response.ok) throw Error('音乐文件下载 HTTP '+response.status);
+    });
+    const content=sqlite.prepare('SELECT user_id FROM contents WHERE id=?').get(row.content_id) as any;
+    return registerUpload(url,content.user_id);
+  }
   const response=await fetchMinikeyFile(c,'music',row.upstream_id);
   if (!response.ok || !response.body) throw new Error('音乐文件下载 HTTP '+response.status);
   const reader=response.body.getReader(),chunks:Uint8Array[]=[];let bytes=0;

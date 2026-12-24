@@ -79,7 +79,7 @@ it('records a local WAV sample and forwards it only when the user creates a voic
   Object.defineProperty(Blob.prototype,'arrayBuffer',{configurable:true,value:async()=>new ArrayBuffer(1)});
   try {
     mock.get.mockImplementation(async(url:string)=>url==='/music/models'?[{...model,prices:{voice:0}}]:[]);
-    mock.post.mockResolvedValueOnce({id:'new-voice'});
+    mock.post.mockResolvedValueOnce({enabled:false}).mockResolvedValueOnce({id:'new-voice'});
     render(<MusicPage/>);await screen.findByText('Suno V6');
     fireEvent.click(screen.getByRole('button',{name:'本人音色',exact:true}));
     fireEvent.click(screen.getByText('录制本人声音'));
@@ -91,8 +91,11 @@ it('records a local WAV sample and forwards it only when the user creates a voic
     expect(mock.post).not.toHaveBeenCalled();
     fireEvent.click(screen.getByLabelText(/这是本人的声音/));
     fireEvent.click(screen.getByText('创建本人音色 · 免费'));
-    await waitFor(()=>expect(mock.post).toHaveBeenCalledTimes(1));
-    const [url,form]=mock.post.mock.calls[0] as [string,FormData];
+    await waitFor(()=>expect(mock.post).toHaveBeenCalledTimes(2));
+    expect(mock.post.mock.calls[0][0]).toBe('/media/direct');
+    expect(mock.post.mock.calls[0][1]).toMatchObject({mime:'audio/wav',size:336044});
+    expect(mock.post.mock.calls[0][1]).not.toHaveProperty('file');
+    const [url,form]=mock.post.mock.calls[1] as [string,FormData];
     expect(url).toBe('/music/voices');
     expect(JSON.parse(form.get('options') as string)).toMatchObject({operation:'voice',source_kind:'record',self_voice_confirmed:true,expected_cost:0});
     expect(form.get('file')).toMatchObject({type:'audio/wav',name:'本人录音.wav',size:336044});

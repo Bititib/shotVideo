@@ -1,3 +1,5 @@
+import { edgeEnabled, transferImage, readEdgeBytes } from '../services/r2Edge.js';
+import { musicDeliveryFile, redirectMusic } from '../services/r2PrivateFiles.js';
 import { image2proChatParameterError } from '../services/image2proInput.js';
 import { shouldAutoRefundUnconfirmedSubmission } from '../services/submissionReviewPolicy.js';
 import { channelSupportsChatImages } from '../services/websiteChatAttachments.js';
@@ -33,6 +35,7 @@ import { handleSpecificationGeneration, privateFunAiIdentifiers } from '../servi
 import { getModelSpecification } from '../services/modelRoutingService.js';
 import { CHANNEL_MODEL_ROUTE_PREFIX } from '../../shared/channelModelConfiguration.js';
 import { resolveApiModelId } from '../services/publicModelNameService.js';
+import { mirrorFileToR2InBackground } from '../services/r2StorageService.js';
 import { issueUploadUrl } from '../services/uploadAccess.js';
 import { publishReferenceUrl } from '../services/publicReferenceService.js';
 import { reserveCharge } from '../services/billingReservation.js';
@@ -514,6 +517,25 @@ function normalizeImageExtension(value: unknown): string {
 }
 
 /** 将开放 API 返回的每张图片保存为独立内容资产。资产入库失败不影响已成功的上游响应。 */
+// Keep API response formats intact. Only the durable history copy is rewritten.
+async function persistApiImages(options:Parameters<typeof saveApiImageAssets>[0]) {
+  if (!edgeEnabled() || !Array.isArray(options.responseBody?.data)) return saveApiImageAssets(options);
+  const data=await Promise.all(options.responseBody.data.map(async(item:any)=>{
+    const url=String(item?.url || '');
+    if (/^\/(?:api\/)?uploads\//.test(url) || (!url && !item?.b64_json)) return item;
+    if (/^https?:\/\//i.test(url)) {
+      const parsed=new URL(url);
+      if (/^\/(?:api\/)?uploads\//.test(parsed.pathname) && process.env.BACKEND_URL &&
+          new URL(process.env.BACKEND_URL).origin===parsed.origin) return item;
+    }
+    const source=url && !url.startsWith('data:') ? url :
+      Buffer.from(String(item.b64_json || url).replace(/^data:image\/[^;]+;base64,/,''),'base64');
+    const saved=await transferImage('api-images/api_'+crypto.randomUUID(),source);
+    return {...item,url:saved,upstream_url:item.upstream_url || (url.startsWith('https://')?url:undefined)};
+  }));
+  return saveApiImageAssets({...options,responseBody:{...options.responseBody,data}});
+}
+
 export function saveApiImageAssets(options: {
   pricingSnapshot?: PricingSnapshot;
   token: any;
@@ -551,6 +573,7 @@ export function saveApiImageAssets(options: {
       const base64 = String(item.b64_json).replace(/^data:image\/[^;]+;base64,/, '');
       fs.writeFileSync(path.join(outputDir, filename), Buffer.from(base64, 'base64'));
       resultUrl = `/uploads/api-images/${filename}`;
+      void mirrorFileToR2InBackground(path.join(outputDir,filename),resultUrl.slice(1),'image/'+(extension==='jpg'?'jpeg':extension));
     }
 
     const assetCost = (baseMicros + (index < remainder ? 1 : 0)) / 1_000_000;
@@ -855,11 +878,11 @@ router.post('/music',(req,res,next)=>{
   }catch(e){next(e);}
 });
 router.get('/music',(req,res,next)=>{try{res.json({data:listMusicTasks(musicApiOwner(req)).map(apiMusicResult)});}catch(e){next(e);}});
-router.get('/music/:id/results/:resultId/file',(req,res,next)=>{
-  try{res.setHeader('Cache-Control','private, no-store');res.download(musicFile(req.params.id,musicApiOwner(req),req.params.resultId),'music.mp3');}catch(e){next(e);}
+router.get('/music/:id/results/:resultId/file',async (req,res,next)=>{
+  try{res.setHeader('Cache-Control','private, no-store');const file=musicFile(req.params.id,musicApiOwner(req),req.params.resultId);if (redirectMusic(res,file,'music.mp3')) return;res.download(await musicDeliveryFile(file),'music.mp3');}catch(e){next(e);}
 });
-router.get('/music/:id/file',(req,res,next)=>{
-  try{res.setHeader('Cache-Control','private, no-store');res.download(musicFile(req.params.id,musicApiOwner(req)),'music.mp3');}catch(e){next(e);}
+router.get('/music/:id/file',async (req,res,next)=>{
+  try{res.setHeader('Cache-Control','private, no-store');const file=musicFile(req.params.id,musicApiOwner(req));if (redirectMusic(res,file,'music.mp3')) return;res.download(await musicDeliveryFile(file),'music.mp3');}catch(e){next(e);}
 });
 router.get('/music/by-request/:key',(req,res,next)=>{try{res.json(apiMusicResult(getMusicTaskByRequest(req.params.key,musicApiOwner(req))));}catch(e){next(e);}});
 router.get('/music/:id',(req,res,next)=>{try{res.json(apiMusicResult(getMusicTask(req.params.id,musicApiOwner(req))));}catch(e){next(e);}});
@@ -1252,7 +1275,8 @@ router.post('/images/generations', async (req: Request, res: Response) => {
         accepted = true; upstreamImages = images.map((item: any) => item.url);
         const urls = await Promise.all(images.map((item: any, index: number) => localizeGeneratedImage(item.url, 'zongheng_api_' + imageId + '_' + index, req, { ...channel, apiKey: '' }, {relative:true})));
         const data = await Promise.all(urls.map(async (url: string) => response_format === 'b64_json'
-          ? { b64_json: fs.readFileSync(path.resolve('data', url.replace(/^\/(?:api\/)?/,''))).toString('base64') }
+          ? { b64_json: (await readEdgeBytes(url.replace(/^\/(?:api\/)?/,'')) ??
+                fs.readFileSync(path.resolve('data',url.replace(/^\/(?:api\/)?/,'')))).toString('base64') }
           : { url: req.protocol + '://' + req.get('host') + url }));
         const cost = Math.min(totalCost, Math.round(totalCost * urls.length / count * 1_000_000) / 1_000_000);
         reservation.settle(cost);
@@ -1311,7 +1335,7 @@ router.post('/images/generations', async (req: Request, res: Response) => {
         cost: actualCost, durationMs, status: 'success', clientIp,
       }).run();
       try {
-        saveApiImageAssets({
+        await persistApiImages({
           pricingSnapshot: pricingQuote.pricingSnapshot,
           token,
           responseBody: { ...responseBody, data: completed },
@@ -1382,7 +1406,7 @@ router.post('/images/generations', async (req: Request, res: Response) => {
         cost: totalCost, durationMs, status: 'success', clientIp,
       }).run();
       try {
-        saveApiImageAssets({
+        await persistApiImages({
           pricingSnapshot: pricingQuote.pricingSnapshot,
           token,
           responseBody,
@@ -1464,7 +1488,7 @@ router.post('/images/generations', async (req: Request, res: Response) => {
         cost: actualCost, durationMs, status: 'success', clientIp,
       }).run();
       try {
-        saveApiImageAssets({
+        await persistApiImages({
           pricingSnapshot: pricingQuote.pricingSnapshot,
           token,
           responseBody: { ...responseBody, data: completed },
@@ -1536,7 +1560,7 @@ router.post('/images/generations', async (req: Request, res: Response) => {
     }
 
     try {
-      saveApiImageAssets({
+      await persistApiImages({
           pricingSnapshot: pricingQuote.pricingSnapshot,
         token,
         responseBody,
@@ -1700,7 +1724,7 @@ router.post('/images/edits', upload.any(), async (req: Request, res: Response) =
         cost: totalCost, durationMs, status: 'success', clientIp,
       }).run();
       try {
-        saveApiImageAssets({
+        await persistApiImages({
           pricingSnapshot: pricingQuote.pricingSnapshot,
           token, responseBody, model, prompt, size,
           responseFormat: response_format,
@@ -1782,7 +1806,7 @@ router.post('/images/edits', upload.any(), async (req: Request, res: Response) =
     }
 
     try {
-      saveApiImageAssets({
+      await persistApiImages({
           pricingSnapshot: pricingQuote.pricingSnapshot,
         token,
         responseBody,
@@ -3618,6 +3642,11 @@ router.get('/videos/:id/content', async (req: Request, res: Response) => {
   }
 
   try {
+    if (isLocalFile) {
+      const resource = new URL(url,'http://local.invalid').pathname;
+      if (await (await import('../services/r2VideoDelivery.js')).serveReplica(req,res,resource)) return;
+      if (!fs.existsSync(localFilePath)) await (await import('../services/r2WorkingFiles.js')).ensureWorkingFile(resource).catch(()=>{});
+    }
     if (isLocalFile && fs.existsSync(localFilePath)) {
       const downloadPath = await prepareVideoForDelivery(localFilePath);
       res.setHeader('Content-Type', videoDeliveryContentType(downloadPath));
@@ -3666,6 +3695,7 @@ router.get('/videos/:id/content', async (req: Request, res: Response) => {
       metadata: JSON.stringify(metadata),
     }).where(eq(contents.id, contentId)).run();
 
+    if (await (await import('../services/r2VideoDelivery.js')).serveReplica(req,res,localizedUrl)) return;
     const downloadPath = await prepareVideoForDelivery(localizedPath);
     res.setHeader('Content-Type', videoDeliveryContentType(downloadPath));
     return await sendVideoFile(res, downloadPath);
@@ -3700,6 +3730,7 @@ router.get('/files/video', async (req: Request, res: Response) => {
     const headers: Record<string, string> = {};
     if (config.apiKey) headers['Authorization'] = `Bearer ${config.apiKey}`;
 
+    if (await (await import('../services/r2VideoDelivery.js')).redirectRemoteVideo(req,res,upstreamUrl,headers)) return;
     const compatiblePath = await cacheVideoForDelivery(upstreamUrl, headers);
     res.type(videoDeliveryContentType(compatiblePath));
     return await sendVideoFile(res, compatiblePath);

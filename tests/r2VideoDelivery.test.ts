@@ -3,6 +3,7 @@ import express from 'express';
 import type { AddressInfo } from 'node:net';
 import { serveReplica } from '../server/services/r2VideoDelivery';
 
+vi.mock('../server/db/index.js',async ()=>(await import('./helpers/memoryDatabase.js')).createMemoryDatabase());
 vi.mock('../server/services/r2StorageService.js',()=>({
   confirmedReplica: (key:string)=>key==='uploads/videos/clip.mp4'?{public_url:'https://media.invalid/clip.mp4',size_bytes:5}:null,
 }));

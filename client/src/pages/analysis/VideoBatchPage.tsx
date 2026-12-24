@@ -1,3 +1,4 @@
+import { directMedia } from '../../api/directMedia';
 import { remapVideoPromptReferences, removeVideoPromptReference, restoreVideoPromptRefs } from '../../utils/videoPromptRefs';
 import SmartReference, { type SmartAsset, type SmartLimits, type SmartReferenceResult } from '../../components/SmartReference';
 import { generatedImageReference } from '../../api/imageGen';
@@ -96,7 +97,7 @@ async function batchAsset(asset: SmartAsset, model: string): Promise<BatchAsset>
     if (!value.startsWith('data:image/')) throw new Error('参考图片读取失败，请更换素材后重试');
   } else {
     if (value.startsWith('data:' + asset.kind + '/')) {
-      value = (await api.post<{url: string}>('/media', { dataUrl: value, filename: asset.title })).url;
+      value = (await directMedia(value,asset.title) ?? await api.post<{url: string}>('/media', { dataUrl: value, filename: asset.title })).url;
     }
     const owned = /^\/api\/media\/([a-f0-9-]{36})$/i.exec(value);
     if (owned) value = (await api.post<{url: string}>('/media/' + owned[1] + '/link')).url;
@@ -346,7 +347,11 @@ export default function VideoBatchPage() {
     const creatives: VideoBatchInput['creatives'] = [];
     for (const c of input.creatives) {
       const images: string[] = [];
-      for (const image of c.images) images.push(await fitReferenceDataUrl(image.value, input.model, maxBytes));
+      for (const image of c.images) {
+        const fitted=await fitReferenceDataUrl(image.value,input.model,maxBytes);
+        const remote=await directMedia(fitted,image.asset.title);
+        images.push(remote?.url ?? fitted);
+      }
       creatives.push({
         prompt: restoreVideoPromptRefs(c.prompt), count: c.count, reference_images: images,
         reference_videos: cleanLinks(c.reference_videos), audio_urls: cleanLinks(c.audio_urls),

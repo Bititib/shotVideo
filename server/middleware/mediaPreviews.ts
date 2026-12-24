@@ -12,6 +12,26 @@ export const mediaPreviews = (root: string, cacheRoot?: string): RequestHandler 
     res.setHeader('Cache-Control', 'no-store'); res.status(400).end(); return;
   }
   try {
+    if (root===path.resolve('data/uploads')) {
+      const key = 'uploads'+decodeURIComponent(req.path);
+      const archive = archivedPreviewPath(key,kind,cacheRoot);
+      const {previewKey,verifiedFile} = await import('../services/r2StorageService.js');
+      const remote = previewKey(archive);
+      const {edgeRecord}=await import('../services/r2Edge.js');
+      const original=edgeRecord(key);
+      if (original && !edgeRecord(remote)) {
+        if (kind==='image' && original.mime.startsWith('image/') &&
+            await (await import('../services/r2Delivery.js')).redirectMedia(req,res,key)) return;
+        res.setHeader('Cache-Control','no-store');
+        res.status(404).end();
+        return;
+      }
+      if (verifiedFile(remote)) {
+        if (await (await import('../services/r2Delivery.js')).redirectMedia(req,res,remote)) return;
+        const {restorePreview}=await import('../services/r2WorkingFiles.js');
+        if (await restorePreview(remote,res,kind)) return;
+      }
+    }
     const source = await resolvePreviewSource(root, req.path);
     const allowed = kind === 'image' ? /\.(png|jpe?g|webp|gif|avif|tiff?)$/i : /\.(mp4|webm|mov|mkv|m4v)$/i;
     if (!allowed.test(source)) { res.setHeader('Cache-Control', 'no-store'); res.status(415).end(); return; }
@@ -29,7 +49,7 @@ export const mediaPreviews = (root: string, cacheRoot?: string): RequestHandler 
         const archived=archivedPreviewPath(key,kind,cacheRoot);
         try {
           if (!fs.existsSync(archived)) {
-            await withImageFile('/'+key,file=>preserveUploadPreview(file,key,cacheRoot));
+            await withImageFile('/'+key,async file=>{ await preserveUploadPreview(file,key,cacheRoot); });
           }
           res.type('image/webp').sendFile(archived,{cacheControl:false},err=>{if(err&&!res.headersSent) res.status(404).end();});
         } catch {res.status(404).end();}

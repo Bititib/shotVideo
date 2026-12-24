@@ -1,3 +1,4 @@
+import { mediaFetch } from './mediaTransport.js';
 import { apipathVideoUrl, pollApipathVideo, type ApipathChannel } from './apipathAdapter.js';
 import { upstreamDiagnostic } from './upstreamDiagnostic.js';
 
@@ -20,7 +21,7 @@ export async function fetchApipathVideoContent(c: ApipathChannel, id: string, ur
   const direct=async (source:string) => {
     const parsed=new URL(source);
     if(!['https:','http:'].includes(parsed.protocol)||parsed.username||parsed.password)throw new Error('通联结果地址无效');
-    return fetch(parsed.href,{headers:{},signal:AbortSignal.timeout(300_000)});
+    return mediaFetch(parsed.href,{headers:{},signal:AbortSignal.timeout(300_000)});
   };
   let response = url===contentUrl ? null : await direct(url);
   if(response?.ok)return response;
@@ -35,7 +36,7 @@ export async function fetchApipathVideoContent(c: ApipathChannel, id: string, ur
     }
   } catch(error) { queryError=(error as Error).message; }
   // Documented read-only fallback; use the saved video Key on this exact API route only.
-  response=await fetch(contentUrl,{headers:{Authorization:'Bearer '+c.apiKey},redirect:'manual',signal:AbortSignal.timeout(300_000)});
+  response=await mediaFetch(contentUrl,{headers:{Authorization:'Bearer '+c.apiKey},redirect:'manual',signal:AbortSignal.timeout(300_000)});
   if([301,302,303,307,308].includes(response.status)){
     const location=response.headers.get('location');
     if(!location)throw new Error('通联原任务下载重定向缺少 Location');

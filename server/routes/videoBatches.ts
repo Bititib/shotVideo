@@ -77,7 +77,7 @@ export function validateBatchInput(body: any): VideoBatchInput {
     const accepts = (v: unknown) => typeof v === 'string' && v.length <= 20_000_000 && (
       /^https?:\/\//i.test(v) || /^\/(?:api\/)?uploads\//.test(v)
       || ((kind === 'image' || zhiying) && v.slice(0, kind.length + 6).toLowerCase() === 'data:' + kind + '/')
-      || (zhiying && /^\/api\/media\/[a-f0-9-]{36}$/.test(v)));
+      || ((kind==='image' || zhiying) && /^\/api\/media\/[a-f0-9-]{36}$/.test(v)));
     if (!Array.isArray(value) || value.length > max || !value.every(accepts)) throw new Error('素材格式或数量不正确，请使用支持的文件或可访问的素材链接');
     return value;
   };
@@ -149,7 +149,7 @@ router.post('/', tierMiddleware('video'), quotaMiddleware, handle(async (req, re
   const active = sqlite.prepare("SELECT count(*) AS n FROM video_batch_items WHERE user_id=? AND billing_state='reserved'").get(req.userId!) as any;
   if (active.n + quote.total > 200) throw new Error('您尚有较多未完成任务，请等待现有批次完成（最多 200 条）');
   // Store each creative's assets once instead of duplicating base64 for 100 tasks.
-  input.creatives = input.creatives.map(c => ({ ...c, ...materializeContentMetadataAssets(c, { publicBaseUrl: originFor(req) }).metadata }));
+  input.creatives = input.creatives.map(c => ({ ...c, ...materializeContentMetadataAssets(c, { publicBaseUrl: originFor(req), ownerId:req.userId }).metadata }));
   const delay=undoSeconds();
   const id = batchStore.create(req.userId!, key, input, quote.unitCost, originFor(req), quote.pricingSnapshot, delay);
   res.json(batchStore.detail(id, req.userId!));

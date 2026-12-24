@@ -1,3 +1,4 @@
+import { acceptMusicSource, readEdgeBytes, forgetMusicSource } from '../services/r2Edge.js';
 import { Router, type Request, type Response, type RequestHandler } from 'express';
 import multer from 'multer';
 import fs from 'node:fs/promises';
@@ -35,9 +36,14 @@ function assertOperation(input:any,kind:'asset'|'voice',file:boolean) {
 }
 export async function createMusicResource(req:Request,res:Response,owner:MusicOwner,kind:'asset'|'voice',permission?:WebsitePermission,present:PresentTask=task=>task) {
   let keep=false;
+  let direct:ReturnType<typeof acceptMusicSource>|undefined;
   try {
-    const file=req.file;
-    let input=req.body;
+    if (!owner.tokenId && !req.file && req.body?.directReceipt) {
+      try { direct=acceptMusicSource(owner.userId!,req.body.options?.client_request_id,req.body.directReceipt); }
+      catch(error) {throw musicFailure((error as Error).message);}
+    }
+    const file=direct?{...direct,path:path.join(musicPrivateDir(),direct.alias)}:req.file;
+    let input=direct?req.body.options:req.body;
     if(req.is('multipart/form-data')) {
       if(!file)throw musicFailure('请选择一个音频文件');
       try { input=JSON.parse(req.body.options); } catch { throw musicFailure('options 必须是 JSON 对象'); }
@@ -48,7 +54,8 @@ export async function createMusicResource(req:Request,res:Response,owner:MusicOw
     if(file) {
       const limit=kind==='voice'?10:40;
       if(!file.size||file.size>limit*1024*1024)throw musicFailure('音频不能为空或超过 '+limit+' MB');
-      const bytes=await fs.readFile(file.path);
+      const bytes=direct?await readEdgeBytes(direct.alias):await fs.readFile(file.path);
+      if (!bytes) throw musicFailure('音频原件暂不可用');
       const clean=file.originalname.split(/[\\/]/).pop()||'audio';
       const extension=path.extname(clean).toLowerCase(),mime=TYPES[extension];
       const recognized=detectedMediaMime(bytes,mime||'');
@@ -58,7 +65,7 @@ export async function createMusicResource(req:Request,res:Response,owner:MusicOw
       let seconds:number;
       try {seconds=await probeAudioBufferDuration(bytes);}catch(error){ throw musicFailure((error as Error).message);}
       if(kind==='voice'&&seconds<6)throw musicFailure('本人音色样本至少 6 秒');
-      await fs.chmod(file.path,0o600);
+      if (!direct) await fs.chmod(file.path,0o600);
       prepared={path:file.path,name:clean.slice(0,150-extension.length)+ (clean.length>150?extension:''),mime,digest:createHash('sha256').update(bytes).digest('hex')};
     }
     const {task,retainedFile}=createMusicTask(input,owner,prepared);
@@ -66,7 +73,10 @@ export async function createMusicResource(req:Request,res:Response,owner:MusicOw
     const response=present(task);
     if(response.status_url)res.setHeader('Location',response.status_url);
     res.status(202).json(response);void processMusicTask(task.id);
-  } finally {if(req.file&&!keep)await fs.rm(req.file.path,{force:true}).catch(()=>{});}
+  } finally {
+    if(req.file&&!keep) await fs.rm(req.file.path,{force:true}).catch(()=>{});
+    if(direct&&!keep) await forgetMusicSource(direct.alias).catch(()=>console.warn('[r2] 未使用的音乐素材尚未清理'));
+  }
 }
 export const requireMusicModel:WebsitePermission=(req,model)=>{
   const r=req as Request & {userRole?:string;availableModels?:{modelId:string}[]};
@@ -95,22 +105,24 @@ export function createMusicResourceRouter(ownerFor:(req:Request)=>MusicOwner,wri
       next(error);
     });
   });
-  router.get('/assets/:id/file',ownerMiddleware,(req,res,next)=>{
+  router.get('/assets/:id/file',ownerMiddleware,async (req,res,next)=>{
     try {
       const task=getMusicTask(req.params.id,owner(res));
       if(task.operation!=='upload'&&task.operation!=='enhanced_upload')throw musicFailure('音乐素材不存在',404);
       res.setHeader('X-Content-Type-Options','nosniff');
       const source=sunoSourceFile(task.id);
-      res.type(source.mime).sendFile(source.file);
+      if ((await import('../services/r2PrivateFiles.js')).redirectMusic(res,source.file)) return;
+      res.type(source.mime).sendFile(await (await import('../services/r2PrivateFiles.js')).ensurePrivateFile(source.file));
     }catch(e){next(e);}
   });
-  router.get('/voices/:id/file',ownerMiddleware,(req,res,next)=>{
+  router.get('/voices/:id/file',ownerMiddleware,async (req,res,next)=>{
     try {
       const task=getMusicTask(req.params.id,owner(res));
       if(!task.voice_id)throw musicFailure('音色样本不存在',404);
       const source=sunoSourceFile(task.id);
       res.setHeader('X-Content-Type-Options','nosniff');
-      res.type(source.mime).sendFile(source.file);
+      if ((await import('../services/r2PrivateFiles.js')).redirectMusic(res,source.file)) return;
+      res.type(source.mime).sendFile(await (await import('../services/r2PrivateFiles.js')).ensurePrivateFile(source.file));
     }catch(e){next(e);}
   });
   router.post('/assets/:id/cancel',ownerMiddleware,(req,res,next)=>void cancelMusicUpload(req.params.id,owner(res)).then(task=>res.json(task)).catch(next));

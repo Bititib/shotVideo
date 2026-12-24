@@ -1,3 +1,4 @@
+import { mediaFetch } from './mediaTransport.js';
 import { isIP } from 'node:net';
 import { zonghengTaskUrl } from './zonghengAdapter.js';
 import { fetchVideoTaskResponse } from './videoPollDeadline.js';
@@ -23,7 +24,7 @@ function publicResultUrl(value: string, base: string): URL {
 async function publicContent(value: string, base: string): Promise<Response> {
   let url = publicResultUrl(value, base);
   for (let hop = 0; hop <= 3; hop++) {
-    const response = await fetch(url.href, { redirect: 'manual', signal: AbortSignal.timeout(300_000) });
+    const response = await mediaFetch(url.href, { redirect: 'manual', signal: AbortSignal.timeout(300_000) });
     if (![301,302,303,307,308].includes(response.status)) return response;
     await response.body?.cancel();
     const location = response.headers.get('location');
@@ -36,7 +37,7 @@ async function publicContent(value: string, base: string): Promise<Response> {
 export async function fetchV6kVideoContent(channel: { baseUrl: string; apiKey: string }, taskId: string): Promise<Response> {
   const taskUrl = zonghengTaskUrl(channel.baseUrl, taskId), contentUrl = taskUrl + '/content';
   const headers = { Authorization: 'Bearer ' + channel.apiKey, 'Cache-Control': 'no-cache, no-store' };
-  let response = await fetch(contentUrl, { headers, redirect: 'manual', signal: AbortSignal.timeout(300_000) });
+  let response = await mediaFetch(contentUrl, { headers, redirect: 'manual', signal: AbortSignal.timeout(300_000) });
   if ([301, 302, 303, 307, 308].includes(response.status)) {
     const status = response.status;
     const location = response.headers.get('location');

@@ -17,6 +17,9 @@ vi.mock('../client/src/utils/imageNormalization', async original => ({
 }));
 
 const mocks = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), profile: vi.fn(), library: vi.fn(), readImage: vi.fn(), models: vi.fn() }));
+// These page fixtures exercise the local-only storage configuration. Direct
+// grant, receipt, failure and session handling are covered by directMedia.test.
+vi.mock('../client/src/api/directMedia',()=>({directMedia:vi.fn(async()=>null)}));
 vi.mock('../client/src/api/client', () => ({ api: { get: mocks.get, post: mocks.post } }));
 vi.mock('../client/src/api/video', () => ({ fetchVideoModels: mocks.models }));
 vi.mock('../client/src/utils/smartAssetLibrary', () => ({ loadSmartLibrary: mocks.library }));

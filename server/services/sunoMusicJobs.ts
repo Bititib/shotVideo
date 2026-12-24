@@ -1,3 +1,4 @@
+import { transferMedia, edgeEnabled } from './r2Edge.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -164,6 +165,14 @@ function continuePoll(row:Row,progress=0) {
 function outputFile(id:string,resultId:string) {return path.join(musicPrivateDir(),'results',id+'-'+resultId+'.mp3');}
 async function saveAudio(row:Row,channel:SunoChannel,resultId:string,upstreamId:string,source?:string) {
   const target=outputFile(row.id,resultId);
+  if (edgeEnabled()) {
+    await transferMedia({kind:'audio',identity:row.id+':'+resultId,prefix:'private/music',
+      privatePath:'results/'+path.basename(target),max:100*1024**2,validateAudio:true},async()=>{
+      const response=await fetchSunoAudio(channel,upstreamId,source);
+      if (!response.ok) throw new SunoError('音乐文件下载 HTTP '+response.status);
+    });
+    return;
+  }
   try {
     await fs.access(target);
     try { await validateMusicAudioFile(target); return; }
@@ -189,6 +198,7 @@ async function saveAudio(row:Row,channel:SunoChannel,resultId:string,upstreamId:
     await file.close();
     await validateMusicAudioFile(temp);
     await fs.rename(temp,target);
+    void (await import('./r2PrivateFiles.js')).mirrorPrivate(target);
   } finally {await reader.cancel().catch(()=>{});await file.close();await fs.rm(temp,{force:true});}
 }
 async function collectSongs(row:Row,channel:SunoChannel,receipt:Extract<SunoReceipt,{kind:'request'|'songs'}>,model:string,setStage:(stage:string)=>void) {
@@ -431,7 +441,7 @@ export async function adminMusicResultFile(id:string,resultId:string) {
   if(!row||row.provider!==SUNO_CHANNEL_TYPE||!sqlite.prepare('SELECT id FROM contents WHERE id=?').get(row.content_id))
     throw musicFailure('音乐订单不存在',404);
   if(!tracks(id).some(track=>track.id===resultId))throw musicFailure('该歌曲不属于此音乐订单',404);
-  const file=sunoMusicFile(id,resultId);
+  const file=await (await import('./r2PrivateFiles.js')).ensurePrivateFile(sunoMusicFile(id,resultId));
   let stat;
   try{stat=await fs.stat(file);}catch{throw musicFailure('已记录成品，但本站音频文件不存在或无法读取',404);}
   if(!stat.isFile()||!stat.size)throw musicFailure('本站音频文件为空或无效',409);
@@ -535,7 +545,10 @@ export async function removeMusicVoice(id:string,owner:MusicOwner) {
     await deleteSunoVoice(channel,receipt.id);
     const related=sqlite.prepare("SELECT payload FROM music_jobs WHERE "+sameProfile).all(...profile) as {payload:string}[];
     const files=related.flatMap(record=>{const file=(JSON.parse(record.payload) as StoredSpec).multipart?.file;return file?[file]:[];});
-    for(const file of new Set(files))await fs.rm(file,{force:true});
+    for(const file of new Set(files)) {
+      await (await import('./r2PrivateFiles.js')).forgetPrivateFile(file);
+      await fs.rm(file,{force:true});
+    }
     sqlite.transaction(()=>{
       // Reusing a clip can yield the same profile in more than one local order.
       sqlite.prepare('UPDATE music_jobs SET deleted=1 WHERE '+sameProfile).run(...profile);
@@ -592,6 +605,7 @@ function adminSourceRows(id:string) {
 async function inspectAdminSource(source:ReturnType<typeof adminSourceRows>[number]) {
   if(source.row.deleted)throw musicFailure('该素材已删除',410);
   const root=await fs.realpath(musicPrivateDir());
+  await (await import('./r2PrivateFiles.js')).ensurePrivateFile(source.file.file);
   const file=await fs.realpath(source.file.file);
   if(!file.startsWith(root+path.sep)||!['audio/wav','audio/mpeg','audio/mp4','audio/aac','audio/ogg','audio/flac'].includes(source.file.mime))
     throw musicFailure('原音频文件位置或类型无效',409);

@@ -1,3 +1,4 @@
+import { mediaFetch, edgeTransport } from './mediaTransport.js';
 import { originalZhiyingTransport } from './zhiyingTransport.js';
 import { compressReferenceImage } from './referenceImageCompression.js';
 import type { ZhiyingTransport } from '../../shared/zhiyingModelConfiguration.js';
@@ -143,7 +144,7 @@ async function readReference(source: string, kind: Kind, limit: number, publicBa
       const store = privateMediaStore(), media = id ? store.get(id) : undefined;
       if (!media || !userId || media.user_id !== userId) throw new Error('参考素材不存在或无权访问');
       declared = media.mime;
-      const file = store.filePath(media);
+      const file = await (await import('./r2PrivateFiles.js')).ensurePrivateFile(store.filePath(media));
       bytes = await boundedLocalFile(path.dirname(file), path.basename(file), limit);
     } else if (resource) {
       if (!(userId && ownsUpload(userId, resource))) {
@@ -152,10 +153,12 @@ async function readReference(source: string, kind: Kind, limit: number, publicBa
           throw new Error('参考素材不存在或无权访问');
         }
       }
+      await (await import('./r2WorkingFiles.js')).prepareStoredReference(resource);
       bytes = await boundedLocalFile(path.resolve('data/uploads'), resource.slice('/uploads/'.length), limit);
     } else if (local && parsed.pathname.startsWith('/reference-assets/')) {
       const filename = parsed.pathname.slice('/reference-assets/'.length);
       if (!/^[0-9a-f-]{36}\.[a-z0-9]{2,5}$/i.test(filename)) throw new Error('本站公开素材地址无效');
+      await (await import('./r2WorkingFiles.js')).ensureWorkingFile('/reference-assets/'+filename);
       bytes = await boundedLocalFile(publicReferenceRoot(), filename, limit);
     } else {
       if (relative) throw new Error('无法识别本站参考素材地址');
@@ -374,7 +377,7 @@ export async function fetchZhiyingVideoContent(channel: Channel, taskId: string,
     const rush = rushContentPath(taskId, transport, model);
     if ((transport.contentPath && url === base + transport.contentPath.replace('{task_id}', taskId))
       || (rush && url === base + rush)) {
-      const res = await fetch(url, { headers: { Authorization: 'Bearer ' + channel.apiKey },
+      const res = await mediaFetch(url, { headers: { Authorization: 'Bearer ' + channel.apiKey },
         redirect: 'manual', signal: AbortSignal.timeout(60_000) });
       const location = res.headers.get('location');
       await res.body?.cancel();
@@ -382,6 +385,11 @@ export async function fetchZhiyingVideoContent(channel: Channel, taskId: string,
       const target = new URL(location, url);
       if (target.protocol !== 'https:' || target.username || target.password) throw new ZhiyingApiError('智赢成片跳转地址无效');
       url = target.href;
+    }
+    if (edgeTransport.getStore()) {
+      const res = await mediaFetch(url, {signal:AbortSignal.timeout(300_000)});
+      if (!res.ok) throw new ZhiyingApiError('智赢成片下载 HTTP '+res.status,res.status);
+      return Buffer.alloc(0);
     }
     return downloadPublicMedia(url, AbortSignal.timeout(300_000), maxResultBytes, 'video', true);
   };

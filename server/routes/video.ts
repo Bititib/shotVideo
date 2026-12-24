@@ -1,4 +1,4 @@
-import { serveReplica } from '../services/r2VideoDelivery.js';
+import { serveReplica, redirectRemoteVideo } from '../services/r2VideoDelivery.js';
 import { prepareMediaSubmission, renderMediaReferences } from '../../shared/mediaReferences.js';
 import { directVideoReferenceLimits } from '../../shared/canvasVideoReferences.js';
 import { isHussChannel } from '../services/hussVideoAdapter.js';
@@ -422,15 +422,14 @@ function findVideoChannel(modelId: string, activeChannels?: any[]) {
 }
 
 /**
- * 自动将 Grok 视频下载并本地化保存到 `data/uploads` 目录中，防止上游链接失效或鉴权失败
+ * 将 Grok 成片交给统一存储入口，防止上游链接失效。
  */
 export async function downloadAndLocalizeGrokVideo(url: string, videoId: string, model: string): Promise<string> {
   return downloadAndLocalizeVideo(url, videoId, model);
 }
 
 /**
- * 将 4月天渠道 (llm.chre3.com) 的 H.265 视频下载、转码为 H.264 并本地化保存。
- * 使用 UUID 唯一临时文件名，防止并发冲突；转码完成后原子 rename 交付。
+ * 4月天渠道的 H.265 视频也使用统一的存储及 H.264 兼容处理。
  */
 export async function localizeChre3Video(url: string, videoId: string, model: string): Promise<string> {
   return downloadAndLocalizeVideo(url, videoId, model);
@@ -3118,7 +3117,7 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
               return;
             }
             if ((isZongheng || protectedPolling) && localErr instanceof VideoPollTimeout) throw localErr;
-            console.error(`[video] VPS localization failed; task remains processing: ${localErr.message}`);
+            console.error(`[video] Result storage failed; task remains processing: ${localErr.message}`);
             sendEvent({ type: 'status', message: '视频已生成，正在保存到本站存储' });
             continue;
           }
@@ -3220,6 +3219,7 @@ router.get('/download', protectVideoSource, async (req: Request, res: Response) 
   try {
     const filename = typeof req.query.filename === 'string' ? req.query.filename : 'video.mp4';
     if (await serveReplica(req, res, url, filename)) return;
+    if (/^https?:/i.test(url) && await redirectRemoteVideo(req,res,url,videoSourceHeaders(url),filename)) return;
     if (req.method === 'GET' && url.startsWith('/uploads/videos/') && !fs.existsSync(path.join('data',url))) {
       const { restoreMissingVideo } = await import('../services/historyVideoRestore.js');
       await restoreMissingVideo(url);
@@ -3290,6 +3290,7 @@ router.get('/play', protectVideoSource, async (req: Request, res: Response) => {
   if (!url) return res.status(400).json({ error: 'Missing url parameter' });
   try {
     if (await serveReplica(req, res, url)) return;
+    if (/^https?:/i.test(url) && await redirectRemoteVideo(req,res,url,videoSourceHeaders(url))) return;
     const local = /^\/(?:api\/)?uploads\//.test(url);
     const compatiblePath = local
       ? await prepareVideoForDelivery(resolveBatchArchiveFile(url.replace(/^\/api\/uploads\//, '/uploads/'), path.resolve('data/uploads')))

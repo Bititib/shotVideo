@@ -73,4 +73,5 @@ export async function preserveUploadPreview(file: string, key: string, cacheRoot
   const target = archivedPreviewPath(key, kind, cacheRoot);
   await fs.mkdir(path.dirname(target), {recursive:true});
   await fs.copyFile(source, target);
+  return target;
 }

@@ -1,8 +1,10 @@
+import { existingDirectInput } from './r2Edge.js';
+import { mediaOwnerContext } from './uploadAccess.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { detectedMediaMime } from './privateMediaStore.js';
-import { isR2ActiveForReferences, uploadBufferToR2 } from './r2StorageService.js';
+import { isR2ActiveForReferences, mirrorFileToR2InBackground, verifiedFile } from './r2StorageService.js';
 
 const extensions: Record<string, string> = {
   'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/avif': 'avif',
@@ -31,6 +33,8 @@ export function publishReferenceBytes(bytes: Buffer, declaredMime: string, base?
   if (!mime || !extensions[mime] || !bytes.length || bytes.length > (mime.startsWith('image/') ? 20 : 100) * 1024 * 1024) {
     throw new Error('参考素材内容无效或过大（图片最多 20 MB，视频/音频最多 100 MB）');
   }
+  const remoteInput=existingDirectInput(mediaOwnerContext.getStore(),createHash('sha256').update(bytes).digest('hex'));
+  if (remoteInput) return origin+remoteInput;
   const root = publicReferenceRoot();
   const key = `${root}:${mime}:${createHash('sha256').update(bytes).digest('hex')}`;
   const cached = published.get(key);
@@ -41,6 +45,8 @@ export function publishReferenceBytes(bytes: Buffer, declaredMime: string, base?
       fs.accessSync(existing, fs.constants.R_OK);
       return origin + '/reference-assets/' + cached;
     }
+    const remote = verifiedFile('reference-assets/'+cached);
+    if (remote && remote.size_bytes===bytes.length) return origin + '/reference-assets/' + cached;
     published.delete(key);
   }
   fs.mkdirSync(root, { recursive: true });
@@ -52,9 +58,7 @@ export function publishReferenceBytes(bytes: Buffer, declaredMime: string, base?
   if (published.size >= 1000) published.delete(published.keys().next().value!);
   published.set(key, filename);
   if (mirror && isR2ActiveForReferences()) {
-    void uploadBufferToR2(bytes, `reference-assets/${filename}`, mime).catch((err) => {
-      console.warn(`[r2] 参考素材后台镜像失败 (${filename}):`, err instanceof Error ? err.message : err);
-    });
+    void mirrorFileToR2InBackground(file, 'reference-assets/'+filename, mime);
   }
   return `${origin}/reference-assets/${filename}`;
 }
@@ -66,15 +70,16 @@ export function publishReferenceBytes(bytes: Buffer, declaredMime: string, base?
  */
 export async function publishReferenceBytesAsync(bytes: Buffer, declaredMime: string, base?: string): Promise<string> {
   const localUrl = publishReferenceBytes(bytes, declaredMime, base, false);
-  if (!isR2ActiveForReferences()) return localUrl;
+  if (!isR2ActiveForReferences() || new URL(localUrl).pathname.startsWith('/api/media/')) return localUrl;
   const filename = localUrl.slice(localUrl.lastIndexOf('/') + 1);
   const mime = detectedMediaMime(bytes, declaredMime) || declaredMime || 'application/octet-stream';
-  try {
-    return await uploadBufferToR2(bytes, `reference-assets/${filename}`, mime);
-  } catch (err) {
-    console.warn(`[r2] 参考素材上传失败，回退至源站地址 (${filename}):`, err instanceof Error ? err.message : err);
-    return localUrl;
+  const key = 'reference-assets/'+filename;
+  if (!verifiedFile(key)) {
+    const task = mirrorFileToR2InBackground(path.join(publicReferenceRoot(),filename),key,mime);
+    // A large video earlier in the queue must not block a reference submission.
+    await Promise.race([task,new Promise(resolve=>setTimeout(resolve,1500).unref())]);
   }
+  return verifiedFile(key)?.public_url || localUrl;
 }
 
 /** Keep external URLs intact; publish inline and authorized local uploads as
@@ -95,6 +100,10 @@ export function publishReferenceUrl(source: string, base = process.env.BACKEND_U
   pathname = decodeURIComponent(pathname).replace(/^\/api\/uploads\//, '/uploads/');
   if (!pathname.startsWith('/uploads/') || pathname.includes('\\') || pathname.includes('\0')
     || pathname.split('/').some(part => part === '..' || part === '.')) throw new Error('参考素材路径不安全');
+  if (path.resolve(uploadsRoot) === path.resolve('data/uploads')) {
+    const remote = verifiedFile(pathname.slice(1));
+    if (remote && remote.size_bytes <= 100 * 1024 * 1024) return remote.public_url;
+  }
   const root = fs.realpathSync(uploadsRoot);
   const candidate = path.resolve(root, pathname.slice('/uploads/'.length));
   if (!fs.existsSync(candidate)) throw new Error('本地参考素材不存在');

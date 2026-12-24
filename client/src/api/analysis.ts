@@ -1,3 +1,4 @@
+import { directMedia } from './directMedia';
 import { videoBody } from './videoUpload';
 import { VIDEO_TRANSFER_TIMEOUT_MS } from '../../../shared/videoUpload';
 import type { TtsVoice } from '../../../shared/tts';
@@ -206,7 +207,9 @@ export const analysisApi = {
     return api.post<ComicDramaQualityReview>('/analysis/comic-drama-video-quality-review', input);
   },
 
-  uploadComicDramaAsset(file: File) {
+  async uploadComicDramaAsset(file: File) {
+    const remote=await directMedia(file,file.name);
+    if (remote) return {url:remote.url};
     const formData = new FormData(); formData.append('file', file);
     return api.post<{ url: string }>('/analysis/comic-drama-assets/upload', formData);
   },

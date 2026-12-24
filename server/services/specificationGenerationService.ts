@@ -909,7 +909,7 @@ async function runImages(id: number, candidates: RouteCandidate[], request: Spec
         if (!jobs.includes(job)) jobs.push(job); job.sourceUrl = result.imageUrl;
         patch(id, { imageJobs: jobs, upstreamImageUrls: [...(metadata(id).upstreamImageUrls || []), result.reportedImageUrl] });
         const { localizeGeneratedImage } = await import('../routes/imageGen.js');
-        const source = target.channel.type==='snumom' ? await snumomImageData(target.channel,job.taskId,result.imageUrl) : result.imageUrl;
+        const source = target.channel.type==='snumom' ? await snumomImageData(target.channel,job.taskId,result.imageUrl,'spec_image_'+id+'_'+index) : result.imageUrl;
         const url = await localizeGeneratedImage(source, 'spec_image_' + id + '_' + index, req, target.channel, { relative: true });
         urls.push(url); job.status = 'completed'; job.localUrl = url; patch(id, { imageJobs: jobs, imageUrls: urls, upstreamTaskIds: taskIds, submissionStartedAt: null });
         noteRouteResult(target.healthKey, true);
@@ -1433,7 +1433,19 @@ export async function handleSpecificationGeneration(req: Request, res: Response,
         const row = db.select().from(contents).where(eq(contents.id, id!)).get()!, meta = JSON.parse(row.metadata);
         if ((meta.hussImage || meta.snumomImageRequest || meta.muyeImageRequest || meta.funAiImage && !meta.requiresReview) && row.status === 'processing' && (meta.upstreamTaskId || (meta.funAiImage || meta.muyeImageRequest) && meta.imageJobs?.length)) res.status(202).json({id:'task_'+id, task_id:'task_'+id, status:'processing', status_url:request.publicBaseUrl+'/v1/images/tasks/task_'+id});
         else if (row.status !== 'completed') res.status(meta.requiresReview ? 202 : 502).json({ id: 'task_' + id, status: row.status, requires_review: Boolean(meta.requiresReview), error: publicGenerationError((meta.error || meta.upstreamQueryError || '生成失败') + (meta.requiresReview ? '；提交结果待核实，请勿重复提交' : ''), privateFunAiIdentifiers(meta)) });
-        else res.json({ created: Math.floor(Date.now() / 1000), data: meta.imageUrls.map((url: string) => (request.body.response_format === 'b64_json' ? { b64_json: fs.readFileSync(path.join('data/uploads', path.basename(url))).toString('base64') } : { url: issueUploadUrl(url, request.publicBaseUrl) })) });
+        else {
+          const data = [];
+          for (const url of meta.imageUrls as string[]) {
+            if (request.body.response_format !== 'b64_json') {
+              data.push({url:issueUploadUrl(url,request.publicBaseUrl)});
+              continue;
+            }
+            const {withImageFile} = await import('./historyImageRestore.js');
+            const resource = new URL(url,request.publicBaseUrl).pathname.replace(/^\/api\/uploads\//,'/uploads/');
+            await withImageFile(resource,async file=>{ data.push({b64_json: (await fs.promises.readFile(file)).toString('base64')}); });
+          }
+          res.json({created: Math.floor(Date.now()/1000),data});
+        }
       } else if (!res.writableEnded && !res.destroyed) res.end('data: [DONE]\n\n');
     }
     return true;
@@ -1517,7 +1529,7 @@ async function recoverImages(id: number) {
           job.sourceUrl = result.imageUrl; patch(id, { imageJobs: jobs });
         }
         const { localizeGeneratedImage } = await import('../routes/imageGen.js');
-        const source = channel.type==='snumom' ? await snumomImageData(channel,job.taskId,job.sourceUrl) : job.sourceUrl;
+        const source = channel.type==='snumom' ? await snumomImageData(channel,job.taskId,job.sourceUrl,'spec_image_'+id+'_'+job.index) : job.sourceUrl;
         job.localUrl = await localizeGeneratedImage(source, 'spec_image_' + id + '_' + job.index, req, channel, { relative: true });
         if (job.snumomCredential) delete job.queryError;
         job.status = 'completed'; noteRouteResult(job.healthKey, true);

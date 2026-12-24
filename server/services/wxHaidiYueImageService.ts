@@ -235,6 +235,7 @@ async function readSourceImage(source: string, options: WxHaidiYueImageOptions):
   const localPath = localUploadPath(value, uploadsRoot, options);
   if (localPath) {
     try {
+      if (!options.uploadsRoot) await (await import('./r2WorkingFiles.js')).ensureWorkingFile('/uploads/'+path.relative(uploadsRoot,localPath).split(path.sep).join('/'));
       const fileInfo = await fs.stat(localPath);
       if (!fileInfo.isFile()) throw new Error(`参考图不是有效文件（${path.basename(localPath)}）`);
       if (fileInfo.size > maxImageBytes) {

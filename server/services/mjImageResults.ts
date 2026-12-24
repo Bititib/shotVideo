@@ -1,3 +1,5 @@
+import { edgeEnabled } from './r2Edge.js';
+import { verifiedFile } from './r2StorageService.js';
 import { isHussChannel } from './hussVideoAdapter.js';
 import { downloadHussImage } from './hussImageAdapter.js';
 import fs from 'node:fs';
@@ -18,7 +20,7 @@ export function isLegacyCroppedMjBatch(batch?: MjImageBatch): boolean {
 export function restoreCachedMjOriginal(batch: MjImageBatch): string | undefined {
   if (!isLegacyCroppedMjBatch(batch) || !batch.gridLocalUrl
     || !/^\/api\/uploads\/[\w.-]+$/.test(batch.gridLocalUrl)
-    || !fs.existsSync(path.resolve('data/uploads', path.basename(batch.gridLocalUrl)))) return;
+    || !(fs.existsSync(path.resolve('data/uploads', path.basename(batch.gridLocalUrl))) || verifiedFile('uploads/'+path.basename(batch.gridLocalUrl)))) return;
   batch.legacyCroppedJobs ||= batch.jobs;
   batch.jobs = [{ index: 0, sourceUrl: batch.sourceUrls[0], localUrl: batch.gridLocalUrl, status: 'completed' }];
   return batch.gridLocalUrl;
@@ -41,7 +43,7 @@ export async function saveMjImageBatch(batch: MjImageBatch, contentId: number, r
     batch.jobs = batch.sourceUrls.map((sourceUrl, index) => ({ index, sourceUrl, status: 'saving' }));
     // Old processes could stop after caching the original but before saving crop jobs.
     if (batch.sourceUrls.length === 1 && batch.gridLocalUrl && /^\/api\/uploads\/[\w.-]+$/.test(batch.gridLocalUrl)
-      && fs.existsSync(path.resolve('data/uploads', path.basename(batch.gridLocalUrl)))) {
+      && (fs.existsSync(path.resolve('data/uploads', path.basename(batch.gridLocalUrl))) || verifiedFile('uploads/'+path.basename(batch.gridLocalUrl)))) {
       batch.jobs[0].localUrl = batch.gridLocalUrl;
       batch.jobs[0].status = 'completed';
     }
@@ -49,7 +51,7 @@ export async function saveMjImageBatch(batch: MjImageBatch, contentId: number, r
   }
   for (const job of batch.jobs) {
     if (!job.localUrl) {
-      const source = isHussChannel(channel) ? await downloadHussImage(channel,job.sourceUrl) : job.sourceUrl;
+      const source = isHussChannel(channel) && !edgeEnabled() ? await downloadHussImage(channel,job.sourceUrl) : job.sourceUrl;
       job.localUrl = await localizeGeneratedImage(source, 'mj_' + contentId + '_' + job.index, req, channel, { relative: true });
       job.status = 'completed'; persist();
     }

@@ -1,3 +1,4 @@
+import path from 'node:path';
 import type { RequestHandler } from 'express';
 import fs from 'node:fs';
 import { mediaUser, privateMediaStore } from '../routes/media.js';
@@ -7,7 +8,7 @@ import { isConfiguredZhiyingModel } from '../services/zhiyingModelRegistry.js';
 import { zhiyingVideoInternalId } from '../../shared/zhiyingVideo.js';
 
 /** Resolve owned stable media IDs before provider adapters; never forward a login token. */
-export function resolvePrivateReferences(body: unknown, getOwner: () => number | undefined, resources?: Set<string>) {
+export function resolvePrivateReferences(body: unknown, getOwner: () => number | undefined, resources?: Set<string>, privateFiles?:Set<string>, inputs?:Map<string,Buffer>) {
   const cache=new Map<string,string>();let total=0;
   const walk=(value: any):any=>{
     if(typeof value==='string'&&(value.startsWith('/uploads/')||value.startsWith('/api/uploads/')||/^https?:/.test(value))) {
@@ -24,8 +25,14 @@ export function resolvePrivateReferences(body: unknown, getOwner: () => number |
       const media=match&&privateMediaStore().get(match[1]);
       if(!media||media.user_id!==getOwner())throw new Error('参考素材不存在或无权访问，请重新选择');
       total+=media.bytes;if(total>120*1024*1024)throw new Error('参考素材总量超过 120 MB，请减少素材');
+      if (privateFiles) {
+        privateFiles.add(privateMediaStore().filePath(media));
+        cache.set(value,value);
+        return value;
+      }
       // Keep validation on local bytes; URL-capable adapters publish only after validation.
-      const data=`data:${media.mime};base64,${fs.readFileSync(privateMediaStore().filePath(media)).toString('base64')}`;
+      const original=privateMediaStore().filePath(media);
+      const data=`data:${media.mime};base64,${(inputs?.get(original) ?? fs.readFileSync(original)).toString('base64')}`;
       cache.set(value,data);return data;
     }
     if(Array.isArray(value))return value.map(walk);
@@ -37,10 +44,22 @@ export function resolvePrivateReferences(body: unknown, getOwner: () => number |
 
 export async function preparePrivateReferences(body:unknown,getOwner:()=>number|undefined) {
   const resources=new Set<string>();
-  const resolved=resolvePrivateReferences(body,getOwner,resources);
+  const privateFiles=new Set<string>();
+  const resolved=resolvePrivateReferences(body,getOwner,resources,privateFiles);
   if(resources.size) {
-    const {ensureHistoryImage}=await import('../services/historyImageRestore.js');
-    for(const resource of resources) await ensureHistoryImage(resource);
+    const {prepareStoredReference}=await import('../services/r2WorkingFiles.js');
+    for(const resource of resources) await prepareStoredReference(resource);
+  }
+  if (privateFiles.size) {
+    const {ensurePrivateFile}=await import('../services/r2PrivateFiles.js');
+    const {readEdgeBytes}=await import('../services/r2Edge.js');
+    const inputs=new Map<string,Buffer>();
+    for (const file of privateFiles) {
+      const bytes=await readEdgeBytes('media/'+path.basename(file));
+      if (bytes) inputs.set(file,bytes);
+      else await ensurePrivateFile(file);
+    }
+    return resolvePrivateReferences(body,getOwner,undefined,undefined,inputs);
   }
   return resolved;
 }

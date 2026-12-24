@@ -93,7 +93,12 @@ export default function CachedVideo({
           e.stopPropagation();
           setStalled(false);
           setFromLocalCache(false);
-          setResolvedSrc(src);
+          // Retry through the authenticated same-origin stream if a CDN edge is unreachable.
+          if (/^\/(?:api\/video\/play\?|(?:api\/)?uploads\/)/.test(src)) {
+            const retry=new URL(src,window.location.origin);
+            retry.searchParams.set('proxy','1');
+            setResolvedSrc(retry.pathname+retry.search+retry.hash);
+          } else setResolvedSrc(src);
           setAttempt(n => n + 1);
         }}>视频加载异常，点击重试</button>}
       {fromLocalCache && (

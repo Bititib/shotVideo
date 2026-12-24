@@ -13,7 +13,7 @@ const active = new Map<string, Promise<string>>();
 const strongTag = (tag: unknown): tag is string => typeof tag === 'string' && /^"[\x21\x23-\x7e\x80-\xff]*"$/.test(tag);
 const length = (value: string | null): number | null => value && /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) && Number(value) > 0 ? Number(value) : null;
 
-async function checkResponse(response: Response, channel: HussChannel) {
+export async function checkHussDownloadResponse(response: Response, channel: HussChannel) {
   if (response.ok && response.status !== 202) return;
   const retry = response.headers.get('retry-after') || '';
   const retryAfterMs = /^\d+$/.test(retry) ? Number(retry) * 1000 : Math.max(0, Date.parse(retry) - Date.now()) || 0;
@@ -77,7 +77,7 @@ async function save(channel: HussChannel, taskId: string, finalPrefix: string, i
         await response.body?.cancel();
         response = await fetchHussVideoContent(channel, taskId);
       }
-      await checkResponse(response, channel);
+      await checkHussDownloadResponse(response, channel);
       let append = false;
       if (response.status === 206) {
         const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('content-range') || '');

@@ -1,3 +1,4 @@
+import { directReferences } from './directMedia';
 import { generationRequestId, notifyUndo } from './generationUndo';
 import { fitReferenceBlob, fitReferenceDataUrl } from '../utils/imageNormalization';
 import { getAuthSession, isCurrentAuthSession } from './authSession';
@@ -134,9 +135,12 @@ export async function downloadGeneratedImage(url: string, filename = 'generated-
   }
 
   const token = localStorage.getItem('token');
-  const response = await fetch(url.startsWith('/api/media/') ? url : `/api/image-gen/download?url=${encodeURIComponent(url)}&filename=${encodeURIComponent(filename)}`, {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-  });
+  const endpoint = '/api/image-gen/download?url='+encodeURIComponent(url)+'&filename='+encodeURIComponent(filename);
+  const get = (target:string) => fetch(target,{headers: token ? {Authorization: 'Bearer '+token} : {}});
+  // A bucket without a browser CORS policy still supports same-origin delivery.
+  let response = url.startsWith('/api/media/') ? await get(url)
+    : await get(endpoint+'&direct=1').catch(()=>get(endpoint));
+  if (response.redirected && !response.ok) response = await get(endpoint);
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
     throw new Error(error.error || `图片下载失败 (${response.status})`);
@@ -183,11 +187,17 @@ export function generateImage(
     emit({ type: 'disconnected', contentId,
       message: '实时连接已断开，正在核实后台结果，请勿重复提交' });
   };
-  fetch('/api/image-gen/generate', {
+  directReferences(params,controller.signal).then(prepared=>{
+    if (localStorage.getItem('token')!==token) throw Error('登录状态已变化，请重新提交');
+    return prepared;
+  }).catch(error=>{
+    if (!controller.signal.aborted) emit({type:'error',message:error.message});
+    throw error;
+  }).then(prepared=>fetch('/api/image-gen/generate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, 'X-Generation-Request-Id': generationRequestId() },
-    body: JSON.stringify(params), signal: controller.signal,
-  }).then(async response => {
+    body: JSON.stringify(prepared), signal: controller.signal,
+  })).then(async response => {
     if (!response.ok) {
       const err = await response.json().catch(() => ({}));
       emit({ type: 'error', message: err.error || `请求失败 (${response.status})` });

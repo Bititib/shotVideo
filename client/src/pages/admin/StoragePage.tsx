@@ -37,7 +37,7 @@ const STRATEGY_OPTIONS: Array<{
   {
     value: 'lowest_usage_ratio',
     label: '使用率最低均衡',
-    desc: '按已用占比均衡分摊，避免单账号打爆免费额度',
+    desc: '优先使用已用容量占配额比例较低的桶',
   },
   {
     value: 'most_free',
@@ -103,7 +103,7 @@ export default function StoragePage() {
   const [enabled, setEnabled] = useState(false);
   const [storeReferences, setStoreReferences] = useState(true);
   const [storeUploads, setStoreUploads] = useState(true);
-  const [deleteLocalAfterNewUpload, setDeleteLocalAfterNewUpload] = useState(false);
+  const [deleteLocalAfterNewUpload, setDeleteLocalAfterNewUpload] = useState(true);
   const [allocationStrategy, setAllocationStrategy] = useState<R2AllocationStrategy>('lowest_usage_ratio');
   const [safetyThresholdPercent, setSafetyThresholdPercent] = useState(95);
   const [autoFailover, setAutoFailover] = useState(true);
@@ -544,7 +544,7 @@ export default function StoragePage() {
             <div>
               <h2 className="text-sm font-semibold text-[var(--lx-text)]">全局开关与智能分配策略</h2>
               <p className="text-xs text-[var(--lx-muted)] mt-0.5">
-                自动按策略分配写入桶、触达安全水位自动切桶，并在单桶异常时无缝故障转移；后台每 6 小时自动校准真实空间。
+                按策略为新文件选择存储桶，优先使用低于安全水位的桶。后台每 6 小时校准一次实际用量。
               </p>
             </div>
             <button
@@ -574,7 +574,7 @@ export default function StoragePage() {
                 onChange={(e) => setStoreReferences(e.target.checked)}
                 className="h-3.5 w-3.5 rounded accent-[var(--earth-primary)]"
               />
-              <span className="text-[var(--lx-text)]">参考素材优先传 R2</span>
+              <span className="text-[var(--lx-text)]">迁移服务器上的参考素材</span>
             </label>
             <label className="admin-panel-subtle px-3 py-2.5 flex items-center gap-2 cursor-pointer">
               <input
@@ -583,10 +583,13 @@ export default function StoragePage() {
                 onChange={(e) => setStoreUploads(e.target.checked)}
                 className="h-3.5 w-3.5 rounded accent-[var(--earth-primary)]"
               />
-              <span className="text-[var(--lx-text)]">生成成品自动镜像 R2</span>
+              <span className="text-[var(--lx-text)]">迁移服务器上的作品、输入和预览</span>
             </label>
           </div>
 
+          <p className="text-xs text-[var(--lx-muted)]">
+            启用前请先配置 R2 直传 Worker 和私有桶。新作品直存失败时会停止保存，服务器不会接管下载。历史文件迁移和清理可单独暂停。
+          </p>
           {/* Smart Allocation Strategy Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             {STRATEGY_OPTIONS.map((opt) => {
@@ -634,7 +637,7 @@ export default function StoragePage() {
                   onChange={(e) => setDeleteLocalAfterNewUpload(e.target.checked)}
                   className="h-3.5 w-3.5 rounded accent-[var(--earth-primary)]"
                 />
-                <span className="text-[var(--lx-text)]">自动清理本地副本（仅在 R2 原件和公网文件均与本地一致后执行，保留历史输入素材）</span>
+                <span className="text-[var(--lx-text)]">校验成功后自动释放本地空间（含历史文件，使用中的素材暂存，失败自动补传）</span>
               </label>
             </div>
             <label className="inline-flex items-center gap-2 text-[var(--lx-muted)]">
@@ -667,7 +670,7 @@ export default function StoragePage() {
         ) : !config?.buckets.length ? (
           <div className="admin-panel py-12 px-4 text-center space-y-3">
             <Cloud className="w-8 h-8 text-[var(--lx-muted)] mx-auto opacity-60" />
-            <div className="text-xs text-[var(--lx-muted)]">尚未添加任何 R2 存储桶，点击右上角「添加 R2 桶」开始配置（可添加多个账号桶轮换使用免费 10 GB 额度）。</div>
+            <div className="text-xs text-[var(--lx-muted)]">尚未添加 R2 存储桶。请先在直传 Worker 绑定公开桶，再点击「添加 R2 桶」。</div>
             <button
               type="button"
               onClick={openAddModal}
@@ -927,9 +930,9 @@ export default function StoragePage() {
             多桶额度说明
           </h3>
           <ul className="list-disc pl-4 space-y-1.5 text-[var(--lx-muted)] leading-relaxed">
-            <li>每个 Cloudflare 账号每月免费 <strong>10 GB</strong> 存储 + <strong>出口流量永久免费</strong>。</li>
-            <li>可添加多个账号的 R2 桶并设置各自配额（默认 10 GB）与优先级，系统会自动优先写入有剩余空间的桶。</li>
-            <li>每个上传对象会记录所属桶，历史 `/uploads/...` 与 `/reference-assets/...` 自动 302 精准跳转至对应桶域名。</li>
+            <li>同一 Cloudflare 账号下的桶共享 R2 免费额度。本站配额用于分配写入，无法限制 Cloudflare 账单。</li>
+            <li>新公开桶需先绑定到现有 Worker，并加入 BUCKETS 映射。保留旧桶的绑定和域名，私有桶请保持非公开。</li>
+            <li>历史链接保持不变。公开成片优先从 CDN 播放，受保护文件需先通过本站权限校验。请备份数据库和存储配置，私有素材解密需要原数据库。</li>
           </ul>
         </section>
       </div>
@@ -961,6 +964,9 @@ export default function StoragePage() {
               </button>
             </div>
 
+            <p className="text-xs text-[var(--lx-muted)]">
+              先在 Worker 添加 R2 绑定并更新 BUCKETS，再测试连接。配置尚未完成时，请取消勾选「保存后立即启用该桶」。
+            </p>
             {modalTestResult && (
               <div
                 className={`rounded-xl border px-3.5 py-2.5 text-xs space-y-1 ${

@@ -53,10 +53,10 @@ export async function verifyReplica(file: string, publicUrl: string, origin: {ur
     if (!probe.body || await digest(probe.body as unknown as AsyncIterable<Uint8Array>, 1)
         !== await digest(createReadStream(file, {start: 0, end: 0}), 1)) throw new Error('视频分段响应不完整');
   }
-  return async (allowed: () => boolean) => {
+  return async (allowed: (digest: string) => boolean) => {
     const now = await lstat(file);
-    if (!allowed() || now.dev !== before.dev || now.ino !== before.ino || now.ctimeMs !== before.ctimeMs
-        || now.mtimeMs !== before.mtimeMs || now.size !== before.size) throw new Error('文件或存储配置变化，已保留本地副本');
+    if (now.dev !== before.dev || now.ino !== before.ino || now.ctimeMs !== before.ctimeMs
+        || now.mtimeMs !== before.mtimeMs || now.size !== before.size || !allowed(expected)) throw new Error('文件或存储配置变化，已保留本地副本');
     await unlink(file);
   };
 }

@@ -1,3 +1,4 @@
+import { edgeEnabled } from '../services/r2Edge.js';
 import { videoForArchive } from '../services/r2VideoDelivery.js';
 import { sourceVideo } from './videoUploads.js';
 import { registerUpload } from '../services/uploadAccess.js';
@@ -512,7 +513,10 @@ router.put('/comic-drama-projects/:id/state', authMiddleware, (req: AuthRequest,
   res.json({ id: project.id, status: project.status, updatedAt: project.updatedAt });
 });
 
-router.post('/comic-drama-assets/upload', authMiddleware, upload.single('file'), (req: AuthRequest, res: Response) => {
+router.post('/comic-drama-assets/upload', authMiddleware, (_req,res,next)=>{
+  if (edgeEnabled()) return res.status(409).json({error:'已启用 R2 直传，请刷新后上传'});
+  next();
+}, upload.single('file'), (req: AuthRequest, res: Response) => {
   const file = req.file;
   if (!file) return res.status(400).json({ error: '请选择资产图片' });
   const extensions: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
@@ -525,6 +529,7 @@ router.post('/comic-drama-assets/upload', authMiddleware, upload.single('file'),
   fs.mkdirSync(directory, { recursive: true });
   const filename = `${req.userId}-${randomUUID()}.${extension}`;
   fs.renameSync(file.path, path.join(directory, filename));
+  void import('../services/r2StorageService.js').then(m=>m.mirrorFileToR2InBackground(path.join(directory,filename),'uploads/comic-drama/'+filename,file.mimetype));
   res.status(201).json({ url: registerUpload(`/uploads/comic-drama/${filename}`,req.userId) });
 });
 

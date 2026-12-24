@@ -8,7 +8,7 @@ import { downloadPublicReferenceImage } from './publicImageDownload.js';
 const MAX_BYTES = 20 * 1024 * 1024;
 const error = (reason: string) => Object.assign(new Error(reason), { status: 400 });
 
-function localFile(source: string, origins: Set<string>): { file: string; publicName?: string } | undefined {
+async function localFile(source: string, origins: Set<string>): Promise<{ file: string; publicName?: string } | undefined> {
   let pathname = source.split(/[?#]/)[0];
   if (/^https?:\/\//i.test(source)) {
     const url = new URL(source);
@@ -22,6 +22,7 @@ function localFile(source: string, origins: Set<string>): { file: string; public
   const relative = pathname.slice(isPublic ? '/reference-assets/'.length : '/uploads/'.length);
   if (!relative || relative.includes('\\') || relative.includes('\0') || relative.split('/').some(v => v === '..' || v === '.')) throw error('图片路径不安全');
   if (isPublic && !/^[a-f0-9-]{36}\.(jpg|png|webp|gif|avif)$/i.test(relative)) throw error('公共图片路径无效');
+  await (await import('./r2WorkingFiles.js')).ensureWorkingFile(pathname);
   const root = fs.realpathSync(isPublic ? publicReferenceRoot() : path.resolve('data/uploads'));
   const file = fs.realpathSync(path.resolve(root, relative));
   if (!file.startsWith(root + path.sep) || !fs.statSync(file).isFile()) throw error('图片路径不安全');
@@ -57,7 +58,7 @@ export async function prepareHmReferenceImages(sources: string[], base: string, 
         if (match[1].length > Math.ceil(MAX_BYTES / 3) * 4 + 1024) throw error('图片超过 20 MB 上限');
         bytes = Buffer.from(match[1], 'base64');
       } else {
-        const local = localFile(source, origins);
+        const local = await localFile(source, origins);
         if (local) { bytes = fs.readFileSync(local.file); publicName = local.publicName; }
         else bytes = await downloadPublicReferenceImage(source, AbortSignal.timeout(Math.min(30_000, Math.max(1, deadline - Date.now()))));
       }

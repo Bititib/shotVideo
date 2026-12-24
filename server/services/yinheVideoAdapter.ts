@@ -1,3 +1,4 @@
+import { mediaFetch } from './mediaTransport.js';
 import { createHash } from 'node:crypto';
 import { YINHE_BASE_URL } from '../../shared/yinheVideo.js';
 import { diagnosticJson, transportDiagnostic, upstreamDiagnostic } from './upstreamDiagnostic.js';
@@ -28,7 +29,7 @@ async function request(c: Channel, path: string, stage: string, payload?: object
   for (const [name,value] of Object.entries(query || {})) url.searchParams.set(name,value);
   url.searchParams.set('api_key', c.apiKey);
   try {
-    return await fetch(url.href, { method: payload ? 'POST' : 'GET', redirect: 'error',
+    return await (download ? mediaFetch : fetch)(url.href, { method: payload ? 'POST' : 'GET', redirect: 'error',
       signal: AbortSignal.timeout(download ? 300_000 : c.timeout || 120_000),
       ...(payload ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) } : {}) });
   } catch (e) { throw new YinheError(transportDiagnostic('银河', stage, e, c.apiKey), 0); }

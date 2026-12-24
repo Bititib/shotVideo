@@ -1,3 +1,6 @@
+import { edgeEnabled, transferMedia, edgeRecord } from './r2Edge.js';
+import { mediaFetch, edgeTransport } from './mediaTransport.js';
+import { fetchHussVideoContent } from './hussVideoAdapter.js';
 import { fetchMuyeContent } from './muyeAdapter.js';
 import type { ZhiyingTransport } from '../../shared/zhiyingModelConfiguration.js';
 import { isMinikeyChannel, fetchMinikeyFile, minikeyCredential } from './minikeyAdapter.js';
@@ -24,7 +27,7 @@ import crypto from 'crypto';
 import { matchesWanfengCredential, fetchWanfengVideoContent } from './wanfengVideoAdapter.js';
 import fs from 'fs';
 import path from 'path';
-import { saveHussVideo, type HussDownloadProgress } from './hussResumableDownload.js';
+import { saveHussVideo, checkHussDownloadResponse, type HussDownloadProgress } from './hussResumableDownload.js';
 import { prepareVideoForDelivery } from './videoCompatibilityService.js';
 import { createMediaPreview } from './mediaPreviewService.js';
 import { ChannelService } from './channelService.js';
@@ -59,7 +62,7 @@ function localVideoUrl(filePath: string): string {
   return url;
 }
 
-/** Download a completed upstream video to durable VPS storage. */
+/** Persist the completed task once, keeping its stable website path. */
 export async function downloadAndLocalizeVideo(
   url: string,
   videoId: string,
@@ -79,6 +82,8 @@ export async function downloadAndLocalizeVideo(
   const originalZhiying = Boolean(originalCredential) || isZhiyingVideoModel(model);
   if (!url && !originalZhiying) throw new Error('Upstream completed without a video URL');
   if (url?.startsWith('/uploads/') && !originalZhiying && !originalMinikeyCredential && !originalSiYueTianCredential) {
+    if (edgeRecord(url.slice(1))) return url;
+    await (await import('./r2WorkingFiles.js')).ensureWorkingFile(url);
     const { resolveBatchArchiveFile } = await import('./videoBatchArchive.js');
     return localVideoUrl(await prepareVideoForDelivery(resolveBatchArchiveFile(url, path.resolve('data/uploads'))));
   }
@@ -114,7 +119,7 @@ export async function downloadAndLocalizeVideo(
 
   const publish = stagingDir ? (file:string) => file : localVideoUrl;
   const uploadDir = stagingDir || path.join(process.cwd(), 'data', 'uploads', 'videos');
-  fs.mkdirSync(uploadDir, { recursive: true });
+
 
   const safeId = channel?.type === 'yinhe'
     ? 'yinhe_' + channel.id + '_' + crypto.createHash('sha256').update(JSON.stringify([originalYinheCredential, videoId])).digest('hex')
@@ -123,6 +128,12 @@ export async function downloadAndLocalizeVideo(
     : channel?.type === 'zhiying'
     ? 'zhiying_' + channel.id + '_' + crypto.createHash('sha256').update(JSON.stringify(zhiyingTransport && zhiyingTransport.createPath !== '/v1/generations' ? [originalCredential, zhiyingTransport.createPath, videoId] : [originalCredential, videoId])).digest('hex')
     : `${model}_${videoId}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 160);
+  if (!stagingDir && edgeEnabled()) {
+    const identity=JSON.stringify([channelId ?? channel?.id,channelApiKeyId,model,videoId,safeId]);
+    return '/'+await transferMedia({kind:'video',identity,prefix:'uploads/videos/video_'+safeId,
+      max:channel?.type==='zhiying'?256*1024**2:undefined},download);
+  }
+  fs.mkdirSync(uploadDir, { recursive: true });
   for (const extension of ['mp4', 'webm']) {
     const existingName = `video_${safeId}.${extension}`;
     const existingPath = path.join(uploadDir, existingName);
@@ -131,74 +142,86 @@ export async function downloadAndLocalizeVideo(
     }
   }
 
-  if (isHussChannel(channel)) {
-    return publish(await saveHussVideo({ ...channel, id: channelId || undefined, apiKeyId: channelApiKeyId }, videoId,
-      path.join(uploadDir, `video_${safeId}`), onProgress));
-  }
-  let buffer: Buffer;
-  let contentType = '';
-  if (channel?.type === 'zhiying') {
-    buffer = await fetchZhiyingVideoContent(channel, videoId, url, model, zhiyingTransport);
-  } else {
-    let response = snumomContent ? await fetchSnumomVideoContent(channel!, videoId)
-      : channel?.type === 'muye' ? await fetchMuyeContent(channel,videoId,url)
-      : channel?.type === 'yinhe' ? await downloadYinhe(channel, videoId) : isXdealChannel(channel) ? await fetchXdealContent(channel!, videoId, url) : isMaxforaiChannel(channel) ? await fetchMaxforaiVideoContent(channel!, videoId, url) : isPokooChannel(channel) ? await fetchPokooVideoContent(channel!, videoId, url) : isApipathChannel(channel) ? await fetchApipathVideoContent(channel!,videoId,url) : channel?.type === 'wanfeng' ? await fetchWanfengVideoContent(channel, videoId, url) : isMinikeyChannel(channel) ? await fetchMinikeyFile(channel, 'videos', videoId) : authenticatedV6kContent ? await fetchV6kVideoContent(channel, videoId) : isMegabyChannel(channel) ? await fetchMegabyVideoContent(channel, url, videoId) : await fetch(url, { headers, signal: AbortSignal.timeout(300_000),
-      ...(originalSiYueTianCredential && headers.Authorization ? { redirect: 'error' } : {}) });
-    if (isMegabyChannel(channel) && [401, 403, 404].includes(response.status) && url !== megabyContentUrl(channel.baseUrl, videoId)) response = await fetchMegabyVideoContent(channel, megabyContentUrl(channel.baseUrl, videoId), videoId);
-    if (!response.ok && isMegabyChannel(channel)) await readMegabyJson(channel, response, 'query');
-    if (isAsyncVideoChannel(channel) && [401, 403, 404].includes(response.status)) {
-      const freshUrl = await resolveAsyncVideoUrl(channel, videoId);
-      response = await fetch(freshUrl, { signal: AbortSignal.timeout(300_000), redirect: 'error' });
+  return download();
+
+  async function download() {
+    const remote=!!edgeTransport.getStore();
+    if (isHussChannel(channel)) {
+      if (remote) {
+        const response=await fetchHussVideoContent(channel,videoId);
+        await checkHussDownloadResponse(response,channel);
+        return '';
+      }
+      return publish(await saveHussVideo({ ...channel, id: channelId || undefined, apiKeyId: channelApiKeyId }, videoId,
+        path.join(uploadDir, `video_${safeId}`), onProgress));
     }
-    // Expired signatures are not failed generations. Retry the authenticated content endpoint.
-    if (isHayaChannel(channel) && [401, 403, 409].includes(response.status)) {
-      response = await fetch(hayaTaskUrl(channel.baseUrl, videoId) + '/content', {
-        headers: { Authorization: 'Bearer ' + channel.apiKey }, signal: AbortSignal.timeout(300_000),
-      });
+    let buffer: Buffer;
+    let contentType = '';
+    if (channel?.type === 'zhiying') {
+      buffer = await fetchZhiyingVideoContent(channel, videoId, url, model, zhiyingTransport);
+      if (remote) return '';
+    } else {
+      let response = snumomContent ? await fetchSnumomVideoContent(channel!, videoId)
+        : channel?.type === 'muye' ? await fetchMuyeContent(channel,videoId,url)
+        : channel?.type === 'yinhe' ? await downloadYinhe(channel, videoId) : isXdealChannel(channel) ? await fetchXdealContent(channel!, videoId, url) : isMaxforaiChannel(channel) ? await fetchMaxforaiVideoContent(channel!, videoId, url) : isPokooChannel(channel) ? await fetchPokooVideoContent(channel!, videoId, url) : isApipathChannel(channel) ? await fetchApipathVideoContent(channel!,videoId,url) : channel?.type === 'wanfeng' ? await fetchWanfengVideoContent(channel, videoId, url) : isMinikeyChannel(channel) ? await fetchMinikeyFile(channel, 'videos', videoId) : authenticatedV6kContent ? await fetchV6kVideoContent(channel, videoId) : isMegabyChannel(channel) ? await fetchMegabyVideoContent(channel, url, videoId) : await mediaFetch(url, { headers, signal: AbortSignal.timeout(300_000),
+        ...(originalSiYueTianCredential && headers.Authorization ? { redirect: 'error' } : {}) });
+      if (isMegabyChannel(channel) && [401, 403, 404].includes(response.status) && url !== megabyContentUrl(channel.baseUrl, videoId)) response = await fetchMegabyVideoContent(channel, megabyContentUrl(channel.baseUrl, videoId), videoId);
+      if (!response.ok && isMegabyChannel(channel)) await readMegabyJson(channel, response, 'query');
+      if (isAsyncVideoChannel(channel) && [401, 403, 404].includes(response.status)) {
+        const freshUrl = await resolveAsyncVideoUrl(channel, videoId);
+        response = await mediaFetch(freshUrl, { signal: AbortSignal.timeout(300_000), redirect: 'error' });
+      }
+      // Expired signatures are not failed generations. Retry the authenticated content endpoint.
+      if (isHayaChannel(channel) && [401, 403, 409].includes(response.status)) {
+        response = await mediaFetch(hayaTaskUrl(channel.baseUrl, videoId) + '/content', {
+          headers: { Authorization: 'Bearer ' + channel.apiKey }, signal: AbortSignal.timeout(300_000),
+        });
+      }
+      if (isFunAiChannel(channel) && [401, 403, 404].includes(response.status) && url !== funAiTaskUrl(channel.baseUrl, videoId) + '/content') {
+        response = await mediaFetch(funAiTaskUrl(channel.baseUrl, videoId) + '/content', {
+          headers: { Authorization: 'Bearer ' + channel.apiKey }, signal: AbortSignal.timeout(300_000), redirect: 'error',
+        });
+      }
+      let primaryFailure = '';
+      if (isSnumomWanChannel(channel) && [400, 401, 403, 404, 410].includes(response.status) && !snumomContent) {
+        const snippet = (await response.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 160);
+        primaryFailure = `primary ${response.status} ${response.statusText}${snippet ? ` (${snippet})` : ''}`;
+        response = await fetchSnumomVideoContent(channel!, videoId);
+      }
+      if (!response.ok && isApipathChannel(channel)) throw new Error(await responseDiagnostic('通联', '成品下载', response, channel.apiKey));
+      if (!response.ok) {
+        const snippet = (await response.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 160);
+        const detail = `${response.status} ${response.statusText}${snippet ? ` (${snippet})` : ''}`;
+        throw new Error(`Failed to fetch video from upstream: ${primaryFailure ? `${primaryFailure}; fallback ${detail}` : detail}`);
+      }
+
+      if (stagingDir && (response.status !== 200 || response.headers.has("content-range"))) {
+        await response.body?.cancel(); throw new Error("Incomplete upstream response");
+      }
+      if (remote) return '';
+      buffer = Buffer.from(await response.arrayBuffer());
+      contentType = (response.headers.get('content-type') || '').toLowerCase();
     }
-    if (isFunAiChannel(channel) && [401, 403, 404].includes(response.status) && url !== funAiTaskUrl(channel.baseUrl, videoId) + '/content') {
-      response = await fetch(funAiTaskUrl(channel.baseUrl, videoId) + '/content', {
-        headers: { Authorization: 'Bearer ' + channel.apiKey }, signal: AbortSignal.timeout(300_000), redirect: 'error',
-      });
-    }
-    let primaryFailure = '';
-    if (isSnumomWanChannel(channel) && [400, 401, 403, 404, 410].includes(response.status) && !snumomContent) {
-      const snippet = (await response.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 160);
-      primaryFailure = `primary ${response.status} ${response.statusText}${snippet ? ` (${snippet})` : ''}`;
-      response = await fetchSnumomVideoContent(channel!, videoId);
-    }
-    if (!response.ok && isApipathChannel(channel)) throw new Error(await responseDiagnostic('通联', '成品下载', response, channel.apiKey));
-    if (!response.ok) {
-      const snippet = (await response.text().catch(() => '')).replace(/\s+/g, ' ').slice(0, 160);
-      const detail = `${response.status} ${response.statusText}${snippet ? ` (${snippet})` : ''}`;
-      throw new Error(`Failed to fetch video from upstream: ${primaryFailure ? `${primaryFailure}; fallback ${detail}` : detail}`);
+    if (buffer.length === 0) throw new Error('Upstream returned an empty video file');
+    const isMp4 = buffer.length >= 12 && buffer.subarray(4, 8).toString('ascii') === 'ftyp';
+    const isWebm = buffer.length >= 4
+      && buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3;
+    if (!contentType.startsWith('video/') && !isMp4 && !isWebm) {
+      throw new Error(`Upstream response is not a video (${contentType || 'unknown content type'})`);
     }
 
-    if (stagingDir && (response.status !== 200 || response.headers.has("content-range"))) {
-      await response.body?.cancel(); throw new Error("Incomplete upstream response");
+    const extension = isWebm && !isMp4 ? 'webm' : 'mp4';
+    const filename = `video_${safeId}.${extension}`;
+    const finalPath = path.join(uploadDir, filename);
+    const tempPath = `${finalPath}.${crypto.randomUUID()}.part`;
+    try {
+      fs.writeFileSync(tempPath, buffer);
+      fs.renameSync(tempPath, finalPath);
+      const compatiblePath = await prepareVideoForDelivery(finalPath);
+      return publish(compatiblePath);
+    } finally {
+      if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
     }
-    buffer = Buffer.from(await response.arrayBuffer());
-    contentType = (response.headers.get('content-type') || '').toLowerCase();
-  }
-  if (buffer.length === 0) throw new Error('Upstream returned an empty video file');
-  const isMp4 = buffer.length >= 12 && buffer.subarray(4, 8).toString('ascii') === 'ftyp';
-  const isWebm = buffer.length >= 4
-    && buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3;
-  if (!contentType.startsWith('video/') && !isMp4 && !isWebm) {
-    throw new Error(`Upstream response is not a video (${contentType || 'unknown content type'})`);
-  }
 
-  const extension = isWebm && !isMp4 ? 'webm' : 'mp4';
-  const filename = `video_${safeId}.${extension}`;
-  const finalPath = path.join(uploadDir, filename);
-  const tempPath = `${finalPath}.${crypto.randomUUID()}.part`;
-  try {
-    fs.writeFileSync(tempPath, buffer);
-    fs.renameSync(tempPath, finalPath);
-    const compatiblePath = await prepareVideoForDelivery(finalPath);
-    return publish(compatiblePath);
-  } finally {
-    if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
   }
-
 }

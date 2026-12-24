@@ -1,3 +1,4 @@
+import { edgeRecord, requireStorageReady } from './services/r2Edge.js';
 import { historyImageRead } from './services/historyImageRestore.js';
 import { serveReplica } from './services/r2VideoDelivery.js';
 import videoUploads from './routes/videoUploads.js';
@@ -50,7 +51,7 @@ import showcaseRoutes from './routes/showcase.js';
 import { pluginUpdateRouter } from './routes/pluginUpdates.js';
 
 import { AdminService } from './services/adminService.js';
-import { getConfirmedR2ObjectUrl, getR2FallbackUrl } from './services/r2StorageService.js';
+import { verifiedFile, getConfirmedR2ObjectUrl, getR2FallbackUrl } from './services/r2StorageService.js';
 
 // 认证接口限流：提升限流门槛，防止代理 IP 共享导致误封锁
 const authLimiter = rateLimit({
@@ -75,6 +76,12 @@ export async function createApp() {
   app.use(compression());
   // Body parsing
   app.use('/api/reference-images', referenceImageRoutes());
+  // Fail before a new billable submission if the required transfer path is absent.
+  // Existing task polling, history, cancellation and recovery remain accessible.
+  app.post(/^\/(?:api\/(?:video\/generate|image-gen\/generate|music|video-batches(?:\/[^/]+\/retry-failed)?)|v1\/(?:videos?|videos?\/generations|images\/(?:generations|edits)|music))\/?$/,async (_req,res,next)=>{
+    try {await requireStorageReady();next();}
+    catch(error) {res.status(503).json({error:(error as Error).message});}
+  });
   app.use(express.json({ limit: '150mb' }));
   app.get('/api/health', async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -95,7 +102,7 @@ export async function createApp() {
     fs.mkdirSync(uploadDir, { recursive: true });
   }
   const r2PreferredRedirect: express.RequestHandler = async (req, res, next) => {
-    if ((req.method !== 'GET' && req.method !== 'HEAD') || req.query.local === '1') {
+    if ((req.method !== 'GET' && req.method !== 'HEAD') || (req.query.local === '1' && !edgeRecord('uploads'+req.path))) {
       next();
       return;
     }
@@ -105,9 +112,19 @@ export async function createApp() {
         if (!await serveReplica(req, res, '/uploads/' + cleanPath)) next();
         return;
       }
+      const key='uploads/'+cleanPath;
+      if (edgeRecord(key) || verifiedFile(key)) {
+        try {
+          const {redirectMedia}=await import('./services/r2Delivery.js');
+          if (await redirectMedia(req,res,key)) return;
+          await (await import('./services/r2WorkingFiles.js')).ensureWorkingFile('/'+key);
+          next();
+        } catch { res.status(503).end(); }
+        return;
+      }
       const confirmedUrl = getConfirmedR2ObjectUrl(`uploads/${cleanPath}`);
       if (confirmedUrl) {
-        res.setHeader('Cache-Control', 'public, max-age=300');
+        res.setHeader('Cache-Control', 'private, no-store');
         res.redirect(302, confirmedUrl);
         return;
       }
@@ -123,7 +140,7 @@ export async function createApp() {
     res.status(404).end();
   };
   // Completed video results are public; other uploads still require authorization.
-  // Confirmed R2 uploads redirect 302 directly to R2 CDN first for fast playback.
+  // Only authorized requests reach R2 delivery, including previews and Range reads.
   app.use('/uploads', protectUploads, mediaPreviews(uploadDir), historyImageRead, r2PreferredRedirect, h264Uploads(uploadDir), express.static(uploadDir, { fallthrough:true, cacheControl:false }), r2UploadFallback);
   app.use('/api/uploads', protectUploads, mediaPreviews(uploadDir), historyImageRead, r2PreferredRedirect, h264Uploads(uploadDir), express.static(uploadDir, { fallthrough:true, cacheControl:false }), r2UploadFallback);
 

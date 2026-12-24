@@ -1,3 +1,4 @@
+import { directMedia } from '../api/directMedia';
 import { api } from '../api/client';
 import { parseDocument, uid, type Workspace } from './model';
 
@@ -23,7 +24,7 @@ export async function saveCloudWorkspace(workspace: Workspace, signal?: AbortSig
     assertActive();
     if (!src?.startsWith('data:')) return src;
     if (uploaded.has(src)) return uploaded.get(src)!;
-    const media = await api.post<{url:string}>('/media', {dataUrl:src,filename}, {timeoutMs:120000, signal});
+    const media = await directMedia(src,filename,signal) ?? await api.post<{url:string}>('/media', {dataUrl:src,filename}, {timeoutMs:120000, signal});
     assertActive();
     uploaded.set(src,media.url); return media.url;
   };

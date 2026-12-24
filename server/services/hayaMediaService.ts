@@ -46,6 +46,7 @@ async function readMedia(source: string, kind: HayaMediaKind, options: HayaMedia
       if (options.publicBaseUrl && url.origin === new URL(options.publicBaseUrl).origin && /^\/(?:api\/)?uploads\//.test(url.pathname)) pathname = url.pathname.replace(/^\/api\/uploads\//, '/uploads/');
       else return { url: publicMediaUrl(source) };
     }
+    if (!options.uploadsRoot) await (await import('./r2WorkingFiles.js')).ensureWorkingFile(decodeURIComponent(pathname));
     const root = fs.realpathSync(options.uploadsRoot || path.join(process.cwd(), 'data/uploads'));
     const candidate = path.resolve(root, decodeURIComponent(pathname.slice('/uploads/'.length)));
     if (!candidate.startsWith(`${root}${path.sep}`)) throw new Error('素材路径不安全');

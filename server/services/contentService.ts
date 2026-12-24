@@ -1,3 +1,4 @@
+import { existingDirectInput } from './r2Edge.js';
 import { publicGenerationError, publicGenerationStatus } from '../../shared/generationMessages.js';
 import { videoReviewKind, videoReviewMessage } from '../../shared/videoReview.js';
 import { db, sqlite } from '../db/index.js';
@@ -273,6 +274,12 @@ export function materializeContentMetadataAssets(
       const extension = MIME_EXTENSIONS[mimeType]
         || (mimeType.startsWith('image/') ? 'img' : mimeType.startsWith('video/') ? 'mp4' : mimeType.startsWith('audio/') ? 'bin' : 'bin');
       const contentHash = crypto.createHash('sha256').update(buffer).digest('hex');
+      const remote=existingDirectInput(options.ownerId,contentHash);
+      if (remote) {
+        converted.set(value,remote);
+        changed=true;
+        return remote;
+      }
       const filename = `${contentHash}.${extension}`;
       const filePath = path.join(uploadDir, filename);
       fs.mkdirSync(uploadDir, { recursive: true });

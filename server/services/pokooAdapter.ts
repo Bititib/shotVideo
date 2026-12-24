@@ -1,3 +1,4 @@
+import { mediaFetch } from './mediaTransport.js';
 import { POKOO_BASE_URL, POKOO_CHANNEL_TYPE } from '../../shared/pokoo.js';
 import { diagnosticJson, transportDiagnostic, upstreamDiagnostic } from './upstreamDiagnostic.js';
 
@@ -218,7 +219,7 @@ export async function fetchPokooVideoContent(c: ChannelLike, id: string, resultU
     ? resultUrl
     : `${base}/videos/${encodeURIComponent(id)}/content?download=1`;
   const sameOrigin = new URL(targetUrl).origin === baseOrigin;
-  const response = await fetch(targetUrl, {
+  const response = await mediaFetch(targetUrl, {
     method: 'GET',
     headers: sameOrigin ? { Authorization: `Bearer ${c.apiKey.trim()}` } : undefined,
     signal: AbortSignal.timeout(300_000),

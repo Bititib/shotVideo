@@ -1,3 +1,4 @@
+import { mediaFetch } from './mediaTransport.js';
 import { MEGABY_CHANNEL_TYPE, MEGABY_VIDEO_MODELS, megabyVideoLimits } from '../../shared/megabyVideo.js';
 import { upstreamDiagnostic, transportDiagnostic } from './upstreamDiagnostic.js';
 import { probeVideoDurationSeconds, probeAudioDurationSeconds } from './videoDurationProbe.js';
@@ -45,7 +46,7 @@ export const megabyContentUrl = (baseUrl: string, taskId: string) => megabyTaskU
 export const shouldSendMegabyAuthorization = (url: string, baseUrl: string, taskId: string) => url === megabyContentUrl(baseUrl, taskId);
 
 /** The content endpoint may redirect to storage. Recompute credentials per hop. */
-export async function fetchMegabyVideoContent(channel: MegabyChannel, source: string, taskId: string, fetchImpl: typeof fetch = fetch): Promise<Response> {
+export async function fetchMegabyVideoContent(channel: MegabyChannel, source: string, taskId: string, fetchImpl: typeof fetch = mediaFetch): Promise<Response> {
   let url = publicMediaUrl(source);
   for (let redirects = 0; redirects <= 5; redirects++) {
     const headers: Record<string, string> = {};

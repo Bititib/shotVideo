@@ -1,3 +1,4 @@
+import { mediaFetch } from './mediaTransport.js';
 import { openAsBlob } from 'node:fs';
 import { SUNO_BASE_URL, type MusicOperation } from '../../shared/sunoMusic.js';
 import { diagnosticJson, transportDiagnostic, upstreamDiagnostic } from './upstreamDiagnostic.js';
@@ -139,7 +140,10 @@ export async function submitSuno(channel: SunoChannel, spec: SunoSubmission, key
   let body: FormData | Record<string,any> = payload;
   if (multipart) {
     const form = new FormData();
-    const file = await openAsBlob(multipart.file,{type:multipart.mime});
+    const privateSource='sources/'+(await import('node:path')).basename(multipart.file);
+    const bytes=await (await import('./r2Edge.js')).readEdgeBytes(privateSource);
+    if (!bytes) await (await import('./r2PrivateFiles.js')).ensurePrivateFile(multipart.file);
+    const file = bytes?new Blob([new Uint8Array(bytes)],{type:multipart.mime}):await openAsBlob(multipart.file,{type:multipart.mime});
     form.append('file',file,multipart.name);
     for (const [k,v] of Object.entries(payload)) form.append(k,String(v));
     if (operation === 'voice' || operation === 'enhanced_voice') form.append('client_request_id',key);
@@ -214,7 +218,7 @@ export async function fetchSunoAudio(channel:SunoChannel,id:string,source?:strin
       !/^(?:[a-z0-9-]+\.)*(?:suno-api\.io|code-go\.com|suno\.ai)$|^suno-api-(?:[a-z0-9-]+-)*\d+\.cos\.[a-z0-9-]+\.myqcloud\.com$/i.test(url.hostname)) {
       throw new SunoError('成品地址不在允许的上游媒体域名内，保留原歌曲待核对');
     }
-    const response=await fetch(url,{redirect:'manual',signal,headers:sendKey&&hop===0?{Authorization:'Bearer '+channel.apiKey}:{}});
+    const response=await mediaFetch(url,{redirect:'manual',signal,headers:sendKey&&hop===0?{Authorization:'Bearer '+channel.apiKey}:{}});
     if ([301,302,303,307,308].includes(response.status)) {
       const location=response.headers.get('location');
       await response.body?.cancel();
