@@ -32,6 +32,7 @@ type Props = {
   accept?: (asset: SmartAsset) => boolean;
   disabled?: boolean;
   compact?: boolean;
+  headless?: boolean;
   inlineNotice?: boolean;
   className?: string;
   draftKey?: string;
@@ -171,7 +172,8 @@ function resolveSilentChoices(
 
 export default function SmartReference(props: Props) {
   const owner = useAuthStore(state => state.user?.id);
-  const [auto, setAuto] = useSmartReferenceAuto(owner);
+  const [storedAuto, setAuto] = useSmartReferenceAuto(owner);
+  const auto = props.headless ? true : storedAuto;
   const [phase, setPhase] = useState<'auto' | 'manual' | 'apply'>();
   const busy = !!phase;
   const [notice, setNotice] = useState('');
@@ -447,6 +449,15 @@ export default function SmartReference(props: Props) {
 
   const disabled = props.disabled || busy;
   const dark = !!notice && !!root.current?.closest('.studio-dark');
+  if (props.headless) {
+    return (
+      <>
+        <span ref={root} hidden data-canvas-ui />
+        {!props.inlineNotice && notice && createPortal(<span className={'smart-ref-notice' + (dark ? ' is-dark' : '')} role="status" data-canvas-ui>{notice}</span>, document.body)}
+        {props.inlineNotice && notice && <span role="status" className="smart-ref-inline-notice">{notice}</span>}
+      </>
+    );
+  }
   return (
     <>
       <span ref={root} className={['smart-ref', props.compact ? 'is-compact' : '', props.className].filter(Boolean).join(' ')} data-canvas-ui>

@@ -3,24 +3,24 @@
 .studio-shell.studio-node-first.studio-redesign {
   --editor-bg: var(--s-surface);
   --editor-chip: var(--s-light);
-  --editor-accent: #53664a;
-  --editor-button: #fffdf5;
-  --editor-token: #dce4d2;
-  --editor-token-text: #34482b;
+  --editor-accent: #4f46e5;
+  --editor-button: #ffffff;
+  --editor-token: #e0e7ff;
+  --editor-token-text: #3730a3;
   --editor-edge: var(--s-border);
   --editor-subtle: var(--s-muted);
   --editor-title: var(--s-text);
 
   &[data-theme="dark"] {
-    --editor-bg: #181a1e;
-    --editor-chip: #22252a;
-    --editor-accent: #d6ddfa;
-    --editor-button: #1b2030;
-    --editor-token: #2a303f;
-    --editor-token-text: #d5dfff;
-    --editor-edge: #373a41;
-    --editor-subtle: #a7abb5;
-    --editor-title: #e0e2e8;
+    --editor-bg: #12141c;
+    --editor-chip: #1a1d28;
+    --editor-accent: #6366f1;
+    --editor-button: #ffffff;
+    --editor-token: #23284a;
+    --editor-token-text: #c7d2fe;
+    --editor-edge: #242838;
+    --editor-subtle: #94a3b8;
+    --editor-title: #f1f5f9;
   }
 
   & .studio-composer-anchor .studio-inspector {
@@ -64,6 +64,12 @@
     min-height: 36px;
     gap: 4px;
     padding: 0;
+  }
+  & .studio-prompt-editor:not(.is-expanded) .studio-prompt-expand {
+    margin-left: auto;
+  }
+  & .studio-top-attachments {
+    margin: 10px 2px 0;
   }
   & .studio-prompt-mode-strip {
     display: flex;
@@ -125,8 +131,8 @@
     position: relative;
     flex: 1 1 auto;
     min-width: 0;
-    min-height: 72px;
-    margin: 19px 3px 8px;
+    min-height: 82px;
+    margin: 11px 3px 8px;
   }
   /* Reproduce the textarea's typography, wrapping and scroll origin exactly.
      Only bound mention chips are opaque. All editing stays native. */
@@ -237,17 +243,27 @@
     inset: -1px 0;
     container: prompt-token / size;
   }
+  & .studio-chip-mask {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--editor-bg);
+  }
   /* A CJK alias can straddle two lines. Retain native text until the entire
      token fits on one line instead of drawing across the line break. */
   @container prompt-token (min-height: 39px) or (max-width: 32px) {
-    & .studio-prompt-chip { display: none !important; }
+    & .studio-chip-mask { display: none !important; }
   }
   & .studio-prompt-chip {
     pointer-events: auto;
     cursor: pointer;
-    width: 100%;
-    height: 100%;
-    display: flex;
+    width: fit-content;
+    max-width: 100%;
+    height: calc(100% - 2px);
+    padding: 0 5px;
+    display: inline-flex;
     justify-content: center;
     align-items: center;
     color: var(--editor-token-text);
@@ -271,20 +287,21 @@
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
-    font: 550 .74em/1.3 "Segoe UI", "Microsoft YaHei", sans-serif;
+    font: 550 .74em/1.3 var(--font-sans, "Inter", "Noto Sans SC", sans-serif);
     letter-spacing: -.1px;
   }
   & .studio-prompt-chip > :is(img, .studio-clip-poster) {
-    width: 1.07em;
-    height: 1.07em;
+    width: 1.28em;
+    height: 1.28em;
     flex: none;
     object-fit: cover;
     border-radius: 4px;
+    box-shadow: 0 0 0 1px color-mix(in srgb, currentColor 20%, transparent);
   }
   @container prompt-token (max-width: 85px) {
-    & .studio-prompt-chip { gap: 2px; }
+    & .studio-prompt-chip { gap: 3px; padding: 0 3px; }
     & .studio-prompt-chip::after { font-size: 11.5px; }
-    & .studio-prompt-chip > :is(img, .studio-clip-poster) { width: 15px; height: 15px; }
+    & .studio-prompt-chip > :is(img, .studio-clip-poster) { width: 18px; height: 18px; }
   }
   & .studio-prompt-chip .studio-clip-poster, & .studio-chip-art {
     display: grid;
@@ -332,17 +349,17 @@
     position: relative;
     flex-direction: row;
     align-items: center;
-    justify-content: flex-start;
+    justify-content: flex-end;
     flex: none;
     gap: 10px;
-    min-height: 44px;
+    min-height: 22px;
     margin: 0;
   }
   & .studio-attachments {
     display: flex;
     align-items: center;
     min-width: 0;
-    gap: 9px;
+    gap: 7px;
     flex-wrap: nowrap;
     max-height: none;
     padding: 0;
@@ -355,26 +372,34 @@
     overflow-x: auto;
     scrollbar-width: none;
     overscroll-behavior: contain;
-    gap: 9px;
+    gap: 7px;
+    padding: 1px;
   }
   & .studio-attachment {
+    position: relative;
     display: flex;
     flex: none;
     align-items: center;
-    gap: 1px;
-    border-radius: 11px;
+    gap: 2px;
+    border-radius: 10px;
     padding: 0;
     border: 1px solid var(--editor-edge);
     background: var(--editor-chip);
     overflow: visible;
+    transition: background .15s, border-color .15s;
+  }
+  & .studio-attachment:hover,
+  & .studio-attachment[data-highlight] {
+    border-color: color-mix(in srgb, var(--editor-token-text) 55%, var(--editor-edge));
+    background: color-mix(in srgb, var(--editor-token) 65%, var(--editor-chip));
   }
   & .studio-asset-chip, & .studio-quick-upload, & .studio-attach-button, & .studio-inspector .studio-mention-trigger {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 8px;
-    height: 42px;
-    min-width: 32px;
+    gap: 6px;
+    height: 44px;
+    min-width: 34px;
     flex: none;
     padding: 0;
     border: 0;
@@ -384,40 +409,110 @@
     white-space: nowrap;
     color: var(--editor-title) !important;
   }
-  & .studio-attachment .studio-asset-chip { height: 40px; gap: 6px; padding: 4px 1px 4px 4px; }
+  & .studio-attachment .studio-asset-chip { height: 44px; gap: 6px; padding: 2px; }
+  & .studio-attachment:is(:hover, [data-open], [data-highlight]) .studio-asset-chip { padding: 2px 4px 2px 2px; }
+  & .studio-attachment .studio-chip-locate,
   & .studio-attachment .studio-chip-remove {
     align-self: center;
-    display: grid;
+    display: none;
     place-items: center;
     width: 22px;
-    height: 36px;
-    padding: 0 4px 0 2px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
     color: var(--editor-subtle) !important;
   }
+  & .studio-attachment:is(:hover, [data-open], [data-highlight]) :is(.studio-chip-locate, .studio-chip-remove) {
+    display: grid;
+  }
+  & .studio-attachment :is(.studio-chip-locate, .studio-chip-remove):hover {
+    background: color-mix(in srgb, var(--editor-bg) 72%, transparent);
+    color: var(--editor-title) !important;
+  }
   & .studio-chip-name {
-    max-width: 94px;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  & .studio-chip-alias {
+    display: none;
+    max-width: 108px;
+    font-size: 12.5px;
+    font-weight: 550;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    color: var(--editor-title);
+  }
+  & .studio-attachment:is(:hover, [data-open], [data-highlight]) .studio-chip-alias {
+    display: inline-block;
   }
   & .studio-chip-art {
-    width: 32px;
-    height: 32px;
+    width: 40px;
+    height: 40px;
     background: var(--editor-token);
-    border-radius: 7px;
+    border-radius: 8px;
     flex: none;
     color: var(--editor-token-text);
   }
-  & .studio-chip-number, & .studio-asset-options { display: none; }
+  & .studio-asset-options { display: none; }
   & .studio-chip-number {
-    font: 600 11px/16px "Segoe UI", sans-serif;
+    display: grid;
+    place-items: center;
+    font: 600 10.5px/15px var(--font-sans, "Inter", "Noto Sans SC", sans-serif);
     position: absolute;
     bottom: 2px;
     left: 2px;
+    padding: 0 3.5px;
     border-radius: 4px;
     min-width: 15px;
-    background: #090a0cbd;
-    color: white;
+    background: #090a0cd6;
+    color: #fff;
+    z-index: 1;
+  }
+  & .studio-attachment-hover-card {
+    z-index: 1560;
+    pointer-events: none;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 7px;
+    border-radius: 13px;
+    border: 1px solid var(--editor-edge);
+    background: var(--editor-bg);
+    color: var(--editor-title);
+    box-shadow: 0 12px 38px #0006;
+  }
+  & .studio-attachment-hover-card img {
+    width: 100%;
+    height: 138px;
+    object-fit: contain;
+    border-radius: 8px;
+    background: var(--editor-chip);
+  }
+  & .studio-attachment-hover-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    padding: 0 2px;
+  }
+  & .studio-attachment-hover-meta b {
+    padding: 1px 5px;
+    border-radius: 5px;
+    background: var(--editor-token);
+    color: var(--editor-token-text);
+    font-size: 11px;
+    flex: none;
+  }
+  & .studio-attachment-hover-meta span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   & .studio-attachment[data-open] .studio-asset-options {
     display: grid;
@@ -472,88 +567,6 @@
     background: transparent;
   }
   & .studio-attach-button:hover { background: var(--editor-chip); }
-  & .studio-prompt-editor:not(.is-expanded) .studio-mention-trigger > span { display: none; }
-  & .studio-prompt-editor:not(.is-expanded) .studio-mention-trigger {
-    height: 36px;
-    font-size: 17px;
-    margin: 0;
-    opacity: 1;
-  }
-  & .studio-reference-actions {
-    flex-wrap: nowrap;
-    gap: 5px;
-    flex: none;
-    min-width: 0;
-  }
-  & .studio-reference-actions .smart-ref {
-    gap: 4px;
-    border: 0;
-    border-radius: 0;
-    font-size: 13px;
-    position: relative;
-    padding-left: 13px;
-  }
-  & .studio-reference-actions .smart-ref::before {
-    content: "";
-    position: absolute;
-    left: 0;
-    width: 1px;
-    height: 15px;
-    background: var(--editor-edge);
-  }
-  & .studio-reference-actions .smart-ref button {
-    padding: 0 3px;
-    height: 34px;
-    font-weight: 500;
-    color: var(--editor-token-text) !important;
-  }
-  & .studio-reference-settings { display: inline-flex; align-items: center; }
-  & .studio-reference-settings > button {
-    display: grid;
-    place-items: center;
-    color: var(--editor-subtle) !important;
-    background: transparent;
-    border: 0;
-    width: 30px;
-    min-height: 34px;
-    padding: 0;
-    border-radius: 8px;
-  }
-  & .studio-reference-settings > button:is(:hover,[aria-expanded="true"]) { background: var(--editor-chip); }
-  & .studio-reference-settings .smart-ref .smart-ref-auto {
-    display: none;
-    position: absolute;
-    bottom: calc(100% + 8px);
-    right: -28px;
-    background: var(--editor-bg);
-    border: 1px solid var(--editor-edge);
-    box-shadow: 0 4px 20px #0003;
-    border-radius: 12px;
-    padding-inline: 14px !important;
-    font-size: 0;
-    gap: 0;
-    z-index: 10;
-    min-height: 48px;
-  }
-  & .studio-reference-settings[data-settings] .smart-ref .smart-ref-auto { display: flex; }
-  & .studio-reference-settings .smart-ref .smart-ref-auto::before {
-    content: "按名称自动匹配";
-    position: static;
-    border: 0;
-    height: auto;
-    opacity: 1;
-    font-size: 14px;
-    margin-right: 14px;
-  }
-  & .studio-reference-actions .smart-ref-auto i { width: 31px; height: 18px; }
-  & .studio-reference-actions .smart-ref-auto i::after {
-    width: 13px;
-    height: 13px;
-    left: 3px;
-    top: 2.5px;
-  }
-  & .studio-reference-actions .smart-ref-auto[aria-checked="true"] i { background: #b8cda4; }
-  & .studio-reference-actions .smart-ref-auto[aria-checked="true"] i::after { transform: translateX(12px); background: #1c241b; }
   & .studio-prompt-count {
     flex: none;
     margin-left: auto;
@@ -596,22 +609,40 @@
     flex: none;
     pointer-events: none;
   }
-  & .studio-create-kind, & .studio-mode-select { position: relative; cursor: pointer; }
-  & :is(.studio-create-kind, .studio-mode-select) select {
-    background: transparent !important;
+  & .studio-create-kind, & .studio-mode-select { position: relative; cursor: pointer; gap: 6px; padding: 0 2px; }
+  & .studio-select-label {
+    pointer-events: none;
+    white-space: nowrap;
+  }
+  & .studio-create-kind:has(select:focus-visible),
+  & .studio-mode-select:has(select:focus-visible) {
+    outline: 2px solid #78926b;
+    outline-offset: 2px;
+  }
+  & .studio-create-kind select,
+  & .studio-mode-select select {
+    position: absolute;
+    inset: 0;
+    opacity: 0 !important;
     width: 100%;
     height: 100%;
     border: 0 !important;
-    padding: 0 18px 0 21px;
-    appearance: none;
+    padding: 0;
     cursor: pointer;
-    font-size: inherit;
-    font-weight: inherit;
-    color: inherit !important;
-    text-overflow: ellipsis;
+    z-index: 1;
   }
-  & .studio-create-kind svg:first-child { position: absolute; left: 0; }
-  & :is(.studio-create-kind, .studio-mode-select) svg:last-child { position: absolute; right: 0; }
+  & .studio-connections path.is-active-link {
+    stroke: #687f57 !important;
+    stroke-width: 2.2px !important;
+    stroke-dasharray: 7 5;
+  }
+  &[data-theme="dark"] .studio-connections path.is-active-link {
+    stroke: #9aa8ff !important;
+    stroke-width: 2.2px !important;
+    stroke-dasharray: 7 5;
+  }
+  & .studio-create-kind svg:first-child { position: static; }
+  & :is(.studio-create-kind, .studio-mode-select) svg:last-child { position: static; }
   & .studio-inspector .studio-model-trigger { flex: 0 1 auto; max-width: 240px; }
   & .studio-inspector .studio-params-trigger { max-width: 55%; }
   & .studio-params-trigger > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -833,12 +864,10 @@
       height: 39px;
       border-radius: 12px;
       min-width: 111px;
+      padding: 0 10px;
+      justify-content: center;
     }
-    & .studio-create-kind select { padding: 0 26px 0 32px; }
-    & .studio-create-kind svg:first-child { left: 10px; }
-    & .studio-create-kind svg:last-child { right: 9px; }
-    & .studio-mode-select { color: var(--editor-subtle) !important; }
-    & .studio-mode-select select { padding: 0 18px 0 4px; }
+    & .studio-mode-select { color: var(--editor-subtle) !important; padding: 0 6px; }
     & .studio-prompt-field { margin: 17px 2px 10px; }
     & .studio-inspector .studio-prompt-editor:not(.is-expanded) :is(#canvas-prompt, .studio-prompt-mirror) {
       font-size: 17px !important;
@@ -873,7 +902,7 @@
     & .studio-attachment:has(.studio-chip-number) .studio-chip-name {
       display: block;
       color: var(--editor-subtle);
-      font: 500 11px/16px "Segoe UI", sans-serif;
+      font: 500 11px/16px var(--font-sans, "Inter", "Noto Sans SC", sans-serif);
     }
     & .studio-reference-actions { margin-left: auto; gap: 2px; }
     & .studio-reference-actions .smart-ref { padding: 0; gap: 1px; }
@@ -950,11 +979,8 @@
     & .studio-composer-anchor .studio-inspector { padding-inline: 11px; }
     & .studio-prompt-mode-strip { gap: 2px; }
     & .studio-prompt-editor-tools :is(.studio-prompt-expand, .studio-prompt-panel-action) { width: 30px; }
-    & .studio-prompt-mode-strip .studio-create-kind { min-width: 97px; }
-    & .studio-create-kind select { font-size: 13px; padding: 0 20px 0 24px; }
-    & .studio-create-kind svg:first-child { left: 4px; }
-    & .studio-create-kind svg:last-child { right: 4px; }
-    & .studio-mode-select select { font-size: 13px; padding-left: 0; }
+    & .studio-prompt-mode-strip .studio-create-kind { min-width: 97px; font-size: 13px; padding: 0 7px; }
+    & .studio-mode-select { font-size: 13px; padding: 0 4px; }
     & .studio-reference-actions .smart-ref button { font-size: 12px; }
     & .studio-attachments, & .studio-linked-media { gap: 4px; }
     & .studio-attachments .studio-attach-button, & .studio-chip-art, & .studio-attachment, & .studio-attachment .studio-asset-chip {

@@ -161,4 +161,21 @@ describe('canvas smart reference planning', () => {
     expect(local.edges).toHaveLength(1);
     expect(text.text).toBe('继续使用 '+token+' 的人物');
   });
+
+  it('auto-links reused (· 引用) and category-prefixed (角色：/场景：) canvas nodes when referenced with @名称', () => {
+    const actor = { ...newNode('image', at), title: '角色：海波东.png · 引用', src: '/haibodong.png' };
+    const scene = { ...newNode('image', at), title: '场景：铁锁城门.jpg', src: '/gate.jpg' };
+    const local = { ...newDocument(), nodes: [target, actor, scene] };
+    const d: GenerationDraft = { ...draft, prompt: '人物：@海波东、场景：@铁锁城门。', videoMode: 'reference' };
+    const wideLimits = { image: 9, video: 3, audio: 3 };
+    const plan = matchAssets(d.prompt, [], projectAssets([], local, target.id), wideLimits);
+    expect(plan.groups.map(g => g.candidates[0].id)).toEqual([actor.id, scene.id]);
+    const selected = prepareSelection(plan, plan.groups.map(g => g.candidates[0]));
+    const planned = planSmartReferences(local, [], target, [], d, selected, wideLimits, at);
+    expect(planned.next.edges.map(e => ({ from: e.from, to: e.to }))).toEqual([
+      { from: actor.id, to: target.id },
+      { from: scene.id, to: target.id },
+    ]);
+    expect(planned.draft.prompt).toBe('人物：@海波东 @Image1、场景：@铁锁城门 @Image2。');
+  });
 });

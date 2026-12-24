@@ -1228,7 +1228,7 @@ describe('smart canvas references', () => {
     const board = mount({...newDocument(),nodes:[target]});
     fireEvent.doubleClick(screen.getByRole('article',{name:target.title}));
     const input = screen.getByLabelText('你想创作什么？') as HTMLTextAreaElement;
-    await waitFor(()=>expect(screen.getByLabelText('智能引用').hasAttribute('disabled')).toBe(false));
+    await waitFor(()=>expect(screen.getByRole('button',{name:'生成模型'}).hasAttribute('disabled')).toBe(false));
     fireEvent.change(input,{target:{value:'小红说话，参考慢跑动作。'}});
     await act(async()=>{await new Promise(r=>setTimeout(r,500));});
     expect(board.current().edges).toHaveLength(0);
@@ -1330,12 +1330,11 @@ describe('smart canvas references', () => {
     const board = mount({...newDocument(),nodes:[...original,target],drafts:{[target.id]:draft},
       edges:reordered.map(node=>({id:'edge-'+node.id,from:node.id,to:target.id}))});
     fireEvent.doubleClick(screen.getByRole('article',{name:target.title}));
-    const smart=screen.getByRole('button',{name:'智能引用'});
-    await waitFor(()=>expect(smart.hasAttribute('disabled')).toBe(false));
-    fireEvent.click(smart);
-    await waitFor(()=>expect(board.current().drafts?.[target.id].prompt).toBe('甲 @Image1，乙 @Image2，慢走 @Video1，快跑 @Video2，高音 @Audio1，低音 @Audio2。'));
+    await waitFor(()=>expect(screen.getByRole('button',{name:'生成模型'}).hasAttribute('disabled')).toBe(false));
     const input = screen.getByLabelText('你想创作什么？') as HTMLTextAreaElement;
-    fireEvent.change(input,{target:{value:input.value+' 参考图片1 @1 参考视频1 参考音频1'}});
+    fireEvent.change(input,{target:{value:'甲，乙，慢走，快跑，高音，低音。 '}});
+    await waitFor(()=>expect(board.current().drafts?.[target.id].prompt).toBe('甲 @Image1，乙 @Image2，慢走 @Video1，快跑 @Video2，高音 @Audio1，低音 @Audio2。 '));
+    fireEvent.change(input,{target:{value:input.value+'参考图片1 @1 参考视频1 参考音频1'}});
     const submit = screen.getByRole('button',{name:'生成视频',exact:true});
     await waitFor(()=>expect(submit.hasAttribute('disabled')).toBe(false));
     vi.mocked(referenceDataUrl).mockImplementationOnce(async src=>{await new Promise(r=>setTimeout(r,15));return 'bytes:'+src;})
@@ -1355,9 +1354,7 @@ describe('smart canvas references', () => {
     const target = {...newNode('video',{x:400,y:0}),title:'目标',generator:true};
     const board = mount({...newDocument(),nodes:[first,second,target]});
     fireEvent.doubleClick(screen.getByRole('article',{name:target.title}));
-    const auto=screen.getByRole('switch',{name:'自动匹配素材'});
-    await waitFor(()=>expect(auto.hasAttribute('disabled')).toBe(false));
-    expect(auto.getAttribute('aria-checked')).toBe('true');
+    await waitFor(()=>expect(screen.getByRole('button',{name:'生成模型'}).hasAttribute('disabled')).toBe(false));
     const input=screen.getByLabelText('你想创作什么？') as HTMLTextAreaElement;
     input.focus();
     fireEvent.change(input,{target:{value:'甲经过@',selectionStart:4}});
@@ -1431,12 +1428,10 @@ describe('smart canvas references', () => {
     const board = mount({ ...newDocument(), nodes:[background,portrait,voice,motion,target], drafts:{[target.id]:draft},
       edges:[{id:'prior', from:background.id, to:target.id}] });
     fireEvent.doubleClick(screen.getByRole('article', {name:target.title}));
-    const smart = await screen.findByRole('button', {name:'智能引用'});
-    await waitFor(() => expect(smart.hasAttribute('disabled')).toBe(false));
+    await waitFor(() => expect(screen.getByRole('button', {name:'生成模型'}).hasAttribute('disabled')).toBe(false));
     const input = screen.getByLabelText('你想创作什么？') as HTMLTextAreaElement;
     const original = '背景 @Image2。张三说：你好。动作参考飞跃，张三。';
     fireEvent.change(input, {target: {value:original}});
-    expect(screen.getByRole('switch',{name:'自动匹配素材'}).getAttribute('aria-checked')).toBe('true');
     expect(board.current().edges).toHaveLength(1);
     const quickSubmit = screen.getByRole('button', {name:'生成视频',exact:true});
     await waitFor(() => expect(quickSubmit.hasAttribute('disabled')).toBe(false));
@@ -1465,13 +1460,11 @@ describe('smart canvas references', () => {
     const other = { ...newDocument('另一部短片'), nodes:[{ ...portrait, src:'/other.png' }] };
     const board = mount(initial, [initial,other]);
     fireEvent.click(screen.getByRole('button', {name:'创作', exact:true}));
-    const smart = screen.getByRole('button', {name:'智能引用'});
-    await waitFor(() => expect(smart.hasAttribute('disabled')).toBe(false));
+    await waitFor(() => expect(screen.getByRole('button', {name:'生成模型'}).hasAttribute('disabled')).toBe(false));
     fireEvent.change(screen.getByLabelText('你想创作什么？'), {target:{value:'小红站在海边。'}});
     fireEvent.click(screen.getByRole('button', {name:'展开编辑'}));
-    fireEvent.click(smart);
     expect(screen.queryByRole('dialog', {name:'确认引用素材'})).toBeNull();
-    await waitFor(() => expect(board.current().edges).toHaveLength(1));
+    await waitFor(() => expect(board.current().edges).toHaveLength(1), {timeout:3000});
     const { from, to } = board.current().edges[0];
     expect(from).toBe(portrait.id);
     expect(board.current().nodes).toHaveLength(2);
@@ -1494,12 +1487,10 @@ describe('smart canvas references', () => {
     const onSmartReferences = vi.fn((draft,result) => ({...draft,prompt:result.prompt}));
     render(<MemoryRouter><GeneratorPanel selected={target} document={doc} projects={[doc]} references={[]} busy={false}
       onSmartReferences={onSmartReferences} onGenerate={vi.fn()} onClose={vi.fn()} onConnect={vi.fn()} /></MemoryRouter>);
-    const auto = screen.getByRole('switch',{name:'自动匹配素材'});
-    await waitFor(() => expect(auto.hasAttribute('disabled')).toBe(false));
+    await waitFor(() => expect(screen.getByRole('button', {name:'生成模型'}).hasAttribute('disabled')).toBe(false));
     const input = screen.getByLabelText('你想创作什么？');
     for (const value of ['普通输入', '场景'.repeat(10000), '星空']) fireEvent.change(input, {target:{value}});
     expect(reads).toBe(0);
-    expect(auto.getAttribute('aria-checked')).toBe('true');
     await waitFor(() => expect(onSmartReferences).toHaveBeenCalledOnce(), {timeout:3000});
     expect(onSmartReferences.mock.calls[0][1].additions.map((a:any)=>a.id)).toEqual([unrelated.id]);
     expect((input as HTMLTextAreaElement).value).toBe('星空 @Image1');
@@ -1510,10 +1501,11 @@ describe('prompt reference mentions', () => {
   it('offers the selected uploaded image as a reference for a new generation', async () => {
     const image = { ...newNode('image', { x: 0, y: 0 }), title: '已上传角色图', src: '/selected-actor.png' };
     render(<MemoryRouter><GeneratorPanel selected={image} document={{ ...newDocument(), nodes: [image] }} references={[image]} busy={false} onGenerate={vi.fn()} onClose={vi.fn()} onConnect={vi.fn()} /></MemoryRouter>);
-    fireEvent.click(screen.getByRole('button', { name: '@ 引用素材' }));
+    const input = screen.getByLabelText('你想创作什么？');
+    fireEvent.change(input, { target: { value: '@', selectionStart: 1 } });
     expect(screen.getByRole('option', { name: /已上传角色图/ })).toBeTruthy();
-    fireEvent.keyDown(screen.getByLabelText('你想创作什么？'), { key: 'Enter' });
-    expect((screen.getByLabelText('你想创作什么？') as HTMLTextAreaElement).value).toBe('@Image1 ');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect((input as HTMLTextAreaElement).value).toBe('@Image1 ');
     await waitFor(() => expect(screen.getByRole('button', { name: '生成模型' }).textContent).toContain('Test Image'));
   });
   it('recognizes full-width mention input and resolves it to the correct reference', async () => {
@@ -1626,10 +1618,11 @@ describe('prompt reference mentions', () => {
     fireEvent.pointerDown(screen.getByRole('article', { name: first.title }), { button: 0, pointerId: 1 });
     fireEvent.pointerUp(screen.getByLabelText('无限画布编辑区'), { pointerId: 1 });
     openSelectedComposer();
-    fireEvent.click(screen.getByRole('button', { name: '@ 引用素材' }));
+    const input = screen.getByLabelText('你想创作什么？');
+    fireEvent.change(input, { target: { value: '@', selectionStart: 1 } });
     fireEvent.click(screen.getByRole('option', { name: /角色原图/ }));
     const prompt = '@Image1 和 @';
-    fireEvent.change(screen.getByLabelText('你想创作什么？'), { target: { value: prompt, selectionStart: prompt.length } });
+    fireEvent.change(input, { target: { value: prompt, selectionStart: prompt.length } });
     fireEvent.click(screen.getByRole('option', { name: /场景参考/ }));
     const target = board.current().nodes.find(node => node.generator)!;
     expect(board.current().edges.filter(edge => edge.to === target.id).map(edge => edge.from)).toEqual([first.id, second.id]);

@@ -214,7 +214,7 @@ export default function ExploreHubPage() {
   const [communityWorks, setCommunityWorks] = useState<ShowcaseWork[]>([]);
   const [previewWork, setPreviewWork] = useState<ShowcaseWork | null>(null);
   const gallerySectionRef = useRef<HTMLElement>(null);
-  const promptInputRef = useRef<HTMLInputElement>(null);
+  const promptInputRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     let active = true;
@@ -585,99 +585,137 @@ export default function ExploreHubPage() {
   };
 
   return (
-    <div ref={scrollContainerRef} className="lx-commercial-page h-full overflow-y-auto px-5 sm:px-8 pt-7 pb-16">
-      <div className="max-w-[1200px] mx-auto space-y-8">
-        {/* 1. Centered Hero & Omnibox Composer */}
-        <section className="max-w-2xl mx-auto space-y-4">
-          <h1 className="text-center text-2xl sm:text-[28px] font-semibold tracking-tight">
-            灵感成序，即刻出片
-          </h1>
+    <div ref={scrollContainerRef} className="lx-commercial-page h-full overflow-y-auto px-5 sm:px-8 pt-4 pb-16">
+      <div className="max-w-[1280px] mx-auto space-y-7">
+        {/* 1. Luminous Semi-Circular Arc Hero + Spacious Flagship Composer */}
+        <section className="flex flex-col items-center pt-4 sm:pt-7 pb-2 space-y-5">
+          <div className="lx-hero-arc-stage">
+            <div className="lx-hero-arc-glow" aria-hidden="true" />
+            <svg
+              className="lx-hero-arc-svg"
+              viewBox="0 0 880 196"
+              fill="none"
+              xmlns="http://www.w3.org/2000/svg"
+              aria-hidden="true"
+            >
+              <defs>
+                <linearGradient id="lxArcRim" x1="40" y1="184" x2="840" y2="184" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stopColor="#6366f1" stopOpacity="0" />
+                  <stop offset="22%" stopColor="#818cf8" stopOpacity="0.45" />
+                  <stop offset="50%" stopColor="#a855f7" stopOpacity="0.92" />
+                  <stop offset="78%" stopColor="#38bdf8" stopOpacity="0.45" />
+                  <stop offset="100%" stopColor="#6366f1" stopOpacity="0" />
+                </linearGradient>
+                <linearGradient id="lxArcHalo" x1="80" y1="184" x2="800" y2="184" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stopColor="#6366f1" stopOpacity="0" />
+                  <stop offset="30%" stopColor="#6366f1" stopOpacity="0.32" />
+                  <stop offset="50%" stopColor="#c084fc" stopOpacity="0.58" />
+                  <stop offset="70%" stopColor="#38bdf8" stopOpacity="0.32" />
+                  <stop offset="100%" stopColor="#6366f1" stopOpacity="0" />
+                </linearGradient>
+                <radialGradient id="lxArcDome" cx="50%" cy="18%" r="60%">
+                  <stop offset="0%" stopColor="#818cf8" stopOpacity="0.16" />
+                  <stop offset="55%" stopColor="#a855f7" stopOpacity="0.05" />
+                  <stop offset="100%" stopColor="#6366f1" stopOpacity="0" />
+                </radialGradient>
+                <filter id="lxArcBlur" x="-15%" y="-40%" width="130%" height="180%">
+                  <feGaussianBlur stdDeviation="8" />
+                </filter>
+              </defs>
+              {/* Soft dome luminosity under the semi-circle */}
+              <path d="M 48 188 Q 440 -12 832 188 Z" fill="url(#lxArcDome)" />
+              {/* Wide blurred halo arc */}
+              <path d="M 48 186 Q 440 -10 832 186" stroke="url(#lxArcHalo)" strokeWidth="14" strokeLinecap="round" filter="url(#lxArcBlur)" />
+              {/* Crisp primary luminous semi-circular horizon */}
+              <path d="M 48 186 Q 440 -10 832 186" stroke="url(#lxArcRim)" strokeWidth="2" strokeLinecap="round" />
+              {/* Subtle inner precision arc */}
+              <path d="M 118 188 Q 440 28 762 188" stroke="url(#lxArcRim)" strokeWidth="1" strokeOpacity="0.38" strokeLinecap="round" />
+              {/* Crest starlight glint */}
+              <circle cx="440" cy="88" r="2.2" fill="#e0e7ff" opacity="0.85" />
+            </svg>
 
-          <div className="lx-composer rounded-xl p-3.5 space-y-3 relative z-20">
-            {activeSkill && (
-              <div className="flex items-center justify-between px-3 py-1 rounded-full bg-indigo-500/15 border border-indigo-400/25 text-indigo-400 text-xs w-fit gap-2">
-                <span>⚡ {activeSkill.name}</span>
-                <button
-                  type="button"
-                  onClick={handleClearSkill}
-                  aria-label="移除已挂载 Skill"
-                  className="opacity-75 hover:opacity-100 cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
+            <span className="lx-hero-eyebrow mb-3">
+              <Sparkles className="w-3 h-3" />
+              <span>LINGXU AI · 多模态创作引擎</span>
+            </span>
+            <h1 className="lx-hero-title text-3xl sm:text-[42px] font-bold tracking-[0.04em] leading-tight">
+              灵感成序，即刻出片
+            </h1>
+            <p className="relative z-10 mt-2.5 text-xs sm:text-sm lx-muted max-w-xl">
+              一句话驱动视频生成、商业出图与多角色漫剧，粘贴爆款链接一键拆解复刻
+            </p>
+          </div>
+
+          <div className="w-full max-w-[880px] mx-auto">
+            <div className="lx-composer lx-composer-hero rounded-[24px] p-4 sm:p-5 space-y-3.5 relative z-20">
+              {activeSkill && (
+                <div className="flex items-center justify-between px-3 py-1 rounded-full bg-indigo-500/15 border border-indigo-400/25 text-indigo-400 text-xs w-fit gap-2">
+                  <span>⚡ {activeSkill.name}</span>
+                  <button
+                    type="button"
+                    onClick={handleClearSkill}
+                    aria-label="移除已挂载 Skill"
+                    className="opacity-75 hover:opacity-100 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {referenceIssue && <p role="alert" className="text-xs text-amber-500">{referenceIssue}，请移除多余的素材或切换模型</p>}
+
+              <div className="flex items-start gap-3.5">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept={'image/*,' + MOBILE_IMAGE_ACCEPT}
+                  multiple
+                  onChange={handleUploadFile}
+                  className="hidden"
+                />
+                <button type="button" disabled={!canUpload || reading || matching.pending}
+                  onClick={() => fileInputRef.current?.click()}
+                  title={canUpload ? '上传首帧或参考图，单张 ≤500 MB，自动压缩' : limits.image ? '参考素材已达上限' : '当前模型不支持上传参考图'}
+                  className="shrink-0 w-11 h-11 rounded-xl lx-pill flex items-center justify-center border lx-border cursor-pointer disabled:opacity-40 mt-0.5">
+                  <Plus className="w-5 h-5" />
                 </button>
+
+                <textarea
+                  ref={promptInputRef}
+                  rows={3}
+                  value={prompt}
+                  onChange={(e) => { setPrompt(e.target.value); matching.edited(e.nativeEvent); }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey && !e.repeat && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      handleSubmit();
+                    }
+                  }}
+                  placeholder="描述画面（支持上传参考图），或粘贴抖音/TikTok/YouTube 链接一键拆解..."
+                  className="w-full min-h-[82px] max-h-44 resize-none bg-transparent border-0 outline-none text-sm sm:text-[15px] leading-relaxed placeholder:text-[var(--lx-muted)] py-1.5"
+                  style={{ color: 'var(--lx-text)' }}
+                />
               </div>
-            )}
 
-            {referenceIssue && <p role="alert" className="text-xs text-amber-500">{referenceIssue}，请移除多余的素材或切换模型</p>}
+              {!!assets.length && (
+                <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-h-24 overflow-auto" aria-label="已引用素材">
+                  {(['image', 'video', 'audio'] as const).map(kind => media[kind].map((item, index) => {
+                    const label = '@' + MEDIA_REFERENCE_NAMES[kind] + (index + 1);
+                    return <span key={label} title={item.title} className="lx-pill flex items-center shrink-0 gap-1 rounded-lg pl-1.5 text-xs">
+                      {kind === 'image' && <img className="rounded w-6 h-6 object-cover" src={item.value} alt="" />}
+                      <span>{label}</span>
+                      {item.title && <span className="truncate max-w-20 text-[var(--lx-muted)]">{item.title}</span>}
+                      <button type="button" aria-label={'移除' + label} className="p-1.5 cursor-pointer" onClick={() => {
+                        setPrompt(removeVideoPromptReference(prompt, kind === 'image' ? '图' : kind === 'video' ? '视频' : '音频', index + 1));
+                        setMedia({ ...media, [kind]: media[kind].filter((_, i) => i !== index) });
+                      }}><X size={13}/></button>
+                    </span>;
+                  }))}
+                </div>
+              )}
 
-            <div className="flex items-center gap-3">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept={'image/*,' + MOBILE_IMAGE_ACCEPT}
-                multiple
-                onChange={handleUploadFile}
-                className="hidden"
-              />
-              <button type="button" disabled={!canUpload || reading || matching.pending}
-                onClick={() => fileInputRef.current?.click()}
-                title={canUpload ? '上传首帧或参考图，单张 ≤500 MB，自动压缩' : limits.image ? '参考素材已达上限' : '当前模型不支持上传参考图'}
-                className="shrink-0 w-11 h-11 rounded-lg lx-pill flex items-center justify-center border lx-border cursor-pointer disabled:opacity-40">
-                <Plus className="w-5 h-5" />
-              </button>
-
-              <input
-                ref={promptInputRef}
-                type="text"
-                value={prompt}
-                onChange={(e) => { setPrompt(e.target.value); matching.edited(e.nativeEvent); }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey && !e.repeat && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    handleSubmit();
-                  }
-                }}
-                placeholder="描述画面（支持上传参考图），或粘贴抖音/TikTok/YouTube 链接一键拆解..."
-                className="w-full bg-transparent border-0 outline-none text-sm placeholder:text-[var(--lx-muted)]"
-                style={{ color: 'var(--lx-text)' }}
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <SmartReference {...matching.props} compact prompt={prompt} current={assets}
-                modelId={currentModel?.id} limits={limits} draftKey={mode}
-                disabled={!currentModel || reading || !(limits.image || limits.video || limits.audio)}
-                paused={Boolean(extractShareUrl(prompt))}
-                onApply={async result => {
-                  if (readingRef.current) throw new Error('正在读取参考图，请稍候');
-                  const inputs = await resolveDraftReferences(result.additions, currentModel?.id || '');
-                  if (!result.isCurrent() || latestDraft.current !== draft || readingRef.current)
-                    throw new Error('提示词、素材或模型发生变化，请重新匹配');
-                  const { prompt: nextPrompt, ...next } = mergeDraftMedia(result, media, inputs);
-                  if (mode === 'video' && currentVideoModel?.promptMax && nextPrompt.length > currentVideoModel.promptMax)
-                    throw new Error('添加引用后超过模型提示词长度上限，请缩短提示词');
-                  setMedia(next);
-                  setPrompt(nextPrompt);
-                }} />
-              {!!assets.length && <span className="sm:hidden text-xs text-[var(--lx-muted)]">已引用 {assets.length} 项</span>}
-              {!!assets.length && <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-h-28 overflow-auto flex-1 basis-full sm:basis-48 sm:flex-nowrap" aria-label="已引用素材">
-                {(['image', 'video', 'audio'] as const).map(kind => media[kind].map((item, index) => {
-                  const label = '@' + MEDIA_REFERENCE_NAMES[kind] + (index + 1);
-                  return <span key={label} title={item.title} className="lx-pill flex items-center shrink-0 gap-1 rounded-lg pl-1.5 text-xs">
-                    {kind === 'image' && <img className="rounded w-6 h-6 object-cover" src={item.value} alt="" />}
-                    <span>{label}</span>
-                    {item.title && <span className="truncate max-w-20 text-[var(--lx-muted)]">{item.title}</span>}
-                    <button type="button" aria-label={'移除' + label} className="p-2 cursor-pointer" onClick={() => {
-                      setPrompt(removeVideoPromptReference(prompt, kind === 'image' ? '图' : kind === 'video' ? '视频' : '音频', index + 1));
-                      setMedia({ ...media, [kind]: media[kind].filter((_, i) => i !== index) });
-                    }}><X size={14}/></button>
-                  </span>;
-                }))}
-              </div>}
-            </div>
-
-            <div className="flex items-center justify-between pl-0.5 gap-2">
-              <div className="flex items-center gap-1.5 text-xs flex-wrap relative">
+              <div className="flex items-center justify-between pt-3 border-t lx-border gap-2">
+                <div className="flex items-center gap-1.5 text-xs flex-wrap relative">
                 <div className="relative" onClick={(e) => e.stopPropagation()}>
                   <button
                     type="button"
@@ -1007,6 +1045,22 @@ export default function ExploreHubPage() {
                   )}
                 </div>
 
+                <SmartReference {...matching.props} compact prompt={prompt} current={assets}
+                  modelId={currentModel?.id} limits={limits} draftKey={mode}
+                  disabled={!currentModel || reading || !(limits.image || limits.video || limits.audio)}
+                  paused={Boolean(extractShareUrl(prompt))}
+                  onApply={async result => {
+                    if (readingRef.current) throw new Error('正在读取参考图，请稍候');
+                    const inputs = await resolveDraftReferences(result.additions, currentModel?.id || '');
+                    if (!result.isCurrent() || latestDraft.current !== draft || readingRef.current)
+                      throw new Error('提示词、素材或模型发生变化，请重新匹配');
+                    const { prompt: nextPrompt, ...next } = mergeDraftMedia(result, media, inputs);
+                    if (mode === 'video' && currentVideoModel?.promptMax && nextPrompt.length > currentVideoModel.promptMax)
+                      throw new Error('添加引用后超过模型提示词长度上限，请缩短提示词');
+                    setMedia(next);
+                    setPrompt(nextPrompt);
+                  }} />
+
               </div>
 
               <button
@@ -1015,24 +1069,25 @@ export default function ExploreHubPage() {
                 onClick={handleSubmit}
                 title={mode === 'image' ? '带入参数进入图片工作台生成' : '带入参数进入视频工作台生成'}
                 aria-label="开始生成"
-                className="lx-send-btn disabled:opacity-50 disabled:cursor-not-allowed h-9 px-3.5 rounded-full flex items-center justify-center gap-1.5 shrink-0 cursor-pointer text-xs font-semibold"
+                className="lx-send-btn disabled:opacity-50 disabled:cursor-not-allowed h-10 px-5 rounded-full flex items-center justify-center gap-1.5 shrink-0 cursor-pointer text-xs font-semibold"
               >
                 <span>去生成</span>
                 <ArrowUp className="w-3.5 h-3.5 stroke-[2.4]" />
               </button>
             </div>
           </div>
+          </div>
         </section>
 
-        {/* 2. 4 Immersive Full-Bleed Signature Feature Cards */}
-        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        {/* 2. 4 Clean Minimal Feature Cards */}
+        <section className="grid grid-cols-2 md:grid-cols-4 gap-3">
           {/* Card 1: 一键视频复刻 */}
           <div
             role="button"
             tabIndex={0}
             onClick={() => navigate('/app/video-reconstruction')}
             onKeyDown={(e) => e.key === 'Enter' && navigate('/app/video-reconstruction')}
-            className="lx-card group relative rounded-2xl overflow-hidden h-44 cursor-pointer"
+            className="lx-card group relative rounded-2xl overflow-hidden h-[108px] cursor-pointer"
           >
             <img
               src="/showcase/ecom-perfume.jpg"
@@ -1040,17 +1095,12 @@ export default function ExploreHubPage() {
               className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
             />
             <div className="lx-card-vignette absolute inset-0" />
-            <div className="lx-glass-badge absolute top-3 left-3 px-2 py-1 rounded-xl flex items-center gap-1.5 text-[11px]">
-              <img src="/showcase/shot-01.jpg" alt="" className="w-5 h-6 rounded object-cover" />
-              <img src="/showcase/shot-02.jpg" alt="" className="w-5 h-6 rounded object-cover" />
-              <span>→ 拆镜换品</span>
-            </div>
-            <div className="absolute inset-x-4 bottom-3.5 flex items-end justify-between">
+            <div className="absolute inset-x-3.5 bottom-3 flex items-end justify-between">
               <div>
-                <div className="text-white font-semibold text-[15px] leading-snug">一键视频复刻</div>
-                <div className="text-white/65 text-xs">爆款运镜反推成片</div>
+                <div className="text-white font-semibold text-[14px] leading-snug tracking-tight">一键视频复刻</div>
+                <div className="text-white/75 text-[11px] mt-0.5">爆款拆镜换品</div>
               </div>
-              <span className="lx-glass-badge w-7 h-7 rounded-full flex items-center justify-center text-xs group-hover:bg-white group-hover:text-black transition-colors">
+              <span className="lx-glass-badge w-6 h-6 rounded-full flex items-center justify-center text-[11px] opacity-0 group-hover:opacity-100 group-hover:bg-white group-hover:text-black transition-all">
                 →
               </span>
             </div>
@@ -1062,7 +1112,7 @@ export default function ExploreHubPage() {
             tabIndex={0}
             onClick={() => navigate('/app/canvas')}
             onKeyDown={(e) => e.key === 'Enter' && navigate('/app/canvas')}
-            className="lx-card group relative rounded-2xl overflow-hidden h-44 cursor-pointer"
+            className="lx-card group relative rounded-2xl overflow-hidden h-[108px] cursor-pointer"
           >
             <img
               src="/showcase/ecom-coffee.jpg"
@@ -1070,16 +1120,12 @@ export default function ExploreHubPage() {
               className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
             />
             <div className="lx-card-vignette absolute inset-0" />
-            <div className="lx-glass-badge absolute top-3 left-3 px-2 py-1 rounded-xl flex items-center gap-1.5 text-[11px]">
-              <img src="/showcase/ecom-skincare.jpg" alt="" className="w-5 h-5 rounded object-cover" />
-              <span>@图1 ⇢ 视频连线</span>
-            </div>
-            <div className="absolute inset-x-4 bottom-3.5 flex items-end justify-between">
+            <div className="absolute inset-x-3.5 bottom-3 flex items-end justify-between">
               <div>
-                <div className="text-white font-semibold text-[15px] leading-snug">多模态画布</div>
-                <div className="text-white/65 text-xs">自由节点混排创作</div>
+                <div className="text-white font-semibold text-[14px] leading-snug tracking-tight">多模态画布</div>
+                <div className="text-white/75 text-[11px] mt-0.5">节点自由连线</div>
               </div>
-              <span className="lx-glass-badge w-7 h-7 rounded-full flex items-center justify-center text-xs group-hover:bg-white group-hover:text-black transition-colors">
+              <span className="lx-glass-badge w-6 h-6 rounded-full flex items-center justify-center text-[11px] opacity-0 group-hover:opacity-100 group-hover:bg-white group-hover:text-black transition-all">
                 →
               </span>
             </div>
@@ -1091,7 +1137,7 @@ export default function ExploreHubPage() {
             tabIndex={0}
             onClick={() => navigate('/app/comic-drama')}
             onKeyDown={(e) => e.key === 'Enter' && navigate('/app/comic-drama')}
-            className="lx-card group relative rounded-2xl overflow-hidden h-44 cursor-pointer"
+            className="lx-card group relative rounded-2xl overflow-hidden h-[108px] cursor-pointer"
           >
             <div className="w-full h-full grid grid-cols-3 gap-0.5 bg-black/40">
               <img
@@ -1114,15 +1160,12 @@ export default function ExploreHubPage() {
               />
             </div>
             <div className="lx-card-vignette absolute inset-0" />
-            <span className="lx-glass-badge absolute top-3 left-3 px-2.5 py-1 rounded-xl text-[11px]">
-              跨镜角色锁脸
-            </span>
-            <div className="absolute inset-x-4 bottom-3.5 flex items-end justify-between">
+            <div className="absolute inset-x-3.5 bottom-3 flex items-end justify-between">
               <div>
-                <div className="text-white font-semibold text-[15px] leading-snug">AI 漫剧工坊</div>
-                <div className="text-white/65 text-xs">多集分镜配音合成</div>
+                <div className="text-white font-semibold text-[14px] leading-snug tracking-tight">AI 漫剧工坊</div>
+                <div className="text-white/75 text-[11px] mt-0.5">跨镜角色锁脸</div>
               </div>
-              <span className="lx-glass-badge w-7 h-7 rounded-full flex items-center justify-center text-xs group-hover:bg-white group-hover:text-black transition-colors">
+              <span className="lx-glass-badge w-6 h-6 rounded-full flex items-center justify-center text-[11px] opacity-0 group-hover:opacity-100 group-hover:bg-white group-hover:text-black transition-all">
                 →
               </span>
             </div>
@@ -1134,7 +1177,7 @@ export default function ExploreHubPage() {
             tabIndex={0}
             onClick={() => navigate('/app/ecom-hub')}
             onKeyDown={(e) => e.key === 'Enter' && navigate('/app/ecom-hub')}
-            className="lx-card group relative rounded-2xl overflow-hidden h-44 cursor-pointer"
+            className="lx-card group relative rounded-2xl overflow-hidden h-[108px] cursor-pointer"
           >
             <div className="w-full h-full grid grid-cols-2 gap-0.5 bg-black/40">
               <img
@@ -1149,15 +1192,12 @@ export default function ExploreHubPage() {
               />
             </div>
             <div className="lx-card-vignette absolute inset-0" />
-            <span className="lx-glass-badge absolute top-3 left-3 px-2.5 py-1 rounded-xl text-[11px]">
-              6 大带货工具
-            </span>
-            <div className="absolute inset-x-4 bottom-3.5 flex items-end justify-between">
+            <div className="absolute inset-x-3.5 bottom-3 flex items-end justify-between">
               <div>
-                <div className="text-white font-semibold text-[15px] leading-snug">电商带货中心</div>
-                <div className="text-white/65 text-xs">拉片 · 换景 · 批量矩阵</div>
+                <div className="text-white font-semibold text-[14px] leading-snug tracking-tight">电商带货中心</div>
+                <div className="text-white/75 text-[11px] mt-0.5">换景批量矩阵</div>
               </div>
-              <span className="lx-glass-badge w-7 h-7 rounded-full flex items-center justify-center text-xs group-hover:bg-white group-hover:text-black transition-colors">
+              <span className="lx-glass-badge w-6 h-6 rounded-full flex items-center justify-center text-[11px] opacity-0 group-hover:opacity-100 group-hover:bg-white group-hover:text-black transition-all">
                 →
               </span>
             </div>
@@ -1223,7 +1263,7 @@ export default function ExploreHubPage() {
               </button>
             </div>
           ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
             {galleryItems.map((item) => {
               const work = item.communityWork;
               return (
@@ -1233,7 +1273,7 @@ export default function ExploreHubPage() {
                   tabIndex={0}
                   onClick={() => handleCardClick(item)}
                   onKeyDown={(e) => e.key === 'Enter' && handleCardClick(item)}
-                  className="lx-card group relative rounded-2xl overflow-hidden aspect-[4/5] cursor-pointer"
+                  className="lx-card group relative rounded-xl overflow-hidden aspect-[4/5] cursor-pointer"
                 >
                   {work && work.mediaType === 'video' ? (
                     <video
@@ -1253,26 +1293,28 @@ export default function ExploreHubPage() {
                     />
                   )}
                   <div className="lx-card-vignette absolute inset-0" />
-                  <span className="lx-glass-badge absolute top-3 left-3 px-2.5 py-0.5 rounded-full text-[11px] max-w-[75%] truncate">
-                    {item.badge}
-                  </span>
+                  {(work?.mediaType === 'video' || item.badge.startsWith('▶')) && (
+                    <span className="lx-glass-badge absolute top-2.5 left-2.5 w-6 h-6 rounded-full flex items-center justify-center text-[10px]">
+                      ▶
+                    </span>
+                  )}
                   {work && (
                     <button
                       type="button"
                       onClick={(e) => void handleToggleLike(work, e)}
                       aria-label={work.likedByMe ? '取消点赞' : '点赞'}
-                      className={`lx-glass-badge absolute top-3 right-3 px-2 py-0.5 rounded-full text-[11px] inline-flex items-center gap-1 cursor-pointer ${
-                        work.likedByMe ? 'text-rose-400' : ''
+                      className={`lx-glass-badge absolute top-2.5 right-2.5 px-2 py-0.5 rounded-full text-[10px] inline-flex items-center gap-1 cursor-pointer transition-opacity ${
+                        work.likedByMe ? 'text-rose-400 opacity-100' : 'opacity-0 group-hover:opacity-100'
                       }`}
                     >
-                      <Heart className={`w-3 h-3 ${work.likedByMe ? 'fill-current' : ''}`} />
+                      <Heart className={`w-2.5 h-2.5 ${work.likedByMe ? 'fill-current' : ''}`} />
                       <span>{work.likesCount}</span>
                     </button>
                   )}
-                  <div className="absolute inset-x-3.5 bottom-3.5 flex items-center justify-between gap-2">
-                    <span className="text-white text-xs font-medium truncate">{item.title}</span>
-                    <span className="px-2.5 py-1 rounded-full bg-white text-black text-[11px] font-semibold opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
-                      {work ? (work.allowRemix ? '看片 / 同款' : '观看') : item.skill ? '用配方' : '做同款'}
+                  <div className="absolute inset-x-3 bottom-2.5 flex items-center justify-between gap-2">
+                    <span className="text-white/95 text-[12px] font-medium truncate">{item.title}</span>
+                    <span className="px-2 py-0.5 rounded-full bg-white text-black text-[10px] font-semibold opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                      {work ? (work.allowRemix ? '同款' : '观看') : item.skill ? '配方' : '同款'}
                     </span>
                   </div>
                 </div>

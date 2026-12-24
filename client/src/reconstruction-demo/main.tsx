@@ -1297,16 +1297,11 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
         {!id && (
           <section className="import-stage">
             <div className="import-hero">
-              <h1>导入参考视频</h1>
-              <p>上传 15–30 秒参考原片，拆解剧本与分镜后按目标画风复刻同款成片。</p>
+              <h1>一键视频复刻</h1>
+              <p>上传原片或粘贴链接，自动拆解分镜</p>
             </div>
 
             <fieldset disabled={Boolean(busy) || Boolean(autoStage)} className="import-single-card">
-              <div className="bento-head">
-                <strong>导入参考原片</strong>
-                <span>支持 MP4 / MOV / WebM，最大 5 GB，建议 15–30 秒短视频</span>
-              </div>
-
               <div className="import-mode-tabs" role="tablist" aria-label="导入方式">
                 <button
                   type="button"
@@ -1315,7 +1310,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                   className={`import-mode-tab ${importTab === 'video' ? 'is-active' : ''}`}
                   onClick={() => setImportTab('video')}
                 >
-                  上传 / 导入参考视频
+                  视频导入
                 </button>
                 <button
                   type="button"
@@ -1324,7 +1319,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                   className={`import-mode-tab ${importTab === 'script' ? 'is-active' : ''}`}
                   onClick={() => setImportTab('script')}
                 >
-                  无原片 · 直接导入纯文本剧本
+                  剧本直导
                 </button>
               </div>
 
@@ -1464,48 +1459,87 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                       }}
                     >
                       <div className="dropzone-icon"><UploadCloud size={24} /></div>
-                      <h3>拖拽参考视频到这里，或点击上传</h3>
-                      <p>支持 MP4 / MOV / WebM，最大 5 GB</p>
+                      <h3>拖拽或点击上传视频</h3>
+                      <p>MP4 / MOV / WebM · 最大 5 GB</p>
                       <div className="dropzone-btns">
                         <button type="button" className="btn-secondary" onClick={() => fileInput.current?.click()}>
-                          选择本地视频
+                          选择视频
                         </button>
                         <button
                           type="button"
                           className="btn-accent-soft"
                           onClick={() => void run('正在载入双人示例视频', async () => openImported(await api<Project>('/projects/sample', { preset: 'duo' })))}
                         >
-                          <Play size={13} /> 试用 15 秒双人示例视频
+                          <Play size={13} /> 示例视频
                         </button>
                       </div>
                     </div>
                   )}
 
-                  <div className="url-import-bar">
-                    <Link2 size={15} />
-                    <input
-                      aria-label="视频链接"
-                      value={link}
-                      onChange={e => setLink(e.target.value)}
-                      onKeyDown={e => {
-                        if (e.key === 'Enter' && link.trim() && !busy) {
-                          e.preventDefault();
-                          void run('正在解析并导入视频链接', async () => openImported(await api<Project>('/projects/import', { url: link })));
-                        }
-                      }}
-                      placeholder="粘贴 TikTok / 抖音 / 小红书 / 快手 / B站 分享口令或视频直链…"
-                    />
-                    <button
-                      type="button"
-                      disabled={!link.trim() || Boolean(busy)}
-                      onClick={() => void run('正在解析并导入视频链接', async () => openImported(await api<Project>('/projects/import', { url: link })))}
-                    >
-                      导入链接
-                    </button>
+                  <div className="import-composer-dock">
+                    <div className="url-import-bar">
+                      <Link2 size={15} />
+                      <input
+                        aria-label="视频链接"
+                        value={link}
+                        onChange={e => setLink(e.target.value)}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter' && link.trim() && !busy) {
+                            e.preventDefault();
+                            void run('正在解析并导入视频链接', async () => openImported(await api<Project>('/projects/import', { url: link })));
+                          }
+                        }}
+                        placeholder="粘贴抖音 / TikTok / YouTube / 小红书链接…"
+                      />
+                      <button
+                        type="button"
+                        disabled={!link.trim() || Boolean(busy)}
+                        onClick={() => void run('正在解析并导入视频链接', async () => openImported(await api<Project>('/projects/import', { url: link })))}
+                      >
+                        导入
+                      </button>
+                    </div>
+
+                    <div className="import-dock-footer">
+                      <div className="analysis-model-pill">
+                        <label htmlFor="recon-analysis-model">拆解</label>
+                        <select
+                          id="recon-analysis-model"
+                          value={analysisModel}
+                          onChange={e => setAnalysisModel(e.target.value)}
+                          disabled={!modelCatalog?.text?.length}
+                        >
+                          {(modelCatalog?.text || []).map(m => (
+                            <option key={m.id} value={m.id}>
+                              {m.name}{m.tag ? ` · ${m.tag}` : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="import-dock-actions">
+                        <button
+                          type="button"
+                          className="btn-secondary dock-btn"
+                          disabled={!imported || (!analysisConfig && !analysisModel)}
+                          onClick={() => void startFromImport(true)}
+                        >
+                          <Zap size={13} />
+                          <span>一键成片</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-primary-action dock-btn is-primary"
+                          disabled={!imported || (!analysisConfig && !analysisModel)}
+                          onClick={() => void startFromImport(false)}
+                        >
+                          <Wand2 size={14} />
+                          <span>拆解分镜</span>
+                          <ArrowRight size={14} />
+                        </button>
+                      </div>
+                    </div>
                   </div>
-                  <p className="url-import-hint">
-                    支持直接粘贴完整分享口令：TikTok、抖音、小红书、快手、B站、YouTube、Instagram 及 MP4/MOV/WebM 直链
-                  </p>
 
                   <input
                     ref={fileInput}
@@ -1522,45 +1556,6 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                       e.target.value = '';
                     }}
                   />
-
-                  <div className="analysis-model-bar">
-                    <label htmlFor="recon-analysis-model">剧本拆解文本模型</label>
-                    <select
-                      id="recon-analysis-model"
-                      value={analysisModel}
-                      onChange={e => setAnalysisModel(e.target.value)}
-                      disabled={!modelCatalog?.text?.length}
-                    >
-                      {(modelCatalog?.text || []).map(m => (
-                        <option key={m.id} value={m.id}>
-                          {m.name}{m.tag ? ` · ${m.tag}` : ''}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="import-action-bar">
-                    <button
-                      type="button"
-                      className="btn-primary-action is-lg"
-                      disabled={!imported || (!analysisConfig && !analysisModel)}
-                      onClick={() => void startFromImport(false)}
-                    >
-                      <Wand2 size={15} />
-                      <span>下一步：拆解剧本与分镜</span>
-                      <ArrowRight size={15} />
-                    </button>
-
-                    <button
-                      type="button"
-                      className="btn-secondary is-lg"
-                      disabled={!imported || (!analysisConfig && !analysisModel)}
-                      onClick={() => void startFromImport(true)}
-                    >
-                      <Zap size={14} />
-                      <span>一键全自动生成同款成片（原片画风）</span>
-                    </button>
-                  </div>
                 </>
               )}
             </fieldset>

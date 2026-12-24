@@ -48,10 +48,10 @@
 .tts-clone-row > button:first-child { flex: 1; overflow-wrap: anywhere; }
 
 /* Light editorial workspace: script on the left, voice settings on the right. */
-.tts-workbench { --tts-green:#2e6857; display:grid; grid-template-columns:minmax(0,1fr) 310px; gap:28px; align-items:start; padding:32px 28px 110px; min-height:100%; height:auto; background:#f6f7f5 !important; color:#25352e; }
+.tts-workbench { --tts-green:var(--earth-primary); display:grid; grid-template-columns:minmax(0,1fr) 310px; gap:28px; align-items:start; padding:32px 28px 110px; min-height:100%; height:auto; background:var(--earth-canvas) !important; color:var(--earth-ink); }
 .tts-workbench .tts-content-panel { grid-column:1; grid-row:1; min-width:0; padding:0; background:transparent !important; overflow:visible; }
 .tts-main-stack { display:flex; flex-direction:column; gap:24px; max-width:1120px; margin:auto; }
-.tts-page.tts-workbench .tts-controls { grid-column:2; grid-row:1; width:100%; padding:22px; background:#fff !important; border:1px solid #e6ebe6; border-radius:18px; }
+.tts-page.tts-workbench .tts-controls { grid-column:2; grid-row:1; width:100%; padding:22px; background:var(--earth-surface-raised) !important; border:1px solid var(--earth-line); border-radius:18px; }
 .tts-workbench .tts-controls > div > div:first-child > div:first-child { display:none; }
 .tts-workbench .tts-controls h2 { font-size:17px; }
 .tts-workbench .tts-controls .tts-model-grid { grid-template-columns:1fr; max-height:160px; overflow:auto; }

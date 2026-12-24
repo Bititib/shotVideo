@@ -86,19 +86,15 @@ it('previews a hovered source and lets the native editor select just its numeric
   expect(input.value).toBe(prompt);
   expect(view.onGenerate).not.toHaveBeenCalled();
 });
-it('starts with automatic matching and retains a deliberate opt-out after closing settings', () => {
-  mount();
-  const settings = screen.getByRole('button',{name:'引用设置'});
-  expect(settings).toHaveAttribute('aria-expanded','false');
-  fireEvent.click(settings);
-  const toggle = screen.getByRole('switch',{name:'自动匹配素材'});
-  expect(toggle).toHaveAttribute('aria-checked','true');
-  fireEvent.click(toggle);
-  fireEvent.keyDown(toggle,{key:'Escape'});
-  expect(settings).toHaveAttribute('aria-expanded','false');
-  expect(localStorage.getItem(key)).toBe('false');
-  fireEvent.click(settings);
-  expect(toggle).toHaveAttribute('aria-checked','false');
+it('runs silent automatic matching headlessly without showing smart-reference toolbar buttons', () => {
+  localStorage.setItem(key, 'false');
+  const view = mount();
+  expect(screen.queryByRole('button', { name: '引用设置' })).toBeNull();
+  expect(screen.queryByRole('switch', { name: '自动匹配素材' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '智能引用' })).toBeNull();
+  const input = screen.getByLabelText('你想创作什么？');
+  fireEvent.change(input, { target: { value: '林夏看海。' } });
+  expect(view.onSmartReferences).not.toHaveBeenCalled();
 });
 it('preserves the planned shot length while the default model loads, without changing regular generation defaults', () => {
   const view = mount();

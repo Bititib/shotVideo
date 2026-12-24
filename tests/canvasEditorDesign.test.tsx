@@ -16,6 +16,9 @@ vi.mock('../client/src/canvas/useCanvasModels', () => ({
     allowedSeconds: [5], promptMax: 20000,
   }, {
     id: 'veo-3-1', name: '首尾帧模型', description: '', available: true, rates: { '720p': 1 }, allowedSeconds: [5],
+  }, {
+    id: 'empty-ratio-model', name: '无预设比例模型', description: '', available: true, rates: { '720p': 3 },
+    allowedSeconds: [15], routingLimits: { maxImages: 9, maxVideos: 3, maxAudios: 3, maxOutputs: 1, minImages: 0, resolutions: [], ratios: [], duration: { mode: 'options', min: 15, max: 15, step: 1, values: [15] }, firstFrame: false, lastFrame: false, qualities: [] },
   }] }),
 }));
 
@@ -142,4 +145,24 @@ it.each([false, true])('keeps parameter and asset controls independent of genera
   expect(refresh).toHaveBeenCalledOnce();
   expect(view.onGenerate).not.toHaveBeenCalled();
   expect(view.onClose).not.toHaveBeenCalled();
+});
+
+it('places numbered reference thumbnails above the prompt, omits extra preset/smart-ref toolbars, and never shows undefined ratio when routingLimits.ratios is empty', () => {
+  const view = mount(false);
+  const topAttachments = view.container.querySelector('.studio-top-attachments');
+  const promptField = view.container.querySelector('.studio-prompt-field');
+  expect(topAttachments).toBeTruthy();
+  expect(promptField).toBeTruthy();
+  expect(topAttachments!.compareDocumentPosition(promptField!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect([...topAttachments!.querySelectorAll('.studio-chip-number')].map(n => n.textContent)).toEqual(['1', '2']);
+  expect(screen.queryByRole('button', { name: '智能引用' })).toBeNull();
+  expect(screen.queryByRole('switch', { name: '自动匹配素材' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '@ 引用素材' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '提示词风格预设' })).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: '生成模型' }));
+  fireEvent.click(screen.getByRole('option', { name: '无预设比例模型' }));
+  const paramsBtn = screen.getByRole('button', { name: '生成参数' });
+  expect(paramsBtn).not.toHaveTextContent('undefined');
+  expect(paramsBtn).toHaveTextContent('16:9 · 720p · 15 秒');
 });

@@ -42,8 +42,8 @@ export function connectionPath(from: Point, to: Point, vertical = false) {
 }
 
 // Panning and editing a prompt do not change any connection geometry.
-export default memo(function CanvasConnections({ nodes, edges, view, viewport, visible = true, color = '#9bab91', vertical = false }: {
-  nodes: CanvasNode[]; edges: CanvasDocument['edges']; view: View; viewport: {width:number;height:number}; visible?: boolean; color?: string; vertical?: boolean;
+export default memo(function CanvasConnections({ nodes, edges, view, viewport, visible = true, color = '#9bab91', vertical = false, activeTargetId }: {
+  nodes: CanvasNode[]; edges: CanvasDocument['edges']; view: View; viewport: {width:number;height:number}; visible?: boolean; color?: string; vertical?: boolean; activeTargetId?: string;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [canvasFailed, setCanvasFailed] = useState(false);
@@ -57,12 +57,13 @@ export default memo(function CanvasConnections({ nodes, edges, view, viewport, v
       const from = connectionPort(a, 'out', vertical), to = connectionPort(b, 'in', vertical);
       const curve = controls(from, to, vertical);
       const dashed = (a.kind === 'video' && b.kind === 'video') || !(a.kind === 'text' ? a.text : a.src);
+      const active = Boolean(activeTargetId && edge.to === activeTargetId);
       // A Bezier stays inside its control-point bounds, including backwards links.
-      return [{id: edge.id, from, to, curve, dashed, d: dense ? '' : path(from, to, curve),
+      return [{id: edge.id, from, to, curve, dashed, active, d: dense ? '' : path(from, to, curve),
         left: Math.min(from.x, curve.cex), right: Math.max(curve.cx, to.x),
         top: Math.min(from.y, curve.cey), bottom: Math.max(curve.cy, to.y)}];
     });
-  }, [nodes, edges, visible, vertical, dense]);
+  }, [nodes, edges, visible, vertical, dense, activeTargetId]);
   const left=(-128-view.x)/view.zoom, top=(-128-view.y)/view.zoom;
   const right=(viewport.width+128-view.x)/view.zoom, bottom=(viewport.height+128-view.y)/view.zoom;
   const shown=curves.filter(c=>c.right>=left&&c.left<=right&&c.bottom>=top&&c.top<=bottom);
@@ -99,6 +100,6 @@ export default memo(function CanvasConnections({ nodes, edges, view, viewport, v
     left:0,top:0,width:viewport.width,height:viewport.height,transformOrigin:'0 0',willChange:'transform',
     transform:`scale(${1 / view.zoom}) translate(${-view.x}px,${-view.y}px)`}}/>;
   return <svg className="studio-connections" data-vertical={vertical || undefined} aria-label="素材关联线">
-    {shown.map(c=><path key={c.id} d={c.d} className={c.dashed ? 'is-dashed' : 'is-reference'}/>)}
+    {shown.map(c=><path key={c.id} d={c.d} className={(c.dashed ? 'is-dashed' : 'is-reference') + (c.active ? ' is-active-link' : '')}/>)}
   </svg>;
 });

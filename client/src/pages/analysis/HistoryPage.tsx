@@ -120,6 +120,95 @@ function getVideoPlayUrl(url: string) {
   return `/api/video/play?url=${encodeURIComponent(url)}`;
 }
 
+function getBillingRecord(item: ContentItem, metadata: Record<string, any>) {
+  const status = normalizeStatus(item.status);
+  const billingStatus = String(metadata.billingStatus || '').toLowerCase();
+  const actualCost = Number(item.cost || 0);
+  const reservedCost = Number(metadata.reservedCost ?? metadata.estimatedCost ?? 0);
+  const explicitRefundAmount = Number(metadata.refundAmount ?? 0);
+  const hasExplicitRefund = billingStatus === 'refunded' || metadata.refunded === true || metadata.queueRefunded === true || explicitRefundAmount > 0;
+  const refundAmount = explicitRefundAmount > 0 ? explicitRefundAmount : (hasExplicitRefund && reservedCost > 0 ? reservedCost : 0);
+  const refundedAt = metadata.refundedAt || metadata.billingRefundedAt || null;
+  const refundTarget = metadata.refundTarget === 'organization_balance'
+    ? '组织余额'
+    : metadata.refundTarget === 'user_balance'
+      ? '账户余额'
+      : '原支付账户';
+
+  if (hasExplicitRefund) {
+    const amountText = refundAmount > 0 ? `¥${refundAmount.toFixed(3)}` : '';
+    return {
+      kind: 'refunded' as const,
+      shortLabel: amountText ? `已退 ${amountText}` : '已退款',
+      detailLabel: amountText ? `已退回${refundTarget}（${amountText}）` : `已退回${refundTarget}`,
+      refundAmount,
+      refundedAt,
+      refundTarget,
+    };
+  }
+  if (metadata.cancelledBeforeSubmission) {
+    return {
+      kind: 'cancelled' as const,
+      shortLabel: '未扣费',
+      detailLabel: '提交前已取消，未扣费',
+      refundAmount: 0,
+      refundedAt: null,
+      refundTarget,
+    };
+  }
+  if (metadata.requiresReview || billingStatus === 'review') {
+    return {
+      kind: 'review' as const,
+      shortLabel: reservedCost > 0 ? `暂存 ¥${reservedCost.toFixed(3)}` : '费用暂存',
+      detailLabel: reservedCost > 0 ? `费用暂存 ¥${reservedCost.toFixed(3)}，核实结果后结算或退回` : '费用暂存，等待结果核实',
+      refundAmount: 0,
+      refundedAt: null,
+      refundTarget,
+    };
+  }
+  if (status === 'failed') {
+    if (actualCost === 0 && reservedCost > 0) {
+      return {
+        kind: 'refunded' as const,
+        shortLabel: `已退 ¥${reservedCost.toFixed(3)}`,
+        detailLabel: `失败未实扣，预扣 ¥${reservedCost.toFixed(3)} 已释放`,
+        refundAmount: reservedCost,
+        refundedAt,
+        refundTarget,
+      };
+    }
+    if (actualCost === 0) {
+      return {
+        kind: 'free' as const,
+        shortLabel: '未扣费',
+        detailLabel: '生成失败，实扣 ¥0.000',
+        refundAmount: 0,
+        refundedAt: null,
+        refundTarget,
+      };
+    }
+  }
+  if (status === 'processing' && (billingStatus === 'reserved' || billingStatus === 'held' || billingStatus === 'batch_reserved' || reservedCost > 0)) {
+    const frozen = reservedCost || actualCost;
+    return {
+      kind: 'reserved' as const,
+      shortLabel: frozen > 0 ? `预扣 ¥${frozen.toFixed(3)}` : '预扣中',
+      detailLabel: frozen > 0 ? `预扣冻结 ¥${frozen.toFixed(3)}（失败自动退回）` : '预扣冻结中（失败自动退回）',
+      refundAmount: 0,
+      refundedAt: null,
+      refundTarget,
+    };
+  }
+  return {
+    kind: 'settled' as const,
+    shortLabel: actualCost > 0 ? `¥${actualCost.toFixed(3)}` : '¥0.000',
+    detailLabel: actualCost > 0 ? `已扣费 ¥${actualCost.toFixed(3)}` : '未产生扣费（¥0.000）',
+    refundAmount: 0,
+    refundedAt: null,
+    refundTarget,
+  };
+}
+
 export default function HistoryPage({works=false}:{works?:boolean} = {}) {
   const phone = usePhoneLayout();
   const Column = phone && works ? 'div' : Fragment;
@@ -344,6 +433,18 @@ export default function HistoryPage({works=false}:{works?:boolean} = {}) {
       {error && <div className="history-error" role="alert"><AlertCircle /> <span>{generationProblemSummary(error)}</span><button onClick={() => loadContents()}>重试</button></div>}
 
       <section className="history-list" aria-live="polite" aria-busy={loading}>
+        {!phone && !loading && items.length > 0 && (
+          <div className="history-table-head" aria-hidden="true">
+            <span />
+            <span>标题 / 提示词</span>
+            <span>类型</span>
+            <span>状态</span>
+            <span className="history-col-model">模型</span>
+            <span>费用 / 退款</span>
+            <span className="history-col-time">创建时间</span>
+            <span>操作</span>
+          </div>
+        )}
         {loading ? (
           Array.from({ length: 6 }).map((_, index) => <div key={index} className="history-skeleton"><span /><div><i /><i /><i /></div></div>)
         ) : items.length === 0 ? (
@@ -363,26 +464,53 @@ export default function HistoryPage({works=false}:{works?:boolean} = {}) {
           const mediaUrls = getMediaUrls(item);
           const firstUrl = mediaUrls[0];
           const isCompleted = normalizeStatus(item.status) === 'completed';
+          const itemMeta = parseMetadata(item.metadata);
+          const billing = getBillingRecord(item, itemMeta);
+          const displayStatus = itemMeta.cancelledBeforeSubmission ? 'cancelled' : works && itemMeta.requiresReview ? 'review' : item.status;
+          const modelLabel = zhiyingVideoDisplayName(item.modelId) || item.modelId || '未记录';
+          const rowTitle = item.title || item.inputText || `未命名记录 #${item.id}`;
           return (
             <article key={item.id} data-media={works && firstUrl && isCompleted ? item.type : undefined} className="history-item">
               <button className={`history-thumbnail ${config.tone}`} onClick={() => openDetail(item)} aria-label={`查看${item.title || `记录 ${item.id}`}详情`}>
                 {item.type === 'image' && firstUrl ? <img src={firstUrl} alt={item.title || '生成图片'} loading="lazy" decoding="async" /> : works && item.type==='video' && firstUrl && isCompleted ? <><video muted playsInline preload="metadata" src={getVideoPlayUrl(firstUrl)} /><Film /></> : <TypeIcon />}
                 {mediaUrls.length > 1 && <span>+{mediaUrls.length - 1}</span>}
               </button>
-              <button className="history-item-main" onClick={() => openDetail(item)}>
-                <span className="history-item-heading">
-                  <strong>{item.title || item.inputText || `未命名记录 #${item.id}`}</strong>
-                  <StatusBadge status={parseMetadata(item.metadata).cancelledBeforeSubmission ? 'cancelled' : works && parseMetadata(item.metadata).requiresReview ? 'review' : item.status} />
-                </span>
-                <span className="history-item-meta">
-                  <em className={config.tone}><TypeIcon />{config.label}</em>
-                  <span><Clock3 />{formatDate(item.createdAt)}</span>
-                  {item.type === 'video' && <span>生成耗时：{formatVideoGenerationTime(item)}</span>}
-                  <span>{zhiyingVideoDisplayName(item.modelId) || item.modelId || '未记录模型'}</span>
-                  {item.cost > 0 && <span className="history-cost">¥{Number(item.cost).toFixed(3)}</span>}
-                </span>
-                {item.inputText && item.inputText !== item.title && <span className="history-prompt">{item.inputText}</span>}
-              </button>
+              {phone ? (
+                <button className="history-item-main" onClick={() => openDetail(item)}>
+                  <span className="history-item-heading">
+                    <strong>{rowTitle}</strong>
+                    <StatusBadge status={displayStatus} />
+                  </span>
+                  <span className="history-item-meta">
+                    <em className={config.tone}><TypeIcon />{config.label}</em>
+                    <span><Clock3 />{formatDate(item.createdAt)}</span>
+                    {item.type === 'video' && <span>生成耗时：{formatVideoGenerationTime(item)}</span>}
+                    <span>{modelLabel}</span>
+                    {billing.kind === 'refunded'
+                      ? <span className="history-refund-pill">{billing.shortLabel}</span>
+                      : item.cost > 0 && <span className="history-cost">¥{Number(item.cost).toFixed(3)}</span>}
+                  </span>
+                </button>
+              ) : (
+                <>
+                  <button className="history-cell-title" onClick={() => openDetail(item)} title={item.inputText || rowTitle}>
+                    <strong>{rowTitle}</strong>
+                  </button>
+                  <span className="history-cell-type"><em className={config.tone}><TypeIcon />{config.label}</em></span>
+                  <span className="history-cell-status"><StatusBadge status={displayStatus} /></span>
+                  <span className="history-cell-model history-col-model" title={modelLabel}>{modelLabel}</span>
+                  <span className="history-cell-cost">
+                    {billing.kind === 'refunded'
+                      ? <span className="history-refund-pill">{billing.shortLabel}</span>
+                      : billing.kind === 'review' || billing.kind === 'reserved'
+                        ? <span className="history-cost-muted">{billing.shortLabel}</span>
+                        : <span className="history-cost">{billing.shortLabel}</span>}
+                  </span>
+                  <span className="history-cell-time history-col-time" title={item.type === 'video' ? `生成耗时：${formatVideoGenerationTime(item)}` : undefined}>
+                    {formatDate(item.createdAt)}
+                  </span>
+                </>
+              )}
               <div className="history-actions">
                 {isCompleted && firstUrl && <button disabled={downloadingId===item.id} onClick={() => handleDownload(item, firstUrl)}><Download />{downloadingId===item.id?'下载中…':'下载'}</button>}
                 <button onClick={() => openDetail(item)}><ExternalLink />详情</button>
@@ -410,6 +538,7 @@ export default function HistoryPage({works=false}:{works?:boolean} = {}) {
         const TypeIcon = config.icon;
         const mediaUrls = getMediaUrls(selected);
         const metadata = parseMetadata(selected.metadata);
+        const billing = getBillingRecord(selected, metadata);
         const failure = normalizeStatus(selected.status) === 'failed' ? getContentFailureInfo(selected.metadata, selected.resultText) : null;
         return (
           <div className="history-drawer-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setSelected(null); }}>
@@ -422,6 +551,37 @@ export default function HistoryPage({works=false}:{works?:boolean} = {}) {
               {detailLoading && <div className="history-detail-loading"><Loader2 className="animate-spin" />正在刷新任务状态</div>}
               <div className="history-drawer-body">
                 <div className="history-detail-status"><StatusBadge status={metadata.cancelledBeforeSubmission?'cancelled':works && metadata.requiresReview?'review':selected.status} /><span><CalendarDays />{formatDate(selected.createdAt)}</span></div>
+
+                <section className="history-detail-section">
+                  <h3>任务信息</h3>
+                  <dl>
+                    <div><dt>内容类型</dt><dd>{config.label}</dd></div>
+                    <div><dt>使用模型</dt><dd>{zhiyingVideoDisplayName(selected.modelId) || selected.modelId || '未记录'}</dd></div>
+                    <div><dt>实扣费用</dt><dd>¥{Number(selected.cost || 0).toFixed(3)}</dd></div>
+                    <div><dt>计费 / 退款记录</dt><dd className={billing.kind === 'refunded' ? 'is-refunded' : undefined}>{billing.detailLabel}</dd></div>
+                    {billing.kind === 'refunded' && billing.refundedAt && (
+                      <div><dt>退款时间</dt><dd>{formatDate(billing.refundedAt)}</dd></div>
+                    )}
+                    <div><dt>调用来源</dt><dd>{metadata.source === 'api' ? 'API' : '网页工作台'}</dd></div>
+                    {selected.type === 'video' && <div><dt>生成耗时（含排队和保存）</dt><dd>{formatVideoGenerationTime(selected)}</dd></div>}
+                    {metadata.seconds && <div><dt>视频时长</dt><dd>{metadata.seconds} 秒</dd></div>}
+                    {metadata.resolution && <div><dt>分辨率</dt><dd>{metadata.resolution}</dd></div>}
+                  </dl>
+                </section>
+
+                {failure && (
+                  <section className="history-failure">
+                    <h3><AlertCircle />失败原因</h3>
+                    <p>{generationProblemSummary(failure.message)}</p>
+                    {failure && billing.kind === 'refunded' && (
+                      <p className="history-failure-refund">
+                        {billing.refundAmount > 0
+                          ? `退款记录：¥${billing.refundAmount.toFixed(3)} 已退回至${billing.refundTarget}。`
+                          : `退款记录：已退回至${billing.refundTarget}。`}
+                      </p>
+                    )}
+                  </section>
+                )}
 
                 {selected.type==='music' ? <MusicContentResults contentId={selected.id}/> : mediaUrls.length > 0 && (
                   <section className="history-detail-media">
@@ -438,8 +598,6 @@ export default function HistoryPage({works=false}:{works?:boolean} = {}) {
                   </section>
                 )}
 
-                {failure && <section className="history-failure"><h3><AlertCircle />失败原因</h3><p>{generationProblemSummary(failure.message)}</p></section>}
-
                 <section className="history-detail-section">
                   <div className="history-detail-section-title"><h3>输入内容</h3>{selected.inputText && <button onClick={() => handleCopy(selected.inputText!)}><Copy />{copied ? '已复制' : '复制'}</button>}</div>
                   <p className="history-detail-copy">{selected.inputText || '未记录输入内容'}</p>
@@ -454,19 +612,6 @@ export default function HistoryPage({works=false}:{works?:boolean} = {}) {
                     return selected.resultText;
                   })()}</pre></section>
                 )}
-
-                <section className="history-detail-section">
-                  <h3>任务信息</h3>
-                  <dl>
-                    <div><dt>内容类型</dt><dd>{config.label}</dd></div>
-                    <div><dt>使用模型</dt><dd>{zhiyingVideoDisplayName(selected.modelId) || selected.modelId || '未记录'}</dd></div>
-                    <div><dt>费用</dt><dd>¥{Number(selected.cost || 0).toFixed(3)}</dd></div>
-                    <div><dt>调用来源</dt><dd>{metadata.source === 'api' ? 'API' : '网页工作台'}</dd></div>
-                    {selected.type === 'video' && <div><dt>生成耗时（含排队和保存）</dt><dd>{formatVideoGenerationTime(selected)}</dd></div>}
-                    {metadata.seconds && <div><dt>视频时长</dt><dd>{metadata.seconds} 秒</dd></div>}
-                    {metadata.resolution && <div><dt>分辨率</dt><dd>{metadata.resolution}</dd></div>}
-                  </dl>
-                </section>
               </div>
               {restoreError && <p role="alert" className="history-error">{restoreError}</p>}
               <footer>

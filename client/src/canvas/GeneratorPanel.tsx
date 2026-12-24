@@ -10,8 +10,8 @@ import type { ModelInputLimits } from '../../../shared/modelRouting';
 import { ttsVoices } from '../../../shared/tts';
 import ReferencePrompt from './ReferencePrompt';
 import SmartReference, { type SmartReferenceResult } from '../components/SmartReference';
+import { mediaExtension } from '../../../shared/mediaReferences';
 import { candidateFilter, currentAssets, smartLimits, type CanvasSmartLimits } from './smartReferences';
-import './smartReferences.css';
 import { bindReferences, referenceLabel, insertReference, resolveReferenceMentions, type ReferenceBindings } from './referenceMentions';
 import type { CSSProperties } from 'react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -133,8 +133,8 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
   useEffect(() => {
     if (kind === 'audio') setVoice(current => voices.includes(current) ? current : (voices[0] || ''));
   }, [kind, voices]);
-  const [ratio, setRatio] = useState(draft?.ratio ?? selected?.ratio ?? '16:9');
-  const [resolution, setResolution] = useState(draft?.resolution ?? selected?.settings?.resolution ?? (selected?.kind === 'video' ? '720p' : '1K'));
+  const [ratio, setRatio] = useState(draft?.ratio || selected?.ratio || '16:9');
+  const [resolution, setResolution] = useState(draft?.resolution || selected?.settings?.resolution || (selected?.kind === 'video' ? '720p' : '1K'));
   const [seconds, setSeconds] = useState(draft?.seconds ?? selected?.settings?.seconds ?? 5);
   useEffect(() => { onDraft?.({ mjOptions, kind, prompt, model, ratio, resolution, seconds, count, videoMode, firstFrameId, lastFrameId, voice, referenceBindings: bindings }); }, [kind, prompt, model, ratio, resolution, seconds, count, videoMode, firstFrameId, lastFrameId, voice, JSON.stringify(bindings), JSON.stringify(mjOptions)]);
   const models = kind === 'image' ? images : kind === 'audio' ? audios : videos.filter(m => videoMode === 'edit' ? m.id === VIDEO_EDIT_MODEL : videoMode === 'multimodal' ? Boolean(m.routingLimits ? m.routingLimits.maxVideos || m.routingLimits.maxAudios : canvasVideoReferenceLimits(m.id)) : m.id !== VIDEO_EDIT_MODEL);
@@ -157,7 +157,8 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
   const allowedImageCounts = [1, 2, 4].filter(n => isMj ? n === 1 : managedLimits?.outputsPerTask ? n === managedLimits.outputsPerTask : !managedLimits || n <= managedLimits.maxOutputs);
   const outputCount = isMj ? 1 : kind === 'image' ? (managedLimits?.outputsPerTask || (allowedImageCounts.includes(count) ? count : (allowedImageCounts[0] ?? 1))) : count;
   useEffect(() => { if (kind === 'image' && outputCount !== count) setCount(outputCount); }, [kind, model, outputCount, count]);
-  const resolutions = managedLimits ? managedLimits.resolutions : kind === 'image' ? (model === 'gpt-image-2' ? ['1K', '4K'] : ['1K', '2K', '4K']) : Object.keys(video?.rates ?? { '720p': 0 });
+  const defaultResolutions = kind === 'image' ? (model === 'gpt-image-2' ? ['1K', '4K'] : ['1K', '2K', '4K']) : Object.keys(video?.rates ?? { '720p': 0 });
+  const resolutions = managedLimits?.resolutions?.length ? managedLimits.resolutions : defaultResolutions;
   const durations = kind === 'video' && videoMode === 'edit' ? [10] : model === 'sd-mini' ? [snumomSdMiniSecondsForResolution(resolution)]
     : video?.allowedSeconds?.length ? video.allowedSeconds : [5, 10, 15].filter(n => !video?.maxSeconds || n <= video.maxSeconds);
   useEffect(() => { if (!loading && !models.some(m => m.id === model)) setModel(models.find(m => m.id === selected?.model)?.id || models.find(m => m.available)?.id || models[0]?.id || ''); }, [kind, videoMode, images, videos, audios, model, loading]);
@@ -174,8 +175,9 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
     if (newModel && managedLimits?.defaultSeconds !== undefined) setSeconds(managedLimits.defaultSeconds);
     else if (!durations.includes(seconds)) setSeconds(durations[0] || 5);
   }, [video?.id, model, resolution, durations.join(','), loading, preserveSeconds]);
-  const ratios = managedLimits ? managedLimits.ratios : kind === 'video' && videoMode === 'edit' ? ['16:9', '9:16'] : ['16:9', '9:16', '1:1', '4:3', '3:4'];
-  useEffect(() => { if (!ratios.includes(ratio)) setRatio(ratios[0]); }, [kind, videoMode, ratio, ratios.join(',')]);
+  const defaultRatios = kind === 'video' && videoMode === 'edit' ? ['16:9', '9:16'] : ['16:9', '9:16', '1:1', '4:3', '3:4'];
+  const ratios = managedLimits?.ratios?.length ? managedLimits.ratios : defaultRatios;
+  useEffect(() => { if (ratios.length && !ratios.includes(ratio)) setRatio(ratios[0]); }, [kind, videoMode, ratio, ratios.join(',')]);
   const imageRefs = imageNodes.filter(n => n.src);
   const inputError = unsupportedSeconds ? `此模型不支持分镜时长 ${seconds} 秒。请在生成参数中选择时长，或切换模型。`
     : videoInputError({ kind, videoMode, model, ratio, seconds, resolution, count: outputCount, firstFrameId, lastFrameId }, references, managedLimits);
@@ -265,9 +267,11 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
     };
   }, [phone]);
   const [openReference, setOpenReference] = useState('');
+  const [hoverPreview, setHoverPreview] = useState<{ node: CanvasNode; label?: string; style: CSSProperties } | null>(null);
   useEffect(() => {
     if (openReference && !references.some(node => node.id === openReference)) setOpenReference('');
-  }, [openReference, references]);
+    if (hoverPreview && !references.some(node => node.id === hoverPreview.node.id)) setHoverPreview(null);
+  }, [openReference, hoverPreview, references]);
   const files = useRef<HTMLElement>(null);
   const highlightReference = useCallback((id: string | null) => {
     // Only touch the visible attachment list. No application state or graph
@@ -300,14 +304,18 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
     };
   }, [openReference]);
   const modes = [['multimodal', '多模态参考'], ['reference', '图片参考'], ['frames', '首尾帧'], ['edit', '视频编辑'], ['text', '文生视频']] as const;
+  const kindLabel = kind === 'video' ? '视频生成' : kind === 'image' ? '图像生成' : '音频生成';
+  const modeLabel = modes.find(([id]) => id === videoMode)?.[1] || '图片参考';
   const typeSelect = <label className="studio-create-kind">
     {kind === 'video' ? <Video size={16}/> : kind === 'image' ? <ImageIcon size={16}/> : <AudioLines size={16}/>}
+    <span className="studio-select-label" aria-hidden="true">{kindLabel}</span>
     <select onPointerDown={() => setMenu(null)} aria-label="创作类型" value={kind} onChange={e => setKind(e.target.value as GenerationDraft['kind'])}>
       <option value="image">图像生成</option><option value="video">视频生成</option><option value="audio">音频生成</option>
     </select><ChevronDown size={13}/>
   </label>;
   const toolbar = phone ? <>{typeSelect}{kind === 'video' &&
     <label className="studio-mode-select">
+      <span className="studio-select-label" aria-hidden="true">{modeLabel}</span>
       <select aria-label="视频模式" value={videoMode} onChange={event => setVideoMode(event.target.value as typeof videoMode)}>
         {modes.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
       </select><ChevronDown size={13}/>
@@ -326,21 +334,51 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
     onDrop={e => { e.preventDefault(); e.stopPropagation(); onDropReferences?.(kind, Array.from(e.dataTransfer.files)); }}>
     {!!references.length && <div className="studio-linked-media">{references.map((node, index) => {
       const label = referenceLabel(bindings, node.id);
+      const cleanName = node.title.trim().replace(/(?:\s*·\s*(?:引用|编辑|副本))+$/i, '').trim().replace(mediaExtension, '').trim() || node.title.trim();
       const title = node.title + ((node.kind === 'text' ? !node.text.trim() : !node.src) ? ' · 待添加内容' : node.job?.status === 'running' ? ' · 生成中' : '');
       const open = openReference === node.id;
+      const badgeNum = label ? label.replace(/^\D+/, '') : String(index + 1);
       const role = inFrames ? firstFrameId === node.id ? 'first'
         : lastFrameId === node.id ? 'last' : 'unused' : 'reference';
-      return <div className="studio-attachment" key={node.id} data-source={node.id} data-open={open || undefined}>
+      return <div className="studio-attachment" key={node.id} data-source={node.id} data-open={open || undefined}
+        onPointerEnter={e => {
+          if (e.pointerType !== 'mouse') return;
+          if (!openReference) highlightReference(node.id);
+          if (!open && node.src && node.kind === 'image') {
+            const rect = e.currentTarget.getBoundingClientRect();
+            const width = 236;
+            const vw = window.visualViewport?.width ?? window.innerWidth;
+            const left = Math.max(12, Math.min(vw - width - 12, rect.left));
+            const openAbove = rect.top > 220;
+            setHoverPreview({
+              node,
+              label,
+              style: {
+                position: 'fixed',
+                width,
+                left,
+                top: openAbove ? rect.top - 8 : rect.bottom + 8,
+                transform: openAbove ? 'translateY(-100%)' : undefined,
+              },
+            });
+          }
+        }}
+        onPointerLeave={e => {
+          if (e.pointerType !== 'mouse') return;
+          setHoverPreview(cur => (cur?.node.id === node.id ? null : cur));
+          if (!openReference) highlightReference(null);
+        }}>
         <button type="button" className="studio-asset-chip" title={(label ? '@' + label + ' · ' : '') + title}
           aria-label={'参考素材 ' + title + (label ? ' @' + label : '')} aria-expanded={open}
-          onClick={() => setOpenReference(open ? '' : node.id)}>
+          onClick={() => { setHoverPreview(null); setOpenReference(open ? '' : node.id); }}>
           <span className="studio-chip-art">
             {node.kind === 'image' && node.src ? <ImageThumbnail src={node.src} alt=""/> :
               node.kind === 'video' ? <><Video size={16}/>{node.src && <VideoPoster src={node.src}/>}</> :
               node.kind === 'audio' ? <AudioLines size={17}/> : <Type size={16}/>}
-            {label && <span className="studio-chip-number">{label.replace(/^\D+/, '')}</span>}
+            <span className="studio-chip-number">{badgeNum}</span>
           </span>
           <span className="studio-chip-name">{label ? '@' + label : title}</span>
+          <span className="studio-chip-alias" aria-hidden="true">@{cleanName}</span>
         </button>
         <div className="studio-asset-options">
           {open && <div className="studio-asset-identity">{label && <b className="studio-reference-label">@{label}</b>} {title}</div>}
@@ -369,15 +407,28 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
               onClick={() => { setOpenReference(''); onRemoveReference(node.id); }}>移除</button>}
           </div>
         </div>
+        {!phone && onLocateReference && <button type="button" className="studio-chip-locate"
+          onClick={() => { setHoverPreview(null); setOpenReference(''); onLocateReference(node.id); }}
+          aria-label={'画布定位 ' + node.title} title="定位到画布节点"><Crosshair size={12}/></button>}
         {!phone && onRemoveReference && <button type="button" className="studio-chip-remove" disabled={busy}
-          onClick={() => { setOpenReference(''); onRemoveReference(node.id); }} aria-label={'移除参考 ' + node.title}><X size={13}/></button>}
+          onClick={() => { setHoverPreview(null); setOpenReference(''); onRemoveReference(node.id); }} aria-label={'移除参考 ' + node.title}><X size={13}/></button>}
       </div>;
     })}</div>}
     {onPickReferences && <button type="button" className="studio-attach-button" aria-label="从素材库引用" title="从素材库引用或上传素材"
-      disabled={busy} onClick={() => onPickReferences(kind)}><Plus size={18}/>{!phone && '添加素材'}</button>}
+      disabled={busy} onClick={() => onPickReferences(kind)}><Plus size={16}/>{!phone && (references.length ? '添加' : '添加素材')}</button>}
     {onUploadReferences && <button type="button" className="studio-quick-upload" aria-label="上传参考图片 / 视频 / 音频"
       title="上传或拖入参考素材" disabled={importing} onClick={() => onUploadReferences(kind)}>
-      {importing ? '导入中…' : <Paperclip size={16}/>}</button>}
+      {importing ? '导入中…' : <Paperclip size={15}/>}</button>}
+    {hoverPreview && !openReference && hoverPreview.node.src && createPortal(
+      <div className="studio-attachment-hover-card" style={hoverPreview.style} aria-hidden="true" data-canvas-ui>
+        <ImageThumbnail src={hoverPreview.node.src} alt="" />
+        <div className="studio-attachment-hover-meta">
+          {hoverPreview.label && <b>@{hoverPreview.label}</b>}
+          <span>{hoverPreview.node.title.replace(/(?:\s*·\s*(?:引用|编辑|副本))+$/i, '')}</span>
+        </div>
+      </div>,
+      popupHost,
+    )}
   </section>;
   const notices = <div className="studio-inspector-scroll">
       {selected?.job && selected.job.status !== 'done' && <p className="studio-job-detail">{publicCanvasJobMessage(selected.job)}<Link to="/app/history">查看生成记录 <ArrowUpRight size={12} /></Link></p>}
@@ -406,7 +457,7 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
       <div className="studio-prompt-label"><label htmlFor="canvas-prompt">你想创作什么？</label></div>
       <ReferencePrompt onLocateReference={onLocateReference} onHighlightReference={openReference ? undefined : highlightReference}
         onPreviewReference={onPreviewReference} value={prompt} onChange={editPrompt} references={references} bindings={bindings} document={canvasDocument} projects={projects} target={selected} kind={kind}
-        smartAction={choosingManually => kind !== 'audio' && onSmartReferences && <SmartReference compact prompt={prompt} current={current} limits={limits}
+        smartAction={choosingManually => kind !== 'audio' && onSmartReferences && <SmartReference headless compact prompt={prompt} current={current} limits={limits}
           {...matching.props} draftKey={JSON.stringify([canvasDocument?.id, selected?.id, kind])}
           modelId={model} paused={choosingManually}
           document={canvasDocument} projects={projects} excludeNodeId={targetId} accept={accept}
@@ -426,7 +477,7 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
           prompt.length.toLocaleString('zh-CN') + ' / ' + activeModel.promptMax.toLocaleString('zh-CN') : prompt.length + ' 字符'}</div>}
         panelActions={<>{onFocus && <button type="button" className="studio-prompt-panel-action" onClick={onFocus} aria-label="聚焦节点" title="聚焦节点"><Crosshair size={15}/></button>}<button type="button" className="studio-prompt-panel-action" onClick={onClose} aria-label="收起创作面板" title="收起创作面板"><X size={16}/></button></>}
         onPick={(source,start,end) => {
-          if (!/^[@＠][^@＠\s]{0,60}$/.test(prompt.slice(start, end))) return { error: '提示词已变化，请重新选择引用位置。' };
+          if (!/^[@＠][^@＠\s，。、：；！？,;:!?()（）[\]【】"“”'‘’<>《》|]{0,60}$/.test(prompt.slice(start, end))) return { error: '提示词已变化，请重新选择引用位置。' };
           let result;
           if (references.some(n => n === source || (n.id === source.id && (!source.origin || source.origin.projectId === canvasDocument?.id)))) {
             const next = bindReferences(bindings,[source]);
@@ -434,7 +485,7 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
           } else result = onMentionReference?.(source,{mjOptions,kind,prompt,model,ratio,resolution,seconds,count,videoMode,firstFrameId,lastFrameId,voice,referenceBindings:bindings},start,end);
           if (!result || 'error' in result) return result;
           setPrompt(result.prompt);setBindings(result.bindings);return result.caret;
-        }} placeholder={kind === 'image' ? '描述主体、场景、光线和你想要的感觉…' : kind === 'audio' ? '输入希望朗读的文字…' : videoMode === 'edit' ? '描述想修改的部分，以及需要保留的主体与动作…' : '描述主体动作、镜头运动和画面变化…'}/>
+        }} placeholder={kind === 'image' ? '描述你想要生成的画面内容，输入 @ 引用素材…' : kind === 'audio' ? '输入希望朗读的文字…' : videoMode === 'edit' ? '描述想修改的部分，以及需要保留的主体与动作，输入 @ 引用素材…' : '描述你想要生成的画面内容，输入 @ 引用素材…'}/>
     <div className="studio-composer-tools">
       {!phone && typeSelect}
       <button ref={modelTrigger} className="studio-model-trigger" aria-label="生成模型" aria-haspopup="listbox" aria-expanded={menu === 'models'} title={activeModel?.name || '选择模型'} disabled={loading || !models.length} onClick={() => {setSearch('');setMenu(menu === 'models' ? null : 'models');}}><span>{loading ? '加载模型…' : activeModel?.name || '暂无可用模型'}</span><ChevronDown size={13}/></button>

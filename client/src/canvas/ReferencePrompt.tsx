@@ -7,7 +7,9 @@ import { connectionError } from './videoInputs';
 import { promptEditKind } from '../hooks/useDraftMatching';
 import { MEDIA_REFERENCE_NAMES, mediaExtension, mediaLiteralRanges, parseMediaReferences } from '../../../shared/mediaReferences';
 import type { CSSProperties, ReactNode } from 'react';
-import { AudioLines, Crosshair, Maximize2, Pencil, Settings2, Video, X } from 'lucide-react';
+import { AudioLines, Crosshair, Maximize2, Pencil, Video, X } from 'lucide-react';
+
+const trailingCopySuffix = /(?:\s*·\s*(?:引用|编辑|副本))+$/i;
 
 type Props = {
   value: string; onChange: (value: string, event?: Event) => void; placeholder: string;
@@ -38,21 +40,22 @@ function promptMentions(value: string, bindings: ReferenceBindings, references: 
     const node = available.get(id);
     if (!node || node.kind !== kind || !node.src || node.job?.status === 'running') continue;
     const label = '@' + MEDIA_REFERENCE_NAMES[kind] + index;
-    const title = node.title.trim().replace(/^[@＠]/, '');
-    const name = title.replace(mediaExtension, '').trim() || title;
+    const rawTitle = node.title.trim().replace(/^[@＠]/, '');
+    const strippedCopy = rawTitle.replace(trailingCopySuffix, '').trim();
+    const name = strippedCopy.replace(mediaExtension, '').replace(trailingCopySuffix, '').trim() || strippedCopy || rawTitle;
     // Automatic matching appends a marker to the original name. Cover the pair
     // with one visual chip instead of repeating the name ("林夏 @林夏").
     const prefix = value.slice(cursor, start);
-    const matched = [title, name].find(t => t && prefix.endsWith(t + ' '));
+    const matched = [rawTitle, strippedCopy, name].find(t => t && prefix.endsWith(t + ' '));
     let from = matched ? start - matched.length - 1 : start;
     if (matched && from > cursor && /[@＠]/.test(value[from - 1])) from--;
     parts.push(value.slice(cursor, from));
     parts.push(<span key={start} className="studio-prompt-mention" data-reference={label} data-node={id} data-kind={kind} data-start={start}>
-      {value.slice(from, start) + text}<span className="studio-chip-bounds"><span className="studio-prompt-chip" data-token={name ? '@' + name : label}>
+      {value.slice(from, start) + text}<span className="studio-chip-bounds"><span className="studio-chip-mask"><span className="studio-prompt-chip" data-token={name ? '@' + name : label}>
         {kind === 'image' ? <ImageThumbnail src={node.src} alt=""/> : kind === 'video'
           ? <span className="studio-clip-poster"><Video size={14} /><VideoPoster src={node.src}/></span>
           : <AudioLines size={16}/>}
-      </span></span>
+      </span></span></span>
     </span>);
     cursor = start + text.length;
   }
@@ -74,38 +77,6 @@ function previewPosition(anchor: HTMLElement): CSSProperties {
   return { position: 'fixed', width, maxHeight: Math.max(1, up ? above : below),
     left: Math.max(x, Math.min(right - width, rect.left + (rect.width - width) / 2)),
     top: up ? rect.top - 8 : rect.bottom + 8, transform: up ? 'translateY(-100%)' : undefined };
-}
-
-function ReferenceSettings({ children }: { children: ReactNode }) {
-  const [opened, setOpened] = useState(false);
-  const box = useRef<HTMLSpanElement>(null);
-  const toggle = useRef<HTMLButtonElement>(null);
-  useLayoutEffect(() => {
-    if (opened) box.current?.querySelector<HTMLButtonElement>('.smart-ref-auto')?.focus({preventScroll:true});
-  }, [opened]);
-  useEffect(() => {
-    if (!opened) return;
-    const close = (event: PointerEvent) => {
-      if (!box.current?.contains(event.target as Node)) setOpened(false);
-    };
-    const escape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
-      event.preventDefault(); event.stopPropagation(); setOpened(false); toggle.current?.focus();
-    };
-    document.addEventListener('pointerdown', close);
-    document.addEventListener('keydown', escape, true);
-    return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', escape, true); };
-  }, [opened]);
-  // The smart matcher stays mounted while its preferences are closed so that
-  // pending disambiguation and the debounced pre-submit guard are retained.
-  return <span className="studio-reference-settings" ref={box} data-settings={opened || undefined}
-    onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setOpened(false); }}>
-    {children}
-    <button type="button" ref={toggle} aria-expanded={opened} aria-label="引用设置" title="引用设置"
-      onClick={() => setOpened(!opened)}>
-      <Settings2 size={16}/>
-    </button>
-  </span>;
 }
 
 export default function ReferencePrompt(props: Props) {
@@ -302,7 +273,7 @@ export default function ReferencePrompt(props: Props) {
   }, [Boolean(query)]);
   const inspect = (value: string, caret: number) => {
     setPickError('');
-    const match = /[@＠]([^@＠\s]{0,60})$/.exec(value.slice(Math.max(0, caret - 61), caret));
+    const match = /[@＠]([^@＠\s，。、：；！？,;:!?()（）[\]【】"“”'‘’<>《》|]{0,60})$/.exec(value.slice(Math.max(0, caret - 61), caret));
     if (!match || props.kind === 'audio') {setQuery(null); return;}
     const start = caret - match[0].length;
     // A pasted or completed @Image2 followed by Chinese prose is a bound
@@ -372,8 +343,9 @@ export default function ReferencePrompt(props: Props) {
       {expanded ? <button type="button" onClick={collapse}>完成编辑</button> : <><button type="button" className="studio-prompt-expand" aria-label="展开编辑" title="展开长文编辑" ref={expandButton} onClick={()=>{setQuery(null);setExpanded(true);}}><Maximize2 size={17}/></button>{props.panelActions}</>}
     </div>
     {expanded && <div className="studio-prompt-find"><input aria-label="查找提示词内容" placeholder="查找文字或镜头编号" value={findText} onChange={event=>{setFindText(event.target.value);setFindMessage('');}} onKeyDown={event=>{if(event.key==='Enter'&&!composingKey(event.nativeEvent)){event.preventDefault();findNext();}}}/><button type="button" disabled={!findText} onClick={findNext}>查找下一处</button><span role="status">{findMessage}</span></div>}
+    {!expanded && props.attachments && <div className="studio-top-attachments">{props.attachments}</div>}
     <div className="studio-prompt-field">
-    <textarea ref={input} id="canvas-prompt" className="studio-prompt" value={props.value}
+    <textarea ref={input} id="canvas-prompt" className="studio-prompt" spellCheck={false} value={props.value}
       onScroll={syncMirror} onSelect={syncMirror} onFocus={syncMirror}
       onCompositionStart={() => { composing.current = true; if (mirror.current) mirror.current.hidden = true; }}
       aria-autocomplete="list" aria-controls={query ? 'reference-mention-list' : undefined}
@@ -404,13 +376,7 @@ export default function ReferencePrompt(props: Props) {
     </div>
     {!expanded && props.notices}
     <div className="studio-prompt-editor-bottom">
-      {!expanded && props.attachments}
-      {props.kind !== 'audio' && <div className="studio-reference-actions"><button type="button" className="studio-mention-trigger" aria-label="@ 引用素材" title="@ 引用素材" onClick={() => {
-      const caret=input.current?.selectionStart ?? props.value.length;
-      const value=props.value.slice(0,caret)+'@'+props.value.slice(caret);
-      props.onChange(value);input.current?.focus();inspect(value,caret+1);
-      requestAnimationFrame(()=>input.current?.setSelectionRange(caret+1,caret+1));
-    }}>@<span> 引用素材</span></button>{smartControl && <ReferenceSettings>{smartControl}</ReferenceSettings>}</div>}
+      {props.kind !== 'audio' && smartControl}
       {expanded ? <span className="studio-prompt-editor-count">{props.value.length.toLocaleString('zh-CN')} 字符 · 编辑同步到画布草稿</span> : props.counter}
     </div>
     {peek && previewNode?.src && createPortal(<div className="studio-reference-peek" ref={peekRef} data-canvas-ui

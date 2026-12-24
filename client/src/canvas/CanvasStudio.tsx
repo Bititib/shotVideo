@@ -111,7 +111,11 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
   const [batchKind, setBatchKind] = useState<'image' | 'video'>('image');
   const [showConnections, setShowConnections] = useState(true);
   const [snap, setSnap] = useState(false);
-  const [dark, setDark] = useState(() => localStorage.getItem('canvas-theme') !== 'light');
+  const [dark, setDark] = useState(() => {
+    const siteTheme = typeof document !== 'undefined' ? document.documentElement.getAttribute('data-theme') : null;
+    if (siteTheme === 'light' || siteTheme === 'dark') return siteTheme === 'dark';
+    return localStorage.getItem('canvas-theme') !== 'light';
+  });
   const [importing, setImporting] = useState(false);
   const importLock = useRef(false);
   const surface = useRef<HTMLDivElement>(null);
@@ -1615,7 +1619,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
               </div>;
             })()}
             {groups.map(g => { const b = g.bounds; return <div key={g.id} className="studio-group" style={{ left: b.x - 20, top: b.y - 45, width: b.width + 40, height: b.height + 65 }}><button onPointerDown={e => begin(e, g.nodes.map(n => n.id))}><Frame size={13} /> 素材分组 · {g.nodes.length} 项</button></div>; })}
-            <CanvasConnections vertical={vertical} nodes={doc.nodes} edges={doc.edges} view={doc.view} viewport={size} visible={showConnections || Boolean(linkPreview)} color={dark ? '#777e98' : '#899775'}/><svg className="studio-connections" aria-label="正在连接素材">{linkPreview && <path className={`studio-link-preview ${linkPreview.target && !linkPreview.valid ? 'invalid' : ''}`} data-testid="connection-preview" d={connectionPath(linkPreview.from, linkPreview.to, vertical)} />}</svg>
+            <CanvasConnections vertical={vertical} nodes={doc.nodes} edges={doc.edges} view={doc.view} viewport={size} visible={showConnections || Boolean(linkPreview)} color={dark ? '#777e98' : '#899775'} activeTargetId={active?.id}/><svg className="studio-connections" aria-label="正在连接素材">{linkPreview && <path className={`studio-link-preview ${linkPreview.target && !linkPreview.valid ? 'invalid' : ''}`} data-testid="connection-preview" d={connectionPath(linkPreview.from, linkPreview.to, vertical)} />}</svg>
             <div className="studio-card-layer" style={offset ? {transform: `translate(${offset.x}px,${offset.y}px)`} : undefined}>{cards}</div>
             {highlighted && <>
               {active && usesIncoming && <svg className="studio-connections studio-ref-trace" aria-hidden="true">
@@ -1657,6 +1661,49 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
           </>}
           {!active && <>
             <span>{selection.length} 项已选</span>
+            {selection.some(n => (n.kind === 'text' ? n.text.trim() : n.src) && n.job?.status !== 'running') && (
+              <button
+                type="button"
+                onClick={() => {
+                  const sources = selection.filter(n => (n.kind === 'text' ? n.text.trim() : n.src) && n.job?.status !== 'running');
+                  if (!sources.length) return;
+                  const b = bounds(sources);
+                  const pos = vertical
+                    ? { x: Math.round(b.x + (b.width - 416) / 2), y: Math.round(b.y + b.height + 140) }
+                    : { x: Math.round(b.x + b.width + 140), y: Math.round(b.y + Math.max(0, (b.height - 234) / 2)) };
+                  const targetNode: CanvasNode = { ...studioNode('video', pos), generator: true, title: 'AI 视频' };
+                  const validSources = sources.filter(s => !connectionError(s, targetNode));
+                  if (!validSources.length) { setNotice('所选素材暂无法连接到视频节点。'); return; }
+                  const newEdges = validSources.map(s => ({ id: uid(), from: s.id, to: targetNode.id }));
+                  for (const s of validSources) markLink(s.id, targetNode.id);
+                  const hasVideoOrAudio = validSources.some(s => s.kind === 'video' || s.kind === 'audio');
+                  const bindings = bindReferences({}, validSources);
+                  commit(d => ({
+                    ...d,
+                    nodes: [...d.nodes, targetNode],
+                    edges: [...d.edges, ...newEdges],
+                    drafts: {
+                      ...d.drafts,
+                      [targetNode.id]: {
+                        kind: 'video',
+                        videoMode: hasVideoOrAudio ? 'multimodal' : 'reference',
+                        prompt: '',
+                        model: '',
+                        ratio: '16:9',
+                        resolution: '720p',
+                        seconds: 5,
+                        referenceBindings: bindings,
+                      },
+                    },
+                  }));
+                  setSelected([targetNode.id]);
+                  setPanel(true);
+                  setNotice(`已自动连线 ${validSources.length} 项参考素材到新视频节点。`);
+                }}
+              >
+                <Video size={15}/>新建视频并连线
+              </button>
+            )}
             <select className="studio-batch-connect" aria-label="批量连接到视频节点" value="" onChange={e => connectSelectionToVideo(e.target.value)}>
               <option value="" disabled>连接到视频…</option>
               {connectableVideos.map(n => <option key={n.id} value={n.id} disabled={n.job?.status === 'running'}>{n.title}{n.job?.status === 'running' ? '（生成中）' : ''}</option>)}

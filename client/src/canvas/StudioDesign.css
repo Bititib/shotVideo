@@ -5,22 +5,22 @@
   --board-ink: var(--s-text);
   --board-muted: var(--s-muted);
   --board-hover: var(--s-light);
-  --board-primary: #52684e;
-  --board-label: #fffefa;
-  --board-ok: #52684e;
-  --board-shadow: 0 6px 20px #3026130c, 0 1px 4px #3026130a;
+  --board-primary: #4f46e5;
+  --board-label: #ffffff;
+  --board-ok: #059669;
+  --board-shadow: 0 6px 20px rgba(15, 23, 42, 0.06), 0 1px 4px rgba(15, 23, 42, 0.04);
   --board-inset: 24px;
 }
 .studio-redesign[data-theme="dark"] {
-  --board-bg: #181a1e;
-  --board-edge: #32353c;
-  --board-ink: #e6e9f2;
-  --board-muted: #a7abb5;
-  --board-hover: #333844;
-  --board-primary: #d6ddfa;
-  --board-label: #1b2030;
-  --board-ok: #b4c89a;
-  --board-shadow: 0 6px 18px #0002, 0 1px 3px #0003;
+  --board-bg: #12141c;
+  --board-edge: #242838;
+  --board-ink: #f1f5f9;
+  --board-muted: #94a3b8;
+  --board-hover: #1e2230;
+  --board-primary: #6366f1;
+  --board-label: #ffffff;
+  --board-ok: #34d399;
+  --board-shadow: 0 6px 18px #0004, 0 1px 3px #0005;
 }
 .studio-redesign.studio-dark .studio-stage { background-image: radial-gradient(circle, #272a31 .8px, transparent 1.1px); }
 .studio-redesign .board-controls { display: contents; }

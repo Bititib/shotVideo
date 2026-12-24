@@ -40,7 +40,17 @@ export type MatchGroup = {
 };
 export type SmartPlan = { prompt: string; current: SmartAsset[]; groups: MatchGroup[]; reserved: Set<string>; already: number; unsupported: Set<Kind> };
 const kinds = ['image','video','audio'] as const;
-const clean = (title: string) => title.trim().replace(mediaExtension, '').trim().replace(/^[@＠]/,'');
+const trailingCopySuffix = /(?:\s*·\s*(?:引用|编辑|副本))+$/i;
+const categoryPrefix = /^(?:角色|人物|场景|背景|特效|道具|商品|服装|音频|配音|音效|视频|镜头)\s*[:：\-_·]\s*(.+)$/;
+const clean = (title: string) =>
+  title.trim()
+    .replace(trailingCopySuffix, '')
+    .trim()
+    .replace(mediaExtension, '')
+    .trim()
+    .replace(trailingCopySuffix, '')
+    .trim()
+    .replace(/^[@＠]/,'');
 const extensionKind = (suffix: string): Kind => /\.(mp4|mov|m4v|mkv|webm|avi)$/i.test(suffix) ? 'video'
   : /\.(wav|mp3|m4a|aac|ogg|flac|opus)$/i.test(suffix) ? 'audio' : 'image';
 const fold = (text: string) => text.replace(/[A-Z]/g, ch => ch.toLowerCase());
@@ -119,16 +129,25 @@ export function matchAssets(prompt: string, current: SmartAsset[], library: Smar
       else original = slots.find(slot=>slot.id===item.id) || slots.find(slot=>fold(clean(slot.title))===title) || slots[0];
     }
     if (!title || title.length > prompt.length) continue;
-    let cursor = root;
-    for (let i=0;i<title.length;i++) {
-      let child = cursor.next.get(title[i]);
-      if (!child) { child = branch(); cursor.next.set(title[i], child); }
-      cursor = child;
+    const indexTitle = (candidateTitle: string) => {
+      if (!candidateTitle || candidateTitle.length > prompt.length) return;
+      let cursor = root;
+      for (let i=0;i<candidateTitle.length;i++) {
+        let child = cursor.next.get(candidateTitle[i]);
+        if (!child) { child = branch(); cursor.next.set(candidateTitle[i], child); }
+        cursor = child;
+      }
+      const media = cursor.assets ??= new Map();
+      const list = media.get(item.kind) ?? [];
+      if (!list.includes(original)) list.push(original);
+      media.set(item.kind,list);
+    };
+    indexTitle(title);
+    const shortMatch = categoryPrefix.exec(title);
+    const shortAlias = shortMatch?.[1]?.trim().replace(/^[@＠]/, '');
+    if (shortAlias && shortAlias !== title && !/^\d+$/.test(shortAlias)) {
+      indexTitle(shortAlias);
     }
-    const media = cursor.assets ??= new Map();
-    const list = media.get(item.kind) ?? [];
-    if (!list.includes(original)) list.push(original);
-    media.set(item.kind,list);
     if (filename!==title) {
       const byKind = filenames.get(filename) ?? new Map<Kind,SmartAsset[]>();
       const matches = byKind.get(item.kind) ?? [];
@@ -237,7 +256,13 @@ export function matchAssets(prompt: string, current: SmartAsset[], library: Smar
       if (candidates.some(asset => reserved.has(linked.get(asset) || '') || used.has(asset))) { already++; continue; }
       if (!(Number(limits[kind]) > 0)) { unsupported.add(kind); continue; }
       if (candidates.length === 1) used.add(candidates[0]);
-      groups.push({ title, kind, candidates, at:end });
+      groups.push({
+        title,
+        kind,
+        candidates,
+        at: end,
+        ...(hasAtPrefix && wanted.length === 1 ? { replaceRanges: [{ start: i - 1, end }] } : {}),
+      });
     }
     i = end;
   }
