@@ -529,7 +529,6 @@ router.post('/comic-drama-assets/upload', authMiddleware, (_req,res,next)=>{
   fs.mkdirSync(directory, { recursive: true });
   const filename = `${req.userId}-${randomUUID()}.${extension}`;
   fs.renameSync(file.path, path.join(directory, filename));
-  void import('../services/r2StorageService.js').then(m=>m.mirrorFileToR2InBackground(path.join(directory,filename),'uploads/comic-drama/'+filename,file.mimetype));
   res.status(201).json({ url: registerUpload(`/uploads/comic-drama/${filename}`,req.userId) });
 });
 

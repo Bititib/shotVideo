@@ -52,7 +52,7 @@ beforeEach(async()=>{
   store.clear(); request.mockClear(); corrupt=''; offline=false;
   vi.stubGlobal('fetch',request);
   ensureR2StorageTable(sqlite);
-  sqlite.exec('DELETE FROM r2_private_files; DELETE FROM r2_verified_files; DELETE FROM r2_object_locations; DELETE FROM r2_storage_buckets; DELETE FROM r2_storage_config;');
+  sqlite.exec('DELETE FROM r2_local_tasks; DELETE FROM r2_private_files; DELETE FROM r2_verified_files; DELETE FROM r2_object_locations; DELETE FROM r2_storage_buckets; DELETE FROM r2_storage_config;');
   invalidateR2ConfigCache();
   configureUploadAccess(sqlite);
   const settings=saveR2Config({enabled:true,bucket:'testbucket',accountId:'account12345678',accessKeyId:'access12345',
@@ -89,6 +89,8 @@ it('keeps authenticated history, archived thumbnails and original reference byte
   registerUpload('/'+key,17);
   await mirrorFileToR2InBackground(file,key,'image/png');
   await expect(fs.access(file)).rejects.toMatchObject({code:'ENOENT'});
+  saveR2Config({enabled:false});
+  invalidateR2ConfigCache();
   expect(verifiedFile(key)?.size_bytes).toBe(png.length);
   expect([...store.keys()].some(k=>k.startsWith('media-previews/'))).toBe(true);
   const app=express();
@@ -152,6 +154,7 @@ it('encrypts private uploads, verifies both replicas and restores once for concu
   const [key,bytes]=[...store][0];
   expect(key).toMatch(/^sealed\//);
   expect(bytes.includes(png)).toBe(false);
+  saveR2Config({enabled:false});
   invalidateR2ConfigCache();
   await Promise.all([ensurePrivateFile(file),ensurePrivateFile(file)]);
   expect(await fs.readFile(file)).toEqual(png);
@@ -181,6 +184,7 @@ it('uses the CDN for public playback and signed attachment downloads after autho
   sqlite.prepare('INSERT INTO r2_verified_files(relative_path,bucket_id,public_url,size_bytes,digest) VALUES(?,?,?,?,?)').run(key,bucket,url,5,'digest');
   sqlite.prepare("INSERT INTO contents(user_id,type,status,result_url,model_id,input_text) VALUES(17,'video','completed',?,'test','test')").run('/'+key);
   store.set(key,Buffer.from('video'));
+  saveR2Config({enabled:false});
   const app=express();
   app.get('/play',async(req,res)=>{
     if (!await serveReplica(req,res,'/'+key,req.query.download?'test.mp4':undefined)) res.send('fallback');
@@ -242,12 +246,12 @@ it('requires verified original, byte range and poster for a real MP4 during manu
   expect((await fs.readFile(file)).equals(bytes)).toBe(true);
 });
 
-it.each([false,true])('preserves the legacy cleanup setting (%s) during upgrade and subsequent changes',async cleanup=>{
+it.each([false,true])('preserves the legacy per-type flags and cleanup setting (%s) during upgrade and subsequent changes',async cleanup=>{
   saveR2Config({deleteLocalAfterUpload:cleanup,storeReferences:false,storeUploads:false});
   sqlite.exec('ALTER TABLE r2_storage_config DROP COLUMN primary_policy');
   ensureR2StorageTable(sqlite);
   const flags=()=>sqlite.prepare('SELECT delete_local_after_upload,store_uploads,store_references FROM r2_storage_config').get();
-  expect(flags()).toEqual({delete_local_after_upload:Number(cleanup),store_references:1,store_uploads:1});
+  expect(flags()).toEqual({delete_local_after_upload:Number(cleanup),store_references:0,store_uploads:0});
   invalidateR2ConfigCache();
   if (!cleanup) {
     const file=path.resolve('data/uploads/legacy.png');
@@ -260,5 +264,77 @@ it.each([false,true])('preserves the legacy cleanup setting (%s) during upgrade 
   }
   saveR2Config({deleteLocalAfterUpload:false});
   ensureR2StorageTable(sqlite);
-  expect(flags()).toEqual({delete_local_after_upload:0,store_references:1,store_uploads:1});
+  expect(flags()).toEqual({delete_local_after_upload:0,store_references:0,store_uploads:0});
+});
+
+it('leaves unregistered private files, public references, previews and originals untouched across restarts',async()=>{
+  saveR2Config({enabled:false});
+  const keys=['uploads/videos/original.mp4','uploads/legacy.png','private-media/'+randomUUID()+'.bin',
+    'private-music/results/test.mp3','public-reference-assets/'+randomUUID()+'.png','media-previews/archived/'+'a'.repeat(64)+'.jpg'];
+  const files=await Promise.all(keys.map(key=>local(key)));
+  for (const file of files) await fs.utimes(file,new Date(0),new Date(0));
+  saveR2Config({enabled:true,storeReferences:true,storeUploads:true,deleteLocalAfterUpload:true});
+  invalidateR2ConfigCache();
+  await runR2Maintenance(Date.now()+86400000);
+  expect(request).not.toHaveBeenCalled();
+  for (const file of files) expect(await fs.readFile(file)).toEqual(png);
+});
+
+it('does not replay failed new uploads across a local-only period, or upload a replacement file',async()=>{
+  const keys=['uploads/a.png','uploads/b.png'];
+  offline=true;
+  const first=await local(keys[0]);
+  await mirrorFileToR2InBackground(first,keys[0],'image/png');
+  saveR2Config({enabled:false});
+  saveR2Config({enabled:true});
+  const second=await local(keys[1]);
+  await mirrorFileToR2InBackground(second,keys[1],'image/png');
+  await fs.writeFile(second,'replacement');
+  request.mockClear();
+  offline=false;
+  await runR2Maintenance(Date.now()+86400000);
+  expect(request).not.toHaveBeenCalled();
+  expect(await fs.readFile(first)).toEqual(png);
+  expect(await fs.readFile(second,'utf8')).toBe('replacement');
+});
+
+it('reads an older mapped object while writes are off without guessing a bucket for missing local paths',async()=>{
+  const {readHistoryReplica}=await import('../server/services/historyReplica.js');
+  const key='uploads/videos/'+randomUUID()+'.mp4';
+  const bucket=(sqlite.prepare('SELECT id FROM r2_storage_buckets').get() as any).id;
+  sqlite.prepare('INSERT INTO r2_object_locations(relative_path,bucket_id,public_url,size_bytes) VALUES(?,?,?,?)')
+    .run(key,bucket,'https://cdn.example.org/'+key,5);
+  store.set(key,Buffer.from('video'));
+  saveR2Config({enabled:false});
+  const validate=vi.fn(async()=>true);
+  expect(await readHistoryReplica('uploads/videos/unknown.mp4',cwd,()=>true,validate)).toBeUndefined();
+  expect(request).not.toHaveBeenCalled();
+  const file=await readHistoryReplica(key,cwd,()=>true,validate);
+  expect(await fs.readFile(file!,'utf8')).toBe('video');
+  expect(request).toHaveBeenCalledOnce();
+  expect(validate).toHaveBeenCalledOnce();
+  expect((request.mock.calls[0][1] as RequestInit)?.method || 'GET').toBe('GET');
+});
+
+it('cleans only a freshly restored working copy after its lease without uploading it again',async()=>{
+  const key='uploads/music/'+randomUUID()+'.mp3';
+  const original=await local('uploads/music/'+randomUUID()+'.mp3',Buffer.from('user-original'));
+  const file=await local(key,Buffer.from('remote'));
+  await mirrorFileToR2InBackground(file,key,'audio/mpeg');
+  saveR2Config({enabled:false});
+  await ensureWorkingFile('/'+key);
+  expect(await fs.readFile(file,'utf8')).toBe('remote');
+  request.mockClear();
+  const later=Date.now()+3600000;
+  const time=vi.spyOn(Date,'now').mockReturnValue(later);
+  try {
+    await runR2Maintenance(later);
+    expect(await fs.readFile(file,'utf8')).toBe('remote');
+    saveR2Config({enabled:true});
+    await runR2Maintenance(later);
+    await expect(fs.access(file)).rejects.toMatchObject({code:'ENOENT'});
+    expect(await fs.readFile(original,'utf8')).toBe('user-original');
+    expect(request.mock.calls.every(([,opts])=>opts?.method==='GET')).toBe(true);
+    expect(store.get(key)?.toString()).toBe('remote');
+  } finally { time.mockRestore(); }
 });

@@ -518,15 +518,27 @@ function normalizeImageExtension(value: unknown): string {
 
 /** 将开放 API 返回的每张图片保存为独立内容资产。资产入库失败不影响已成功的上游响应。 */
 // Keep API response formats intact. Only the durable history copy is rewritten.
-async function persistApiImages(options:Parameters<typeof saveApiImageAssets>[0]) {
-  if (!edgeEnabled() || !Array.isArray(options.responseBody?.data)) return saveApiImageAssets(options);
+export async function persistApiImages(req:Request,options:Parameters<typeof saveApiImageAssets>[0]) {
+  if (!Array.isArray(options.responseBody?.data)) return saveApiImageAssets(options);
+  const direct=edgeEnabled();
   const data=await Promise.all(options.responseBody.data.map(async(item:any)=>{
     const url=String(item?.url || '');
     if (/^\/(?:api\/)?uploads\//.test(url) || (!url && !item?.b64_json)) return item;
     if (/^https?:\/\//i.test(url)) {
       const parsed=new URL(url);
-      if (/^\/(?:api\/)?uploads\//.test(parsed.pathname) && process.env.BACKEND_URL &&
-          new URL(process.env.BACKEND_URL).origin===parsed.origin) return item;
+      const site=process.env.BACKEND_URL || req.protocol+'://'+req.get('host');
+      if (/^\/(?:api\/)?uploads\//.test(parsed.pathname) && new URL(site).origin===parsed.origin) return item;
+    }
+    if (!direct) {
+      if (!url || !/^(?:https?:\/\/|data:image\/)/i.test(url)) return item;
+      try {
+        const saved=await localizeGeneratedImage(url,'api_'+crypto.randomUUID(),req,undefined,{relative:true});
+        return {...item,url:saved.replace(/^\/api\/uploads\//,'/uploads/'),upstream_url:item.upstream_url || (/^https?:/i.test(url)?url:undefined)};
+      } catch {
+        // Keep the original result available if a provider link is temporarily unavailable.
+        console.warn('[api-images] 未能保存本地图片，保留原始响应');
+        return item;
+      }
     }
     const source=url && !url.startsWith('data:') ? url :
       Buffer.from(String(item.b64_json || url).replace(/^data:image\/[^;]+;base64,/,''),'base64');
@@ -1335,7 +1347,7 @@ router.post('/images/generations', async (req: Request, res: Response) => {
         cost: actualCost, durationMs, status: 'success', clientIp,
       }).run();
       try {
-        await persistApiImages({
+        await persistApiImages(req,{
           pricingSnapshot: pricingQuote.pricingSnapshot,
           token,
           responseBody: { ...responseBody, data: completed },
@@ -1406,7 +1418,7 @@ router.post('/images/generations', async (req: Request, res: Response) => {
         cost: totalCost, durationMs, status: 'success', clientIp,
       }).run();
       try {
-        await persistApiImages({
+        await persistApiImages(req,{
           pricingSnapshot: pricingQuote.pricingSnapshot,
           token,
           responseBody,
@@ -1488,7 +1500,7 @@ router.post('/images/generations', async (req: Request, res: Response) => {
         cost: actualCost, durationMs, status: 'success', clientIp,
       }).run();
       try {
-        await persistApiImages({
+        await persistApiImages(req,{
           pricingSnapshot: pricingQuote.pricingSnapshot,
           token,
           responseBody: { ...responseBody, data: completed },
@@ -1560,7 +1572,7 @@ router.post('/images/generations', async (req: Request, res: Response) => {
     }
 
     try {
-      await persistApiImages({
+      await persistApiImages(req,{
           pricingSnapshot: pricingQuote.pricingSnapshot,
         token,
         responseBody,
@@ -1724,7 +1736,7 @@ router.post('/images/edits', upload.any(), async (req: Request, res: Response) =
         cost: totalCost, durationMs, status: 'success', clientIp,
       }).run();
       try {
-        await persistApiImages({
+        await persistApiImages(req,{
           pricingSnapshot: pricingQuote.pricingSnapshot,
           token, responseBody, model, prompt, size,
           responseFormat: response_format,
@@ -1806,7 +1818,7 @@ router.post('/images/edits', upload.any(), async (req: Request, res: Response) =
     }
 
     try {
-      await persistApiImages({
+      await persistApiImages(req,{
           pricingSnapshot: pricingQuote.pricingSnapshot,
         token,
         responseBody,
@@ -3679,24 +3691,18 @@ router.get('/videos/:id/content', async (req: Request, res: Response) => {
       zhiying ? metadata.upstreamModel || metadata.actualModel : record.modelId || metadata.model || 'video',
       metadata.channelId,
       metadata.channelApiKeyId,
-      ...(yinhe ? [undefined, undefined, undefined, undefined, undefined, metadata.yinheCredential] as const : zhiying
-        ? metadata.zhiyingTransport
-          ? [undefined, metadata.zhiyingCredential, undefined, undefined, undefined, undefined, metadata.zhiyingTransport] as const
-          : [undefined, metadata.zhiyingCredential] as const
-        : []),
+      undefined,
+      zhiying ? metadata.zhiyingCredential : undefined,
+      undefined, undefined, undefined,
+      yinhe ? metadata.yinheCredential : undefined,
+      zhiying ? metadata.zhiyingTransport : undefined,
+      {deliveryOnly:true},
     );
-    const cleanPath = localizedUrl.replace(/^.*\/uploads\//, '');
-    const localizedPath = path.join(process.cwd(), 'data', 'uploads', cleanPath);
-
-    metadata.progress = 100;
-    metadata.localizedAt = metadata.localizedAt || new Date().toISOString();
-    db.update(contents).set({
-      resultUrl: localizedUrl,
-      metadata: JSON.stringify(metadata),
-    }).where(eq(contents.id, contentId)).run();
-
-    if (await (await import('../services/r2VideoDelivery.js')).serveReplica(req,res,localizedUrl)) return;
-    const downloadPath = await prepareVideoForDelivery(localizedPath);
+    // A historical GET cannot publish to the current bucket or change the original record.
+    if (localizedUrl.startsWith('/uploads/') &&
+        await (await import('../services/r2VideoDelivery.js')).serveReplica(req,res,localizedUrl)) return;
+    const downloadPath = localizedUrl.startsWith('/uploads/')
+      ? await prepareVideoForDelivery(path.resolve('data',localizedUrl.slice(1))) : localizedUrl;
     res.setHeader('Content-Type', videoDeliveryContentType(downloadPath));
     return await sendVideoFile(res, downloadPath);
   } catch (err: any) {

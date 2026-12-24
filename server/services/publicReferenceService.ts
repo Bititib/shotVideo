@@ -36,7 +36,7 @@ export function publishReferenceBytes(bytes: Buffer, declaredMime: string, base?
   const remoteInput=existingDirectInput(mediaOwnerContext.getStore(),createHash('sha256').update(bytes).digest('hex'));
   if (remoteInput) return origin+remoteInput;
   const root = publicReferenceRoot();
-  const key = `${root}:${mime}:${createHash('sha256').update(bytes).digest('hex')}`;
+  const key = `${root}:${isR2ActiveForReferences()?'r2':'local'}:${mime}:${createHash('sha256').update(bytes).digest('hex')}`;
   const cached = published.get(key);
   if (cached) {
     const existing = path.join(root, cached);

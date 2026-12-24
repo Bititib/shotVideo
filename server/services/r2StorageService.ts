@@ -1,3 +1,4 @@
+import { finishLocalTask, registerLocalTask, sameLocalFile } from './r2LocalTasks.js';
 import { preserveUploadPreview } from './mediaPreviewService.js';
 import { verifyReplica } from './verifiedReplica.js';
 import crypto from 'node:crypto';
@@ -236,6 +237,9 @@ export function ensureR2StorageTable(db: Database.Database = sqlite) {
       local_key TEXT PRIMARY KEY, object_key TEXT UNIQUE NOT NULL, secret BLOB NOT NULL,
       digest TEXT NOT NULL, verified INTEGER NOT NULL DEFAULT 0
     );
+    CREATE TABLE IF NOT EXISTS r2_local_tasks (
+      relative_path TEXT PRIMARY KEY, stamp TEXT NOT NULL, kind TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS r2_edge_objects (
       path TEXT PRIMARY KEY, logical TEXT UNIQUE, object_key TEXT NOT NULL,
       bucket TEXT NOT NULL, prefix TEXT NOT NULL, mime TEXT NOT NULL,
@@ -274,12 +278,11 @@ export function ensureR2StorageTable(db: Database.Database = sqlite) {
     // Non-critical migration guard
   }
 
-  // Direct transfers do not require removing historical copies. Carry the
-  // site's existing cleanup preference through the initial upgrade.
+  // Preserve all existing preferences. This schema upgrade must not opt
+  // a site into any additional writes or historical cleanup.
   if (!(db.prepare('PRAGMA table_info(r2_storage_config)').all() as {name:string}[]).some(c => c.name === 'primary_policy')) {
     db.transaction(() => {
       db.exec('ALTER TABLE r2_storage_config ADD COLUMN primary_policy INTEGER NOT NULL DEFAULT 1');
-      db.exec('UPDATE r2_storage_config SET store_uploads=1, store_references=1 WHERE enabled=1');
     })();
   }
 
@@ -644,6 +647,17 @@ function compareBucketsByStrategy(a: R2BucketRecord, b: R2BucketRecord, strategy
   return a.id - b.id;
 }
 
+function environmentBucket(): R2BucketRecord | undefined {
+  const cfg=loadEnvConfig();
+  if (!cfg || !isR2BucketConfigured(cfg)) return;
+  return {
+    id:0, name:cfg.bucket || '环境变量 R2', accountId:cfg.accountId, bucket:cfg.bucket,
+    accessKeyId:cfg.accessKeyId, secretAccessKey:cfg.secretAccessKey,
+    publicBaseUrl:cfg.publicBaseUrl, keyPrefix:cfg.keyPrefix, quotaGb:10, usedBytes:0,
+    objectCount:0, lastUsageCheckedAt:null, isActive:true, priority:0, createdAt:'', updatedAt:'',
+  };
+}
+
 /**
  * Returns active R2 buckets ordered for smart upload allocation & automatic failover:
  * Tier 1: Healthy (not in cooldown) & within safety watermark (quotaGb * safetyThresholdPercent%).
@@ -655,31 +669,9 @@ export function getOrderedWritableR2Buckets(
   overrides?: { strategy?: R2AllocationStrategy; safetyThresholdPercent?: number },
 ): R2BucketRecord[] {
   const active = listR2Buckets().filter((b) => b.isActive && isR2BucketConfigured(b));
-  if (active.length === 0) {
-    const envCfg = loadEnvConfig();
-    if (envCfg && isR2BucketConfigured(envCfg)) {
-      return [
-        {
-          id: 0,
-          name: envCfg.bucket || '环境变量 R2',
-          accountId: envCfg.accountId,
-          accessKeyId: envCfg.accessKeyId,
-          secretAccessKey: envCfg.secretAccessKey,
-          bucket: envCfg.bucket,
-          publicBaseUrl: envCfg.publicBaseUrl,
-          keyPrefix: envCfg.keyPrefix,
-          quotaGb: 10,
-          usedBytes: 0,
-          objectCount: 0,
-          lastUsageCheckedAt: null,
-          isActive: true,
-          priority: 0,
-          createdAt: '',
-          updatedAt: '',
-        },
-      ];
-    }
-    return [];
+  if (!active.length) {
+    const env=environmentBucket();
+    return env ? [env] : [];
   }
 
   const settings = getGlobalSettings();
@@ -733,7 +725,7 @@ export function getR2Config(): R2StorageConfig {
     };
   }
   const envCfg = loadEnvConfig();
-  if (envCfg) return envCfg;
+  if (envCfg) return {...envCfg, enabled: settings.enabled, storeReferences: settings.storeReferences, storeUploads: settings.storeUploads};
   return {
     enabled: settings.enabled,
     accountId: '',
@@ -785,7 +777,7 @@ export function getR2PublicConfig(): R2StoragePublicConfig {
     allocationStrategy: settings.allocationStrategy,
     safetyThresholdPercent: settings.safetyThresholdPercent,
     autoFailover: settings.autoFailover,
-    recommendedBucketId: recommended && recommended.id > 0 ? recommended.id : null,
+    recommendedBucketId: settings.enabled && recommended && recommended.id > 0 ? recommended.id : null,
     updatedAt: settings.updatedAt,
     buckets,
     totalQuotaBytes,
@@ -890,10 +882,12 @@ export function createR2Bucket(input: UpsertR2BucketInput): R2BucketPublic {
   return toBucketPublic(created);
 }
 
-function protectStoredObjects(bucketId?:number) {
-  const used = sqlite.prepare('SELECT 1 FROM r2_object_locations WHERE (? IS NULL OR bucket_id=?) LIMIT 1')
-    .get(bucketId ?? null,bucketId ?? null);
-  if (used) throw Object.assign(Error('有历史作品依赖该存储桶，请先迁移对象与索引。可单独暂停上传或清理。'),{status:409});
+export function hasStoredObjects(bucketId: number) {
+  return Boolean(sqlite.prepare('SELECT 1 FROM r2_object_locations WHERE bucket_id=? LIMIT 1').get(bucketId));
+}
+
+function protectStoredObjects(bucketId: number) {
+  if (hasStoredObjects(bucketId)) throw Object.assign(Error('有历史作品依赖该存储桶，请保留原桶和访问地址。可关闭新作品的 R2 写入。'),{status:409});
 }
 
 export function updateR2Bucket(id: number, input: UpsertR2BucketInput): R2BucketPublic {
@@ -919,8 +913,8 @@ export function updateR2Bucket(id: number, input: UpsertR2BucketInput): R2Bucket
     priority: input.priority !== undefined && Number.isFinite(Number(input.priority)) ? Number(input.priority) : existing.priority,
   };
 
-  if (existing.isActive && (!next.isActive || existing.accountId!==next.accountId || existing.bucket!==next.bucket ||
-      existing.publicBaseUrl!==next.publicBaseUrl || existing.keyPrefix!==next.keyPrefix)) protectStoredObjects(id);
+  if ((existing.isActive && !next.isActive) || existing.accountId!==next.accountId || existing.bucket!==next.bucket ||
+      existing.publicBaseUrl!==next.publicBaseUrl || existing.keyPrefix!==next.keyPrefix) protectStoredObjects(id);
   const err = validateR2ConfigInput(next);
   if (err) throw Object.assign(new Error(err), { status: 400 });
 
@@ -1033,7 +1027,8 @@ export function saveR2Config(input: UpdateR2ConfigInput): R2StoragePublicConfig 
   }
 
   const nextEnabled = input.enabled !== undefined ? Boolean(input.enabled) : currentSettings.enabled;
-  if (!nextEnabled && currentSettings.enabled) protectStoredObjects();
+  // The global switch only chooses where new results are saved. The bucket
+  // and its credentials remain in place for the lifetime of existing objects.
   const nextStoreRefs = input.storeReferences !== undefined ? Boolean(input.storeReferences) : currentSettings.storeReferences;
   const nextStoreUploads = input.storeUploads !== undefined ? Boolean(input.storeUploads) : currentSettings.storeUploads;
   const nextDeleteLocalAfterUpload = input.deleteLocalAfterUpload !== undefined
@@ -1093,6 +1088,12 @@ export function saveR2Config(input: UpdateR2ConfigInput): R2StoragePublicConfig 
       nextAutoFailover ? 1 : 0,
     );
 
+  if (!nextEnabled) {
+    // Keep failed originals in place. A later enable must never replay an
+    // old upload or restart an explicit historical sync.
+    backfillStopRequested = true;
+    sqlite.prepare("DELETE FROM r2_local_tasks WHERE kind='retry'").run();
+  }
   invalidateR2ConfigCache();
   return getR2PublicConfig();
 }
@@ -1406,7 +1407,8 @@ export function mappedBucket(rel: string) {
 }
 
 export function verifiedFile(key: string) {
-  if (!getGlobalSettings().enabled) return;
+  // Verification belongs to the object, independent of the current write setting.
+  if (!sqlite.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='r2_verified_files'").get()) return;
   return sqlite.prepare('SELECT v.* FROM r2_verified_files v JOIN r2_object_locations o USING(relative_path,public_url,bucket_id,size_bytes) WHERE relative_path=?')
     .get(key) as { public_url:string; digest:string; bucket_id:number; size_bytes:number } | undefined;
 }
@@ -1482,8 +1484,8 @@ async function removeVerifiedCopy(file: string, rel: string, url: string, cfg: R
   });
 }
 
-async function mirrorOne(file:string, key:string, mime:string, manual=false) {
-  const enabled = () => manual ? getGlobalSettings().enabled && !backfillStopRequested : canMirror(key);
+async function mirrorOne(file:string, key:string, mime:string, manual=false, current=()=>true) {
+  const enabled = () => current() && (manual ? getGlobalSettings().enabled && !backfillStopRequested : canMirror(key));
   const cleanup = () => manual ? enabled() : r2CleanupEnabled();
   if (!enabled() || !eligibleReplica(key) || (leased(key) && verifiedFile(key))) return;
   const stat = await fs.lstat(file);
@@ -1529,7 +1531,12 @@ export function mirrorFileToR2InBackground(file: string, key: string, mime: stri
   if (!canMirror(key)) return Promise.resolve();
   const current = inFlight.get(key);
   if (current) return current;
-  const task = mirrorQueue.then(() => mirrorOne(file,key,mime)).catch(err => {
+  const pending = registerLocalTask(file,key,'retry');
+  const task = mirrorQueue.then(async () => {
+    if (!pending || !sameLocalFile(pending,file)) return;
+    await mirrorOne(file,key,mime,false,()=>sameLocalFile(pending,file));
+    finishLocalTask(pending);
+  }).catch(err => {
     if (err?.code !== 'ENOENT') console.warn('[r2] 同步或校验失败，保留本地副本等待补传',
       String(err?.message || 'unknown').split('<')[0].replace(/https?:\/\/\S+/g,'[url]').slice(0,140));
   }).finally(() => inFlight.delete(key));
@@ -1548,8 +1555,6 @@ export function getConfirmedR2ObjectUrl(relativePath: string): string | null {
 }
 
 export function confirmedReplica(relativePath: string) {
-  const settings = getGlobalSettings();
-  if (!settings.enabled) return null;
   const cleanRel = relativePath.replace(/^\/+/, '');
   try {
     const located = sqlite
@@ -1561,27 +1566,21 @@ export function confirmedReplica(relativePath: string) {
   }
 }
 
-// Historical reads do not consume new quota, including on buckets above the write watermark.
-export function historyBuckets() {
-  return getGlobalSettings().enabled ? getOrderedWritableR2Buckets(0) : [];
+// Historical reads are independent of the new-write strategy, quotas and
+// cooldowns. Keep id 0 readable if the site later added database buckets.
+export function historyBuckets(legacySearch=false) {
+  // A disabled site may use the original bucket for a known key. Do not
+  // try unrelated buckets when repairing a missing local file.
+  if (legacySearch && !getGlobalSettings().enabled) return [];
+  const buckets=listR2Buckets().filter(isR2BucketConfigured);
+  const env=environmentBucket();
+  return env ? [...buckets,env] : buckets;
 }
 
 export function getR2FallbackUrl(relativePath: string): string | null {
-  const settings = getGlobalSettings();
-  if (!settings.enabled) return null;
-  const cleanRel = relativePath.replace(/^\/+/, '');
-  try {
-    const located = sqlite
-      .prepare('SELECT public_url FROM r2_object_locations WHERE relative_path = ?')
-      .get(cleanRel) as { public_url: string } | undefined;
-    if (located?.public_url) return located.public_url;
-  } catch {
-    // Fall back to primary bucket
-  }
-  const primary = selectWritableR2Bucket(0);
-  if (!primary) return null;
-  const key = buildR2ObjectKey(cleanRel, primary.keyPrefix);
-  return buildR2PublicUrl(primary.publicBaseUrl, key);
+  // A missing local path has no relationship to the current write bucket.
+  // Only redirect when there is an actual stored mapping.
+  return getConfirmedR2ObjectUrl(relativePath);
 }
 
 export function r2ConnectionConfig(override?: UpdateR2ConfigInput & { bucketId?: number }): R2StorageConfig {

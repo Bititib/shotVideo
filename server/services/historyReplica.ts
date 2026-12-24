@@ -7,11 +7,10 @@ import { buildR2ObjectKey, buildR2PublicUrl, historyBuckets, signR2Request } fro
 import { verifyReplica } from './verifiedReplica.js';
 
 export async function readHistoryReplica(key:string, dir:string, current:()=>boolean, validate:(file:string)=>Promise<unknown>) {
-  const buckets = historyBuckets();
-  if (!buckets.length) return;
   const mapping = sqlite.prepare('SELECT bucket_id,size_bytes,public_url FROM r2_object_locations WHERE relative_path=?')
     .get(key) as {bucket_id:number;size_bytes:number;public_url:string}|undefined;
-  for (const b of buckets) {
+  for (const b of historyBuckets(!mapping)) {
+    if (!mapping && b.isActive===false) continue;
     const objectKey = buildR2ObjectKey(key,b.keyPrefix);
     const url = buildR2PublicUrl(b.publicBaseUrl,objectKey);
     if (mapping && (mapping.bucket_id !== b.id || mapping.public_url !== url)) continue;
@@ -35,7 +34,8 @@ export async function readHistoryReplica(key:string, dir:string, current:()=>boo
         try {
           // Only verify. Never invoke the removal callback for a restored file.
           await verifyReplica(file,url,signed);
-          if (current() && historyBuckets().includes(b)) {
+          if (current() && historyBuckets(true).some(now=>now.isActive!==false && now.id===b.id && now.accountId===b.accountId &&
+              now.bucket===b.bucket && now.publicBaseUrl===b.publicBaseUrl && now.keyPrefix===b.keyPrefix)) {
             sqlite.prepare("INSERT OR IGNORE INTO r2_object_locations(relative_path,bucket_id,public_url,size_bytes,created_at) VALUES(?,?,?,?,datetime('now'))")
               .run(key,b.id,url,length);
           }

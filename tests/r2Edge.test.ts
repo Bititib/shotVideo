@@ -1,19 +1,25 @@
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
+import * as videoCompatibility from '../server/services/videoCompatibilityService.js';
+import * as previews from '../server/services/mediaPreviewService.js';
+import { runR2Maintenance } from '../server/services/r2Maintenance.js';
 import jwt from 'jsonwebtoken';
 import { randomUUID, createHash, createHmac } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import worker from '../cloudflare/r2-media/worker.mjs';
 import { sqlite } from '../server/db/index.js';
-import { ensureR2StorageTable, invalidateR2ConfigCache, listR2Buckets, saveR2Config, verifiedFile } from '../server/services/r2StorageService.js';
+import { getR2FallbackUrl, mappedBucket, getR2Config, deleteR2Bucket, ensureR2StorageTable, invalidateR2ConfigCache, listR2Buckets, saveR2Config, verifiedFile } from '../server/services/r2StorageService.js';
+import { ContentService } from '../server/services/contentService.js';
+import v1Router, { persistApiImages } from '../server/routes/v1.js';
 import adminRouter from '../server/routes/admin.js';
 import { edgeRecord, edgeReadUrl, requireStorageReady, readEdgeBytes, acceptMusicSource, forgetMusicSource, directGrant, completeDirect, edgePreview, transferMedia } from '../server/services/r2Edge.js';
 import { createPrivateMediaStore } from '../server/services/privateMediaStore.js';
 import { ChannelService } from '../server/services/channelService.js';
 import { downloadAndLocalizeVideo } from '../server/services/videoLocalizationService.js';
 import { localizeGeneratedImage } from '../server/routes/imageGen.js';
-import { serveReplica } from '../server/services/r2VideoDelivery.js';
+import { redirectRemoteVideo, serveReplica } from '../server/services/r2VideoDelivery.js';
 import { fetchMinikeyFile } from '../server/services/minikeyAdapter.js';
 import { historyImageRead } from '../server/services/historyImageRestore.js';
 import { mediaPreviews } from '../server/middleware/mediaPreviews.js';
@@ -98,7 +104,7 @@ beforeEach(()=>{
   vi.spyOn(ChannelService,'findChannelForModel').mockReturnValue(null);
   ensureR2StorageTable(sqlite);
   createPrivateMediaStore(sqlite,'does-not-exist');
-  sqlite.exec('DELETE FROM private_media; DELETE FROM r2_edge_objects; DELETE FROM r2_verified_files; DELETE FROM r2_object_locations; DELETE FROM r2_storage_buckets; DELETE FROM r2_storage_config;');
+  sqlite.exec('DELETE FROM r2_local_tasks; DELETE FROM private_media; DELETE FROM r2_edge_objects; DELETE FROM r2_verified_files; DELETE FROM r2_object_locations; DELETE FROM r2_storage_buckets; DELETE FROM r2_storage_config;');
   invalidateR2ConfigCache();
   saveR2Config({enabled:true,bucket:'testbucket',accountId:'account12345678',accessKeyId:'access12345',keyPrefix:'test',
     secretAccessKey:'secret-testing-12345',publicBaseUrl:'https://cdn.example.org'});
@@ -519,4 +525,204 @@ it('checks staged accounts on global activation and returns useful test failures
   expect(enabled.statusCode).toBe(200);
   expect(enabled.payload.config.enabled).toBe(true);
   expect(foreign.objects.size).toBe(0);
+});
+
+it('switches new image and video saves through the admin route without moving either generation of history',async()=>{
+  const previous=process.cwd();
+  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'r2-toggle-'));
+  process.chdir(tmp);
+  try {
+    vi.spyOn(videoCompatibility,'prepareVideoForDelivery').mockImplementation(async file=>file);
+    vi.spyOn(previews,'createMediaPreview').mockResolvedValue(null as any);
+    const req={protocol:'https',get:()=> 'site.example.org'} as any;
+    const photo=(id:string)=>localizeGeneratedImage('https://provider.example.org/x.png',id,req,undefined,{relative:true});
+    const videoId=randomUUID();
+    const previousVideo=await downloadAndLocalizeVideo(source,videoId,'model');
+    const imageId=randomUUID();
+    const previousImage=await photo(imageId);
+    const stored=listR2Buckets()[0];
+    const objects=new Map(env.STORE_1.objects);
+    const toggle=(enabled:boolean)=>changeStorage('put','',{enabled});
+    appRequests.length=0;
+    expect((await toggle(false)).statusCode).toBe(200);
+    invalidateR2ConfigCache();
+    expect(getR2Config().enabled).toBe(false);
+    expect(directGrant(3,{mime:'image/png',size:image.length,digest:hash(image)})).toEqual({enabled:false});
+    await requireStorageReady();
+    expect(await downloadAndLocalizeVideo(source,videoId,'model')).toBe(previousVideo);
+    expect(await photo(imageId)).toBe(previousImage);
+    const file=previousImage.slice(5);
+    expect(mappedBucket(file)?.id).toBe(stored.id);
+    expect(verifiedFile(file)?.digest).toBe(hash(image));
+    expect(getR2FallbackUrl(file)).toBe('https://cdn.example.org/test/'+file);
+    expect(getR2FallbackUrl('uploads/missing.png')).toBeNull();
+    const imageRead=response();
+    await historyImageRead({method:'GET',query:{},originalUrl:previousImage,path:previousImage.slice('/api/uploads'.length)} as any,imageRead,vi.fn());
+    expect(Buffer.from(await (await invoke(imageRead.redirect.mock.calls[0][1])).arrayBuffer())).toEqual(image);
+    const videoRead=response();
+    expect(await serveReplica({method:'GET',query:{}} as any,videoRead,previousVideo)).toBe(true);
+    expect((await invoke(videoRead.redirect.mock.calls[0][1],{headers:{Range:'bytes=4-7'}})).status).toBe(206);
+    expect(()=>deleteR2Bucket(stored.id)).toThrow(/历史作品/);
+    expect((await changeStorage('put','/buckets/:id',{keyPrefix:'different'},stored.id)).statusCode).toBe(409);
+    expect(appRequests).toEqual([]);
+
+    // With no Worker available a fresh save still completes locally.
+    vi.stubEnv('R2_WORKER_URL','');
+    const localRequests:string[]=[];
+    vi.stubGlobal('fetch',async(url:string)=>{
+      localRequests.push(String(url));
+      return new Response(String(url)===source?video:image,{headers:{'content-type':String(url)===source?'video/mp4':'image/png'}});
+    });
+    const localId=randomUUID();
+    const clip=await downloadAndLocalizeVideo(source,localId,'model');
+    const picture=await photo(randomUUID());
+    let release!: (reply:Response)=>void;
+    vi.stubGlobal('fetch',()=>new Promise<Response>(done=>{release=done;}));
+    const saving=photo(randomUUID());
+    expect(localRequests).toEqual([source,'https://provider.example.org/x.png']);
+    expect((await toggle(true)).statusCode).toBe(400);
+    expect(getR2Config().enabled).toBe(false);
+    vi.stubEnv('R2_WORKER_URL',host);
+    vi.stubGlobal('fetch',request);
+    expect((await toggle(true)).statusCode).toBe(200);
+    expect(getR2Config().enabled).toBe(true);
+    release(new Response(image,{headers:{'content-type':'image/png'}}));
+    const paths=[clip.slice(1),picture.slice(5),(await saving).slice(5)];
+    invalidateR2ConfigCache();
+    appRequests.length=0;
+    expect(await downloadAndLocalizeVideo(source,localId,'model')).toBe(clip);
+    expect(await redirectRemoteVideo({method:'GET',query:{}} as any,response(),source)).toBe(false);
+    for (const key of paths) fs.utimesSync(path.resolve('data',key),new Date(0),new Date(0));
+    await runR2Maintenance(Date.now()+86400000);
+    for (const [i,key] of paths.entries()) {
+      expect(fs.readFileSync(path.resolve('data',key))).toEqual(i?image:video);
+      expect(getR2FallbackUrl(key)).toBeNull();
+      expect(edgeRecord(key)).toBeUndefined();
+    }
+    expect(appRequests).toEqual([]);
+    expect(env.STORE_1.objects).toEqual(objects);
+    const fresh=await photo(randomUUID());
+    const freshVideo=await downloadAndLocalizeVideo(source,randomUUID(),'model');
+    expect(appRequests).toEqual([host+'/ingest',host+'/ingest']);
+    for (const key of [fresh.slice(5),freshVideo.slice(1)]) {
+      expect(verifiedFile(key)).toBeTruthy();
+      expect(fs.existsSync(path.resolve('data',key))).toBe(false);
+    }
+  } finally {
+    process.chdir(previous);
+    fs.rmSync(tmp,{recursive:true,force:true});
+  }
+});
+
+it('keeps private upload receipts valid when the switch changes before completion',async()=>{
+  const input={mime:'image/png',size:image.length,digest:hash(image),filename:'private.png'};
+  const grant=directGrant(7,input) as any;
+  const reply=await invoke(grant.endpoint,{method:'PUT',headers:{'X-Upload-Ticket':grant.grant},body:image});
+  const {receipt}=await reply.json() as any;
+  expect((await changeStorage('put','',{enabled:false})).statusCode).toBe(200);
+  expect(()=>completeDirect(8,receipt)).toThrow();
+  const media=completeDirect(7,receipt);
+  expect(completeDirect(7,receipt)).toEqual(media);
+  expect(await readEdgeBytes('media/'+media.id+'.bin')).toEqual(image);
+  expect(directGrant(7,input)).toEqual({enabled:false});
+});
+
+it('keeps cross-account credentials and the original bucket readable when global writes are disabled',async()=>{
+  const foreign=foreignStorage();
+  const first=listR2Buckets()[0];
+  await changeStorage('put','/buckets/:id',{priority:4},first.id);
+  saveR2Config({allocationStrategy:'priority_fill'});
+  const created=await changeStorage('post','/buckets',remoteBucket);
+  const id=created.payload.bucket.id;
+  const key=(await downloadAndLocalizeVideo(source,randomUUID(),'model')).slice(1);
+  expect((await changeStorage('put','',{enabled:false})).statusCode).toBe(200);
+  invalidateR2ConfigCache();
+  const broken=await changeStorage('put','/buckets/:id',{secretAccessKey:'broken'},id);
+  expect(broken.statusCode).toBe(400);
+  expect(foreign.objects.size).toBe(1);
+  expect(mappedBucket(key)?.id).toBe(id);
+  const read=await invoke(edgeReadUrl(key)!,{headers:{Range:'bytes=4-7'}});
+  expect(read.status).toBe(206);
+  expect(await read.text()).toBe('ftyp');
+  expect(listR2Buckets().find(b=>b.id===id)?.secretAccessKey).toBe(remoteBucket.secretAccessKey);
+});
+
+it('saves new API images using the switch and never moves a completed API video on GET',async()=>{
+  const cwd=process.cwd();
+  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'r2-api-'));
+  process.chdir(tmp);
+  try {
+    vi.spyOn(videoCompatibility,'prepareVideoForDelivery').mockImplementation(async file=>file);
+    const req={protocol:'https',get:()=> 'site.example.org'} as any;
+    const url='https://provider.example.org/api.png';
+    const data=[{url}];
+    const persist=async()=>{
+      const [id]=await persistApiImages(req,{token:{userId:1,id:1},responseBody:{data},model:'api-test',
+        prompt:'test',size:'1024x1024',responseFormat:'url',operation:'generation',totalCost:1});
+      expect(data).toEqual([{url}]);
+      return (sqlite.prepare('SELECT result_url FROM contents WHERE id=?').get(id) as any).result_url as string;
+    };
+    saveR2Config({enabled:false});
+    const localRequest=vi.fn(async()=>new Response(image));
+    vi.stubGlobal('fetch',localRequest);
+    const local=await persist();
+    expect(localRequest).toHaveBeenCalledTimes(1);
+    expect(fs.readFileSync(path.resolve('data',local.slice(1)))).toEqual(image);
+    saveR2Config({enabled:true});
+    vi.stubGlobal('fetch',request);
+    const remote=await persist();
+    expect(edgeRecord(remote.slice(1))?.digest).toBe(hash(image));
+    expect(appRequests).toEqual([host+'/ingest']);
+    expect(fs.existsSync(path.resolve('data',remote.slice(1)))).toBe(false);
+    const {lastInsertRowid}=sqlite.prepare("INSERT INTO contents(user_id,type,status,result_url,model_id,input_text) VALUES(1,'video','completed',?,'model','test')").run(source);
+    const get=v1Router.stack.find((layer:any)=>layer.route?.path==='/videos/:id/content')!.route!.stack[0].handle;
+    const load=vi.fn(async()=>new Response(video,{headers:{'content-type':'video/mp4'}}));
+    vi.stubGlobal('fetch',load);
+    for (let i=0;i<2;i++) {
+      const res=response();
+      res.sendFile=vi.fn();
+      res.json=vi.fn();
+      await get({params:{id:'task_'+lastInsertRowid},query:{},method:'GET'} as any,res,vi.fn());
+      expect(res.sendFile).toHaveBeenCalledOnce();
+      const file=res.sendFile.mock.calls[0][0];
+      expect(path.dirname(file)).toBe(path.resolve('data/video_cache'));
+      expect(fs.readFileSync(file)).toEqual(video);
+    }
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(load.mock.calls[0][0]).toBe(source);
+    expect(sqlite.prepare('SELECT result_url FROM contents WHERE id=?').get(lastInsertRowid)).toMatchObject({result_url:source});
+    expect(fs.readFileSync(path.resolve('data',local.slice(1)))).toEqual(image);
+    expect(edgeRecord(local.slice(1))).toBeUndefined();
+  } finally {
+    process.chdir(cwd);
+    fs.rmSync(tmp,{recursive:true,force:true});
+  }
+});
+
+it('keeps inline references inside their original records when opening user and admin history',async()=>{
+  const cwd=process.cwd();
+  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'r2-legacy-'));
+  process.chdir(tmp);
+  try {
+    const metadata=JSON.stringify({reference_videos:['data:video/mp4;base64,'+video.toString('base64')]});
+    const id=Number(sqlite.prepare("INSERT INTO contents(user_id,type,status,result_url,model_id,input_text,metadata) VALUES(177,'video','completed',?,'model','test',?)")
+      .run(source,metadata).lastInsertRowid);
+    for (const enabled of [true,false,true]) {
+      saveR2Config({enabled});
+      const page={page:1,pageSize:10,type:'video'};
+      const history=ContentService.getMyContents(177,page);
+      const admin=ContentService.getAllContents({...page,userId:177});
+      for (const list of [history,admin]) {
+        expect(JSON.parse(list.items[0].metadata as string).listAssetsCompacted).toBe(true);
+      }
+      expect(ContentService.getById(id).metadata).toBe(metadata);
+    }
+    await runR2Maintenance(Date.now()+86400000);
+    expect(appRequests).toEqual([]);
+    expect(fs.existsSync('data/uploads/history-assets')).toBe(false);
+    expect(sqlite.prepare('SELECT * FROM r2_local_tasks').all()).toHaveLength(0);
+  } finally {
+    process.chdir(cwd);
+    fs.rmSync(tmp,{recursive:true,force:true});
+  }
 });

@@ -1,8 +1,10 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { BACKFILL_MIME_BY_EXT, collectUploadFiles, expireLeases, getR2BackfillStatus, isR2ActiveForReferences,
-  isR2ActiveForUploads, leased, mirrorFileToR2InBackground, r2CleanupEnabled } from './r2StorageService.js';
-import { mirrorPrivate, privateRoots } from './r2PrivateFiles.js';
+import { BACKFILL_MIME_BY_EXT, expireLeases, getR2BackfillStatus, leased, mirrorFileToR2InBackground,
+  r2CleanupEnabled, signedOrigin, verifiedFile } from './r2StorageService.js';
+import { mirrorPrivate, privateRoots, releasePrivateCopy } from './r2PrivateFiles.js';
+import { finishLocalTask, localTasks, sameLocalFile, type LocalTask } from './r2LocalTasks.js';
+import { verifyReplica } from './verifiedReplica.js';
 
 const minute = 60_000;
 let scanning=false;
@@ -16,7 +18,7 @@ const list = (dir:string) => fs.readdir(dir,{withFileTypes:true}).catch(err=>{
 export async function trimMediaCache(now=Date.now(),limit=1024**3) {
   const files=[];
   for (const [directory,pattern] of [
-    ['data/video_cache',/^[a-f0-9]{64}\.mp4(?:\.h264\.mp4)?$/],
+    ['data/video_cache',/^[a-f0-9]{64}\.(?:mp4|webm)(?:\.h264\.mp4)?$/],
     ['data/media-previews',/^[a-f0-9]{64}\.(webp|jpg)$/],
     [process.env.MEDIA_STORAGE_DIR || 'data/private-media',/^[a-f0-9-]{36}\.bin\.h264\.mp4$/],
   ] as const) {
@@ -37,50 +39,43 @@ export async function trimMediaCache(now=Date.now(),limit=1024**3) {
   }
 }
 
-// The immutable local file is the retry queue. Restarting never resubmits a
-// generation. Yield to new work after every item, including long migrations.
+// Never discover uploads by walking the historical directories. Only retry
+// registered new writes and release copies created by an authorized read.
+async function processTask(task:LocalTask, now:number) {
+  const key=task.relative_path;
+  const privateRoot=privateRoots().find(r=>key.startsWith(r.prefix) && r.match.test(key.slice(r.prefix.length)));
+  const root=privateRoot?.root || (key.startsWith('uploads/') ? 'data/uploads'
+    : key.startsWith('reference-assets/') ? process.env.PUBLIC_REFERENCE_DIR || 'data/public-reference-assets'
+    : key.startsWith('media-previews/') ? 'data/media-previews/archived' : undefined);
+  if (!root || !/^(?:[\w-]+\/)+[\w.-]+$/.test(key) || key.includes('..')) return finishLocalTask(task);
+  const file=path.resolve(root,key.slice(key.indexOf('/')+1));
+  if (!sameLocalFile(task,file)) return finishLocalTask(task);
+  if (leased(key) || now-(await fs.lstat(file)).mtimeMs < (task.kind==='working'?30:10)*minute) return;
+  if (!r2CleanupEnabled() || !sameLocalFile(task,file)) return;
+  if (task.kind==='retry') {
+    if (privateRoot) await mirrorPrivate(file);
+    else await mirrorFileToR2InBackground(file,key,BACKFILL_MIME_BY_EXT[path.extname(file).toLowerCase()]);
+    return;
+  }
+  if (privateRoot) return releasePrivateCopy(file,task);
+  const record=verifiedFile(key), origin=signedOrigin(key);
+  if (!record || !origin) return;
+  const remove=await verifyReplica(file,record.public_url,origin);
+  await remove(digest=>digest===record.digest && verifiedFile(key)?.digest===digest &&
+    r2CleanupEnabled() && !leased(key) && sameLocalFile(task,file));
+  finishLocalTask(task);
+}
+
 export async function runR2Maintenance(now=Date.now()) {
   if (scanning) return;
   scanning=true;
   try {
     expireLeases();
     await trimMediaCache(now);
-    if (!r2CleanupEnabled() || getR2BackfillStatus().status==='running') return;
-    for (const {root,prefix,match} of privateRoots()) {
-      for (const entry of await list(root)) {
-        if (!r2CleanupEnabled() || getR2BackfillStatus().status==='running') return;
-        if (!entry.isFile()) continue;
-        // Only abandoned ciphertext scratch files, never the plaintext input.
-        const temp=entry.name.match(/^(.+)\.[a-f0-9-]{36}\.sealed$/);
-        if (temp && match.test(temp[1])) {
-          const file=path.join(root,entry.name);
-          const stat=await fs.lstat(file).catch(()=>null);
-          if (stat?.isFile() && now-stat.mtimeMs>24*60*minute) await fs.rm(file,{force:true});
-          continue;
-        }
-        if (!match.test(entry.name) || leased(prefix+entry.name)) continue;
-        const file=path.join(root,entry.name);
-        const stat=await fs.stat(file).catch(()=>null);
-        if (stat && now-stat.mtimeMs>=10*minute) await mirrorPrivate(file);
-      }
-    }
-    for (const [root,prefix] of [
-      [process.env.PUBLIC_REFERENCE_DIR || 'data/public-reference-assets','reference-assets/'],
-      ['data/media-previews/archived','media-previews/'],
-      ['data/uploads','uploads/'],
-    ]) {
-      if (!(prefix==='reference-assets/' ? isR2ActiveForReferences() : isR2ActiveForUploads())) continue;
-      const files=await collectUploadFiles(path.resolve(root));
-      for (const {fullPath,relPath,mtimeMs} of files) {
-        if (!r2CleanupEnabled() || getR2BackfillStatus().status==='running') return;
-        const name=relPath.slice('uploads/'.length);
-        if (now-mtimeMs<10*minute || !/^(?:[\w-]+\/)*[\w.-]+$/.test(name)) continue;
-        if (prefix==='reference-assets/' && !/^[a-f0-9-]{36}\.\w+$/.test(name)) continue;
-        if (prefix==='media-previews/' && !/^[a-f0-9]{64}\.(webp|jpg)$/.test(name)) continue;
-        const key=prefix+name;
-        if (leased(key)) continue;
-        await mirrorFileToR2InBackground(fullPath,key,BACKFILL_MIME_BY_EXT[path.extname(name).toLowerCase()]);
-      }
+    if (!r2CleanupEnabled()) return;
+    for (const task of localTasks()) {
+      if (!r2CleanupEnabled() || getR2BackfillStatus().status==='running') return;
+      await processTask(task,now).catch(()=>console.warn('[r2] 文件复核失败，保留本地副本'));
     }
   } finally {scanning=false;}
 }

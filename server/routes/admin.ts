@@ -25,6 +25,7 @@ import {
   saveR2Config,
   startR2BackfillJob,
   stopR2BackfillJob,
+  hasStoredObjects,
   normalizeKeyPrefix,
   normalizePublicBaseUrl,
   updateR2Bucket,
@@ -309,7 +310,10 @@ router.get('/storage/r2', async (_req: AuthRequest, res: Response) => {
 // Do not publish a new destination until the Worker has verified it.
 // Disabled configurations and pure quota edits need no network access.
 async function checkBucketChange(input: UpsertR2BucketInput, current?: R2BucketRecord, enabling=false) {
-  if (!enabling && !edgeEnabled()) return;
+  // A disabled write switch must not let an invalid key replace the key
+  // still needed for historical reads. Other buckets can be staged offline.
+  const readOnly = !enabling && !edgeEnabled();
+  if (readOnly && (!current || !hasStoredObjects(current.id))) return;
   const active=input.isActive===undefined ? current?.isActive ?? true : Boolean(input.isActive);
   const value=(v:unknown,old?:string)=>String(v===undefined?old||'':v).trim();
   const proposed={
@@ -325,7 +329,13 @@ async function checkBucketChange(input: UpsertR2BucketInput, current?: R2BucketR
   if (!enabling && (!active || !changed)) return;
   const target=active && (current || proposed.bucket || proposed.accountId) ? {...proposed,replaces:current?.id} : undefined;
   try {
-    await requireStorageReady({target,enableAll:enabling});
+    if (readOnly && current) {
+      if (proposed.accessKeyId === current.accessKeyId && proposed.secretAccessKey === current.secretAccessKey) return;
+      const result = await testEdgeConnection({...proposed, bucketId:current.id});
+      if (!result.ok) throw Error(result.message);
+    } else {
+      await requireStorageReady({target,enableAll:enabling});
+    }
   } catch (error) {
     throw Object.assign(error as Error, {status:400});
   }
@@ -539,7 +549,7 @@ router.get('/contents/:id', async (req: AuthRequest, res: Response) => {
   try {
     const contentId = parseInt(req.params.id);
     const { ContentService, withAdminChannelName } = await import('../services/contentService.js');
-    const item = ContentService.materializeAssetsForContent(contentId);
+    const item = ContentService.getById(contentId);
     if (item.type === 'video') attachAdminSiYueTianTraces(ledgerDb, [item]);
     res.json({ ...withAdminChannelName(item),
       canCancelLegacyPidoiImage: item.type === 'image' && canCancelLegacyPidoiImage(contentId),

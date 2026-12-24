@@ -10,12 +10,14 @@ vi.mock('../server/services/r2StorageService.js', () => ({ getR2Config:()=>({ena
 vi.mock('../server/services/pidoiImageResult.js', () => ({ downloadPidoiContent: vi.fn() }));
 afterEach(() => { vi.restoreAllMocks(); vi.clearAllMocks(); });
 
-it.each(['jpeg', 'webp', 'png'] as const)('mirrors recovered %s with detected MIME', async format => {
+it.each(['jpeg', 'webp', 'png'] as const)('keeps recovered %s local without a late mirror when R2 is off', async format => {
   const bytes = await sharp({create:{width:40,height:30,channels:3,background:'white'}}).toFormat(format).toBuffer();
   vi.spyOn(fs, 'mkdir').mockResolvedValue(undefined);
   vi.spyOn(fs, 'writeFile').mockResolvedValue(undefined);
   const url = 'data:image/' + format + ';base64,' + bytes.toString('base64');
   const result = await localizeRecoveredImages([{url,channelId:1,channelApiKeyId:null}], 123, 1, 'https://site.invalid');
   expect(result.failures).toEqual([]);
-  expect(mirrorFileToR2InBackground).toHaveBeenCalledWith(expect.any(String), result.urls[0].slice(5), 'image/' + format);
+  expect(fs.writeFile).toHaveBeenCalledWith(expect.stringContaining('recovered_image_123_'),bytes);
+  expect(result.urls[0]).toMatch(/^\/api\/uploads\/recovered_image_123_/);
+  expect(mirrorFileToR2InBackground).not.toHaveBeenCalled();
 });

@@ -102,17 +102,13 @@ export async function videoForArchive(source: string, root: string) {
   }
 }
 
-// Legacy remote result URLs and the token API still need a stable storage key.
-// This runs only after the route has authorized the original source.
+// A read may reuse a previous Worker receipt, but must not import a historical
+// URL into the current write bucket. New results are saved by the task handler.
 export async function redirectRemoteVideo(req:Request,res:Response,url:string,headers:Record<string,string>,filename?:string) {
   if (!/^https?:\/\//i.test(url)) return false;
-  const {edgeEnabled,transferMedia}=await import('./r2Edge.js');
-  if (!edgeEnabled()) return false;
-  const {mediaFetch}=await import('./mediaTransport.js');
-  const key=await transferMedia({kind:'video',identity:JSON.stringify(['remote',url,headers]),prefix:'uploads/videos/video_remote'},async()=>{
-    const reply=await mediaFetch(url,{headers});
-    if (!reply.ok) throw Error('上游视频读取 HTTP '+reply.status);
-  });
+  const {existingTransfer}=await import('./r2Edge.js');
+  const key=existingTransfer({kind:'video',identity:JSON.stringify(['remote',url,headers])});
+  if (!key) return false;
   if (!await serveReplica(req,res,'/'+key,filename)) throw Error('R2 视频暂不可用');
   return true;
 }

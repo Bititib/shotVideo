@@ -1,5 +1,5 @@
 import { completeDirect, directGrant, edgeEnabled, edgePreview, edgeReadUrl, edgeRecord, playbackKey } from '../services/r2Edge.js';
-import { ensurePrivateFile, mirrorPrivate } from '../services/r2PrivateFiles.js';
+import { ensurePrivateFile } from '../services/r2PrivateFiles.js';
 import { raw, Router } from 'express';
 import jwt from 'jsonwebtoken';
 import path from 'node:path';
@@ -44,7 +44,6 @@ router.post('/image', authMiddleware, raw({ type: 'image/jpeg', limit: '10mb', i
   }
   try {
     const media = privateMediaStore().put(req.userId!, req.body, 'image/jpeg', String(req.query.filename || 'image.jpg'));
-    void mirrorPrivate(privateMediaStore().filePath(media));
     res.status(201).json({ url: '/api/media/' + media.id, bytes: media.bytes });
   } catch (e) { res.status(400).json({ error: (e as Error).message }); }
 });
@@ -55,7 +54,6 @@ router.post('/',authMiddleware,(req:AuthRequest,res,next)=>{
     const match=/^data:([a-z0-9/+.-]+);base64,([a-zA-Z0-9+/\r\n]*={0,2})$/.exec(dataUrl);
     if(!match) {res.status(400).json({error:'素材格式无效'});return;}
     const media=privateMediaStore().put(req.userId!,Buffer.from(match[2],'base64'),match[1],String(filename||'素材'));
-    void mirrorPrivate(privateMediaStore().filePath(media));
     res.status(201).json({id:media.id,url:`/api/media/${media.id}`,mime:media.mime,bytes:media.bytes});
   } catch(e) {res.status(400).json({error:(e as Error).message});}
 });

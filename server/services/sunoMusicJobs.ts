@@ -1,4 +1,4 @@
-import { transferMedia, edgeEnabled } from './r2Edge.js';
+import { transferMedia, edgeEnabled, edgeRecord } from './r2Edge.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -165,19 +165,22 @@ function continuePoll(row:Row,progress=0) {
 function outputFile(id:string,resultId:string) {return path.join(musicPrivateDir(),'results',id+'-'+resultId+'.mp3');}
 async function saveAudio(row:Row,channel:SunoChannel,resultId:string,upstreamId:string,source?:string) {
   const target=outputFile(row.id,resultId);
-  if (edgeEnabled()) {
-    await transferMedia({kind:'audio',identity:row.id+':'+resultId,prefix:'private/music',
-      privatePath:'results/'+path.basename(target),max:100*1024**2,validateAudio:true},async()=>{
-      const response=await fetchSunoAudio(channel,upstreamId,source);
-      if (!response.ok) throw new SunoError('音乐文件下载 HTTP '+response.status);
-    });
-    return;
-  }
+  const privatePath='results/'+path.basename(target);
+  const direct=edgeEnabled();
+  if (edgeRecord(privatePath)) return;
   try {
     await fs.access(target);
     try { await validateMusicAudioFile(target); return; }
     catch { /* Re-read only the original result if an interrupted save left invalid bytes. */ }
   } catch(e:any){if(e.code!=='ENOENT')throw e;}
+  if (direct) {
+    await transferMedia({kind:'audio',identity:row.id+':'+resultId,prefix:'private/music',
+      privatePath,max:100*1024**2,validateAudio:true},async()=>{
+      const response=await fetchSunoAudio(channel,upstreamId,source);
+      if (!response.ok) throw new SunoError('音乐文件下载 HTTP '+response.status);
+    });
+    return;
+  }
   const response=await fetchSunoAudio(channel,upstreamId,source);
   if(!response.ok||!response.body) { await response.body?.cancel(); throw new SunoError('音乐文件下载 HTTP '+response.status); }
   await fs.mkdir(path.dirname(target),{recursive:true});
@@ -198,7 +201,6 @@ async function saveAudio(row:Row,channel:SunoChannel,resultId:string,upstreamId:
     await file.close();
     await validateMusicAudioFile(temp);
     await fs.rename(temp,target);
-    void (await import('./r2PrivateFiles.js')).mirrorPrivate(target);
   } finally {await reader.cancel().catch(()=>{});await file.close();await fs.rm(temp,{force:true});}
 }
 async function collectSongs(row:Row,channel:SunoChannel,receipt:Extract<SunoReceipt,{kind:'request'|'songs'}>,model:string,setStage:(stage:string)=>void) {

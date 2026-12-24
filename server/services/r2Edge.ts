@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import path from 'node:path';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { sqlite } from '../db/index.js';
 import { r2Session, type EdgeBucket } from './r2Session.js';
@@ -155,10 +157,21 @@ function index(job:Destination,result:Receipt,logical:string|null,alias?:string,
 }
 
 type Transfer = {kind:Kind; identity:string; prefix:string; privatePath?:string; max?:number; validateAudio?:boolean};
+function transferIdentity({kind,identity,privatePath}:Pick<Transfer,'kind'|'identity'|'privatePath'>) {
+  return hash(JSON.stringify([kind,identity,privatePath]));
+}
+
+// A repeated provider callback or a read of an older remote video should reuse
+// the original receipt even after the administrator switches to local writes.
+export function existingTransfer(options:Pick<Transfer,'kind'|'identity'|'privatePath'>) {
+  if (!sqlite.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='r2_edge_objects'").get()) return;
+  return (sqlite.prepare('SELECT path FROM r2_edge_objects WHERE logical=?')
+    .get(transferIdentity(options)) as {path:string}|undefined)?.path;
+}
 const active=new Map<string,Promise<string>>();
 export async function transferMedia(options:Transfer, download:(()=>Promise<unknown>)|Buffer) {
-  const {kind,identity,prefix,privatePath}=options;
-  const logical=hash(JSON.stringify([kind,identity,privatePath]));
+  const {kind,prefix,privatePath}=options;
+  const logical=transferIdentity(options);
   const old=()=> (sqlite.prepare('SELECT path FROM r2_edge_objects WHERE logical=?').get(logical) as {path:string}|undefined)?.path;
   if (active.has(logical)) return active.get(logical)!;
   const start=async()=>{
@@ -252,7 +265,11 @@ export function directGrant(owner:number,{size,mime,digest,filename,musicKey}:Di
   if (musicKey!==undefined && (kind!=='audio' || typeof musicKey!=='string' || !/^[A-Za-z0-9_-]{8,64}$/.test(musicKey)))
     throw Error('音乐上传请求编号无效');
   const existing=musicKey?undefined:checkQuota(owner,size,digest);
-  if (existing && edgeRecord('media/'+existing.id+'.bin')) return {enabled:true,media:mediaResult(existing)};
+  if (existing && (edgeRecord('media/'+existing.id+'.bin') ||
+      existsSync(path.resolve(process.env.MEDIA_STORAGE_DIR || 'data/private-media',existing.id+'.bin')) ||
+      sqlite.prepare('SELECT 1 FROM r2_private_files WHERE local_key=? AND verified=1').get('media/'+existing.id+'.bin'))) {
+    return {enabled:true,media:mediaResult(existing)};
+  }
   const id=randomUUID();
   const grant=ticket({action:'upload',owner,until:Date.now()+600_000,id,kind,max,size,mime,digest,musicKey,
     filename:String(filename||'素材').split(/[\\/]/).pop()?.slice(0,160),private:true,prefix:'',stem:(musicKey?'private/sources/':'private/media/')+id});
@@ -281,7 +298,7 @@ export function completeDirect(owner:number,token:string) {
 // A channel may need bytes for validation or multipart submission. Reuse the
 // owner's verified R2 reference instead of storing a second copy.
 export function existingDirectInput(owner:number|undefined,digest:string) {
-  if (!owner || !edgeEnabled() || !sqlite.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='private_media'").get()) return;
+  if (!owner || !sqlite.prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('private_media','r2_edge_objects') HAVING COUNT(*)=2").get()) return;
   const row=sqlite.prepare("SELECT m.id FROM private_media m JOIN r2_edge_objects e ON e.path='media/'||m.id||'.bin' AND e.digest=m.digest WHERE m.user_id=? AND m.digest=?")
     .get(owner,digest) as {id:string}|undefined;
   if (row) return '/api/media/'+row.id;

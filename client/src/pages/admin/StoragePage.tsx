@@ -186,6 +186,7 @@ export default function StoragePage() {
       applyConfig(res.config);
       setNotice(res.message || 'R2 全局存储与智能分配策略已保存并生效');
     } catch (err: any) {
+      if (config) applyConfig(config);
       setError(err?.message || '保存全局策略失败');
     } finally {
       setSavingGlobal(false);
@@ -382,8 +383,7 @@ export default function StoragePage() {
   const handleStartSync = async () => {
     if (syncBusy) return;
     if (
-      deleteLocalAfterUpload &&
-      !window.confirm(`确认将本地历史文件同步到 R2，并自动删除超过 ${minAgeHours} 小时且已确认上云的服务器本地副本？`)
+      !window.confirm(deleteLocalAfterUpload ? `确认将本地历史文件同步到 R2，并自动删除超过 ${minAgeHours} 小时且已确认上云的服务器本地副本？` : '确认要单独把历史文件复制到 R2 吗？切换新作品存储位置无需此操作。')
     ) {
       return;
     }
@@ -438,8 +438,8 @@ export default function StoragePage() {
               }`}
             />
             {config?.enabled && config?.configured
-              ? `Cloudflare R2 已启用 · ${config.buckets.filter((b) => b.isActive).length} 个活跃桶`
-              : '当前使用本地磁盘存储'}
+              ? `新作品通过 Worker 存入 R2 · ${config.buckets.filter((b) => b.isActive).length} 个活跃桶`
+              : '新作品保存在网站服务器，历史作品仍从原位置读取'}
           </span>
         </div>
 
@@ -565,30 +565,32 @@ export default function StoragePage() {
                 onChange={(e) => setEnabled(e.target.checked)}
                 className="h-3.5 w-3.5 rounded accent-[var(--earth-primary)]"
               />
-              <span className="font-medium text-[var(--lx-text)]">启用 Cloudflare R2</span>
+              <span className="font-medium text-[var(--lx-text)]">新作品使用 Cloudflare R2</span>
             </label>
             <label className="admin-panel-subtle px-3 py-2.5 flex items-center gap-2 cursor-pointer">
               <input
                 type="checkbox"
+                disabled={!enabled}
                 checked={storeReferences}
                 onChange={(e) => setStoreReferences(e.target.checked)}
                 className="h-3.5 w-3.5 rounded accent-[var(--earth-primary)]"
               />
-              <span className="text-[var(--lx-text)]">迁移服务器上的参考素材</span>
+              <span className="text-[var(--lx-text)]">备份新产生的本地参考素材</span>
             </label>
             <label className="admin-panel-subtle px-3 py-2.5 flex items-center gap-2 cursor-pointer">
               <input
                 type="checkbox"
+                disabled={!enabled}
                 checked={storeUploads}
                 onChange={(e) => setStoreUploads(e.target.checked)}
                 className="h-3.5 w-3.5 rounded accent-[var(--earth-primary)]"
               />
-              <span className="text-[var(--lx-text)]">迁移服务器上的作品、输入和预览</span>
+              <span className="text-[var(--lx-text)]">备份新产生的本地附件和预览</span>
             </label>
           </div>
 
           <p className="text-xs text-[var(--lx-muted)]">
-            启用前请先配置 R2 直传 Worker 和私有桶。新作品直存失败时会停止保存，服务器不会接管下载。历史文件迁移和清理可单独暂停。
+            保存策略后，新作品按开始保存时的设置写入。开启时由 Worker 直存 R2，关闭时保存在网站服务器。切换不会迁移或删除旧文件。请保留原有桶、域名和 Worker 配置，以便读取历史作品。
           </p>
           {/* Smart Allocation Strategy Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -633,11 +635,12 @@ export default function StoragePage() {
               <label className="inline-flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
+                  disabled={!enabled}
                   checked={deleteLocalAfterNewUpload}
                   onChange={(e) => setDeleteLocalAfterNewUpload(e.target.checked)}
                   className="h-3.5 w-3.5 rounded accent-[var(--earth-primary)]"
                 />
-                <span className="text-[var(--lx-text)]">校验成功后自动释放本地空间（含历史文件，使用中的素材暂存，失败自动补传）</span>
+                <span className="text-[var(--lx-text)]">校验后清理新备份的本地副本和临时文件</span>
               </label>
             </div>
             <label className="inline-flex items-center gap-2 text-[var(--lx-muted)]">
@@ -705,7 +708,7 @@ export default function StoragePage() {
                           >
                             {b.isActive ? '已启用' : '已停用'}
                           </span>
-                          {b.isActive && config.recommendedBucketId === b.id && (
+                          {config.enabled && b.isActive && config.recommendedBucketId === b.id && (
                             <span className="px-2 py-0.5 rounded-full text-[10px] font-medium shrink-0 bg-indigo-500/15 text-indigo-400">
                               当前优先写入
                             </span>
@@ -816,10 +819,10 @@ export default function StoragePage() {
             <div>
               <h2 className="text-sm font-semibold text-[var(--lx-text)] flex items-center gap-2">
                 <CloudUpload className="w-4 h-4 text-[var(--earth-primary)]" />
-                历史文件一键迁移与本地磁盘释放
+                手动迁移历史文件（独立操作）
               </h2>
               <p className="text-xs text-[var(--lx-muted)] mt-0.5">
-                将服务器 <code className="font-mono">data/uploads/</code> 中的历史视频、图片与音乐批量同步到活跃 R2 桶（满额自动切下一桶）。
+                仅在手动确认后，将服务器 <code className="font-mono">data/uploads/</code> 中的历史视频、图片与音乐批量同步到活跃 R2 桶（满额自动切下一桶）。
               </p>
             </div>
             <div className="flex items-center gap-2 text-xs text-[var(--lx-muted)] tabular-nums">
@@ -881,7 +884,7 @@ export default function StoragePage() {
               <button
                 type="button"
                 onClick={() => void handleStartSync()}
-                disabled={syncBusy || !config?.enabled || !config?.configured}
+                disabled={syncBusy || !enabled || !config?.enabled || !config?.configured}
                 className="admin-btn-primary admin-compact-btn inline-flex items-center gap-1.5 px-4 py-1.5 text-xs"
               >
                 {syncBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CloudUpload className="w-3.5 h-3.5" />}

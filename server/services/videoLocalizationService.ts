@@ -1,4 +1,4 @@
-import { edgeEnabled, transferMedia, edgeRecord } from './r2Edge.js';
+import { edgeEnabled, transferMedia, edgeRecord, existingTransfer } from './r2Edge.js';
 import { mediaFetch, edgeTransport } from './mediaTransport.js';
 import { fetchHussVideoContent } from './hussVideoAdapter.js';
 import { fetchMuyeContent } from './muyeAdapter.js';
@@ -16,7 +16,6 @@ import { responseDiagnostic } from './upstreamDiagnostic.js';
 import { isApipathChannel } from './apipathAdapter.js';
 import { fetchApipathVideoContent } from './apipathVideoContent.js';
 import { isMegabyChannel, megabyContentUrl, fetchMegabyVideoContent, readMegabyJson } from './megabyVideoAdapter.js';
-import { mirrorFileToR2InBackground } from './r2StorageService.js';
 import { zonghengTaskUrl } from './zonghengAdapter.js';
 import { fetchV6kVideoContent } from './v6kVideoContent.js';
 import { isAsyncVideoChannel, resolveAsyncVideoUrl } from './asyncVideoAdapter.js';
@@ -58,7 +57,6 @@ function localVideoUrl(filePath: string): string {
   // Prepare the card cover without delaying completion or making users download video for a preview.
   void createMediaPreview(filePath, 'poster').catch(() => {});
   const url = '/uploads/' + path.relative(path.resolve('data/uploads'), filePath).split(path.sep).join('/');
-  mirrorFileToR2InBackground(filePath, url.slice(1), filePath.endsWith('.webm') ? 'video/webm' : 'video/mp4');
   return url;
 }
 
@@ -76,8 +74,10 @@ export async function downloadAndLocalizeVideo(
   originalWanfengCredential?: string,
   originalYinheCredential?: string,
   zhiyingTransport?: ZhiyingTransport,
-  stagingDir?: string,
+  destination?: string | {deliveryOnly:true},
 ): Promise<string> {
+  const stagingDir = typeof destination === 'string' ? destination : undefined;
+  const deliveryOnly = typeof destination === 'object' && destination.deliveryOnly;
   if (stagingDir && !/^https?:\/\//i.test(url)) throw new Error("Invalid original delivery URL");
   const originalZhiying = Boolean(originalCredential) || isZhiyingVideoModel(model);
   if (!url && !originalZhiying) throw new Error('Upstream completed without a video URL');
@@ -117,8 +117,8 @@ export async function downloadAndLocalizeVideo(
           : isSameOriginAsChannel(url, channel?.baseUrl || '');
   if (channel?.apiKey && maySendAuthorization) headers.Authorization = `Bearer ${channel.apiKey}`;
 
-  const publish = stagingDir ? (file:string) => file : localVideoUrl;
-  const uploadDir = stagingDir || path.join(process.cwd(), 'data', 'uploads', 'videos');
+  const publish = stagingDir || deliveryOnly ? (file:string) => file : localVideoUrl;
+  const uploadDir = stagingDir || (deliveryOnly ? path.resolve('data/video_cache') : path.resolve('data/uploads/videos'));
 
 
   const safeId = channel?.type === 'yinhe'
@@ -128,20 +128,27 @@ export async function downloadAndLocalizeVideo(
     : channel?.type === 'zhiying'
     ? 'zhiying_' + channel.id + '_' + crypto.createHash('sha256').update(JSON.stringify(zhiyingTransport && zhiyingTransport.createPath !== '/v1/generations' ? [originalCredential, zhiyingTransport.createPath, videoId] : [originalCredential, videoId])).digest('hex')
     : `${model}_${videoId}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 160);
-  if (!stagingDir && edgeEnabled()) {
-    const identity=JSON.stringify([channelId ?? channel?.id,channelApiKeyId,model,videoId,safeId]);
-    return '/'+await transferMedia({kind:'video',identity,prefix:'uploads/videos/video_'+safeId,
-      max:channel?.type==='zhiying'?256*1024**2:undefined},download);
+  const identity=JSON.stringify([channelId ?? channel?.id,channelApiKeyId,model,videoId,safeId]);
+  if (!stagingDir) {
+    const saved=existingTransfer({kind:'video',identity});
+    if (saved) return '/'+saved;
   }
-  fs.mkdirSync(uploadDir, { recursive: true });
+  // A GET of an older upstream link may need provider-specific authentication.
+  // Share only a disposable cache across its Range requests, never a new history asset.
+  const stem = deliveryOnly ? crypto.createHash('sha256').update(JSON.stringify([identity,url])).digest('hex') : 'video_'+safeId;
   for (const extension of ['mp4', 'webm']) {
-    const existingName = `video_${safeId}.${extension}`;
+    const existingName = stem+'.'+extension;
     const existingPath = path.join(uploadDir, existingName);
     if (fs.existsSync(existingPath) && fs.statSync(existingPath).size > 0) {
       return publish(await prepareVideoForDelivery(existingPath));
     }
   }
 
+  if (!stagingDir && !deliveryOnly && edgeEnabled()) {
+    return '/'+await transferMedia({kind:'video',identity,prefix:'uploads/videos/video_'+safeId,
+      max:channel?.type==='zhiying'?256*1024**2:undefined},download);
+  }
+  fs.mkdirSync(uploadDir, { recursive: true });
   return download();
 
   async function download() {
@@ -195,7 +202,7 @@ export async function downloadAndLocalizeVideo(
         throw new Error(`Failed to fetch video from upstream: ${primaryFailure ? `${primaryFailure}; fallback ${detail}` : detail}`);
       }
 
-      if (stagingDir && (response.status !== 200 || response.headers.has("content-range"))) {
+      if ((stagingDir || deliveryOnly) && (response.status !== 200 || response.headers.has("content-range"))) {
         await response.body?.cancel(); throw new Error("Incomplete upstream response");
       }
       if (remote) return '';
@@ -211,7 +218,7 @@ export async function downloadAndLocalizeVideo(
     }
 
     const extension = isWebm && !isMp4 ? 'webm' : 'mp4';
-    const filename = `video_${safeId}.${extension}`;
+    const filename = stem+'.'+extension;
     const finalPath = path.join(uploadDir, filename);
     const tempPath = `${finalPath}.${crypto.randomUUID()}.part`;
     try {

@@ -1,3 +1,4 @@
+import { registerLocalTask, finishLocalTask, sameLocalFile, type LocalTask } from './r2LocalTasks.js';
 import { edgeReadUrl, edgeRecord, readEdgeBytes, forgetMusicSource } from './r2Edge.js';
 import type { Response } from 'express';
 import { withRestoreSlot } from './r2WorkingFiles.js';
@@ -53,21 +54,33 @@ async function download(info:RecordInfo,key:string) {
   throw Error('私有素材读取或校验失败');
 }
 
+// Recheck a working copy against its original location without uploading it.
+export async function releasePrivateCopy(file:string, task:LocalTask) {
+  const key=localKey(file);
+  const remote=edgeRecord(key);
+  const info=lookup(key);
+  if (remote) {
+    const head=await fetch(edgeReadUrl(key)!,{method:'HEAD',redirect:'error',signal:AbortSignal.timeout(8000)});
+    if (!head.ok || Number(head.headers.get('content-length'))!==remote.size ||
+        hash(await fs.readFile(file))!==remote.digest || edgeRecord(key)?.object_key!==remote.object_key) return;
+  } else if (info?.verified) {
+    if (hash(await download(info,key))!==info.digest || hash(await fs.readFile(file))!==info.digest ||
+        lookup(key)?.object_key!==info.object_key) return;
+  } else return;
+  if (r2CleanupEnabled() && !leased(key) && sameLocalFile(task,file)) {
+    await fs.unlink(file);
+    finishLocalTask(task);
+  }
+}
+
 let queue = Promise.resolve();
 export function mirrorPrivate(file:string) {
+  const key=localKey(file);
+  const enabled=key.startsWith('results/') ? isR2ActiveForUploads : isR2ActiveForReferences;
+  if (!enabled() || edgeRecord(key) || lookup(key)?.verified) return Promise.resolve();
+  const pending=registerLocalTask(file,key,'retry');
   const task=queue.then(async()=>{
-    const key=localKey(file);
-    const remote=edgeRecord(key);
-    if (remote) {
-      if (leased(key) || !r2CleanupEnabled()) return;
-      const head=await fetch(edgeReadUrl(key)!,{method:'HEAD',redirect:'error',signal:AbortSignal.timeout(8000)});
-      if (head.ok && Number(head.headers.get('content-length'))===remote.size &&
-          hash(await fs.readFile(file))===remote.digest && !leased(key) && r2CleanupEnabled() &&
-          edgeRecord(key)?.object_key===remote.object_key) await fs.unlink(file);
-      return;
-    }
-    const enabled=key.startsWith('results/') ? isR2ActiveForUploads : isR2ActiveForReferences;
-    if (!enabled() || (leased(key) && lookup(key)?.verified)) return;
+    if (!pending || !enabled() || !sameLocalFile(pending,file) || edgeRecord(key) || lookup(key)?.verified) return;
     const before=await fs.lstat(file);
     if (!before.isFile() || !before.size || before.size>100*1024**2) return;
     const plain=await fs.readFile(file);
@@ -90,15 +103,16 @@ export function mirrorPrivate(file:string) {
         'application/octet-stream',{createOnly:true,deferIndex:true,timeoutMs:120000});
       await indexEncryptedCopy(temp,info.object_key,url,bytes.length);
       decrypt(bytes,info,key);
-      if (!enabled() || !signedOrigin(info.object_key)) return;
+      if (!enabled() || !sameLocalFile(pending,file) || !signedOrigin(info.object_key)) return;
       const saved=sqlite.prepare('UPDATE r2_private_files SET verified=1 WHERE local_key=? AND object_key=? AND digest=?')
         .run(key,info.object_key,digest);
       if (!saved.changes) return;
       const now=await fs.lstat(file);
       if (now.ino===before.ino && now.ctimeMs===before.ctimeMs && now.mtimeMs===before.mtimeMs &&
-          now.size===before.size && r2CleanupEnabled() && enabled() && !leased(key) &&
+          now.size===before.size && r2CleanupEnabled() && enabled() && sameLocalFile(pending,file) && !leased(key) &&
           lookup(key)?.object_key===info.object_key) await fs.unlink(file);
     } finally { await fs.rm(temp,{force:true}); }
+    finishLocalTask(pending);
   }).catch(error=>{
     if (error?.code!=='ENOENT') console.warn('[r2-private] 私有文件未完成校验，保留本地原件等待重试');
   });
@@ -127,7 +141,10 @@ export async function ensurePrivateFile(file:string) {
       try {
         await fs.writeFile(temp,plain,{flag:'wx',mode:0o600});
         if (remote ? edgeRecord(key)?.digest!==remote.digest : lookup(key)?.object_key!==info!.object_key) throw Error('素材已变更');
-        await fs.link(temp,file).catch(e=>{if(e.code!=='EEXIST')throw e;});
+        await fs.link(temp,file).then(async () => {
+          await fs.unlink(temp);
+          registerLocalTask(file,key,'working');
+        },e=>{if(e.code!=='EEXIST') throw e;});
       } finally {await fs.rm(temp,{force:true});}
     }).finally(()=>restoring.delete(key));
     restoring.set(key,work);

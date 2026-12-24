@@ -3213,8 +3213,9 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
 
 // 视频下载代理，解决浏览器跨域下载变成播放的问题
 router.get('/download', protectVideoSource, async (req: Request, res: Response) => {
-  const url = req.query.url as string;
-  if (!url) return res.status(400).json({ error: 'Missing url parameter' });
+  const input = req.query.url;
+  if (typeof input !== 'string' || !input) return res.status(400).json({ error: 'Missing url parameter' });
+  const url = /^https?:/i.test(input) && !process.env.BACKEND_URL ? input : uploadPath(input) || input;
 
   try {
     const filename = typeof req.query.filename === 'string' ? req.query.filename : 'video.mp4';
@@ -3286,8 +3287,9 @@ function videoSourceHeaders(url: string): Record<string, string> {
 
 // Playback and downloads prefer H.264, with original fallback and native Range support.
 router.get('/play', protectVideoSource, async (req: Request, res: Response) => {
-  const url = req.query.url as string;
-  if (!url) return res.status(400).json({ error: 'Missing url parameter' });
+  const input = req.query.url;
+  if (typeof input !== 'string' || !input) return res.status(400).json({ error: 'Missing url parameter' });
+  const url = /^https?:/i.test(input) && !process.env.BACKEND_URL ? input : uploadPath(input) || input;
   try {
     if (await serveReplica(req, res, url)) return;
     if (/^https?:/i.test(url) && await redirectRemoteVideo(req,res,url,videoSourceHeaders(url))) return;

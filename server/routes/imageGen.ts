@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { edgeEnabled, transferImage } from '../services/r2Edge.js';
+import { edgeEnabled, existingTransfer, transferImage } from '../services/r2Edge.js';
 import { publishReferenceUrl } from '../services/publicReferenceService.js';
 import { activeWebImages, finishWebImages, openAiImageReceipt, webImageCredential, type WebImageSlot } from '../services/webImageResults.js';
 import { publicGenerationError, publicGenerationEvent } from '../../shared/generationMessages.js';
@@ -206,8 +206,14 @@ export async function localizeGeneratedImage(
 ): Promise<string> {
   if (!sourceUrl) throw new Error('上游未返回图片 URL');
   const siteBase = publicBaseUrl(req);
+  const safePrefix = prefix.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const original = existingTransfer({kind:'image',identity:safePrefix});
+  if (original) {
+    const url=registerUpload('/'+original);
+    return options?.relative ? '/api'+url : siteBase+url;
+  }
   const direct = async (source:string|Buffer, headers?:HeadersInit) => {
-    const uploaded = registerUpload(await transferImage(prefix.replace(/[^a-zA-Z0-9_-]/g,'_'),source,headers));
+    const uploaded = registerUpload(await transferImage(safePrefix,source,headers));
     return options?.relative ? uploaded.replace(/^\/uploads\//,'/api/uploads/') : siteBase+uploaded;
   };
   if (sourceUrl.startsWith('data:')) {
@@ -254,13 +260,11 @@ export async function localizeGeneratedImage(
   }
 
   const ext = detectedExtension || imageExtension(contentType, absoluteSource.toString());
-  const safePrefix = prefix.replace(/[^a-zA-Z0-9_-]/g, '_');
   const filename = `${safePrefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
   const uploadDir = path.join(process.cwd(), 'data/uploads');
   if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
   const destFile = path.join(uploadDir, filename);
   await fs.promises.writeFile(destFile, buffer);
-  mirrorFileToR2InBackground(destFile, `uploads/${filename}`, contentType);
   const localUrl = registerUpload(`/uploads/${filename}`);
   return options?.relative ? localUrl.replace(/^\/uploads\//, '/api/uploads/') : `${siteBase}${localUrl}`;
 }
@@ -308,12 +312,16 @@ router.get('/download', authMiddleware, async (req: TierRequest, res: Response) 
       } catch { /* public signed URLs do not require the channel key */ }
     }
 
-    if (edgeEnabled() && !resource && requestUrl.protocol==='https:') {
+    if (!resource && requestUrl.protocol==='https:') {
       const key=createHash('sha256').update(JSON.stringify([req.userId,rawUrl])).digest('hex');
-      const file=await transferImage('original_image_'+key,requestUrl.href,headers);
-      const name=typeof req.query.filename==='string'?path.basename(req.query.filename):'generated-image'+path.extname(file);
-      if (await (await import('../services/r2Delivery.js')).redirectMedia(req,res,file.slice(1),name)) return;
-      throw Error('R2 图片暂不可用');
+      // Older downloads may already have an indexed copy. Reading an unindexed
+      // provider URL must never copy it into a newly selected bucket.
+      const file=existingTransfer({kind:'image',identity:'original_image_'+key});
+      if (file) {
+        const name=typeof req.query.filename==='string'?path.basename(req.query.filename):'generated-image'+path.extname(file);
+        if (await (await import('../services/r2Delivery.js')).redirectMedia(req,res,file,name)) return;
+        throw Error('R2 图片暂不可用');
+      }
     }
     const upstream = await fetch(uploadPath(rawUrl) ? issueUploadUrl(rawUrl,publicBaseUrl(req)) : requestUrl, {
       headers,

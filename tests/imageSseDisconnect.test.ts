@@ -47,7 +47,19 @@ it('silences stream events after intentional cancellation', async () => {
   let resolve!: (value: Response) => void;
   vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(done => { resolve = done; })));
   const event = vi.fn(); const controller = generateImage({ prompt: 'test' }, event);
+  // Reference preparation is asynchronous. Exercise a real in-flight request.
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
   controller.abort(); resolve(response(['data: {"type":"complete"}\n\n']));
   await new Promise(done => setTimeout(done, 10));
+  expect(event).not.toHaveBeenCalled();
+});
+
+it('cancels before a generation is sent while preparing references',async()=>{
+  vi.stubGlobal('fetch',vi.fn());
+  const event=vi.fn();
+  const controller=generateImage({prompt:'test'},event);
+  controller.abort();
+  await new Promise(done=>setTimeout(done,10));
+  expect(fetch).not.toHaveBeenCalled();
   expect(event).not.toHaveBeenCalled();
 });

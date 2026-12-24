@@ -188,6 +188,7 @@ export function generateImage(
       message: '实时连接已断开，正在核实后台结果，请勿重复提交' });
   };
   directReferences(params,controller.signal).then(prepared=>{
+    controller.signal.throwIfAborted();
     if (localStorage.getItem('token')!==token) throw Error('登录状态已变化，请重新提交');
     return prepared;
   }).catch(error=>{

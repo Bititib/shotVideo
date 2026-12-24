@@ -6,7 +6,6 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { readValidatedImage } from './wxHaidiYueImageService.js';
 import { registerUpload } from './uploadAccess.js';
-import { mirrorFileToR2InBackground } from './r2StorageService.js';
 import { downloadPidoiContent, type PidoiResultAuth } from './pidoiImageResult.js';
 
 /** CDN/signed links receive no credentials; only a validated provider content endpoint may use auth. */
@@ -36,7 +35,6 @@ export async function localizeRecoveredImages(sources: { url: string; channelId:
       await fs.mkdir(uploadsRoot, { recursive: true });
       const dest = path.join(uploadsRoot, filename);
       await fs.writeFile(dest, image.buffer);
-      mirrorFileToR2InBackground(dest, `uploads/${filename}`, image.mimeType);
       registerUpload('/uploads/' + filename, ownerId);
       urls.push('/api/uploads/' + filename);
     } catch (error) { failures.push(error); issues.push('图片保存暂不可用'); }

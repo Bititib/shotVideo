@@ -535,10 +535,9 @@ export class ContentService {
 
     return {
       items: items.map(item => {
-        if (item.type === 'video') {
-          const materialized = this.materializeAssetsForContent(item.id, item);
-          return compactContentForList(materialized);
-        }
+        // Older inline references stay in their original record. The client
+        // requests the full detail when reusing an item from a compact list.
+        if (item.type === 'video') return compactContentForList(item);
         if (item.type === 'image' && item.status === 'failed' && item.metadata?.includes('cancelledBeforeSubmission')) return compactContentForList(item);
         if (item.type === 'audio') return compactAudioContentForList(item);
         return sanitizeContentRoutingForClient(item);
@@ -594,22 +593,6 @@ export class ContentService {
     const item = db.select().from(contents).where(eq(contents.id, contentId)).get();
     if (!item) throw { status: 404, message: '内容不存在' };
     return item;
-  }
-
-  /** Materialize legacy inline video assets before returning a detail payload. */
-  static materializeAssetsForContent<T extends ReturnType<typeof ContentService.getById>>(
-    contentId: number,
-    existingItem?: T,
-  ): T {
-    const item = (existingItem || this.getById(contentId)) as T;
-    if (item.type !== 'video') return item;
-
-    const materialized = materializeContentMetadataAssets(item.metadata, { ownerId: item.userId });
-    if (!materialized.changed) return item;
-
-    const metadata = JSON.stringify(materialized.metadata);
-    db.update(contents).set({ metadata }).where(eq(contents.id, contentId)).run();
-    return { ...item, metadata } as T;
   }
 
   /** 删除内容（仅限本人） */
@@ -700,9 +683,7 @@ export class ContentService {
       .get()?.count || 0;
 
     return {
-      items: items.map(item => compactAdminContentForList(
-        item.type === 'video' ? this.materializeAssetsForContent(item.id, item) : item,
-      )).map(item => withAdminChannelName(item, channelNames)),
+      items: items.map(item => withAdminChannelName(compactAdminContentForList(item), channelNames)),
       total,
       page,
       pageSize,

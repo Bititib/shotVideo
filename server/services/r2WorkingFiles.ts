@@ -1,3 +1,4 @@
+import { registerLocalTask } from './r2LocalTasks.js';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -68,7 +69,11 @@ export async function ensureWorkingFile(resource:string) {
         },fs.createWriteStream(tmp,{flags:'wx',mode:0o600}));
         if (bytes!==replica.size_bytes || (bound && hash.digest('hex')!==bound.digest)
             || confirmedReplica(key)?.public_url!==replica.public_url) continue;
-        await fs.promises.link(tmp,file).catch(e=>{if(e.code!=='EEXIST') throw e;});
+        await fs.promises.link(tmp,file).then(async () => {
+          // Dropping the temporary hard link changes ctime. Record the final inode.
+          await fs.promises.unlink(tmp);
+          if (bound) registerLocalTask(file,key,'working');
+        },e=>{if(e.code!=='EEXIST') throw e;});
         retainWorkingCopy(key);
         return;
       } catch { /* retry the verified CDN replica */ }
