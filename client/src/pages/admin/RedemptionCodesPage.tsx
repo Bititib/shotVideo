@@ -1,5 +1,18 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Ban, Check, Copy, Download, ExternalLink, Plus, RefreshCw, Save, Search, Store, Ticket } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Ban,
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
+  Plus,
+  RefreshCw,
+  Save,
+  Search,
+  Store,
+  Ticket,
+  X,
+} from 'lucide-react';
 import { redemptionCodesApi } from '../../api/redemptionCodes';
 import { formatBeijingTime } from '../../../../shared/time';
 import type {
@@ -10,15 +23,61 @@ import type {
 
 const PRESET_AMOUNTS = [10, 20, 50, 100, 200, 500];
 
-const STATUS_META: Record<RedemptionCodeDisplayStatus, { label: string; cls: string }> = {
-  unused: { label: '未使用', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
-  used: { label: '已兑换', cls: 'bg-sky-50 text-sky-700 border-sky-200' },
-  expired: { label: '已过期', cls: 'bg-amber-50 text-amber-700 border-amber-200' },
-  void: { label: '已作废', cls: 'bg-zinc-100 text-zinc-500 border-zinc-200' },
+const STATUS_META: Record<RedemptionCodeDisplayStatus, { label: string; style: React.CSSProperties }> = {
+  unused: {
+    label: '未使用',
+    style: {
+      color: '#059669',
+      background: 'rgba(16, 185, 129, 0.12)',
+      borderColor: 'rgba(16, 185, 129, 0.28)',
+    },
+  },
+  used: {
+    label: '已兑换',
+    style: {
+      color: '#2563eb',
+      background: 'rgba(37, 99, 235, 0.1)',
+      borderColor: 'rgba(37, 99, 235, 0.26)',
+    },
+  },
+  expired: {
+    label: '已过期',
+    style: {
+      color: '#d97706',
+      background: 'rgba(217, 119, 6, 0.12)',
+      borderColor: 'rgba(217, 119, 6, 0.28)',
+    },
+  },
+  void: {
+    label: '已作废',
+    style: {
+      color: 'var(--earth-muted)',
+      background: 'var(--earth-surface-soft)',
+      borderColor: 'var(--earth-line-strong)',
+    },
+  },
 };
 
-const inputCls =
-  'block w-full border border-[#d6d0c4] bg-white rounded-lg px-3 py-2 text-sm mt-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#53684c]';
+const cardStyle: React.CSSProperties = {
+  background: 'var(--earth-surface-raised)',
+  border: '1px solid var(--earth-line)',
+  color: 'var(--earth-ink)',
+};
+
+const controlCls =
+  'h-[38px] rounded-lg px-3 text-sm outline-none transition-colors';
+
+const controlStyle: React.CSSProperties = {
+  background: 'var(--earth-surface-raised)',
+  border: '1px solid var(--earth-line-strong)',
+  color: 'var(--earth-ink)',
+};
+
+const primaryBtnStyle: React.CSSProperties = {
+  background: 'var(--earth-primary)',
+  color: '#ffffff',
+  border: '1px solid transparent',
+};
 
 function formatMoney(v: number): string {
   return `¥${Number(v || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -48,12 +107,18 @@ export default function RedemptionCodesPage() {
   const [batchIdFilter, setBatchIdFilter] = useState('');
   const [page, setPage] = useState(1);
 
-  // Batch generator state
+  // Selection for batch copy / void
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+
+  // Modals
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [showStoreModal, setShowStoreModal] = useState(false);
+
+  // Batch generator state (single-use, no expiration)
   const [amount, setAmount] = useState('50');
   const [count, setCount] = useState('10');
   const [prefix, setPrefix] = useState('LX');
   const [note, setNote] = useState('');
-  const [expiresAt, setExpiresAt] = useState('');
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState('');
   const [createdBatch, setCreatedBatch] = useState<CreateRedemptionBatchResponse | null>(null);
@@ -80,6 +145,63 @@ export default function RedemptionCodesPage() {
       .catch(() => {});
   }, []);
 
+  const loadList = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const res = await redemptionCodesApi.adminList({
+        status: statusFilter || undefined,
+        search: search || undefined,
+        batchId: batchIdFilter || undefined,
+        page,
+        pageSize: 30,
+      });
+      setData(res);
+      setSelectedIds([]);
+    } catch (e: any) {
+      setError(e?.message || '加载兑换码列表失败');
+    } finally {
+      setLoading(false);
+    }
+  }, [statusFilter, search, batchIdFilter, page]);
+
+  useEffect(() => {
+    void loadList();
+  }, [loadList]);
+
+  useEffect(() => {
+    if (!showCreateModal && !showStoreModal) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowCreateModal(false);
+        setShowStoreModal(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showCreateModal, showStoreModal]);
+
+  const summary = data?.summary;
+  const items = data?.items || [];
+  const total = data?.total || 0;
+  const totalPages = Math.max(1, Math.ceil(total / 30));
+
+  const unusedItemsOnPage = useMemo(() => items.filter(i => i.status === 'unused'), [items]);
+  const selectedItems = useMemo(() => items.filter(i => selectedIds.includes(i.id)), [items, selectedIds]);
+  const selectedUnusedIds = useMemo(
+    () => selectedItems.filter(i => i.status === 'unused').map(i => i.id),
+    [selectedItems],
+  );
+  const allChecked = items.length > 0 && selectedIds.length === items.length;
+
+  const toggleSelectAll = () => {
+    setSelectedIds(allChecked ? [] : items.map(i => i.id));
+  };
+
+  const toggleSelectOne = (id: number) => {
+    setSelectedIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
+  };
+
   const handleSaveStoreConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingStore(true);
@@ -91,7 +213,10 @@ export default function RedemptionCodesPage() {
       });
       setStoreUrl(saved.storeUrl);
       setStoreNotice(saved.storeNotice);
-      setStoreFeedback({ type: 'ok', text: saved.storeUrl ? '发卡店铺配置已保存，用户个人中心已即时展示购卡入口。' : '已清空发卡店铺链接，前台购卡按钮已隐藏。' });
+      setStoreFeedback({
+        type: 'ok',
+        text: saved.storeUrl ? '已保存，用户个人中心已展示购卡入口。' : '已清空链接，前台购卡按钮已隐藏。',
+      });
     } catch (err: any) {
       setStoreFeedback({ type: 'err', text: err?.message || '保存失败' });
     } finally {
@@ -114,29 +239,6 @@ export default function RedemptionCodesPage() {
       setExportingUnused(false);
     }
   };
-
-  const loadList = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const res = await redemptionCodesApi.adminList({
-        status: statusFilter || undefined,
-        search: search || undefined,
-        batchId: batchIdFilter || undefined,
-        page,
-        pageSize: 30,
-      });
-      setData(res);
-    } catch (e: any) {
-      setError(e?.message || '加载兑换码列表失败');
-    } finally {
-      setLoading(false);
-    }
-  }, [statusFilter, search, batchIdFilter, page]);
-
-  useEffect(() => {
-    void loadList();
-  }, [loadList]);
 
   const copyText = async (key: string, text: string) => {
     try {
@@ -161,13 +263,12 @@ export default function RedemptionCodesPage() {
     }
     setCreating(true);
     try {
-      const isoExpires = expiresAt.trim() ? new Date(expiresAt).toISOString() : null;
       const res = await redemptionCodesApi.adminCreateBatch({
         amount: numAmount,
         count: numCount,
         prefix: prefix.trim() || 'LX',
         note: note.trim(),
-        expiresAt: isoExpires,
+        expiresAt: null,
       });
       setCreatedBatch(res);
       setNote('');
@@ -181,7 +282,7 @@ export default function RedemptionCodesPage() {
   };
 
   const handleVoidSingle = async (id: number, code: string) => {
-    if (!window.confirm(`确定作废兑换码 ${code} 吗？作废后将无法被兑换。`)) return;
+    if (!window.confirm(`确定作废兑换码 ${code} 吗？作废后无法兑换。`)) return;
     setVoidingId(id);
     setError('');
     try {
@@ -194,8 +295,23 @@ export default function RedemptionCodesPage() {
     }
   };
 
+  const handleVoidSelected = async () => {
+    if (!selectedUnusedIds.length) return;
+    if (!window.confirm(`确定作废选中的 ${selectedUnusedIds.length} 张「未使用」兑换码吗？`)) return;
+    setVoidingBatch(true);
+    setError('');
+    try {
+      await redemptionCodesApi.adminVoid({ ids: selectedUnusedIds });
+      await loadList();
+    } catch (err: any) {
+      setError(err?.message || '批量作废失败');
+    } finally {
+      setVoidingBatch(false);
+    }
+  };
+
   const handleVoidBatch = async (batchId: string) => {
-    if (!window.confirm(`确定作废批次 ${batchId} 下所有「未使用」的兑换码吗？已兑换的不受影响。`)) return;
+    if (!window.confirm(`确定作废批次 ${batchId} 下所有「未使用」兑换码吗？已兑换的不受影响。`)) return;
     setVoidingBatch(true);
     setError('');
     try {
@@ -208,303 +324,157 @@ export default function RedemptionCodesPage() {
     }
   };
 
-  const summary = data?.summary;
-  const items = data?.items || [];
-  const total = data?.total || 0;
+  const applyStatusCard = (next: string) => {
+    setStatusFilter(cur => (cur === next ? '' : next));
+    setPage(1);
+  };
+
+  const kpis = [
+    {
+      key: 'unused',
+      label: '未使用',
+      count: summary?.unusedCount ?? 0,
+      sub: `合计 ${formatMoney(summary?.unusedAmount ?? 0)}`,
+      accent: '#059669',
+    },
+    {
+      key: 'used',
+      label: '已兑换',
+      count: summary?.usedCount ?? 0,
+      sub: `已充 ${formatMoney(summary?.usedAmount ?? 0)}`,
+      accent: '#2563eb',
+    },
+    {
+      key: 'void',
+      label: '已作废',
+      count: (summary?.voidCount ?? 0) + (summary?.expiredCount ?? 0),
+      sub: (summary?.expiredCount ?? 0) > 0 ? `作废 ${summary?.voidCount ?? 0} · 历史过期 ${summary?.expiredCount ?? 0}` : '不可再次使用',
+      accent: 'var(--earth-muted)',
+    },
+    {
+      key: '',
+      label: '总发行',
+      count: summary?.totalCount ?? 0,
+      sub: '每码限用一次 · 永久有效',
+      accent: 'var(--earth-ink)',
+    },
+  ];
 
   return (
-    <div className="p-5 md:p-8 space-y-6 max-w-[1440px]">
-      <header className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-bold flex items-center gap-2">
-            <Ticket className="w-5 h-5 text-[#53684c]" />
-            兑换码管理（个人余额充值）
+    <div className="p-5 md:p-7 space-y-4 max-w-[1440px]">
+      {/* Header */}
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Ticket className="w-5 h-5" style={{ color: 'var(--earth-primary)' }} />
+          <h1 className="text-xl font-bold tracking-tight" style={{ color: 'var(--earth-ink)' }}>
+            兑换码管理
           </h1>
-          <p className="text-sm opacity-70 mt-1.5">
-            批量生成个人余额充值卡密，可导出至发卡网或直接发放给用户；用户核销后实时入账个人余额并自动写入资金流水。
-          </p>
+          <span
+            className="text-[11px] font-medium px-2.5 py-0.5 rounded-full border"
+            style={{
+              color: 'var(--earth-primary)',
+              background: 'var(--earth-primary-soft)',
+              borderColor: 'color-mix(in srgb, var(--earth-primary) 26%, transparent)',
+            }}
+          >
+            个人余额 · 每码限用一次 · 永久有效
+          </span>
         </div>
-        <button
-          type="button"
-          onClick={() => void loadList()}
-          disabled={loading}
-          className="inline-flex items-center gap-1.5 border border-[#d6d0c4] bg-white rounded-lg px-3.5 py-2 text-sm hover:bg-black/[0.03] disabled:opacity-50"
-        >
-          <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-          刷新
-        </button>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setStoreFeedback(null);
+              setShowStoreModal(true);
+            }}
+            className={`${controlCls} inline-flex items-center gap-1.5 font-medium cursor-pointer hover:opacity-90`}
+            style={controlStyle}
+          >
+            <Store className="w-4 h-4" />
+            <span>店铺配置</span>
+            <span
+              className="w-1.5 h-1.5 rounded-full"
+              style={{ background: storeUrl.trim() ? '#10b981' : 'var(--earth-subtle)' }}
+              title={storeUrl.trim() ? '已配置购卡店铺链接' : '尚未配置购卡店铺链接'}
+            />
+          </button>
+          <button
+            type="button"
+            onClick={() => void loadList()}
+            disabled={loading}
+            className={`${controlCls} inline-flex items-center gap-1.5 font-medium cursor-pointer disabled:opacity-50 hover:opacity-90`}
+            style={controlStyle}
+          >
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            刷新
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setCreateError('');
+              setCreatedBatch(null);
+              setShowCreateModal(true);
+            }}
+            className={`${controlCls} inline-flex items-center gap-1.5 px-4 font-semibold cursor-pointer hover:brightness-105`}
+            style={primaryBtnStyle}
+          >
+            <Plus className="w-4 h-4" />
+            批量生成
+          </button>
+        </div>
       </header>
 
-      {/* Summary Metrics */}
+      {/* Compact Clickable KPI Strip */}
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-3" aria-label="兑换码汇总">
-        <div className="rounded-xl border border-[#dfd9cd] bg-white p-4">
-          <div className="text-xs opacity-65">未使用（待兑换）</div>
-          <div className="mt-1.5 text-xl font-bold text-emerald-700 tabular-nums">
-            {summary?.unusedCount ?? 0} <span className="text-xs font-normal">张</span>
-          </div>
-          <div className="text-xs opacity-70 mt-1 tabular-nums">面额合计 {formatMoney(summary?.unusedAmount ?? 0)}</div>
-        </div>
-        <div className="rounded-xl border border-[#dfd9cd] bg-white p-4">
-          <div className="text-xs opacity-65">已兑换入账</div>
-          <div className="mt-1.5 text-xl font-bold text-sky-700 tabular-nums">
-            {summary?.usedCount ?? 0} <span className="text-xs font-normal">张</span>
-          </div>
-          <div className="text-xs opacity-70 mt-1 tabular-nums">已充个人余额 {formatMoney(summary?.usedAmount ?? 0)}</div>
-        </div>
-        <div className="rounded-xl border border-[#dfd9cd] bg-white p-4">
-          <div className="text-xs opacity-65">已过期 / 已作废</div>
-          <div className="mt-1.5 text-xl font-bold text-zinc-600 tabular-nums">
-            {(summary?.expiredCount ?? 0) + (summary?.voidCount ?? 0)}{' '}
-            <span className="text-xs font-normal">张</span>
-          </div>
-          <div className="text-xs opacity-70 mt-1 tabular-nums">
-            过期 {summary?.expiredCount ?? 0} · 作废 {summary?.voidCount ?? 0}
-          </div>
-        </div>
-        <div className="rounded-xl border border-[#dfd9cd] bg-white p-4">
-          <div className="text-xs opacity-65">历史总发行</div>
-          <div className="mt-1.5 text-xl font-bold tabular-nums">
-            {summary?.totalCount ?? 0} <span className="text-xs font-normal">张</span>
-          </div>
-          <div className="text-xs opacity-70 mt-1">仅支持充值个人账户余额</div>
-        </div>
-      </section>
-
-      {/* Storefront Config (链动小铺等发卡店铺) */}
-      <section className="rounded-xl border border-[#dfd9cd] bg-white p-5 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="font-semibold text-base flex items-center gap-1.5">
-              <Store className="w-4 h-4 text-[#53684c]" />
-              发卡店铺入口配置（链动小铺等）
-            </h2>
-            <p className="text-xs opacity-65 mt-0.5">
-              填写链动小铺或其他发卡网店铺链接后，用户个人中心的「兑换码充值」卡片将自动显示「前往购买兑换码」按钮；留空则隐藏。
-            </p>
-          </div>
-          {storeUrl.trim() && (
-            <a
-              href={storeUrl.trim()}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 text-xs font-medium text-[#53684c] hover:underline"
+        {kpis.map(kpi => {
+          const active = statusFilter === kpi.key && (kpi.key !== '' || !statusFilter);
+          return (
+            <button
+              key={kpi.key || 'all'}
+              type="button"
+              onClick={() => applyStatusCard(kpi.key)}
+              className="text-left rounded-xl p-4 transition-all cursor-pointer"
+              style={{
+                ...cardStyle,
+                borderColor: active ? 'var(--earth-primary)' : 'var(--earth-line)',
+                boxShadow: active ? '0 0 0 1px var(--earth-primary)' : 'none',
+              }}
             >
-              预览店铺链接 <ExternalLink className="w-3.5 h-3.5" />
-            </a>
-          )}
-        </div>
-        <form onSubmit={handleSaveStoreConfig} className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
-          <label className="text-xs font-medium lg:col-span-5">
-            发卡店铺网址（http:// 或 https://）
-            <input
-              type="url"
-              maxLength={500}
-              value={storeUrl}
-              onChange={e => setStoreUrl(e.target.value)}
-              placeholder="例如：https://www.ldxp.cn/shop/你的店铺"
-              className={inputCls}
-            />
-          </label>
-          <label className="text-xs font-medium lg:col-span-5">
-            前台购卡提示语（选填）
-            <input
-              type="text"
-              maxLength={300}
-              value={storeNotice}
-              onChange={e => setStoreNotice(e.target.value)}
-              placeholder="例如：付款后自动发码，复制到上方即可充值；QQ内若打不开请复制到浏览器"
-              className={inputCls}
-            />
-          </label>
-          <button
-            type="submit"
-            disabled={savingStore}
-            className="lg:col-span-2 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#53684c] hover:bg-[#44573e] text-white px-4 py-2 text-sm font-medium h-[38px] disabled:opacity-50"
-          >
-            {savingStore ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-            {savingStore ? '保存中…' : '保存配置'}
-          </button>
-        </form>
-        {storeFeedback && (
-          <p
-            role={storeFeedback.type === 'err' ? 'alert' : 'status'}
-            className={`text-xs ${storeFeedback.type === 'err' ? 'text-red-700' : 'text-emerald-700'}`}
-          >
-            {storeFeedback.text}
-          </p>
-        )}
+              <div className="flex items-center justify-between text-xs" style={{ color: 'var(--earth-muted)' }}>
+                <span>{kpi.label}</span>
+                {active && kpi.key !== '' && (
+                  <span style={{ color: 'var(--earth-primary)' }} className="font-medium">
+                    筛选中
+                  </span>
+                )}
+              </div>
+              <div className="mt-1.5 flex items-baseline gap-1.5">
+                <span className="text-2xl font-bold tabular-nums leading-none" style={{ color: kpi.accent }}>
+                  {kpi.count}
+                </span>
+                <span className="text-xs" style={{ color: 'var(--earth-muted)' }}>
+                  张
+                </span>
+              </div>
+              <div className="mt-1.5 text-xs tabular-nums" style={{ color: 'var(--earth-muted)' }}>
+                {kpi.sub}
+              </div>
+            </button>
+          );
+        })}
       </section>
 
-      {/* Batch Creation Form */}
-      <section className="rounded-xl border border-[#dfd9cd] bg-white p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="font-semibold text-base">批量生成兑换码</h2>
-            <p className="text-xs opacity-65 mt-0.5">单次最多生成 500 张，自动采用防混淆字符（不含 0/O/1/I）。</p>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {PRESET_AMOUNTS.map(preset => (
-              <button
-                key={preset}
-                type="button"
-                onClick={() => setAmount(String(preset))}
-                className={`px-2.5 py-1 rounded-md text-xs border transition-colors ${
-                  Number(amount) === preset
-                    ? 'bg-[#53684c] text-white border-[#53684c]'
-                    : 'bg-[#f8f6f0] border-[#dcd5c8] hover:border-[#53684c]'
-                }`}
-              >
-                ¥{preset}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <form onSubmit={handleCreateBatch} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
-          <label className="text-xs font-medium">
-            单张面额（元）
-            <input
-              type="number"
-              min="0.01"
-              max="100000"
-              step="0.01"
-              required
-              value={amount}
-              onChange={e => setAmount(e.target.value)}
-              className={inputCls}
-            />
-          </label>
-          <label className="text-xs font-medium">
-            生成数量（张）
-            <input
-              type="number"
-              min="1"
-              max="500"
-              step="1"
-              required
-              value={count}
-              onChange={e => setCount(e.target.value)}
-              className={inputCls}
-            />
-          </label>
-          <label className="text-xs font-medium">
-            前缀（2–6位字母数字）
-            <input
-              type="text"
-              maxLength={6}
-              value={prefix}
-              onChange={e => setPrefix(e.target.value.toUpperCase())}
-              placeholder="LX"
-              className={inputCls}
-            />
-          </label>
-          <label className="text-xs font-medium">
-            过期时间（选填）
-            <input
-              type="datetime-local"
-              value={expiresAt}
-              onChange={e => setExpiresAt(e.target.value)}
-              className={inputCls}
-            />
-          </label>
-          <label className="text-xs font-medium">
-            批次备注（选填）
-            <input
-              type="text"
-              maxLength={120}
-              value={note}
-              onChange={e => setNote(e.target.value)}
-              placeholder="如：发卡网 50元档"
-              className={inputCls}
-            />
-          </label>
-          <button
-            type="submit"
-            disabled={creating}
-            className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#53684c] hover:bg-[#44573e] text-white px-4 py-2 text-sm font-medium h-[38px] disabled:opacity-50"
-          >
-            {creating ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
-            {creating ? '生成中…' : '立即生成'}
-          </button>
-        </form>
-
-        {createError && (
-          <p role="alert" className="text-sm text-red-700">{createError}</p>
-        )}
-
-        {createdBatch && (
-          <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-3" role="status">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-sm text-emerald-900">
-                <strong>已生成批次 {createdBatch.batchId}</strong> · 共 {createdBatch.count} 张，单张{' '}
-                {formatMoney(createdBatch.amount)}（总面额 {formatMoney(createdBatch.totalAmount)}）
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => void copyText('batch-all', createdBatch.codes.join('\n'))}
-                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-50"
-                >
-                  {copiedKey === 'batch-all' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  {copiedKey === 'batch-all' ? '已复制全部' : '一键复制全部'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    downloadTextFile(
-                      `redemption-${createdBatch.batchId}-${createdBatch.amount}yuan.txt`,
-                      createdBatch.codes.join('\n'),
-                      'text/plain;charset=utf-8',
-                      false,
-                    )
-                  }
-                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-50"
-                >
-                  <Download className="w-3.5 h-3.5" /> 导出 TXT（发卡网）
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const csv = [
-                      '兑换码,面额(元),批次号,过期时间,备注',
-                      ...createdBatch.codes.map(
-                        c => `${c},${createdBatch.amount},${createdBatch.batchId},${createdBatch.expiresAt || '永不过期'},"${createdBatch.note.replace(/"/g, '""')}"`,
-                      ),
-                    ].join('\n');
-                    downloadTextFile(
-                      `redemption-${createdBatch.batchId}.csv`,
-                      csv,
-                      'text/csv;charset=utf-8',
-                      true,
-                    );
-                  }}
-                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-50"
-                >
-                  <Download className="w-3.5 h-3.5" /> 导出 CSV
-                </button>
-              </div>
-            </div>
-            <textarea
-              readOnly
-              rows={Math.min(8, Math.max(3, createdBatch.codes.length))}
-              value={createdBatch.codes.join('\n')}
-              className="w-full rounded-lg border border-emerald-200 bg-white p-2.5 font-mono text-xs text-zinc-800"
-            />
-          </div>
-        )}
-      </section>
-
-      {/* Filter Toolbar */}
-      <form
-        className="flex flex-wrap items-end gap-3 rounded-xl border border-[#dfd9cd] bg-white p-4"
-        onSubmit={e => {
-          e.preventDefault();
-          setPage(1);
-          setSearch(searchDraft.trim());
-        }}
-      >
-        <label className="text-xs font-medium">
-          状态筛选
+      {/* Single-Row Filter & Export Toolbar */}
+      <section className="rounded-xl p-3 flex flex-wrap items-center gap-2.5" style={cardStyle}>
+        <form
+          className="flex flex-1 flex-wrap items-center gap-2.5 min-w-[260px]"
+          onSubmit={e => {
+            e.preventDefault();
+            setPage(1);
+            setSearch(searchDraft.trim());
+          }}
+        >
           <select
             aria-label="状态筛选"
             value={statusFilter}
@@ -512,113 +482,223 @@ export default function RedemptionCodesPage() {
               setStatusFilter(e.target.value);
               setPage(1);
             }}
-            className={inputCls}
+            className={`${controlCls} w-[118px] cursor-pointer`}
+            style={controlStyle}
           >
             <option value="">全部状态</option>
             <option value="unused">未使用</option>
             <option value="used">已兑换</option>
-            <option value="expired">已过期</option>
             <option value="void">已作废</option>
+            {(summary?.expiredCount ?? 0) > 0 && <option value="expired">已过期</option>}
           </select>
-        </label>
-        <label className="text-xs font-medium flex-1 min-w-[200px]">
-          关键词搜索
-          <div className="relative mt-1">
-            <Search className="w-4 h-4 opacity-45 absolute left-3 top-2.5 pointer-events-none" />
+
+          <div className="relative flex-1 min-w-[200px]">
+            <Search
+              className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              style={{ color: 'var(--earth-subtle)' }}
+            />
             <input
               type="text"
               value={searchDraft}
               onChange={e => setSearchDraft(e.target.value)}
-              placeholder="搜索兑换码、批次号、备注或兑换用户邮箱…"
-              className="block w-full border border-[#d6d0c4] bg-white rounded-lg pl-9 pr-3 py-2 text-sm"
+              placeholder="搜索兑换码、批次号、备注或邮箱…"
+              className={`${controlCls} w-full pl-9`}
+              style={controlStyle}
             />
           </div>
-        </label>
-        <button
-          type="submit"
-          className="rounded-lg bg-[#53684c] text-white px-4 py-2 text-sm font-medium h-[38px]"
-        >
-          查询
-        </button>
-        <button
-          type="button"
-          disabled={exportingUnused}
-          onClick={() => void handleExportUnusedTxt()}
-          title="仅导出当前筛选条件下未使用且未过期的兑换码（一行一个，无 BOM，可直接导入链动小铺）"
-          className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 px-3.5 py-2 text-sm font-medium h-[38px] disabled:opacity-50"
-        >
-          {exportingUnused ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-          {batchIdFilter ? `导出批次 ${batchIdFilter} 未用 TXT` : '导出未用卡密 TXT'}
-        </button>
-        {(statusFilter || search || batchIdFilter) && (
-          <button
-            type="button"
-            onClick={() => {
-              setStatusFilter('');
-              setSearchDraft('');
-              setSearch('');
-              setBatchIdFilter('');
-              setPage(1);
-            }}
-            className="rounded-lg border border-[#d6d0c4] px-3.5 py-2 text-sm h-[38px]"
-          >
-            清空筛选
-          </button>
-        )}
-        {batchIdFilter && (
-          <button
-            type="button"
-            disabled={voidingBatch}
-            onClick={() => void handleVoidBatch(batchIdFilter)}
-            className="inline-flex items-center gap-1 rounded-lg border border-red-300 bg-red-50 text-red-700 px-3.5 py-2 text-sm h-[38px] disabled:opacity-50"
-          >
-            <Ban className="w-3.5 h-3.5" />
-            作废批次 {batchIdFilter} 未用码
-          </button>
-        )}
-      </form>
 
-      {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+          <button
+            type="submit"
+            className={`${controlCls} px-4 font-medium cursor-pointer hover:brightness-105`}
+            style={primaryBtnStyle}
+          >
+            查询
+          </button>
+        </form>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {batchIdFilter && (
+            <button
+              type="button"
+              onClick={() => {
+                setBatchIdFilter('');
+                setPage(1);
+              }}
+              className="h-[38px] inline-flex items-center gap-1 rounded-lg px-2.5 text-xs font-medium cursor-pointer border"
+              style={{
+                background: 'var(--earth-primary-soft)',
+                color: 'var(--earth-primary)',
+                borderColor: 'color-mix(in srgb, var(--earth-primary) 28%, transparent)',
+              }}
+            >
+              批次 {batchIdFilter}
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+
+          {batchIdFilter && (
+            <button
+              type="button"
+              disabled={voidingBatch}
+              onClick={() => void handleVoidBatch(batchIdFilter)}
+              className="h-[38px] inline-flex items-center gap-1 rounded-lg px-3 text-xs font-medium border border-red-300/60 bg-red-500/10 text-red-600 hover:bg-red-500/15 disabled:opacity-50 cursor-pointer"
+            >
+              <Ban className="w-3.5 h-3.5" />
+              作废本批未用
+            </button>
+          )}
+
+          {(statusFilter || search || batchIdFilter) && (
+            <button
+              type="button"
+              onClick={() => {
+                setStatusFilter('');
+                setSearchDraft('');
+                setSearch('');
+                setBatchIdFilter('');
+                setPage(1);
+              }}
+              className={`${controlCls} px-3 text-xs font-medium cursor-pointer`}
+              style={controlStyle}
+            >
+              重置
+            </button>
+          )}
+
+          <button
+            type="button"
+            disabled={exportingUnused}
+            onClick={() => void handleExportUnusedTxt()}
+            title="导出当前筛选下所有未使用兑换码（一行一个，可直接导入发卡网）"
+            className="h-[38px] inline-flex items-center gap-1.5 rounded-lg px-3.5 text-sm font-medium border cursor-pointer disabled:opacity-50"
+            style={{
+              color: '#059669',
+              background: 'rgba(16, 185, 129, 0.1)',
+              borderColor: 'rgba(16, 185, 129, 0.28)',
+            }}
+          >
+            {exportingUnused ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+            导出未用 TXT
+          </button>
+        </div>
+      </section>
+
+      {/* Batch selection bar */}
+      {selectedIds.length > 0 && (
+        <div
+          className="rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+          style={{
+            background: 'var(--earth-primary-soft)',
+            border: '1px solid color-mix(in srgb, var(--earth-primary) 26%, transparent)',
+            color: 'var(--earth-ink)',
+          }}
+        >
+          <span>
+            已勾选 <strong>{selectedIds.length}</strong> 张
+            {selectedUnusedIds.length < selectedIds.length && `（含 ${selectedUnusedIds.length} 张未使用）`}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void copyText('sel-all', selectedItems.map(i => i.code).join('\n'))}
+              className="h-7 inline-flex items-center gap-1 rounded-md px-2.5 font-medium border cursor-pointer"
+              style={controlStyle}
+            >
+              {copiedKey === 'sel-all' ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+              {copiedKey === 'sel-all' ? '已复制' : '复制卡密'}
+            </button>
+            <button
+              type="button"
+              disabled={!selectedUnusedIds.length || voidingBatch}
+              onClick={() => void handleVoidSelected()}
+              className="h-7 inline-flex items-center gap-1 rounded-md px-2.5 font-medium border border-red-300/60 bg-red-500/10 text-red-600 disabled:opacity-40 cursor-pointer"
+            >
+              <Ban className="w-3 h-3" />
+              批量作废
+            </button>
+          </div>
+        </div>
+      )}
+
+      {error && (
+        <p role="alert" className="text-sm rounded-lg px-3 py-2 border border-red-300/50 bg-red-500/10 text-red-600">
+          {error}
+        </p>
+      )}
 
       {/* Table */}
-      <div className="overflow-x-auto rounded-xl border border-[#dfd9cd] bg-white">
-        <table className="w-full text-sm text-left min-w-[900px]">
-          <thead className="bg-black/[0.03] text-xs uppercase tracking-wide opacity-75">
+      <div className="overflow-x-auto rounded-xl" style={cardStyle}>
+        <table className="w-full text-sm text-left min-w-[880px]">
+          <thead
+            className="text-xs font-semibold"
+            style={{
+              background: 'var(--earth-surface-soft)',
+              color: 'var(--earth-muted)',
+              borderBottom: '1px solid var(--earth-line)',
+            }}
+          >
             <tr>
-              <th className="p-3">兑换码 / 批次</th>
-              <th className="p-3">面额</th>
-              <th className="p-3">状态</th>
-              <th className="p-3">备注 / 过期时间</th>
-              <th className="p-3">兑换人 / 核销时间</th>
-              <th className="p-3 text-right">操作</th>
+              <th className="py-3 pl-4 pr-2 w-10">
+                <input
+                  type="checkbox"
+                  aria-label="全选本页兑换码"
+                  checked={allChecked}
+                  onChange={toggleSelectAll}
+                  className="cursor-pointer accent-indigo-600"
+                />
+              </th>
+              <th className="py-3 px-3">兑换码 / 批次</th>
+              <th className="py-3 px-3">面额</th>
+              <th className="py-3 px-3">状态</th>
+              <th className="py-3 px-3">备注</th>
+              <th className="py-3 px-3">兑换人 / 核销时间</th>
+              <th className="py-3 pl-3 pr-4 text-right">操作</th>
             </tr>
           </thead>
           <tbody>
             {!loading &&
               items.map(item => {
                 const badge = STATUS_META[item.displayStatus];
+                const checked = selectedIds.includes(item.id);
                 return (
-                  <tr key={item.id} className="border-t border-[#ece7dc] hover:bg-black/[0.015] align-top">
-                    <td className="p-3">
+                  <tr
+                    key={item.id}
+                    className="transition-colors hover:bg-black/[0.025]"
+                    style={{ borderTop: '1px solid var(--earth-line)' }}
+                  >
+                    <td className="py-2.5 pl-4 pr-2 align-middle">
+                      <input
+                        type="checkbox"
+                        aria-label={`选择 ${item.code}`}
+                        checked={checked}
+                        onChange={() => toggleSelectOne(item.id)}
+                        className="cursor-pointer accent-indigo-600"
+                      />
+                    </td>
+                    <td className="py-2.5 px-3">
                       <div className="flex items-center gap-1.5">
-                        <code className="font-mono font-semibold text-[13px]">{item.code}</code>
+                        <code className="font-mono font-semibold text-[13px]" style={{ color: 'var(--earth-ink)' }}>
+                          {item.code}
+                        </code>
                         <button
                           type="button"
                           onClick={() => void copyText(`row-${item.id}`, item.code)}
-                          className="p-1 rounded hover:bg-black/5 opacity-60 hover:opacity-100"
+                          className="p-1 rounded hover:bg-black/5 cursor-pointer"
+                          style={{ color: 'var(--earth-muted)' }}
                           title="复制兑换码"
                         >
                           {copiedKey === `row-${item.id}` ? (
-                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                            <Check className="w-3.5 h-3.5 text-emerald-500" />
                           ) : (
                             <Copy className="w-3.5 h-3.5" />
                           )}
                         </button>
                       </div>
-                      <div className="mt-1 flex items-center gap-2 text-xs opacity-60">
+                      <div className="mt-0.5 flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--earth-muted)' }}>
                         <button
                           type="button"
-                          className="underline underline-offset-2 hover:text-[#53684c]"
+                          className="hover:underline cursor-pointer"
+                          style={{ color: 'var(--earth-primary)' }}
                           onClick={() => {
                             setBatchIdFilter(item.batchId);
                             setPage(1);
@@ -630,49 +710,56 @@ export default function RedemptionCodesPage() {
                         <span>· {formatBeijingTime(item.createdAt)}</span>
                       </div>
                     </td>
-                    <td className="p-3 font-semibold tabular-nums whitespace-nowrap">
+                    <td className="py-2.5 px-3 font-semibold tabular-nums whitespace-nowrap">
                       {formatMoney(item.amount)}
                     </td>
-                    <td className="p-3 whitespace-nowrap">
-                      <span className={`inline-block px-2 py-0.5 text-xs font-medium rounded-full border ${badge.cls}`}>
+                    <td className="py-2.5 px-3 whitespace-nowrap">
+                      <span
+                        className="inline-block px-2 py-0.5 text-xs font-medium rounded-full border"
+                        style={badge.style}
+                      >
                         {badge.label}
                       </span>
                     </td>
-                    <td className="p-3 text-xs space-y-1">
-                      <div>{item.note || <span className="opacity-45">—</span>}</div>
-                      <div className="opacity-60">
-                        {item.expiresAt ? `截止 ${formatBeijingTime(item.expiresAt)}` : '永久有效'}
-                      </div>
+                    <td className="py-2.5 px-3 text-xs" style={{ color: 'var(--earth-muted)' }}>
+                      <div>{item.note || '—'}</div>
+                      {item.expiresAt && (
+                        <div className="text-[11px] opacity-75 mt-0.5">
+                          历史截止 {formatBeijingTime(item.expiresAt)}
+                        </div>
+                      )}
                     </td>
-                    <td className="p-3 text-xs space-y-1">
+                    <td className="py-2.5 px-3 text-xs">
                       {item.redeemedBy ? (
-                        <>
-                          <div className="font-medium">
+                        <div>
+                          <div className="font-medium" style={{ color: 'var(--earth-ink)' }}>
                             {item.redeemedByUsername || '用户'} #{item.redeemedBy}
                             {item.redeemedByEmail ? ` (${item.redeemedByEmail})` : ''}
                           </div>
-                          <div className="opacity-65">
+                          <div className="mt-0.5" style={{ color: 'var(--earth-muted)' }}>
                             {item.redeemedAt ? formatBeijingTime(item.redeemedAt) : ''}
                             {item.fundLedgerEntryId ? ` · 流水 #${item.fundLedgerEntryId}` : ''}
                           </div>
-                        </>
+                        </div>
                       ) : (
-                        <span className="opacity-45">—</span>
+                        <span style={{ color: 'var(--earth-subtle)' }}>—</span>
                       )}
                     </td>
-                    <td className="p-3 text-right whitespace-nowrap">
+                    <td className="py-2.5 pl-3 pr-4 text-right whitespace-nowrap">
                       {item.status === 'unused' ? (
                         <button
                           type="button"
                           disabled={voidingId === item.id}
                           onClick={() => void handleVoidSingle(item.id, item.code)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-2.5 py-1 text-xs text-red-700 hover:bg-red-50 disabled:opacity-40"
+                          className="inline-flex items-center gap-1 rounded-md border border-red-300/60 bg-red-500/5 px-2.5 py-1 text-xs font-medium text-red-600 hover:bg-red-500/15 disabled:opacity-40 cursor-pointer"
                         >
                           <Ban className="w-3 h-3" />
                           {voidingId === item.id ? '作废中…' : '作废'}
                         </button>
                       ) : (
-                        <span className="text-xs opacity-40">—</span>
+                        <span className="text-xs" style={{ color: 'var(--earth-subtle)' }}>
+                          —
+                        </span>
                       )}
                     </td>
                   </tr>
@@ -680,30 +767,401 @@ export default function RedemptionCodesPage() {
               })}
           </tbody>
         </table>
-        {loading && <p className="p-8 text-center text-sm opacity-65">正在加载兑换码…</p>}
-        {!loading && items.length === 0 && <p className="p-8 text-center text-sm opacity-65">暂无符合条件的兑换码</p>}
+
+        {loading && (
+          <p className="py-12 text-center text-sm" style={{ color: 'var(--earth-muted)' }}>
+            正在加载兑换码…
+          </p>
+        )}
+        {!loading && items.length === 0 && (
+          <div className="py-14 text-center space-y-3">
+            <p className="text-sm" style={{ color: 'var(--earth-muted)' }}>
+              暂无符合条件的兑换码
+            </p>
+            {!statusFilter && !search && !batchIdFilter && (
+              <button
+                type="button"
+                onClick={() => {
+                  setCreateError('');
+                  setCreatedBatch(null);
+                  setShowCreateModal(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold cursor-pointer"
+                style={primaryBtnStyle}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                生成第一批兑换码
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Pagination */}
-      <div className="flex items-center justify-end gap-3 text-sm">
-        <span className="opacity-70">共 {total} 条 · 第 {page} 页</span>
-        <button
-          type="button"
-          disabled={loading || page <= 1}
-          onClick={() => setPage(p => p - 1)}
-          className="border border-[#d6d0c4] bg-white rounded-lg px-3 py-1.5 disabled:opacity-40"
-        >
-          上一页
-        </button>
-        <button
-          type="button"
-          disabled={loading || page * 30 >= total}
-          onClick={() => setPage(p => p + 1)}
-          className="border border-[#d6d0c4] bg-white rounded-lg px-3 py-1.5 disabled:opacity-40"
-        >
-          下一页
-        </button>
+      <div className="flex flex-wrap items-center justify-between gap-3 text-xs" style={{ color: 'var(--earth-muted)' }}>
+        <span>
+          本页 {items.length} 条（未使用 {unusedItemsOnPage.length} 条）· 共 {total} 条
+        </span>
+        <div className="flex items-center gap-2">
+          <span>
+            第 {page} / {totalPages} 页
+          </span>
+          <button
+            type="button"
+            disabled={loading || page <= 1}
+            onClick={() => setPage(p => p - 1)}
+            className="h-8 rounded-lg px-3 font-medium disabled:opacity-40 cursor-pointer"
+            style={controlStyle}
+          >
+            上一页
+          </button>
+          <button
+            type="button"
+            disabled={loading || page * 30 >= total}
+            onClick={() => setPage(p => p + 1)}
+            className="h-8 rounded-lg px-3 font-medium disabled:opacity-40 cursor-pointer"
+            style={controlStyle}
+          >
+            下一页
+          </button>
+        </div>
       </div>
+
+      {/* Modal 1: Batch Create Redemption Codes (No Expiry) */}
+      {showCreateModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4"
+          onMouseDown={e => {
+            if (e.target === e.currentTarget) setShowCreateModal(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="批量生成兑换码"
+            className="w-full max-w-[560px] rounded-2xl p-6 space-y-5 shadow-2xl"
+            style={cardStyle}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold" style={{ color: 'var(--earth-ink)' }}>
+                  批量生成兑换码
+                </h2>
+                <p className="text-xs mt-1" style={{ color: 'var(--earth-muted)' }}>
+                  单次最多 500 张，防混淆字符集（不含 0/O/1/I），<strong>每码限用一次 · 永久有效</strong>。
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(false)}
+                className="p-1.5 rounded-lg hover:bg-black/5 cursor-pointer"
+                style={{ color: 'var(--earth-muted)' }}
+                aria-label="关闭弹窗"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateBatch} className="space-y-4">
+              <div>
+                <div className="text-xs font-medium mb-2" style={{ color: 'var(--earth-muted)' }}>
+                  快捷面额
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {PRESET_AMOUNTS.map(preset => {
+                    const active = Number(amount) === preset;
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setAmount(String(preset))}
+                        className="h-8 px-3 rounded-lg text-xs font-semibold border cursor-pointer transition-colors"
+                        style={
+                          active
+                            ? primaryBtnStyle
+                            : {
+                                background: 'var(--earth-surface-soft)',
+                                borderColor: 'var(--earth-line)',
+                                color: 'var(--earth-ink)',
+                              }
+                        }
+                      >
+                        ¥{preset}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <label className="text-xs font-medium space-y-1.5" style={{ color: 'var(--earth-ink)' }}>
+                  <span>单张面额（元）</span>
+                  <input
+                    type="number"
+                    min="0.01"
+                    max="100000"
+                    step="0.01"
+                    required
+                    value={amount}
+                    onChange={e => setAmount(e.target.value)}
+                    className={`${controlCls} w-full`}
+                    style={controlStyle}
+                  />
+                </label>
+                <label className="text-xs font-medium space-y-1.5" style={{ color: 'var(--earth-ink)' }}>
+                  <span>生成数量（张）</span>
+                  <input
+                    type="number"
+                    min="1"
+                    max="500"
+                    step="1"
+                    required
+                    value={count}
+                    onChange={e => setCount(e.target.value)}
+                    className={`${controlCls} w-full`}
+                    style={controlStyle}
+                  />
+                </label>
+                <label className="text-xs font-medium space-y-1.5" style={{ color: 'var(--earth-ink)' }}>
+                  <span>前缀（2–6位）</span>
+                  <input
+                    type="text"
+                    maxLength={6}
+                    value={prefix}
+                    onChange={e => setPrefix(e.target.value.toUpperCase())}
+                    placeholder="LX"
+                    className={`${controlCls} w-full font-mono`}
+                    style={controlStyle}
+                  />
+                </label>
+              </div>
+
+              <label className="block text-xs font-medium space-y-1.5" style={{ color: 'var(--earth-ink)' }}>
+                <span>批次备注（选填）</span>
+                <input
+                  type="text"
+                  maxLength={120}
+                  value={note}
+                  onChange={e => setNote(e.target.value)}
+                  placeholder="如：发卡网 50元档"
+                  className={`${controlCls} w-full`}
+                  style={controlStyle}
+                />
+              </label>
+
+              {createError && (
+                <p role="alert" className="text-xs text-red-600">
+                  {createError}
+                </p>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowCreateModal(false)}
+                  className={`${controlCls} px-4 font-medium cursor-pointer`}
+                  style={controlStyle}
+                >
+                  关闭
+                </button>
+                <button
+                  type="submit"
+                  disabled={creating}
+                  className={`${controlCls} inline-flex items-center gap-1.5 px-5 font-semibold cursor-pointer disabled:opacity-50`}
+                  style={primaryBtnStyle}
+                >
+                  {creating ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
+                  {creating ? '生成中…' : '立即生成'}
+                </button>
+              </div>
+            </form>
+
+            {createdBatch && (
+              <div
+                className="rounded-xl p-4 space-y-3 border"
+                style={{
+                  background: 'rgba(16, 185, 129, 0.08)',
+                  borderColor: 'rgba(16, 185, 129, 0.28)',
+                }}
+                role="status"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div style={{ color: 'var(--earth-ink)' }}>
+                    <strong>已生成 {createdBatch.batchId}</strong> · {createdBatch.count} 张 ×{' '}
+                    {formatMoney(createdBatch.amount)}（总 {formatMoney(createdBatch.totalAmount)}）
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void copyText('batch-all', createdBatch.codes.join('\n'))}
+                      className="h-7 inline-flex items-center gap-1 rounded-md px-2.5 font-medium border cursor-pointer"
+                      style={controlStyle}
+                    >
+                      {copiedKey === 'batch-all' ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                      {copiedKey === 'batch-all' ? '已复制' : '复制全部'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadTextFile(
+                          `redemption-${createdBatch.batchId}-${createdBatch.amount}yuan.txt`,
+                          createdBatch.codes.join('\n'),
+                          'text/plain;charset=utf-8',
+                          false,
+                        )
+                      }
+                      className="h-7 inline-flex items-center gap-1 rounded-md px-2.5 font-medium border cursor-pointer"
+                      style={controlStyle}
+                    >
+                      <Download className="w-3 h-3" /> TXT
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const csv = [
+                          '兑换码,面额(元),批次号,规则,备注',
+                          ...createdBatch.codes.map(
+                            c =>
+                              `${c},${createdBatch.amount},${createdBatch.batchId},每码限用一次/永久有效,"${createdBatch.note.replace(/"/g, '""')}"`,
+                          ),
+                        ].join('\n');
+                        downloadTextFile(
+                          `redemption-${createdBatch.batchId}.csv`,
+                          csv,
+                          'text/csv;charset=utf-8',
+                          true,
+                        );
+                      }}
+                      className="h-7 inline-flex items-center gap-1 rounded-md px-2.5 font-medium border cursor-pointer"
+                      style={controlStyle}
+                    >
+                      <Download className="w-3 h-3" /> CSV
+                    </button>
+                  </div>
+                </div>
+                <textarea
+                  readOnly
+                  rows={Math.min(7, Math.max(3, createdBatch.codes.length))}
+                  value={createdBatch.codes.join('\n')}
+                  className="w-full rounded-lg p-2.5 font-mono text-xs outline-none"
+                  style={controlStyle}
+                />
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Modal 2: Storefront Entry Config */}
+      {showStoreModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4"
+          onMouseDown={e => {
+            if (e.target === e.currentTarget) setShowStoreModal(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="发卡店铺入口配置"
+            className="w-full max-w-[520px] rounded-2xl p-6 space-y-4 shadow-2xl"
+            style={cardStyle}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold flex items-center gap-1.5" style={{ color: 'var(--earth-ink)' }}>
+                  <Store className="w-4 h-4" style={{ color: 'var(--earth-primary)' }} />
+                  发卡店铺入口配置
+                </h2>
+                <p className="text-xs mt-1" style={{ color: 'var(--earth-muted)' }}>
+                  填写链动小铺等链接后，用户个人中心将显示「前往购买兑换码」按钮；留空则隐藏。
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowStoreModal(false)}
+                className="p-1.5 rounded-lg hover:bg-black/5 cursor-pointer"
+                style={{ color: 'var(--earth-muted)' }}
+                aria-label="关闭弹窗"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveStoreConfig} className="space-y-3.5">
+              <label className="block text-xs font-medium space-y-1.5" style={{ color: 'var(--earth-ink)' }}>
+                <span>发卡店铺网址（http:// 或 https://）</span>
+                <input
+                  type="url"
+                  maxLength={500}
+                  value={storeUrl}
+                  onChange={e => setStoreUrl(e.target.value)}
+                  placeholder="https://www.ldxp.cn/shop/你的店铺"
+                  className={`${controlCls} w-full`}
+                  style={controlStyle}
+                />
+              </label>
+
+              <label className="block text-xs font-medium space-y-1.5" style={{ color: 'var(--earth-ink)' }}>
+                <span>前台购卡提示语（选填）</span>
+                <input
+                  type="text"
+                  maxLength={300}
+                  value={storeNotice}
+                  onChange={e => setStoreNotice(e.target.value)}
+                  placeholder="付款后自动发码，复制到上方即可充值"
+                  className={`${controlCls} w-full`}
+                  style={controlStyle}
+                />
+              </label>
+
+              {storeFeedback && (
+                <p
+                  role={storeFeedback.type === 'err' ? 'alert' : 'status'}
+                  className={`text-xs ${storeFeedback.type === 'err' ? 'text-red-600' : 'text-emerald-600'}`}
+                >
+                  {storeFeedback.text}
+                </p>
+              )}
+
+              <div className="flex items-center justify-between gap-2 pt-1">
+                {storeUrl.trim() ? (
+                  <a
+                    href={storeUrl.trim()}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-xs font-medium hover:underline"
+                    style={{ color: 'var(--earth-primary)' }}
+                  >
+                    预览链接 <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                ) : (
+                  <span />
+                )}
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowStoreModal(false)}
+                    className={`${controlCls} px-4 font-medium cursor-pointer`}
+                    style={controlStyle}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingStore}
+                    className={`${controlCls} inline-flex items-center gap-1.5 px-5 font-semibold cursor-pointer disabled:opacity-50`}
+                    style={primaryBtnStyle}
+                  >
+                    {savingStore ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                    {savingStore ? '保存中…' : '保存配置'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
