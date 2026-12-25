@@ -1,7 +1,7 @@
 import { ImageThumbnail } from '../components/MediaPreview';
 import { mediaPreviewUrl } from '../utils/mediaPreview';
 import { flushSync } from 'react-dom';
-import { memo, useRef, useState, type MutableRefObject, type PointerEvent, type MouseEvent } from 'react';
+import { memo, useEffect, useRef, useState, type MutableRefObject, type PointerEvent, type MouseEvent } from 'react';
 import { CheckCircle2, Download, Ellipsis, History, Image as ImageIcon, Loader2, Maximize2, Music2, Play, Plus, Replace, RotateCw, Type, Video } from 'lucide-react';
 import { publicCanvasJobMessage } from '../../../shared/generationMessages';
 import { canvasVideoSource, type CanvasNode } from './model';
@@ -50,11 +50,23 @@ const NodeImage = memo(function NodeImage({ src, title, overview, reportSize }: 
 
 const NodeVideo = memo(function NodeVideo({ src, title, overview, reportSize }: NodeMediaProps) {
   const video = useRef<HTMLVideoElement>(null);
-  const poster = mediaPreviewUrl(src, 'poster');
+  const initialPoster = mediaPreviewUrl(src, 'poster');
+  const [posterState,setPosterState]=useState<'initial'|'waiting'|'retry'|'missing'|'recovered'>('initial');
+  const poster = initialPoster && (posterState==='retry' || posterState==='missing' || posterState==='recovered') ? initialPoster+'&coverRetry=1' : initialPoster;
   const [phase, setPhase] = useState<'initial' | 'active' | 'failed'>('initial');
   const cover = Boolean(poster) && phase === 'initial';
   const posterOnly = overview && cover;
-  const measurePoster = (image: HTMLImageElement) => reportSize?.(src, image.naturalWidth, image.naturalHeight, true);
+  useEffect(()=>{
+    if (!cover || posterState!=='waiting' || overview) return;
+    const timer=setTimeout(()=>setPosterState('retry'),2500);
+    return ()=>clearTimeout(timer);
+  },[cover,posterState,overview]);
+  const failedPoster=()=>setPosterState(state=>state==='initial' || state==='waiting'?'waiting':'missing');
+  const measurePoster = (image: HTMLImageElement) => {
+    setPosterState(state=>state==='waiting'?'initial':state==='missing' || state==='retry'?'recovered':state);
+    reportSize?.(src, image.naturalWidth, image.naturalHeight, true);
+  };
+  const unavailable=cover && (posterState==='waiting' || posterState==='retry' || posterState==='missing');
   const measureVideo = () => {
     const player = video.current;
     if (player) reportSize?.(src, player.videoWidth, player.videoHeight);
@@ -74,7 +86,7 @@ const NodeVideo = memo(function NodeVideo({ src, title, overview, reportSize }: 
   };
   return <>
     {posterOnly ? <img src={poster} alt={title} loading="lazy" decoding="async" fetchPriority="low" draggable={false}
-      onLoad={e => measurePoster(e.currentTarget)}/>
+      onError={failedPoster} style={unavailable?{opacity:0}:undefined} onLoad={e => measurePoster(e.currentTarget)}/>
       : <video ref={video} aria-label={title} src={canvasVideoSource(src)} controls={!cover} playsInline
       preload={!overview && src.startsWith('data:video/') ? 'metadata' : 'none'} poster={poster}
       onLoadedMetadata={measureVideo} onResize={measureVideo}
@@ -82,8 +94,11 @@ const NodeVideo = memo(function NodeVideo({ src, title, overview, reportSize }: 
       onPlay={() => setPhase('active')} onError={() => setPhase('failed')}/>}
     {/* Native poster dimensions aren't exposed on HTMLVideoElement. Reuse its
         preview URL without preloading the video stream. */}
-    {cover && !posterOnly && reportSize && <img alt="" src={poster} style={{display:'none'}}
+    {cover && !posterOnly && <img alt="" src={poster} style={{display:'none'}} onError={failedPoster}
       onLoad={e => measurePoster(e.currentTarget)}/>}
+    {unavailable && <div className="studio-poster-unavailable">
+      {posterOnly ? <Video size={40}/> : <span>{posterState!=='missing'?'正在重试加载封面':'暂无封面，点击播放'}</span>}
+    </div>}
     {(cover || phase === 'failed') && <button className={cover ? 'studio-node-play' : 'studio-node-retry'}
       aria-label={`${cover ? '播放视频' : '重试播放'} ${title}`} onPointerDown={event => event.stopPropagation()}
       onClick={event => { event.stopPropagation(); start(); }}>

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import {afterEach, expect, it, vi} from 'vitest';
-import {cleanup, fireEvent, render} from '@testing-library/react';
+import {act, cleanup, fireEvent, render} from '@testing-library/react';
 import CanvasConnections, {connectionPath, connectionPort, prefersVerticalPorts} from '../client/src/canvas/CanvasConnections';
 import CanvasNodeCard, {type CanvasNodeActions} from '../client/src/canvas/CanvasNodeCard';
 import {newNode, type CanvasNode} from '../client/src/canvas/model';
@@ -234,4 +234,25 @@ it('shows a single progress message and preserves partial-result details even wh
   expect(card.getByRole('status').textContent).toBe('部分结果已保留');
   expect(card.queryByRole('progressbar')).toBeNull();
   expect(card.getByRole('button',{name:/下载图片/})).toBeTruthy();
+});
+
+it.each([false,true])('keeps a missing poster playable after one bounded retry (phone %s)',phone=>{
+  vi.useFakeTimers();
+  try {
+    const play=vi.spyOn(HTMLMediaElement.prototype,'play').mockResolvedValue(undefined);
+    const node={...newNode('video',{x:0,y:0}),title:'海风',src:'/api/media/wind'};
+    const card=render(<CanvasNodeCard {...cardProps(node)} phone={phone}/>);
+    const poster=card.container.querySelector('img')!;
+    fireEvent.error(poster);
+    expect(card.getByText('正在重试加载封面')).toBeTruthy();
+    act(()=>vi.advanceTimersByTime(2600));
+    expect(poster.src).toContain('coverRetry=1');
+    fireEvent.error(poster);
+    expect(card.getByText('暂无封面，点击播放')).toBeTruthy();
+    expect(card.container.querySelector('video')!.preload).toBe('none');
+    expect(play).not.toHaveBeenCalled();
+    fireEvent.click(card.getByLabelText('播放视频 海风'));
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(card.queryByText('暂无封面，点击播放')).toBeNull();
+  } finally {vi.useRealTimers();}
 });
