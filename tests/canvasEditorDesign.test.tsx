@@ -68,6 +68,9 @@ it.each([false, true])('keeps add, preview, reorder, and remove actions on the o
   fireEvent.click(screen.getByRole('button', { name: '上传参考图片 / 视频 / 音频' }));
   expect(view.onUploadReferences).toHaveBeenCalledWith('video');
   const chip = screen.getByRole('button', { name: /参考素材 海岸远景/ });
+  const remove = within(chip.parentElement!).getByRole('button', { name: '移除参考 海岸远景' });
+  expect(remove.parentElement).toBe(chip.parentElement);
+  expect(remove.parentElement).toHaveAttribute('data-kind', 'image');
   fireEvent.click(chip);
   expect(chip).toHaveAttribute('aria-expanded', 'true');
   const row = within(chip.parentElement!);

@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -78,6 +79,40 @@ it('serves full-size mobile and desktop images, thumbnails and authenticated ori
   expect(thumb.status).toBe(200);
   expect(fs.existsSync(file)).toBe(false);
   expect((await sharp(Buffer.from(await thumb.arrayBuffer())).metadata()).format).toBe('webp');
+});
+it('bypasses an offline Worker for authorized image reads and rejects a mismatched CDN digest',async()=>{
+  vi.stubEnv('R2_WORKER_URL','https://worker.invalid');
+  vi.stubEnv('R2_WORKER_SECRET','a'.repeat(32));
+  const {key,url,download,file}=fixture();
+  const digest=createHash('sha256').update(png).digest('hex');
+  sqlite.prepare('INSERT INTO r2_edge_objects(path,object_key,bucket,prefix,mime,private,size,digest) VALUES(?,?,?, ?,?,0,?,?)')
+    .run(key,key,'example/history','','image/png',png.length,digest);
+  sqlite.prepare('INSERT INTO r2_verified_files(relative_path,public_url,bucket_id,size_bytes,digest) VALUES(?,?,8,?,?)')
+    .run(key,'https://public.invalid/'+key,png.length,digest);
+  buckets.mockReturnValue([bucket]);
+  let probes=0,originReads=0;
+  vi.stubGlobal('fetch',async(target:string,init:RequestInit={})=>{
+    if (target.startsWith('https://worker.invalid/')) {
+      probes++;
+      return new Response(null,{status:503});
+    }
+    if (target.startsWith('https://public.invalid/')) {
+      const changed=Buffer.from(png); changed[changed.length-1]^=1;
+      return new Response(changed,{headers:{'content-length':String(png.length)}});
+    }
+    expect(init.method ?? 'GET').toBe('GET');
+    originReads++;
+    return full();
+  });
+  for (const target of [base+url,download]) {
+    const reply=await request(target,{headers:headers(),redirect:'manual'});
+    expect(reply.status).toBe(200);
+    expect(Buffer.from(await reply.arrayBuffer())).toEqual(png);
+  }
+  expect(probes).toBeGreaterThan(0);
+  expect(originReads).toBe(1);
+  expect(fs.readFileSync(file)).toEqual(png);
+  vi.unstubAllEnvs();
 });
 it('repairs missing mapping from signed origin only after matching verified public bytes',async()=>{
   const {download,key,file}=fixture(false);

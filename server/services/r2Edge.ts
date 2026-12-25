@@ -5,6 +5,11 @@ import { r2Session, type EdgeBucket } from './r2Session.js';
 import * as storage from './r2StorageService.js';
 import { edgeTransport, mediaFetch } from './mediaTransport.js';
 
+import { registerLocalTask } from './r2LocalTasks.js';
+import { readDiskCapacity } from './diskCapacity.js';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+
 const MB = 1024**2;
 const limits = {video: 1024*MB, image: 40*MB, audio: 150*MB};
 type Kind = keyof typeof limits;
@@ -24,6 +29,11 @@ function settings() {
   if (!/^https:\/\/[a-z0-9.-]+$/i.test(url) || secret.length<32) throw Error('已启用 R2，尚未配置直传 Worker，已停止本地存储');
   return {url,secret};
 }
+export class WorkerUnavailable extends Error {}
+export async function checkFallbackSpace(bytes:number) {
+  if ((await readDiskCapacity()).free < bytes+256*MB) throw Error('成品暂存空间不足，保留原任务等待保存');
+}
+
 let readiness:{fingerprint:string;until:number;pending:Promise<void>}|undefined;
 type ProposedBucket = EdgeBucket & {replaces?:number};
 const bucketName=(b:EdgeBucket)=>b.accountId+'/'+b.bucket;
@@ -83,8 +93,16 @@ export async function requireStorageReady(change?:{target?:ProposedBucket;enable
     try {
       const res=await fetch(url+'/ready',{method:'POST',body,headers:{'X-Job-Signature':sign(body)},
         redirect:'error',signal:AbortSignal.timeout(8000)});
+      if (!change && (res.status===429 || res.status===503 || res.status===504 || (res.status>=500 && !res.headers.get('content-type')?.includes('application/json')))) {
+        await res.body?.cancel();
+        throw new WorkerUnavailable('R2 Worker HTTP '+res.status);
+      }
       if (res.ok && (await res.json() as any).proof===sign('ready-v2:'+id)) return;
-    } catch { /* Do not expose endpoint details or transfer credentials to clients. */ }
+    } catch (error) {
+      if (!change && readiness?.fingerprint===fingerprint) readiness=undefined;
+      if (error instanceof WorkerUnavailable) throw error;
+      if (!(error instanceof SyntaxError)) throw new WorkerUnavailable('R2 Worker 连接暂不可用');
+    }
     if (!change && readiness?.fingerprint===fingerprint) readiness=undefined;
     throw Error('R2 直传服务未就绪，请检查 Worker 地址、签名和版本');
   })();
@@ -158,7 +176,7 @@ function index(job:Destination,result:Receipt,logical:string|null,alias?:string,
   return path;
 }
 
-type Transfer = {kind:Kind; identity:string; prefix:string; privatePath?:string; max?:number; validateAudio?:boolean};
+type Transfer = {kind:Kind; identity:string; prefix:string; privatePath?:string; max?:number; validateAudio?:boolean; fallback?:()=>Promise<string>};
 function transferIdentity({kind,identity,privatePath}:Pick<Transfer,'kind'|'identity'|'privatePath'>) {
   return hash(JSON.stringify([kind,identity,privatePath]));
 }
@@ -176,13 +194,29 @@ export async function transferMedia(options:Transfer, download:(()=>Promise<unkn
   const logical=transferIdentity(options);
   const old=()=> (sqlite.prepare('SELECT path FROM r2_edge_objects WHERE logical=?').get(logical) as {path:string}|undefined)?.path;
   if (active.has(logical)) return active.get(logical)!;
+  // Provider adapters can wrap transport exceptions (e.g. V6K 307). Track the
+  // Worker failure separately, never infer storage failure from provider text.
+  let unavailable:string|undefined;
+  async function send(url:string,init:RequestInit) {
+    let res:Response;
+    try { res=await fetch(url,init); }
+    catch (error) { unavailable='network'; throw error; }
+    if (res.status===429 || res.status>=500) {
+      // Worker returns structured 502 for validation, integrity and auth failures.
+      const detail=res.status===502 && /application\/json/i.test(res.headers.get('content-type') || '')
+        ? await res.clone().json().catch(()=>null) as any : null;
+      if (!detail || detail.error==='edge transfer failed' || /^R2 \w+ HTTP (429|5\d\d)$/.test(detail.error))
+        unavailable=String(res.status)+(detail?.error?' '+detail.error:'');
+    }
+    return res;
+  }
   const start=async()=>{
     const {url}=settings();
     storage.ensureR2StorageTable();
     const exists=old();
     if (exists) return exists;
     const bucket=privatePath?null:storage.selectWritableR2Bucket(Buffer.isBuffer(download)?download.length:0);
-    if (!privatePath && !bucket) throw Error('R2 没有可写存储桶');
+    if (!privatePath && !bucket) { unavailable='capacity'; throw Error('R2 没有可写存储桶'); }
     const id=randomUUID();
     const job:Destination={id,stem:prefix+'_'+id,kind,max:options.max || limits[kind],private:!!privatePath,
       bucket:bucket?bucket.accountId+'/'+bucket.bucket:'',prefix:bucket?.keyPrefix?bucket.keyPrefix+'/':'',cdn:bucket?.publicBaseUrl || ''};
@@ -195,7 +229,7 @@ export async function transferMedia(options:Transfer, download:(()=>Promise<unkn
     if (Buffer.isBuffer(download)) {
       // Inline-only providers have already returned this data in the generation response.
       const grant=ticket({...job,session,action:'upload',until:Date.now()+300_000,size:download.length,digest:hash(download)});
-      const res=await fetch(url+'/upload',{method:'PUT',body:new Uint8Array(download),headers:{'X-Upload-Ticket':grant},
+      const res=await send(url+'/upload',{method:'PUT',body:new Uint8Array(download),headers:{'X-Upload-Ticket':grant},
         redirect:'error',signal:AbortSignal.timeout(300_000)});
       const result=await res.json() as any;
       if (!res.ok) throw storageError(result.error || String(res.status));
@@ -207,7 +241,7 @@ export async function transferMedia(options:Transfer, download:(()=>Promise<unkn
         const authorization=new Headers(init?.headers).get('authorization') || undefined;
         const body=JSON.stringify({...job,session,action:'ingest',until:Date.now()+90_000,mp3:kind==='audio',validateAudio:options.validateAudio,
           source,authorization,redirect:init?.redirect || 'follow'});
-        const res=await fetch(url+'/ingest',{method:'POST',redirect:'error',body,
+        const res=await send(url+'/ingest',{method:'POST',redirect:'error',body,
           headers:{'Content-Type':'application/json','X-Job-Signature':sign(body)},signal:options.validateAudio?AbortSignal.timeout(240_000):init?.signal || AbortSignal.timeout(300_000)});
         if (!/application\/json/i.test(res.headers.get('content-type') || '')) {
           await res.body?.cancel();
@@ -232,13 +266,63 @@ export async function transferMedia(options:Transfer, download:(()=>Promise<unkn
     const verified=receipt;
     return sqlite.transaction(()=>old() || index(job,verified,logical,privatePath,bucket)).immediate();
   };
-  const work=start().finally(()=>active.delete(logical));
+  const work=start().catch(async error=>{
+    if (!unavailable || !options.fallback || privatePath) throw error;
+    const saved=old();
+    if (saved) return saved;
+    console.warn('[r2] Worker unavailable, saving original locally',kind,unavailable,logical.slice(0,12));
+    await checkFallbackSpace(Buffer.isBuffer(download)?download.length:options.max || limits[kind]);
+    const key=await options.fallback().catch(reason=>{
+      const detail=reason instanceof Error?reason.message:'本地写入失败';
+      throw Error('R2 Worker '+unavailable+'，本地保存失败：'+detail,{cause:reason});
+    });
+    if (storage.getR2Config().enabled && storage.getR2Config().storeUploads)
+      registerLocalTask(path.resolve('data',key),key,'retry');
+    return key;
+  }).finally(()=>active.delete(logical));
   active.set(logical,work);
   return work;
 }
 
+export async function localResultImage(prefix:string,bytes:Buffer) {
+  if (!/^(?:[\w-]+\/)*[\w-]+$/.test(prefix) || !bytes.length || bytes.length>limits.image) throw Error('图片文件无效');
+  const sharp=(await import('sharp')).default;
+  const img=sharp(bytes,{failOn:'warning'});
+  const {format}=await img.metadata();
+  if (!['jpeg','png','webp','gif','heif','tiff'].includes(format)) throw Error('图片格式无效');
+  await img.resize(32,32,{withoutEnlargement:true}).toBuffer();
+  const key='uploads/'+prefix+'_'+randomUUID()+'.'+(format==='heif'?'avif':format);
+  const file=path.resolve('data',key);
+  await fs.mkdir(path.dirname(file),{recursive:true});
+  try {
+    await fs.writeFile(file+'.part',bytes,{flag:'wx'});
+    await fs.rename(file+'.part',file);
+  } finally { await fs.rm(file+'.part',{force:true}); }
+  return key;
+}
+
+async function originalBytes(source:string|Buffer,headers:HeadersInit) {
+  if (Buffer.isBuffer(source)) return source;
+  const signal=AbortSignal.timeout(60000);
+  if (!new Headers(headers).has('authorization'))
+    return (await import('./publicImageDownload.js')).downloadPublicReferenceImage(source,signal,limits.image);
+  const res=await fetch(source,{headers,signal,redirect:'error'});
+  if (res.status!==200 || !res.body || res.headers.has('content-range')) {
+    await res.body?.cancel(); throw Error('原图下载异常 HTTP '+res.status);
+  }
+  const chunks:Buffer[]=[];
+  let size=0;
+  for await (const chunk of res.body as any) {
+    size+=chunk.length;
+    if (size>limits.image) throw Error('原图过大');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
 export async function transferImage(prefix:string,source:string|Buffer,headers:HeadersInit={}) {
-  return '/'+await transferMedia({kind:'image',identity:prefix,prefix:'uploads/'+prefix},
+  return '/'+await transferMedia({kind:'image',identity:prefix,prefix:'uploads/'+prefix,
+    fallback:async()=>localResultImage(prefix,await originalBytes(source,headers))},
     Buffer.isBuffer(source)?source:async()=>{
       const res=await mediaFetch(source,{headers,signal:AbortSignal.timeout(180_000)});
       if (!res.ok) throw Error('图片直存时上游返回 HTTP '+res.status);

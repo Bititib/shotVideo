@@ -502,7 +502,7 @@
     color: var(--editor-title) !important;
   }
   & .studio-attachment .studio-asset-chip { height: 44px; gap: 6px; padding: 2px; }
-  & .studio-attachment:is(:hover, [data-open], [data-highlight]) .studio-asset-chip { padding: 2px 4px 2px 2px; }
+  & .studio-attachment:not([data-kind="image"]):is(:hover, [data-open], [data-highlight]) .studio-asset-chip { padding: 2px 4px 2px 2px; }
   & .studio-attachment .studio-chip-locate,
   & .studio-attachment .studio-chip-remove {
     align-self: center;
@@ -523,6 +523,35 @@
     background: color-mix(in srgb, var(--editor-bg) 72%, transparent);
     color: var(--editor-title) !important;
   }
+  /* Keep the thumbnail stationary when hovering or moving focus. */
+  & .studio-attachment[data-kind="image"] {
+    & .studio-chip-remove {
+      position: absolute;
+      top: 0;
+      right: 0;
+      z-index: 2;
+      display: grid;
+      width: 24px;
+      height: 24px;
+      min-width: 0;
+      min-height: 0;
+      padding: 0;
+      border-radius: 50%;
+      background: transparent;
+      color: white !important;
+      touch-action: manipulation;
+    }
+    & .studio-chip-remove::before {
+      content: "";
+      position: absolute;
+      inset: 2px 2px 4px 4px;
+      border-radius: 50%;
+      background: #090a0ccc;
+      box-shadow: 0 0 0 1px #ffffff70;
+    }
+    & .studio-chip-remove svg { position: relative; transform: translate(1px,-1px); }
+    & .studio-chip-remove:is(:hover,:focus-visible)::before { background: #090a0c; }
+  }
   & .studio-chip-name {
     position: absolute;
     width: 1px;
@@ -540,7 +569,7 @@
     text-overflow: ellipsis;
     color: var(--editor-title);
   }
-  & .studio-attachment:is(:hover, [data-open], [data-highlight]) .studio-chip-alias {
+  & .studio-attachment:where(:not([data-kind="image"])):is(:hover, [data-open], [data-highlight]) .studio-chip-alias {
     display: inline-block;
   }
   & .studio-chip-art {

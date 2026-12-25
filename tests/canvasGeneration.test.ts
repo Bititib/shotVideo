@@ -13,6 +13,22 @@ describe('canvas generation lifecycle', () => {
     expect(completed.job?.status).toBe('done');
     expect(completed.src).toBe('/uploads/video.mp4');
   });
+  it('keeps the same accepted job through query and storage recovery without duplicating versions',()=>{
+    const node={...newNode('image',{x:0,y:0}),job:{status:'running' as const,contentId:20313,requestId:'one',message:''}};
+    const query=applyPendingGeneration(node,{status:'review',metadata:{reviewKind:'query'}});
+    expect(query.job?.message).toContain('同步原任务');
+    const saving={requiresReview:true,upstreamGenerated:true,resultSaveError:'503'};
+    const pending=applyPendingGeneration(query,{metadata:saving});
+    expect(pending.job).toMatchObject({contentId:20313,status:'running',requestId:'one'});
+    expect(pending.job?.message).toContain('保存');
+    expect(applyPendingGeneration(pending,{metadata:saving})).toBe(pending);
+    const complete={type:'complete',imageUrls:['/uploads/one.png']};
+    const done=applyGenerationEvent(pending,complete);
+    expect(done.job?.status).toBe('done');
+    expect(applyGenerationEvent(done,complete).versions).toHaveLength(1);
+    expect(applyPendingGeneration(node,{status:'review',metadata:{reviewKind:'settlement'}}).job?.message).toContain('结算');
+    expect(applyPendingGeneration(node,{status:'review'}).job?.message).toContain('提交结果待核实');
+  });
   it('tolerates malformed metadata and leaves completed tasks alone', () => {
     const node = { ...newNode('video', { x: 0, y: 0 }), job: { status: 'running' as const, message: '', progress: 90 } };
     expect(applyPendingGeneration(node, { metadata: 'bad json' }).job?.progress).toBe(90);

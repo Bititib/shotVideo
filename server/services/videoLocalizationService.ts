@@ -1,3 +1,5 @@
+import { pipeline } from 'node:stream/promises';
+import { Readable } from 'node:stream';
 import { edgeEnabled, transferMedia, edgeRecord, existingTransfer } from './r2Edge.js';
 import { mediaFetch, edgeTransport } from './mediaTransport.js';
 import { fetchHussVideoContent } from './hussVideoAdapter.js';
@@ -144,9 +146,14 @@ export async function downloadAndLocalizeVideo(
     }
   }
 
-  if (!stagingDir && !deliveryOnly && edgeEnabled()) {
+  const viaWorker=!stagingDir && !deliveryOnly && edgeEnabled();
+  if (viaWorker) {
     return '/'+await transferMedia({kind:'video',identity,prefix:'uploads/videos/video_'+safeId,
-      max:channel?.type==='zhiying'?256*1024**2:undefined},download);
+      max:channel?.type==='zhiying'?256*1024**2:undefined,
+      fallback:async()=>{
+        fs.mkdirSync(uploadDir,{recursive:true});
+        return (await download()).slice(1);
+      }},download);
   }
   fs.mkdirSync(uploadDir, { recursive: true });
   return download();
@@ -202,18 +209,45 @@ export async function downloadAndLocalizeVideo(
         throw new Error(`Failed to fetch video from upstream: ${primaryFailure ? `${primaryFailure}; fallback ${detail}` : detail}`);
       }
 
-      if ((stagingDir || deliveryOnly) && (response.status !== 200 || response.headers.has("content-range"))) {
+      if ((stagingDir || deliveryOnly || (!remote && viaWorker)) && (response.status !== 200 || response.headers.has("content-range"))) {
         await response.body?.cancel(); throw new Error("Incomplete upstream response");
       }
       if (remote) return '';
-      buffer = Buffer.from(await response.arrayBuffer());
+      if (viaWorker) {
+        const max=1024**3;
+        const length=Number(response.headers.get('content-length'));
+        if (!response.body || length>max) {
+          await response.body?.cancel();
+          throw Error('视频为空或超过保存上限');
+        }
+        const tmp=path.join(uploadDir,stem+'.'+crypto.randomUUID()+'.part');
+        try {
+          let header=Buffer.alloc(0), size=0;
+          await pipeline(Readable.fromWeb(response.body as any),async function*(chunks){
+            for await (const chunk of chunks) {
+              size+=chunk.length;
+              if (size>max) throw Error('视频超过保存上限');
+              if (header.length<12) header=Buffer.concat([header,chunk.subarray(0,12-header.length)]);
+              yield chunk;
+            }
+          },fs.createWriteStream(tmp,{flags:'wx'}));
+          if (size<12 || (length && size!==length)) throw Error('视频下载不完整');
+          const ext=header.toString('ascii',4,8)==='ftyp'?'mp4':
+            header.readUInt32BE(0)===0x1a45dfa3?'webm':null;
+          if (!ext) throw Error('成品不是有效视频');
+          const file=path.join(uploadDir,stem+'.'+ext);
+          await fs.promises.rename(tmp,file);
+          return publish(await prepareVideoForDelivery(file));
+        } finally { await fs.promises.rm(tmp,{force:true}); }
+      }
+      buffer=Buffer.from(await response.arrayBuffer());
       contentType = (response.headers.get('content-type') || '').toLowerCase();
     }
     if (buffer.length === 0) throw new Error('Upstream returned an empty video file');
     const isMp4 = buffer.length >= 12 && buffer.subarray(4, 8).toString('ascii') === 'ftyp';
     const isWebm = buffer.length >= 4
       && buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3;
-    if (!contentType.startsWith('video/') && !isMp4 && !isWebm) {
+    if ((viaWorker || !contentType.startsWith('video/')) && !isMp4 && !isWebm) {
       throw new Error(`Upstream response is not a video (${contentType || 'unknown content type'})`);
     }
 

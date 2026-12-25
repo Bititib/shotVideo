@@ -2191,6 +2191,18 @@ it.each([undefined,'0.5'])('Midjourney canvas default and explicit quality %s th
  expect(board.current().nodes[0].versions).toHaveLength(2);expect(board.current().drafts?.[node.id].mjOptions).toMatchObject({seed:0,tile:true});
 });
 
+it('keeps querying an accepted non-MJ canvas job after a transient storage error without another submission',async()=>{
+  vi.mocked(contentApi.getById)
+    .mockResolvedValueOnce({status:'review',metadata:{requiresReview:true,resultSaveError:'Worker 503'}})
+    .mockResolvedValueOnce({status:'completed',resultUrl:'/uploads/restored.png'});
+  const node={...newNode('image',{x:0,y:0},'test'),model:'gpt-image-2',job:{status:'interrupted' as const,contentId:20494,requestId:'original',message:'待核实'}};
+  const board=mount({...newDocument(),nodes:[node]});
+  await waitFor(()=>expect(board.current().nodes[0].job).toMatchObject({status:'running',message:expect.stringContaining('保存')}));
+  await waitFor(()=>expect(board.current().nodes[0].src).toBe('/uploads/restored.png'),{timeout:8000});
+  expect(contentApi.getById).toHaveBeenCalledWith(20494,expect.any(AbortSignal));
+  expect(streamGeneration).not.toHaveBeenCalled();
+},12000);
+
 it('Midjourney canvas continues original-task queries after review and recovers all saved candidates without resubmitting', async () => {
   const { HUSS_MJ_MODEL } = await import('../shared/hussMidjourney');
   vi.mocked(contentApi.getById)

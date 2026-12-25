@@ -500,6 +500,34 @@ describe('managed video execution', () => {
 });
 
 describe('accepted image task recovery', () => {
+  // Match the mock submission callback to a channel with a GET task protocol.
+  beforeEach(()=>{
+    db.delete(modelPricing).where(eq(modelPricing.modelPattern,'routing-image-test')).run();
+    db.insert(modelPricing).values({modelPattern:'routing-image-test',billingType:'per_call',inputPrice:2,outputPrice:0,extraParams:'{}'}).run();
+    vi.mocked(ChannelService.getActiveChannels).mockReturnValue([1,2].map(id=>({...channel(id),type:'mingfei'})) as any);
+  });
+  it('retries only the saved original URL after synchronous image storage failure',async()=>{
+    const s:ModelSpecification={...spec(),modelId:'routing-image-test',kind:'image',aliases:[],limits:{...limits(),resolutions:['2K']},
+      routes:spec().routes.map(r=>({...r,costUnit:'per_image',limits:{...limits(),resolutions:['2K']}}))};
+    saveModelSpecification(s);
+    vi.mocked(ChannelService.getActiveChannels).mockReturnValue([channel(1),channel(2)]);
+    vi.mocked(ChannelService.getChannelRaw).mockReturnValue(channel(2) as any);
+    const source='https://result.invalid/ready.png';
+    const generate=vi.spyOn(adapters,'generateSpecificationImage').mockResolvedValue({imageUrl:source,reportedImageUrl:source,taskId:'',raw:{}});
+    const poll=vi.spyOn(adapters,'pollSpecificationImage');
+    const save=vi.mocked((await import('../server/routes/imageGen.js')).localizeGeneratedImage);
+    save.mockClear().mockRejectedValueOnce(Error('Worker HTTP 503'));
+    await handleSpecificationGeneration({body:{model:s.modelId,prompt:'test'},protocol:'https',get:()=> 'app.invalid',userId} as any,response(),'image');
+    const row=db.select().from(contents).all().at(-1)!;
+    expect(row.status).toBe('processing');
+    expect(JSON.parse(row.metadata).resultSaveError).toContain('503');
+    resumeSpecificationTasks();resumeSpecificationTasks();
+    await vi.waitFor(()=>expect(db.select().from(contents).where(eq(contents.id,row.id)).get()!.status).toBe('completed'));
+    expect(save.mock.calls.map(args=>args[0])).toEqual([source,source]);
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(poll).not.toHaveBeenCalled();
+    expect(db.select().from(users).where(eq(users.id,userId)).get()!.balance).toBe(98);
+  });
   it('polls the original disabled channel and settles exactly once without any new submission', async () => {
     const s: ModelSpecification = { ...spec(), modelId: 'routing-image-test', kind: 'image', aliases: [], limits: { ...limits(), resolutions: ['2K'] }, routes: spec().routes.map(r => ({ ...r, costUnit: 'per_image', limits: { ...limits(), resolutions: ['2K'] } })) };
     saveModelSpecification(s);
@@ -508,7 +536,7 @@ describe('accepted image task recovery', () => {
     const row = db.select().from(contents).all().at(-1)!, meta = JSON.parse(row.metadata);
     expect(meta.imageJobs[0]).toMatchObject({ taskId: 'accepted-image', channelId: 2 });
     vi.mocked(ChannelService.getActiveChannels).mockReturnValue([]);
-    vi.mocked(ChannelService.getChannelRaw).mockReturnValue(channel(2) as any);
+    vi.mocked(ChannelService.getChannelRaw).mockReturnValue({...channel(2),type:'mingfei'} as any);
     const poll = vi.spyOn(adapters, 'pollSpecificationImage').mockResolvedValue({ status: 'completed', imageUrl: 'https://result.invalid/accepted.png', error: '' });
     resumeSpecificationTasks();
     await vi.waitFor(() => expect(db.select().from(contents).where(eq(contents.id, row.id)).get()!.status).toBe('completed'));
@@ -525,7 +553,7 @@ describe('accepted image task recovery', () => {
     const row = db.select().from(contents).all().at(-1)!, meta = JSON.parse(row.metadata);
     sqlite.prepare("UPDATE billing_reservations SET state='refunded',actual=0 WHERE id=?").run(meta.billingReservationId);
     db.update(users).set({ balance: 100 }).where(eq(users.id,userId)).run();
-    vi.mocked(ChannelService.getChannelRaw).mockReturnValue(channel(2) as any);
+    vi.mocked(ChannelService.getChannelRaw).mockReturnValue({...channel(2),type:'mingfei'} as any);
     vi.spyOn(adapters, 'pollSpecificationImage').mockResolvedValue({ status: 'completed', imageUrl: 'https://result.invalid/image.png', error: '' });
     resumeSpecificationTasks();
     await vi.waitFor(() => expect(db.select().from(contents).where(eq(contents.id,row.id)).get()!.status).toBe('completed'));

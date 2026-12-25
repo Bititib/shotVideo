@@ -94,7 +94,7 @@ export function finishWebImages(id: number, slots: WebImageSlot[], durationMs?: 
       if (retryable && kind !== 'submission' && charge.state === 'reserved') {
         const progressText = saving ? '图片已生成，正在保存原结果' : '正在核对原图片任务';
         sqlite.prepare("UPDATE contents SET status='processing', metadata=? WHERE id=?").run(JSON.stringify({
-          ...meta, ...waiting, progressText, serverTracksImage: true, requiresReview: false,
+          ...meta, ...waiting, progressText, serverTracksImage: true, requiresReview: false, upstreamGenerated:saving,
         }), id);
         return { pending: true, urls, message: progressText, saving };
       }

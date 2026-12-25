@@ -8,10 +8,19 @@ import { isPublicVideoResult } from './uploadAccess.js';
 // protected originals. A fetch without explicit opt-in stays same-origin.
 export async function redirectMedia(req:Request,res:Response,key:string,filename?:string) {
   const media=playbackKey(key);
-  const edge=edgeReadUrl(media,filename && media!==key?path.parse(filename).name+'.mp4':filename);
+  let edge;
+  try { edge=edgeReadUrl(media,filename && media!==key?path.parse(filename).name+'.mp4':filename); } catch { return false; }
   if (edge && ['GET','HEAD'].includes(req.method)) {
     const direct=!filename && req.get?.('Sec-Fetch-Dest')==='video' && req.get?.('Sec-Fetch-Mode')!=='cors' &&
       req.query.proxy!=='1' && isPublicVideoResult('/'+key) && verifiedFile(edgeRecord(media)!.object_key)?.public_url;
+    // A browser cannot fall back after a redirect to a failed Worker.
+    if (!direct && !edgeRecord(media)?.private) {
+      try {
+        const probe=await fetch(edge,{method:'HEAD',redirect:'error',signal:AbortSignal.timeout(3000)});
+        await probe.body?.cancel();
+        if (probe.status!==200 || Number(probe.headers.get('content-length'))!==edgeRecord(media)?.size) return false;
+      } catch { return false; }
+    }
     res.set({'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer'}).redirect(302,direct || edge);
     return true;
   }

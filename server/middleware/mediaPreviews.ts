@@ -22,9 +22,11 @@ export const mediaPreviews = (root: string, cacheRoot?: string): RequestHandler 
       if (original && !edgeRecord(remote)) {
         if (kind==='image' && original.mime.startsWith('image/') &&
             await (await import('../services/r2Delivery.js')).redirectMedia(req,res,key)) return;
-        res.setHeader('Cache-Control','no-store');
-        res.status(404).end();
-        return;
+        if (kind!=='image') {
+          res.setHeader('Cache-Control','no-store');
+          res.status(404).end();
+          return;
+        }
       }
       if (verifiedFile(remote)) {
         if (await (await import('../services/r2Delivery.js')).redirectMedia(req,res,remote)) return;

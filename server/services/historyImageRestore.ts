@@ -7,7 +7,8 @@ import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import { sqlite } from '../db/index.js';
 import { uploadPath } from './uploadAccess.js';
-import { confirmedReplica } from './r2StorageService.js';
+import { createHash } from 'node:crypto';
+import { confirmedReplica, verifiedFile } from './r2StorageService.js';
 import { readHistoryReplica } from './historyReplica.js';
 import { downloadPublicReferenceImage } from './publicImageDownload.js';
 import { isTaskIdPlaceholder } from '../../shared/upstreamTaskId.js';
@@ -19,7 +20,13 @@ const queue:Array<()=>void> = [];
 let active = 0;
 const max = 100*1024**2;
 
-async function checkImage(file:string) {
+async function checkImage(file:string,key?:string) {
+  const bound=key && verifiedFile(key);
+  if (bound) {
+    const hash=createHash('sha256');
+    for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+    if (hash.digest('hex')!==bound.digest) throw Error('Image checksum mismatch');
+  }
   const image = sharp(file,{failOn:'warning'});
   const info = await image.metadata();
   if (!info.width || !info.height || !['png','jpeg','gif','webp','heif','tiff'].includes(info.format)) throw Error('Invalid image');
@@ -142,14 +149,15 @@ async function restore(resource:string,target:string,skipPublic:boolean) {
     if(!skipPublic && mapping?.public_url.startsWith('https://')) {
       try {
         await writeImage(await fetch(mapping.public_url,{redirect:'error',signal:AbortSignal.timeout(15000)}),tmp,mapping.size_bytes);
-        await checkImage(tmp);
+        await checkImage(tmp,key);
         source=tmp;
       } catch { /* try signed origin */ }
     }
-    source ||= await readHistoryReplica(key,dir,current,checkImage);
+    source ||= await readHistoryReplica(key,dir,current,file=>checkImage(file,key));
     if (!source) {
       const original=row || record(resource);
       if (original && await originalImage(original,resource,tmp)) {
+        await checkImage(tmp,key);
         const latest=record(resource);
         if (latest?.id===original.id && latest.user_id===original.user_id && latest.metadata===original.metadata) source=tmp;
       }
@@ -171,10 +179,11 @@ export async function ensureHistoryImage(resource:string,skipPublic=false) {
   const work=(async()=>{
     if (active>=3) await new Promise<void>(resolve=>queue.push(resolve)); else active++;
     try { await restore(resource,target,skipPublic); }
-    catch {
+    catch (error) {
       if (failed.size>=500) failed.delete(failed.keys().next().value!);
       failed.set(resource,Date.now()+30000);
-      console.warn('[history-image] original unavailable',path.basename(resource).match(/^(?:web|spec)_image_(\d+)_/)?.[1] || '-');
+      console.warn('[history-image] original unavailable',path.basename(resource).match(/^(?:web|spec)_image_(\d+)_/)?.[1] || createHash('sha256').update(resource).digest('hex').slice(0,12),
+        error instanceof Error && /^(Low disk|No image record|No verified image|Image checksum mismatch)$/.test(error.message)?error.message:'read failure');
       throw Error('图片原件暂不可用，请稍后重试');
     } finally {
       pending.delete(resource);
@@ -208,7 +217,7 @@ export async function withImageFile(resource:string,use:(file:string)=>Promise<v
           dir=await fs.promises.mkdtemp(path.resolve('data','.image-read-'));
           const tmp=path.join(dir,'image'+path.extname(resource));
           await writeImage(await fetch(replica.public_url,{redirect:'error',signal:AbortSignal.timeout(30000)}),tmp,replica.size_bytes);
-          await checkImage(tmp);
+          await checkImage(tmp,resource.slice(1));
           file=tmp;
         } catch(error) { if(!dir) throw error; /* signed origin or original task below */ }
       }

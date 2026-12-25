@@ -281,6 +281,19 @@ it('leaves unregistered private files, public references, previews and originals
   for (const file of files) expect(await fs.readFile(file)).toEqual(png);
 });
 
+it('retries a registered failed mirror with cleanup disabled and preserves the local original',async()=>{
+  const key='uploads/'+randomUUID()+'.png';
+  const file=await local(key);
+  saveR2Config({deleteLocalAfterUpload:false});
+  offline=true;
+  await mirrorFileToR2InBackground(file,key,'image/png');
+  expect(store.has(key)).toBe(false);
+  offline=false;
+  await runR2Maintenance(Date.now()+86400000);
+  expect(store.get(key)).toEqual(png);
+  expect(await fs.readFile(file)).toEqual(png);
+});
+
 it('does not replay failed new uploads across a local-only period, or upload a replacement file',async()=>{
   const keys=['uploads/a.png','uploads/b.png'];
   offline=true;

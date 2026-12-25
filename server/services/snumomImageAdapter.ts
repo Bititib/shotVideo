@@ -1,4 +1,4 @@
-import { transferMedia, edgeEnabled } from './r2Edge.js';
+import { localResultImage, transferMedia, edgeEnabled } from './r2Edge.js';
 import { mediaFetch } from './mediaTransport.js';
 import { createHash } from 'node:crypto';
 import { diagnosticJson, transportDiagnostic, upstreamDiagnostic } from './upstreamDiagnostic.js';
@@ -78,7 +78,11 @@ export async function snumomImageData(c:Channel,id:string,source:string,prefix?:
   let bytes:Buffer|undefined;
   const content = endpoint(c)+'/'+id+'/content';
   if (prefix && edgeEnabled()) {
-    const path=await transferMedia({kind:'image',identity:prefix,prefix:'uploads/'+prefix,max},async()=>{
+    const path=await transferMedia({kind:'image',identity:prefix,prefix:'uploads/'+prefix,max,
+      fallback:async()=>{
+        const data=await snumomImageData(c,id,source);
+        return localResultImage(prefix,Buffer.from(data.split(',')[1],'base64'));
+      }},async()=>{
       if (source!==content) {
         const res=await mediaFetch(source,{signal});
         if (res.ok) return;

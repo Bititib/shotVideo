@@ -1,4 +1,4 @@
-import { transferMedia, edgeEnabled } from './r2Edge.js';
+import { localResultImage, transferMedia, edgeEnabled } from './r2Edge.js';
 import { mediaFetch } from './mediaTransport.js';
 import { pidoiContentUrl } from './pidoiImageResult.js';
 import fs from 'node:fs/promises';
@@ -19,7 +19,12 @@ export async function localizeRecoveredImages(sources: { url: string; channelId:
         const url=auth?pidoiContentUrl(source.url,auth.baseUrl,auth.taskId):source.url;
         if (!url || (auth && !auth.apiKey)) throw Error('Pidoi 图片鉴权下载地址与原任务不匹配');
         const identity=JSON.stringify([contentId,ownerId,source.channelId,auth?.taskId || url]);
-        const key=await transferMedia({kind:'image',identity,prefix:'uploads/recovered_image_'+contentId,max:20*1024**2},
+        const key=await transferMedia({kind:'image',identity,prefix:'uploads/recovered_image_'+contentId,max:20*1024**2,
+          fallback:async()=>{
+            const bytes=auth?await downloadPidoiContent(source.url,auth):
+              (await readValidatedImage(url,{uploadsRoot,publicBaseUrl,timeoutMs:60000})).buffer;
+            return localResultImage('recovered_image_'+contentId,bytes);
+          }},
           url.startsWith('data:image/')?Buffer.from(url.split(',')[1],'base64'):async()=>{
             const response=await mediaFetch(url,{redirect:auth?'error':'follow',headers:auth?{Authorization:'Bearer '+auth.apiKey}:{}});
             if (!response.ok) throw Error('Pidoi 原图片下载 HTTP '+response.status);

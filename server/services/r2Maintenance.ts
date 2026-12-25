@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { BACKFILL_MIME_BY_EXT, expireLeases, getR2BackfillStatus, leased, mirrorFileToR2InBackground,
-  r2CleanupEnabled, signedOrigin, verifiedFile } from './r2StorageService.js';
+  getR2Config, r2CleanupEnabled, signedOrigin, verifiedFile } from './r2StorageService.js';
 import { mirrorPrivate, privateRoots, releasePrivateCopy } from './r2PrivateFiles.js';
 import { finishLocalTask, localTasks, sameLocalFile, type LocalTask } from './r2LocalTasks.js';
 import { verifyReplica } from './verifiedReplica.js';
@@ -51,7 +51,7 @@ async function processTask(task:LocalTask, now:number) {
   const file=path.resolve(root,key.slice(key.indexOf('/')+1));
   if (!sameLocalFile(task,file)) return finishLocalTask(task);
   if (leased(key) || now-(await fs.lstat(file)).mtimeMs < (task.kind==='working'?30:10)*minute) return;
-  if (!r2CleanupEnabled() || !sameLocalFile(task,file)) return;
+  if ((!r2CleanupEnabled() && (task.kind!=='retry' || privateRoot)) || !sameLocalFile(task,file)) return;
   if (task.kind==='retry') {
     if (privateRoot) await mirrorPrivate(file);
     else await mirrorFileToR2InBackground(file,key,BACKFILL_MIME_BY_EXT[path.extname(file).toLowerCase()]);
@@ -72,9 +72,9 @@ export async function runR2Maintenance(now=Date.now()) {
   try {
     expireLeases();
     await trimMediaCache(now);
-    if (!r2CleanupEnabled()) return;
+    if (!getR2Config().enabled) return;
     for (const task of localTasks()) {
-      if (!r2CleanupEnabled() || getR2BackfillStatus().status==='running') return;
+      if (!getR2Config().enabled || getR2BackfillStatus().status==='running') return;
       await processTask(task,now).catch(()=>console.warn('[r2] 文件复核失败，保留本地副本'));
     }
   } finally {scanning=false;}

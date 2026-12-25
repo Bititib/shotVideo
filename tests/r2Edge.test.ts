@@ -1,3 +1,5 @@
+import sharp from 'sharp';
+import {zonghengTaskUrl} from '../server/services/zonghengAdapter.js';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -77,7 +79,7 @@ const invoke=(url:string,init?:RequestInit)=>edge.run(true,()=>worker.fetch(new 
 const request=async(input:any,init:RequestInit={})=>{
   const url=String(input);
   if (!edge.getStore()) {
-    appRequests.push(url);
+    if(init.method!=='HEAD') appRequests.push(url);
     if (!url.startsWith(host+'/')) throw Error('application tried to download media');
     return invoke(url,init);
   }
@@ -117,6 +119,49 @@ afterEach(()=>{vi.unstubAllGlobals();vi.unstubAllEnvs();vi.restoreAllMocks();});
 function response() {
   return {set:vi.fn().mockReturnThis(),redirect:vi.fn(),status:vi.fn().mockReturnThis(),end:vi.fn(),setHeader:vi.fn()} as any;
 }
+it('falls back once for concurrent V6K 307 downloads when Worker ingest returns 503, with no generation POST',async()=>{
+  const channel={type:'zongheng-v6k',apiKey:'test',baseUrl:'https://provider.example.org'};
+  vi.mocked(ChannelService.findChannelForModel).mockReturnValue(channel as any);
+  vi.spyOn(videoCompatibility,'prepareVideoForDelivery').mockImplementation(async file=>file);
+  vi.spyOn(previews,'createMediaPreview').mockResolvedValue('');
+  const id='task_'+randomUUID();
+  const content=zonghengTaskUrl(channel.baseUrl,id)+'/content';
+  const calls:string[]=[];
+  vi.stubGlobal('fetch',async(url:string,init:RequestInit={})=>{
+    if (url===host+'/ingest') {
+      const job=JSON.parse(String(init.body));
+      return job.source===content ? Response.json({upstream:307,location:source}) : new Response('offline',{status:503});
+    }
+    calls.push((init.method || 'GET')+' '+url);
+    expect(new Headers(init.headers).get('authorization')).toBe(url===content?'Bearer test':null);
+    return url===content?new Response(null,{status:307,headers:{location:source}}):new Response(video);
+  });
+  const run=()=>downloadAndLocalizeVideo(content,id,'model');
+  const [saved,other]=await Promise.all([run(),run()]);
+  const key=saved.slice(1);
+  try {
+    expect(saved).toBe(other);
+    expect(await run()).toBe(saved);
+    expect(calls).toEqual(['GET '+content,'GET '+source]);
+    expect(fs.readFileSync('data/'+key)).toEqual(video);
+    expect(sqlite.prepare('SELECT kind FROM r2_local_tasks WHERE relative_path=?').get(key)).toEqual({kind:'retry'});
+    expect(edgeRecord(key)).toBeUndefined();
+  } finally { fs.rmSync('data/'+key,{force:true}); }
+});
+it('preserves inline image bytes locally during Worker 503 without a second generation',async()=>{
+  const bytes=await sharp({create:{width:10,height:10,channels:3,background:'orange'}}).png().toBuffer();
+  const put=vi.fn(async()=>new Response('offline',{status:503}));
+  vi.stubGlobal('fetch',put);
+  const saved=await localizeGeneratedImage('data:image/png;base64,'+bytes.toString('base64'),'web_image_44_1',
+    {protocol:'https',get:()=> 'site.example.org'} as any,undefined,{relative:true});
+  const key=saved.slice(5);
+  try {
+    expect(put).toHaveBeenCalledExactlyOnceWith(host+'/upload',expect.objectContaining({method:'PUT'}));
+    expect(fs.readFileSync('data/'+key)).toEqual(bytes);
+    expect(edgeRecord(key)).toBeUndefined();
+    expect(sqlite.prepare('SELECT kind FROM r2_local_tasks WHERE relative_path=?').get(key)).toEqual({kind:'retry'});
+  } finally { fs.rmSync('data/'+key,{force:true}); }
+});
 it('pulls a multipart result once through the Worker, reuses the receipt and redirects even proxy/local requests',async()=>{
   paddingMiB=8;
   const id=randomUUID();
@@ -248,7 +293,7 @@ it('works with just R2, preserves the original, and does not fetch previews thro
   const {MEDIA_TOOLS,MEDIA,IMAGES,...free}=env;
   vi.stubGlobal('fetch',async(input:any,init:RequestInit={})=>{
     if (edge.getStore()) return request(input,init);
-    appRequests.push(String(input));
+    if(init?.method!=='HEAD') appRequests.push(String(input));
     return edge.run(true,()=>worker.fetch(new Request(input,init),free));
   });
   await requireStorageReady();

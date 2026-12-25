@@ -926,13 +926,18 @@ async function runImages(id: number, candidates: RouteCandidate[], request: Spec
         onEvent({ type: 'image_ready', imageUrl: url, index, total: request.input.outputs, contentId: id }); done = true; break;
       } catch (e: any) {
         if (e instanceof HmStudioQueueFullError) e = new SpecificationUpstreamError(e.message, true);
-        if ((target.route.funai || ['muye','snumom'].includes(target.channel.type)) && accepted && !(e instanceof SpecificationUpstreamError && e.confirmedFailure)) {
+        const acceptedJob = jobs.find(j => j.index === index);
+        // Only recover this slot's actual output or protocol-supported query handle.
+        // A synchronous provider's request trace is not a pollable task.
+        if (accepted && (acceptedJob?.sourceUrl || (acceptedJob?.taskId &&
+            isAsyncPollableImageChannel(target.channel.type,Boolean(target.route.funai)))) &&
+            !(e instanceof SpecificationUpstreamError && e.confirmedFailure)) {
           const detail = transportDiagnostic(target.channel.type,'图片已受理，继续查询或保存原任务',e,target.channel.apiKey);
-          patch(id,{upstreamQueryError:detail,progressText:detail,serverTracksImage:true},'processing');
+          patch(id,{upstreamQueryError:detail,progressText:detail,serverTracksImage:true,
+            ...(acceptedJob.sourceUrl ? {resultSaveError:detail} : {})},'processing');
           onEvent({type:'status',message:detail,contentId:id});
           return;
         }
-        const acceptedJob = jobs.find(j => j.index === index);
         const recoverableAccepted = accepted && Boolean(
           acceptedJob?.sourceUrl
           || isAsyncPollableImageChannel(target.channel.type, Boolean(target.route.funai)),
@@ -1565,14 +1570,14 @@ async function recoverImages(id: number) {
         const { localizeGeneratedImage } = await import('../routes/imageGen.js');
         const source = channel.type==='snumom' ? await snumomImageData(channel,job.taskId,job.sourceUrl,'spec_image_'+id+'_'+job.index) : job.sourceUrl;
         job.localUrl = await localizeGeneratedImage(source, 'spec_image_' + id + '_' + job.index, req, channel, { relative: true });
-        if (job.snumomCredential) delete job.queryError;
+        delete job.queryError;
         job.status = 'completed'; noteRouteResult(job.healthKey, true);
       } catch (error: any) {
         pending = true;
         if (job.snumomCredential && job.sourceUrl) delete job.sourceUrl;
         if (error instanceof Image2proError) pollDelay = Math.max(pollDelay, error.retryAfterMs);
         const message = transportDiagnostic(channel.type || 'OpenAI-compatible', '图片恢复查询或保存 task_id=' + job.taskId + '；请勿重复提交', error, channel.apiKey);
-        job.queryError = message; patch(id, { upstreamQueryError: message, progressText: message });
+        job.queryError = message; patch(id, { upstreamQueryError: message, progressText: message, resultSaveError:job.sourceUrl ? message : null });
       }
     }
     const urls = jobs.filter(j => j.status === 'completed').sort((a,b) => a.index - b.index).map(j => j.localUrl);
@@ -1582,6 +1587,7 @@ async function recoverImages(id: number) {
         holdForReview(id, '有一张图片的提交结果仍待核实，请勿重提');
         return;
       }
+      patch(id,{resultSaveError:null,upstreamQueryError:null});
       if (urls.length) complete(id, urls); else failTask(id, jobs.map(j => j.error).filter(Boolean).join('；') || '图片生成失败'); return;
     }
     await wait(pollDelay);

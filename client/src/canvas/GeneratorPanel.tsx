@@ -406,7 +406,7 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
       const badgeNum = position?.ordinal ?? (node.kind === 'text' ? '文' : '…');
       const role = inFrames ? firstFrameId === node.id ? 'first'
         : lastFrameId === node.id ? 'last' : 'unused' : 'reference';
-      return <div className="studio-attachment" key={node.id} data-source={node.id} data-open={open || undefined}
+      return <div className="studio-attachment" key={node.id} data-source={node.id} data-kind={node.kind} data-open={open || undefined}
         onPointerEnter={e => {
           if (e.pointerType !== 'mouse') return;
           if (!openReference) highlightReference(node.id);
@@ -468,14 +468,14 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
                 if (next === 'reference') { setVideoMode('reference'); return; }
                 if (next === 'first' || next === 'last') chooseFrame(next, node.id);
               }}><option value="reference">普通参考</option><option value="first">首帧</option><option value="last" disabled={!canSetLast}>尾帧</option><option value="unused" disabled>本次不使用</option></select>}
-            {phone && onRemoveReference && <button type="button" disabled={busy} aria-label={'移除参考 ' + node.title}
+            {phone && node.kind !== 'image' && onRemoveReference && <button type="button" disabled={busy} aria-label={'移除参考 ' + node.title}
               onClick={() => { setOpenReference(''); onRemoveReference(node.id); }}>移除</button>}
           </div>
         </div>
-        {!phone && onLocateReference && <button type="button" className="studio-chip-locate"
+        {!phone && node.kind !== 'image' && onLocateReference && <button type="button" className="studio-chip-locate"
           onClick={() => { setHoverPreview(null); setOpenReference(''); onLocateReference(node.id); }}
           aria-label={'画布定位 ' + node.title} title="定位到画布节点"><Crosshair size={12}/></button>}
-        {!phone && onRemoveReference && <button type="button" className="studio-chip-remove" disabled={busy}
+        {(!phone || node.kind === 'image') && onRemoveReference && <button type="button" className="studio-chip-remove" title="移除参考" disabled={busy}
           onClick={() => { setHoverPreview(null); setOpenReference(''); onRemoveReference(node.id); }} aria-label={'移除参考 ' + node.title}><X size={13}/></button>}
       </div>;
     })}</div>}

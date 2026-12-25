@@ -1,4 +1,4 @@
-import { edgeRecord, requireStorageReady } from './services/r2Edge.js';
+import { edgeRecord, requireStorageReady, WorkerUnavailable, checkFallbackSpace } from './services/r2Edge.js';
 import { historyImageRead } from './services/historyImageRestore.js';
 import { serveReplica } from './services/r2VideoDelivery.js';
 import videoUploads from './routes/videoUploads.js';
@@ -78,9 +78,17 @@ export async function createApp() {
   app.use('/api/reference-images', referenceImageRoutes());
   // Fail before a new billable submission if the required transfer path is absent.
   // Existing task polling, history, cancellation and recovery remain accessible.
-  app.post(/^\/(?:api\/(?:video\/generate|image-gen\/generate|music|video-batches(?:\/[^/]+\/retry-failed)?)|v1\/(?:videos?|videos?\/generations|images\/(?:generations|edits)|music))\/?$/,async (_req,res,next)=>{
+  app.post(/^\/(?:api\/(?:video\/generate|image-gen\/generate|music|video-batches(?:\/[^/]+\/retry-failed)?)|v1\/(?:videos?|videos?\/generations|images\/(?:generations|edits)|music))\/?$/,async (req,res,next)=>{
     try {await requireStorageReady();next();}
-    catch(error) {res.status(503).json({error:(error as Error).message});}
+    catch(error) {
+      if (error instanceof WorkerUnavailable && !req.path.includes('music')) {
+        try {
+          await checkFallbackSpace((req.path.includes('image')?40:1024)*1024**2);
+          next(); return;
+        } catch (disk) { error=disk; }
+      }
+      res.status(503).json({error:(error as Error).message});
+    }
   });
   app.use(express.json({ limit: '150mb' }));
   app.get('/api/health', async (_req, res) => {

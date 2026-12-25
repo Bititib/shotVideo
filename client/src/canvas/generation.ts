@@ -55,17 +55,31 @@ export function applyGenerationEvent(node: CanvasNode, event: GenerationEvent): 
 
 /** Polling must refresh in-flight progress too, especially after the event stream disconnects. */
 export function applyPendingGeneration(node: CanvasNode, data: { status?: string; metadata?: any }): CanvasNode {
-  if (node.job?.status !== 'running') return node;
+  if (!node.job || node.job.status==='done') return node;
   let meta: any = {};
   try { meta = typeof data.metadata === 'string' ? JSON.parse(data.metadata) : data.metadata || {}; } catch {}
   const raw = meta.progress ?? (Array.isArray(meta.progresses) && meta.progresses.length ? Math.max(...meta.progresses) : undefined);
   const progress = typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.min(100, raw)) : node.job.progress;
-  const message = typeof meta.progressText === 'string' && meta.progressText ? meta.progressText
+  const review = data.status==='review' || meta.requiresReview || meta.hayaNeedsReview;
+  const mj=review && node.model===HUSS_MJ_MODEL;
+  const syncing=meta.upstreamGenerated || meta.resultSaveError || meta.upstreamDeliveryPending ||
+    meta.reviewKind==='query' || meta.upstreamQueryError;
+  const status=review && (mj || !syncing || meta.reviewKind==='settlement' || meta.videoDeliveryUnavailable)
+    ? 'interrupted' : 'running';
+  const message = meta.videoDeliveryUnavailable ? '成品暂不可用，请在生成记录核实原任务'
+    : meta.reviewKind==='settlement' ? '费用结算待核实，请勿重复提交'
+    : mj && meta.upstreamGenerated ? '图片已生成，结果保存待核实，将继续查询原任务。'
+    : meta.upstreamDeliveryPending ? '已生成，正在等待上游交付作品'
+    : meta.resultSaveError || (meta.upstreamGenerated && (review || meta.upstreamQueryError)) ? '已生成，正在同步保存结果，请勿重复提交'
+    : meta.reviewKind==='query' || meta.upstreamQueryError ? '正在同步原任务结果，请勿重复提交'
+    : review && meta.reviewKind==='local' ? '本地处理待核实，请勿重复提交'
+    : review ? publicGenerationError('提交结果待核实，请勿重复提交')
+    : typeof meta.progressText === 'string' && meta.progressText ? meta.progressText
     : data.status === 'queued' ? '任务排队中，正在等待上游处理'
     : progress === 100 ? '上游已处理完成，正在等待结果保存'
     : progress != null ? `上游仍在处理 · ${Math.round(progress)}%，正在持续查询结果` : '正在查询上游生成结果';
-  if (node.job.progress === progress && node.job.message === message) return node;
-  return { ...node, job: { ...node.job, progress, message } };
+  if (node.job.status === status && node.job.progress === progress && node.job.message === message) return node;
+  return { ...node, job: { ...node.job, status, progress, message } };
 }
 export function referenceDataUrl(src: string, modelId?: string, maxBytes?: number): Promise<string> {
   return generatedImageReference(src, modelId, maxBytes);

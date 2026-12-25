@@ -1786,12 +1786,8 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
           if (src) { const finished = applyGenerationEvent(current, { type: 'complete', contentId: current.job.contentId, imageUrls: meta.imageUrls?.length ? meta.imageUrls : [src] }); editNode(node.id, finished); }
           else editNode(node.id, { job: { ...current.job, status: 'running', message: '后台已完成，正在等待结果地址，请勿重复提交。' } });
         } else if (data.status === 'failed' || data.status === 'error') { reconciledJobs.current.add(jobKey(current)); editNode(node.id, { job: { ...current.job, status: 'error', message: publicGenerationError(data.errorMessage || meta.error) } }); }
-        else if (data.status === 'review' || meta.requiresReview || meta.hayaNeedsReview) {
-          if (current.model !== HUSS_MJ_MODEL) reconciledJobs.current.add(jobKey(current));
-          editNode(node.id, { job: { ...current.job, status: 'interrupted', message: current.model === HUSS_MJ_MODEL && meta.upstreamGenerated ? '图片已生成，结果保存待核实，将继续查询原任务。' : publicGenerationError('提交结果待核实，请勿重复提交') } });
-        }
         else {
-          const pending = applyPendingGeneration(current.job.status === 'running' ? current : {...current, job: {...current.job, status:'running'}}, data);
+          const pending = applyPendingGeneration(current,{status:data.status,metadata:meta});
           if (pending !== current) editNode(node.id, pending);
         }
       }
