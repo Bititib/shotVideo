@@ -114,19 +114,17 @@ describe.each([false, true])('canvas frame submission (phone=%s)', phone => {
     expect(await run()).toMatchObject({ first_frame: 'bytes:/B.png', last_frame: 'bytes:/A.png' });
   });
 
-  it.each(['A', 'B'])('recovers a single first frame after removing %s, keeping disconnected mentions invalid', async removed => {
-    const { run, draft, submit } = await mount(phone, ['A', 'B'], {
+  it.each(['A', 'B'])('recovers a single first frame after removing %s and clears only its mention', async removed => {
+    const { run, draft } = await mount(phone, ['A', 'B'], {
       firstFrameId: 'A', lastFrameId: 'B', prompt: '@Image1 到 @Image2',
     });
     click(new RegExp('参考素材 ' + removed));
     click('移除参考 ' + removed);
     const remaining = removed === 'A' ? 'B' : 'A';
-    expect(draft()).toMatchObject({ firstFrameId: remaining, lastFrameId: '' });
-    expect(screen.getByText(/的素材已断开/)).toBeTruthy();
-    expect(submit.disabled).toBe(true);
-    change('你想创作什么？', remaining === 'A' ? '@Image1' : '@Image2');
+    expect(draft()).toMatchObject({ firstFrameId: remaining, lastFrameId: '', prompt: remaining === 'A' ? '@Image1 到' : '到 @Image2' });
+    expect(screen.queryByText(/的素材已断开/)).toBeNull();
     const body = await run();
-    expect(body.prompt).toBe('首帧参考图片');
+    expect(body.prompt).toBe(remaining === 'A' ? '首帧参考图片 到' : '到 首帧参考图片');
     expect(body.first_frame).toBe('bytes:/' + remaining + '.png');
     expect(body.last_frame).toBeUndefined();
   });

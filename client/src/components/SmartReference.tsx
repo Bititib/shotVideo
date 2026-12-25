@@ -33,6 +33,7 @@ type Props = {
   disabled?: boolean;
   compact?: boolean;
   headless?: boolean;
+  mentionsOnly?: boolean;
   inlineNotice?: boolean;
   className?: string;
   draftKey?: string;
@@ -92,6 +93,7 @@ async function readLibrary(owner: number | undefined, session: Session, automati
 function sameDraft(a: Props, b: Props) {
   return (
     a.prompt === b.prompt
+    && a.mentionsOnly === b.mentionsOnly
     && a.modelId === b.modelId
     && a.excludeNodeId === b.excludeNodeId
     && a.document?.id === b.document?.id
@@ -315,7 +317,7 @@ export default function SmartReference(props: Props) {
       const source: SmartLibrary = attached ? { entries: [], warning: '' } : await assets(snapshot, automatic, session);
       if (!isCurrent() || latest.current.disabled) return false;
       const available = snapshot.accept ? source.entries.filter(snapshot.accept) : source.entries;
-      const plan = matchAssets(snapshot.prompt, snapshot.current, available, snapshot.limits);
+      const plan = matchAssets(snapshot.prompt, snapshot.current, available, snapshot.limits, { mentionsOnly: snapshot.mentionsOnly });
       const warning = [
         source.warning,
         plan.unsupported.size ? '当前模式不支持' + Array.from(plan.unsupported, k => labels[k]).join('、') + '参考' : '',
@@ -376,6 +378,7 @@ export default function SmartReference(props: Props) {
       || edited
       || attached
       || props.prompt !== prev.prompt
+      || props.mentionsOnly !== prev.mentionsOnly
       || props.modelId !== prev.modelId
       || prev.current.length !== props.current.length
       || auto !== previousAuto
@@ -393,6 +396,8 @@ export default function SmartReference(props: Props) {
     }
     deferred.current = false;
     if (switched || !auto || applied || prev.current.length > props.current.length || !props.prompt.trim()) return;
+    // Do not load the library or install a submit guard for plain canvas prose.
+    if (props.mentionsOnly && !/[@＠]/.test(props.prompt)) return;
     const resumed = waiting && prev.paused && !props.paused;
     if (!edited && !enabled && !attached && !resumed && (!waiting || props.prompt !== prev.prompt)) return;
     const onlyCurrent = !edited && !enabled && (waiting ? attachmentsOnly.current : attached);
@@ -433,6 +438,7 @@ export default function SmartReference(props: Props) {
     timer = setTimeout(scan, props.fastEdit || onlyCurrent || enabled ? 0 : 350);
   }, [
     props.prompt,
+    props.mentionsOnly,
     props.current.length,
     props.paused,
     props.disabled,

@@ -168,7 +168,7 @@ describe('canvas smart reference planning', () => {
     const local = { ...newDocument(), nodes: [target, actor, scene] };
     const d: GenerationDraft = { ...draft, prompt: '人物：@海波东、场景：@铁锁城门。', videoMode: 'reference' };
     const wideLimits = { image: 9, video: 3, audio: 3 };
-    const plan = matchAssets(d.prompt, [], projectAssets([], local, target.id), wideLimits);
+    const plan = matchAssets(d.prompt, [], projectAssets([], local, target.id), wideLimits, { mentionsOnly:true });
     expect(plan.groups.map(g => g.candidates[0].id)).toEqual([actor.id, scene.id]);
     const selected = prepareSelection(plan, plan.groups.map(g => g.candidates[0]));
     const planned = planSmartReferences(local, [], target, [], d, selected, wideLimits, at);
@@ -176,8 +176,32 @@ describe('canvas smart reference planning', () => {
       { from: actor.id, to: target.id },
       { from: scene.id, to: target.id },
     ]);
-    // Explicit @names are replaced in place. Plain names keep their text and gain a marker.
+    // Explicit @names are replaced in place.
     expect(planned.draft.prompt).toBe('人物：@Image1、场景：@Image2。');
     expect(planned.draft.referenceBindings).toEqual({ 图片1:actor.id, 图片2:scene.id });
+  });
+  it('only links the marked occurrence, even next to plain text and existing numbered references', () => {
+    const actor = {...first, title:'角色：林夏.png'};
+    const other = {...last, title:'林夏雨.jpg'};
+    const shot = {...newNode('image', at), title:'镜头.png', src:'/shot.png'};
+    const background = {...newNode('image', at), title:'背景', src:'/background.png'};
+    const library = projectAssets([], {...doc,nodes:[actor,other,shot]},target.id);
+    const current = currentAssets([background], {图片1:background.id}, doc.id);
+    const select = (text:string) => {
+      const plan = matchAssets(text, current, library, limits, {mentionsOnly:true});
+      return prepareSelection(plan, plan.groups.map(group => group.candidates[0]));
+    };
+    const plain = '镜头二：林夏看向林夏雨，参考林夏雨.jpg，背景 @Image1。';
+    expect(select(plain).matched).toEqual([]);
+    expect(select(plain + '＠林夏雨转身。').prompt).toBe(plain + '@Image2转身。');
+    expect(select('@林夏').additions.map(a=>a.id)).toEqual([actor.id]);
+    expect(select('林夏经过@林夏，林夏雨。').prompt).toBe('林夏经过@Image2，林夏雨。');
+  });
+  it('does not turn literal text, legacy placeholders or unmarked canvas numbers into new edges', () => {
+    const library = ['Fox', '考图片4', 'ref_0]', '小红'].map(title => ({...first, id:title, title, src:'/'+title}));
+    const text = 'fox@Fox.com https://example.com/@Fox @@Fox ＠＠小红 @ 小红 [ref_0] 参考图片4';
+    const plan = matchAssets(text, [], library, limits, {mentionsOnly:true});
+    expect(plan.groups).toEqual([]);
+    expect(plan.reserved).toEqual(new Set(['Image1', 'Image4']));
   });
 });

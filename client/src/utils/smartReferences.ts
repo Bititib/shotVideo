@@ -54,6 +54,8 @@ const clean = (title: string) =>
 const extensionKind = (suffix: string): Kind => /\.(mp4|mov|m4v|mkv|webm|avi)$/i.test(suffix) ? 'video'
   : /\.(wav|mp3|m4a|aac|ogg|flac|opus)$/i.test(suffix) ? 'audio' : 'image';
 const fold = (text: string) => text.replace(/[A-Z]/g, ch => ch.toLowerCase());
+const isAt = (char: string) => char === '@' || char === '＠';
+const startsMention = (text: string, index: number) => isAt(text[index]) && !isAt(text[index - 1]);
 
 export function projectAssets(projects: CanvasDocument[], active?: CanvasDocument, exclude?: string): SmartAsset[] {
   const assets: SmartAsset[] = [];
@@ -91,7 +93,8 @@ function lookupExactTitle(root: Branch, folded: string): Map<Kind, SmartAsset[]>
 
 // Index titles, never media bytes. Shared prefixes are traversed only as far
 // as the prompt matches. No regular expression is built from user filenames.
-export function matchAssets(prompt: string, current: SmartAsset[], library: SmartAsset[], limits: SmartLimits): SmartPlan {
+export function matchAssets(prompt: string, current: SmartAsset[], library: SmartAsset[], limits: SmartLimits,
+  { mentionsOnly = false }: { mentionsOnly?: boolean } = {}): SmartPlan {
   const root = branch();
   const filenames = new Map<string,Map<Kind,SmartAsset[]>>();
   // Local nodes can later be edited independently even when their bytes match.
@@ -128,7 +131,8 @@ export function matchAssets(prompt: string, current: SmartAsset[], library: Smar
       else if (attached) slots.push(item);
       else original = slots.find(slot=>slot.id===item.id) || slots.find(slot=>fold(clean(slot.title))===title) || slots[0];
     }
-    if (!title || title.length > prompt.length) continue;
+    // A short @name may fit even when the full "角色：name" title does not.
+    if (!title || (!mentionsOnly && title.length > prompt.length)) continue;
     const indexTitle = (candidateTitle: string) => {
       if (!candidateTitle || candidateTitle.length > prompt.length) return;
       let cursor = root;
@@ -172,7 +176,7 @@ export function matchAssets(prompt: string, current: SmartAsset[], library: Smar
     if (ref.syntax === 'bare') continue;
     const canonical = names[ref.kind] + ref.index;
     protectedText.fill(1,ref.start,ref.start+ref.text.length);
-    if (!linkedLabels.has(canonical)) {
+    if (!linkedLabels.has(canonical) && (!mentionsOnly || startsMention(prompt, ref.start))) {
       const rawTitle = ref.text.slice(1);
       const foldedTitle = fold(rawTitle);
       const exactMedia = lookupExactTitle(root, foldedTitle);
@@ -208,6 +212,9 @@ export function matchAssets(prompt: string, current: SmartAsset[], library: Smar
   for (const literal of mediaLiteralRanges(prompt)) protectedText.fill(1,literal.start,literal.end);
   const lower = fold(prompt);
   for (let i=0;i<lower.length;) {
+    // Check each occurrence before matching or deduplicating. A plain name
+    // must not consume a later explicit mention of the same asset.
+    if (mentionsOnly && (!startsMention(prompt, i - 1) || protectedText[i - 1])) { i++; continue; }
     if (protectedText[i] || (i>0 && /\w/.test(lower[i-1]) && /\w/.test(lower[i]))) { i++; continue; }
     let cursor: Branch | undefined = root;
     let end = i;
@@ -223,7 +230,7 @@ export function matchAssets(prompt: string, current: SmartAsset[], library: Smar
     const title = prompt.slice(i,end);
     const suffix = mediaFilenameSuffix(prompt,end);
     end += suffix.length;
-    const hasAtPrefix = i > 0 && (prompt[i - 1] === '@' || prompt[i - 1] === '＠');
+    const hasAtPrefix = isAt(prompt[i - 1]);
     if (!suffix && !hasAtPrefix && /^\d+$/.test(title)) { i = end; continue; }
     const after = prompt.slice(end,end+96).replace(/^(?:\s*[@＠](?:Image|Video|Audio|图片|视频|音频|图)\d+)+/i,'').slice(0,16);
     const before = prompt.slice(Math.max(0,i-8),i);

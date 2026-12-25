@@ -44,15 +44,11 @@ function promptMentions(value: string, bindings: ReferenceBindings, references: 
     const rawTitle = node.title.trim().replace(/^[@＠]/, '');
     const strippedCopy = rawTitle.replace(trailingCopySuffix, '').trim();
     const name = strippedCopy.replace(mediaExtension, '').replace(trailingCopySuffix, '').trim() || strippedCopy || rawTitle;
-    // Automatic matching appends a marker to the original name. Cover the pair
-    // with one visual chip instead of repeating the name ("林夏 @林夏").
-    const prefix = value.slice(cursor, start);
-    const matched = [rawTitle, strippedCopy, name].find(t => t && prefix.endsWith(t + ' '));
-    let from = matched ? start - matched.length - 1 : start;
-    if (matched && from > cursor && /[@＠]/.test(value[from - 1])) from--;
-    parts.push(value.slice(cursor, from));
+    // Only mask the marker. A preceding name may be the subject of the
+    // sentence, even if the connected voice or portrait has the same name.
+    parts.push(value.slice(cursor, start));
     parts.push(<span key={start} className="studio-prompt-mention" data-reference={label} data-node={id} data-kind={kind} data-start={start}>
-      {value.slice(from, start) + text}<span className="studio-chip-bounds"><span className="studio-chip-mask"><span className="studio-prompt-chip" data-token={name ? '@' + name : label}>
+      {text}<span className="studio-chip-bounds"><span className="studio-chip-mask"><span className="studio-prompt-chip" data-token={name ? '@' + name : label}>
         {kind === 'image' ? <ImageThumbnail src={node.src} alt=""/> : kind === 'video'
           ? <span className="studio-clip-poster"><Video size={14} /><VideoPoster src={node.src}/></span>
           : <AudioLines size={16}/>}

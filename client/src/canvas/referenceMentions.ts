@@ -1,4 +1,5 @@
-import type { CanvasNode, Edge, GenerationDraft } from './model';
+import type { CanvasDocument, CanvasNode, Edge, GenerationDraft } from './model';
+import { frameSelection } from './videoInputs';
 import { MEDIA_REFERENCE_LABELS, MEDIA_REFERENCE_NAMES, parseMediaReferences, type MediaReference } from '../../../shared/mediaReferences';
 
 export type ReferenceBindings = Record<string, string>;
@@ -12,7 +13,7 @@ export function bindReferences(previous: ReferenceBindings = {}, nodes: CanvasNo
   for (const node of nodes) {
     if (node.kind === 'text' || !node.src || bound.has(node.id)) continue;
     const prefix = referenceKinds[node.kind];
-    while (next[prefix + counters[prefix]]) counters[prefix]++;
+    while (next[prefix + counters[prefix]] || next[nativeNames[prefix] + counters[prefix]]) counters[prefix]++;
     next[prefix + counters[prefix]] = node.id;
     counters[prefix]++;
     bound.add(node.id);
@@ -55,14 +56,10 @@ function boundNodeId(bindings: ReferenceBindings, { kind, index }: MediaReferenc
   return bindings[referenceKinds[kind] + index] || bindings[MEDIA_REFERENCE_NAMES[kind] + index];
 }
 
-/** Only remove broken bindings. A connected node can still be generating its source. */
-export function cleanInvalidMentions(prompt: string, bindings: ReferenceBindings, nodes: CanvasNode[]): string {
-  const mentions = canvasMentions(prompt);
-  if (!mentions.length) return prompt;
-  const connected = new Map(nodes.map(node => [node.id, node.kind]));
+function removeMentions(prompt: string, mentions: MediaReference[], remove: (ref: MediaReference) => boolean) {
   let cursor = 0, cleaned = '';
   for (const ref of mentions) {
-    if (connected.get(boundNodeId(bindings, ref)) === ref.kind) continue;
+    if (!remove(ref)) continue;
     cleaned += prompt.slice(cursor, ref.start);
     cursor = ref.start + ref.text.length;
     // Drop at most one redundant separator, leaving indentation and newlines intact.
@@ -70,6 +67,71 @@ export function cleanInvalidMentions(prompt: string, bindings: ReferenceBindings
     if ((cursor === prompt.length || /[\r\n，。、：；！？,.:;!?]/.test(prompt[cursor])) && /\S $/.test(cleaned)) cleaned = cleaned.slice(0, -1);
   }
   return cleaned + prompt.slice(cursor);
+}
+
+/** Only remove broken bindings. A connected node can still be generating its source. */
+export function cleanInvalidMentions(prompt: string, bindings: ReferenceBindings, nodes: CanvasNode[]): string {
+  const mentions = canvasMentions(prompt);
+  if (!mentions.length) return prompt;
+  const connected = new Map(nodes.map(node => [node.id, node.kind]));
+  return removeMentions(prompt, mentions, ref => connected.get(boundNodeId(bindings, ref)) !== ref.kind);
+}
+
+export type DetachedDraft = { id: string; before?: GenerationDraft; after: GenerationDraft };
+
+/** Run only for explicit edge removals. A slot belongs to its original source
+ * even when a panel is closed, the edge order changes or the source is deleted. */
+export function detachedDrafts(before: CanvasDocument, after: CanvasDocument): DetachedDraft[] {
+  if (after.edges.length >= before.edges.length) return [];
+  const remaining = new Map<string, Set<string>>();
+  for (const { from, to } of after.edges) {
+    const linked = remaining.get(to) ?? new Set<string>();
+    linked.add(from);
+    remaining.set(to, linked);
+  }
+  const sources = new Map(before.nodes.map(node => [node.id, node]));
+  const targets = new Map<string, { inputs: CanvasNode[]; removed: Set<string> }>();
+  for (const { from, to } of before.edges) {
+    const source = sources.get(from);
+    if (!source || source.kind === 'text') continue;
+    const target = targets.get(to) ?? { inputs: [], removed: new Set<string>() };
+    target.inputs.push(source);
+    if (!remaining.get(to)?.has(from)) target.removed.add(from);
+    targets.set(to, target);
+  }
+
+  const changes: DetachedDraft[] = [];
+  for (const node of after.nodes) {
+    const target = targets.get(node.id);
+    if (!target?.removed.size || node.kind === 'text' || (node.src && !node.generator)) continue;
+    const { inputs, removed } = target;
+    const draft = after.drafts?.[node.id];
+    const original = draft?.prompt ?? node.text;
+    const mentions = canvasMentions(original);
+    const resetFrame = draft?.kind === 'video' && draft.videoMode === 'frames'
+      && (removed.has(draft.firstFrameId || '') || removed.has(draft.lastFrameId || ''));
+    if (!mentions.length && !resetFrame) continue;
+    // Older drafts may have no bindings yet. Bind in the pre-removal order
+    // so that removing Image1 cannot change the meaning of Image2.
+    const bindings = bindReferences(draft?.referenceBindings, inputs);
+    const prompt = removeMentions(original, mentions, ref => {
+      const id = boundNodeId(bindings, ref);
+      return removed.has(id) && sources.get(id)?.kind === ref.kind;
+    });
+    if (prompt === original && !resetFrame && bindings === draft?.referenceBindings) continue;
+    const frames = resetFrame ? frameSelection(inputs.filter(n => n.kind === 'image' && !removed.has(n.id)), {
+      firstFrameId: draft.firstFrameId || '', lastFrameId: draft.lastFrameId || '',
+    }) : undefined;
+    // A legacy node may still read its prompt from node.text. Leave the
+    // original generation and its version history untouched.
+    const base = draft ?? {
+      kind: node.kind, model: node.model ?? '', ratio: node.ratio || '16:9',
+      resolution: node.settings?.resolution || (node.kind === 'video' ? '720p' : '1K'),
+      seconds: node.settings?.seconds ?? 5, mjOptions: node.settings?.mjOptions,
+    };
+    changes.push({ id: node.id, before: draft, after: { ...base, ...frames, prompt, referenceBindings: bindings } });
+  }
+  return changes;
 }
 
 /** Match the per-media order actually submitted by CanvasStudio, not visual position. */

@@ -91,6 +91,13 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
   const user = useAuthStore(s => s.user);
   const [kind, setKind] = useState<GenerationDraft['kind']>(draft?.kind ?? (selected?.kind === 'video' ? 'video' : selected?.kind === 'audio' ? 'audio' : 'image'));
   const [prompt, setPrompt] = useState(draft?.prompt ?? selected?.text ?? '');
+  // A disconnect can edit the stored draft while this panel stays open.
+  // Synchronize before onDraft runs, without treating cleanup as typed input.
+  const [previousPrompt, setPreviousPrompt] = useState(draft?.prompt);
+  if (previousPrompt !== draft?.prompt) {
+    setPreviousPrompt(draft?.prompt);
+    if (draft && prompt === previousPrompt) setPrompt(draft.prompt);
+  }
   const [smartAuto, setSmartAuto] = useSmartReferenceAuto(user?.id, 'canvas');
   const matching = useDraftMatching();
   const editPrompt = (value: string, event?: Event) => { setPrompt(value); if (event && smartAuto) matching.edited(event); };
@@ -338,7 +345,7 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
     : kind === 'image' && outputCount > 1 ? ' · 按成功张数结算' : '';
   const smartSwitch = kind !== 'audio' && onSmartReferences && <button type="button" className="studio-smart-switch"
     role="switch" aria-checked={smartAuto} aria-label="智能引用"
-    title={smartAuto ? '自动匹配素材并插入 @ 标记，关闭后保留已有引用' : '开启后按提示词中的名称自动引用素材，关闭时仍可手动输入 @'}
+    title={smartAuto ? '只自动匹配 @素材名，普通文字不会触发引用。关闭后保留已有引用' : '开启后只自动匹配 @素材名，关闭时仍可输入 @ 手动选择'}
     onClick={() => {
       setSmartAuto(!smartAuto);
       // Scan on an explicit opt-in here, never just because a draft was opened.
@@ -480,7 +487,7 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
       <div className="studio-prompt-label"><label htmlFor="canvas-prompt">你想创作什么？</label></div>
       <ReferencePrompt onLocateReference={onLocateReference} onHighlightReference={openReference ? undefined : highlightReference}
         onPreviewReference={onPreviewReference} value={prompt} onChange={editPrompt} references={references} bindings={bindings} document={canvasDocument} projects={projects} target={selected} kind={kind}
-        smartAction={choosingManually => kind !== 'audio' && onSmartReferences && <SmartReference headless compact prompt={prompt} current={current} limits={limits}
+        smartAction={choosingManually => kind !== 'audio' && onSmartReferences && <SmartReference headless mentionsOnly compact prompt={prompt} current={current} limits={limits}
           {...matching.props} draftKey={JSON.stringify([canvasDocument?.id, selected?.id, kind])}
           modelId={model} paused={choosingManually}
           document={canvasDocument} projects={projects} excludeNodeId={targetId} accept={accept}

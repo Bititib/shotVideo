@@ -59,7 +59,9 @@ it.each([false,true])('presents bound names, type-specific numbering and removab
     .toEqual(['@Image1','@Video1','@Audio1']);
   const tokens = view.container.querySelectorAll('.studio-prompt-chip');
   expect([...tokens].map(e=>e.getAttribute('data-token'))).toEqual(['@林夏','@列车','@海浪声']);
-  expect(tokens[0].closest('.studio-prompt-mention')).toHaveTextContent('林夏 @Image1');
+  const imageMarker = tokens[0].closest('.studio-prompt-mention')!;
+  expect(imageMarker.textContent).toBe('@Image1');
+  expect(imageMarker.previousSibling?.textContent).toBe('林夏 ');
   fireEvent.click(tokens[0]);
   const pane = screen.getByRole('group',{name:'参考预览 林夏.png'});
   expect(within(pane).getByRole('img')).toHaveAttribute('src','/uploads/hero.png?preview=image');
@@ -80,6 +82,34 @@ it.each([false,true])('presents bound names, type-specific numbering and removab
   expect(view.onHighlightReference).toHaveBeenLastCalledWith(null);
   expect(view.onGenerate).not.toHaveBeenCalled();
   expect(view.onClose).not.toHaveBeenCalled();
+});
+it.each([false,true])('keeps a character name visible outside a same-name voice chip in an existing draft (phone=%s)', phone => {
+  const view = mount(phone);
+  const voice = {...audio, title:'露西.wav · 引用'};
+  const script = '无配乐、无字幕\n露西 @Audio1 视觉锚定参考@Image1。';
+  const draft = {...view.props.draft, prompt:script};
+  const props = {...view.props, draft, references:[image, voice]};
+  view.rerender(<MemoryRouter><GeneratorPanel key="voice" {...props}/></MemoryRouter>);
+  const input = screen.getByLabelText('你想创作什么？') as HTMLTextAreaElement;
+  expect(input).toHaveValue(script);
+  const marker = view.container.querySelector('.studio-prompt-mention[data-kind="audio"]')!;
+  expect(marker.previousSibling?.textContent).toBe('无配乐、无字幕\n露西 ');
+  expect(marker.textContent).toBe('@Audio1');
+  expect(marker.nextSibling?.textContent).toBe(' 视觉锚定参考');
+  fireEvent.click(marker.querySelector('.studio-prompt-chip')!);
+  fireEvent.click(screen.getByRole('button',{name:'编辑引用标记'}));
+  expect(input.value.slice(input.selectionStart,input.selectionEnd)).toBe('@Audio1');
+  expect(input.value.slice(0,input.selectionStart)).toBe('无配乐、无字幕\n露西 ');
+
+  // A legacy draft with no explicit disconnect action still offers manual cleanup.
+  view.rerender(<MemoryRouter><GeneratorPanel key="voice" {...props} references={[image]}/></MemoryRouter>);
+  fireEvent.click(screen.getByRole('button',{name:'清理失效引用'}));
+  const cleaned = '无配乐、无字幕\n露西 视觉锚定参考@Image1。';
+  expect(input).toHaveValue(cleaned);
+  expect(view.container.querySelector('.studio-prompt-mention[data-kind="audio"]')).toBeNull();
+  expect(view.container.querySelector('.studio-prompt-mention[data-kind="image"]')?.textContent).toBe('@Image1');
+  fireEvent.click(screen.getByRole('button',{name:'生成视频'}));
+  expect(view.onGenerate).toHaveBeenCalledWith(expect.objectContaining({prompt:cleaned,inputPrompt:cleaned}));
 });
 it('previews a hovered source and lets the native editor select just its numeric marker', () => {
   const view = mount();
@@ -107,14 +137,14 @@ it.each([false,true])('keeps the canvas switch off by default and allows manual 
   expect(library).not.toHaveBeenCalled();
   expect(view.onSmartReferences).not.toHaveBeenCalled();
 });
-it('matches the current text only on explicit opt-in and keeps a separate per-account setting in both editors', async () => {
+it('matches only explicit mentions on opt-in and keeps a separate per-account setting in both editors', async () => {
   localStorage.setItem(key, 'false');
   const view = mount();
   const input = screen.getByLabelText('你想创作什么？');
-  fireEvent.change(input, {target:{value:'林夏看海。'}});
+  fireEvent.change(input, {target:{value:'林夏看海。列车经过，@林夏回头。'}});
   fireEvent.click(smartSwitch());
   expect(smartSwitch()).toHaveAttribute('aria-checked', 'true');
-  await waitFor(() => expect(input).toHaveValue('林夏 @Image1 看海。'));
+  await waitFor(() => expect(input).toHaveValue('林夏看海。列车经过，@Image1回头。'));
   expect(view.onSmartReferences).toHaveBeenCalledOnce();
   expect(localStorage.getItem(key)).toBe('false');
   expect(localStorage.getItem(canvasKey)).toBe('true');
@@ -132,24 +162,26 @@ it('matches the current text only on explicit opt-in and keeps a separate per-ac
   expect(screen.getByLabelText('你想创作什么？')).toHaveValue(prompt);
   expect(localStorage.getItem(canvasKey)).toBe('false');
 });
-it('discards an in-flight match on disable and allows a fresh submit without a late rewrite or duplicate', async () => {
+it.each(['disable','remove @'])('discards an in-flight match on %s without a late rewrite or duplicate submit', async change => {
   localStorage.setItem(canvasKey, 'true');
   let finish!: () => void;
   library.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({ entries:[], warning:'' }); }));
   const view = mount();
   const input = screen.getByLabelText('你想创作什么？');
-  fireEvent.change(input, {target:{value:'林夏看海。'}});
+  fireEvent.change(input, {target:{value:'@林夏看海。'}});
   const submit = screen.getByRole('button',{name:'生成视频'});
   fireEvent.click(submit);
   await waitFor(() => expect(library).toHaveBeenCalledOnce());
   expect(view.onGenerate).not.toHaveBeenCalled();
-  fireEvent.click(smartSwitch());
+  const expected = change === 'disable' ? '@林夏看海。' : '林夏看海。';
+  if (change === 'disable') fireEvent.click(smartSwitch());
+  else fireEvent.change(input, {target:{value:expected}});
   fireEvent.click(submit);
-  expect(view.onGenerate).toHaveBeenCalledWith(expect.objectContaining({prompt:'林夏看海。'}));
+  expect(view.onGenerate).toHaveBeenCalledWith(expect.objectContaining({prompt:expected}));
   await act(async () => { finish(); });
   expect(view.onGenerate).toHaveBeenCalledOnce();
   expect(view.onSmartReferences).not.toHaveBeenCalled();
-  expect(input).toHaveValue('林夏看海。');
+  expect(input).toHaveValue(expected);
 });
 it('only removes stale draft mentions on request and preserves links and valid media in the submitted prompt', () => {
   const view = mount();

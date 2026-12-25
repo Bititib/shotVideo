@@ -4,7 +4,7 @@ import { getCachedVideoModels } from '../api/video';
 import { isZhiyingVideoModel, zhiyingVideoDisplayName } from '../../../shared/zhiyingVideo';
 import { HUSS_MJ_MODEL } from '../../../shared/hussMidjourney';
 import { publicGenerationError } from '../../../shared/generationMessages';
-import { bindReferences, referenceLabel, insertReference } from './referenceMentions';
+import { bindReferences, detachedDrafts, referenceLabel, insertReference, type DetachedDraft } from './referenceMentions';
 import { planSmartReferences } from './smartReferences';
 import CanvasWelcome from './CanvasWelcome';
 import StudioControls, { SelectionMore, useCanvasContextDismiss, type StudioTool } from './StudioControls';
@@ -157,6 +157,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
   const active = selection.length === 1 ? selection[0] : undefined;
   const running = useMemo(() => doc.nodes.some(n => n.job?.status === 'running'), [doc.nodes]);
   const smartEdits = useRef(new WeakMap<Snapshot, { id: string; before?: GenerationDraft; prompt: string }>());
+  const detachEdits = useRef(new WeakMap<Snapshot, DetachedDraft[]>());
   // A new connection may target a closed panel. Remember only explicit user
   // additions until that panel first sees them, never in the saved document.
   const manualLinks = useRef(new Map<string, Set<string>>());
@@ -223,6 +224,8 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
       const migrated = { ...snapshot, nodes };
       const edit = smartEdits.current.get(snapshot);
       if (edit) smartEdits.current.set(migrated, edit);
+      const detached = detachEdits.current.get(snapshot);
+      if (detached) detachEdits.current.set(migrated, detached);
       const addedDrafts = storyboardEdits.current.get(snapshot);
       if (addedDrafts) storyboardEdits.current.set(migrated, addedDrafts);
       return migrated;
@@ -276,7 +279,19 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
     historyRef.current = next; setHistory(next);
     return entry;
   };
-  const commit = (transform: (current: CanvasDocument) => CanvasDocument) => { record(); update(transform(docRef.current)); };
+  const applyDetachments = (entry: Snapshot, next: CanvasDocument) => {
+    if (next.edges.length >= docRef.current.edges.length) return next;
+    const edits = detachedDrafts(docRef.current, next);
+    detachEdits.current.set(entry, edits);
+    if (!edits.length) return next;
+    const drafts = { ...next.drafts };
+    for (const { id, after } of edits) drafts[id] = after;
+    return { ...next, drafts };
+  };
+  const commit = (transform: (current: CanvasDocument) => CanvasDocument) => {
+    const entry = record();
+    update(applyDetachments(entry, transform(docRef.current)));
+  };
   const selectImageVersion = (nodeId: string, version: CanvasVersion) => {
     const node = docRef.current.nodes.find(item => item.id === nodeId);
     if (!node || node.job?.status === 'running' || node.src === version.src) return;
@@ -314,7 +329,36 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
       return node;
     });
     historyRef.current = result.history; setHistory(result.history);
-    const restored = { ...docRef.current, ...result.snapshot, sections: result.snapshot.sections, nodes };
+    let restored: CanvasDocument = { ...docRef.current, ...result.snapshot, sections: result.snapshot.sections, nodes };
+    const detached = detachEdits.current.get(result.snapshot);
+    if (detached) {
+      // stepHistory uses the current document as the reverse snapshot. Keep
+      // later edits in every draft, including when redoing a disconnect.
+      const reverse = docRef.current;
+      restored.drafts = reverse.drafts;
+      if (direction === 'redo') {
+        restored = applyDetachments(reverse, restored);
+      } else {
+        detachEdits.current.set(reverse, detached);
+        restored.drafts = { ...restored.drafts };
+        for (const { id, before, after } of detached) {
+          const latest = restored.drafts[id];
+          if (!latest) continue;
+          if (latest === after) {
+            if (before) restored.drafts[id] = before;
+            else delete restored.drafts[id];
+            continue;
+          }
+          const draft = { ...latest };
+          if (latest.prompt === after.prompt) draft.prompt = before?.prompt ?? latestNodes.get(id)?.text ?? latest.prompt;
+          if (before?.videoMode === 'frames' && latest.firstFrameId === after.firstFrameId && latest.lastFrameId === after.lastFrameId) {
+            draft.firstFrameId = before.firstFrameId;
+            draft.lastFrameId = before.lastFrameId;
+          }
+          restored.drafts[id] = draft;
+        }
+      }
+    }
     const removedDrafts = storyboardEdits.current.get(result.snapshot);
     if (removedDrafts?.length) {
       restored.drafts = { ...restored.drafts };
