@@ -56,6 +56,75 @@ function boundNodeId(bindings: ReferenceBindings, { kind, index }: MediaReferenc
   return bindings[referenceKinds[kind] + index] || bindings[MEDIA_REFERENCE_NAMES[kind] + index];
 }
 
+type ReferenceMode = Pick<GenerationDraft, 'kind' | 'videoMode' | 'firstFrameId' | 'lastFrameId'>;
+
+/** Use the same per-kind ordering as the request arrays. In frame mode the two
+ * named inputs come first. Other images remain selectable but cannot be sent. */
+export function referencePositions(nodes: CanvasNode[], mode?: ReferenceMode) {
+  const positions = new Map<string, {node: CanvasNode; ordinal: number; label: string}>();
+  const counts = { image: 0, video: 0, audio: 0 };
+  const add = (node?: CanvasNode) => {
+    if (!node?.src || node.kind === 'text' || positions.has(node.id)) return;
+    const ordinal = ++counts[node.kind];
+    positions.set(node.id, {node, ordinal, label: MEDIA_REFERENCE_NAMES[node.kind] + ordinal});
+  };
+  if (mode?.kind === 'video' && mode.videoMode === 'frames') {
+    const images = nodes.filter(n => n.kind === 'image');
+    const frames = frameSelection(images, {firstFrameId: mode.firstFrameId || '', lastFrameId: mode.lastFrameId || ''});
+    add(images.find(n => n.id === frames.firstFrameId));
+    add(images.find(n => n.id === frames.lastFrameId));
+  }
+  nodes.forEach(add);
+  return positions;
+}
+
+/** Draft slots belong to node IDs, even after disconnect. Only translate numbers
+ * at the editor boundary. Never renumber a saved graph or a shared text node. */
+export function editorReferenceOrder(bindings: ReferenceBindings, nodes: CanvasNode[], mode: ReferenceMode) {
+  const positions = referencePositions(nodes, mode);
+  const visible: ReferenceBindings = {};
+  const toEditor = new Map<string, number>(), toDraft = new Map<string, number>();
+  const slots = new Map<string, number>();
+  for (const [key, id] of Object.entries(bindings)) {
+    const node = positions.get(id)?.node;
+    if (!node || node.kind === 'text' || slots.has(id)) continue;
+    const number = Number(key.match(/\d+$/)?.[0]);
+    if (bindings[referenceKinds[node.kind] + number] === id || bindings[MEDIA_REFERENCE_NAMES[node.kind] + number] === id)
+      slots.set(id, number);
+  }
+  for (const [id, {node, ordinal}] of positions) {
+    if (node.kind === 'text') continue;
+    const prefix = referenceKinds[node.kind];
+    visible[prefix + ordinal] = id;
+    const saved = slots.get(id);
+    if (!saved || saved === ordinal) continue;
+    // Swap, rather than overwrite, the displaced slot. An old disconnected
+    // Image1 must not start pointing to the new first image (or vice versa).
+    const prior = toEditor.get(prefix + saved) ?? saved;
+    const displaced = toDraft.get(prefix + ordinal) ?? ordinal;
+    toEditor.set(prefix + saved, ordinal);
+    toDraft.set(prefix + ordinal, saved);
+    toEditor.set(prefix + displaced, prior);
+    toDraft.set(prefix + prior, displaced);
+  }
+
+  function translate(value: string, numbers: Map<string, number>) {
+    if (!numbers.size) return value;
+    let start = 0, output = '';
+    for (const ref of canvasMentions(value)) {
+      const index = numbers.get(referenceKinds[ref.kind] + ref.index);
+      if (!index || index === ref.index) continue;
+      // Preserve the spelling, punctuation and surrounding text, including
+      // @1, ＠图片2, 参考视频3 and @Audio4. Never touch URLs or adapter tags.
+      output += value.slice(start, ref.start) + ref.text.replace(/\d*$/, String(index));
+      start = ref.start + ref.text.length;
+    }
+    return start ? output + value.slice(start) : value;
+  }
+  return { positions, visible, forEditor: (value: string) => translate(value, toEditor),
+    forDraft: (value: string) => translate(value, toDraft) };
+}
+
 function removeMentions(prompt: string, mentions: MediaReference[], remove: (ref: MediaReference) => boolean) {
   let cursor = 0, cleaned = '';
   for (const ref of mentions) {
@@ -135,15 +204,11 @@ export function detachedDrafts(before: CanvasDocument, after: CanvasDocument): D
 }
 
 /** Match the per-media order actually submitted by CanvasStudio, not visual position. */
-export function resolveReferenceMentions(prompt: string, bindings: ReferenceBindings, nodes: CanvasNode[], options: Pick<GenerationDraft, 'kind' | 'videoMode' | 'firstFrameId' | 'lastFrameId'>) {
+export function resolveReferenceMentions(prompt: string, bindings: ReferenceBindings, nodes: CanvasNode[], options: ReferenceMode) {
   let error = '';
   const mentions = canvasMentions(prompt);
   if (!mentions.length) return { prompt, error };
-  const positions = new Map<string, { node: CanvasNode; ordinal: number }>();
-  const counts = { image: 0, video: 0, audio: 0 };
-  for (const node of nodes) {
-    if (node.kind !== 'text' && node.src) positions.set(node.id, { node, ordinal: ++counts[node.kind] });
-  }
+  const positions = referencePositions(nodes, options);
   let cursor = 0, resolved = '';
   for (const ref of mentions) {
     const { kind, text, start } = ref;
@@ -157,7 +222,7 @@ export function resolveReferenceMentions(prompt: string, bindings: ReferenceBind
       else if (node.id === options.lastFrameId) token = '尾帧参考图片';
       else error ||= `${text} 未设为首帧或尾帧，本次不会使用，请重新选择。`;
     } else {
-      token = '@' + MEDIA_REFERENCE_NAMES[kind] + position.ordinal;
+      token = '@' + position.label;
     }
     resolved += prompt.slice(cursor, start) + token;
     cursor = start + text.length;

@@ -51,14 +51,14 @@ function mount(phone=false, seconds=6, storyboard=true) {
   const view = render(<MemoryRouter><GeneratorPanel {...props}/></MemoryRouter>);
   return { ...actions, ...view, props };
 }
-it.each([false,true])('presents bound names, type-specific numbering and removable previews without rewriting the draft (mobile=%s)', phone => {
+it.each([false,true])('shows per-type ordinals in the prompt and keeps asset names in previews without rewriting the draft (mobile=%s)', phone => {
   const view = mount(phone);
   const input = screen.getByLabelText('你想创作什么？');
   expect(input).toHaveValue(prompt);
   expect([...view.container.querySelectorAll('.studio-chip-name')].map(e => e.textContent))
     .toEqual(['@Image1','@Video1','@Audio1']);
   const tokens = view.container.querySelectorAll('.studio-prompt-chip');
-  expect([...tokens].map(e=>e.getAttribute('data-token'))).toEqual(['@林夏','@列车','@海浪声']);
+  expect([...tokens].map(e=>e.getAttribute('data-token'))).toEqual(['@图片1','@视频1','@音频1']);
   const imageMarker = tokens[0].closest('.studio-prompt-mention')!;
   expect(imageMarker.textContent).toBe('@Image1');
   expect(imageMarker.previousSibling?.textContent).toBe('林夏 ');

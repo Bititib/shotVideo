@@ -11,9 +11,9 @@ import type { ModelInputLimits } from '../../../shared/modelRouting';
 import { ttsVoices } from '../../../shared/tts';
 import ReferencePrompt from './ReferencePrompt';
 import SmartReference, { type SmartReferenceResult } from '../components/SmartReference';
-import { mediaExtension } from '../../../shared/mediaReferences';
+import { MEDIA_REFERENCE_NAMES } from '../../../shared/mediaReferences';
 import { candidateFilter, currentAssets, smartLimits, type CanvasSmartLimits } from './smartReferences';
-import { bindReferences, cleanInvalidMentions, referenceLabel, insertReference, resolveReferenceMentions, type ReferenceBindings } from './referenceMentions';
+import { bindReferences, cleanInvalidMentions, editorReferenceOrder, referenceLabel, insertReference, resolveReferenceMentions, type ReferenceBindings } from './referenceMentions';
 import type { CSSProperties } from 'react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, AudioLines, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Image as ImageIcon, Maximize2,
@@ -100,7 +100,6 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
   }
   const [smartAuto, setSmartAuto] = useSmartReferenceAuto(user?.id, 'canvas');
   const matching = useDraftMatching();
-  const editPrompt = (value: string, event?: Event) => { setPrompt(value); if (event && smartAuto) matching.edited(event); };
   const checking = useRef(false);
   const [savedBindings, setBindings] = useState<ReferenceBindings>(draft?.referenceBindings ?? {});
   const bindings = useMemo(() => bindReferences(savedBindings, references), [savedBindings, references]);
@@ -133,6 +132,20 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
   const imageNodes = useMemo(() => references.filter(n => n.kind === 'image'), [references]);
   const inFrames = kind === 'video' && videoMode === 'frames';
   const { firstFrameId, lastFrameId } = inFrames ? frameSelection(imageNodes, savedFrames) : savedFrames;
+  const order = useMemo(() => editorReferenceOrder(bindings, references, {kind, videoMode, firstFrameId, lastFrameId}),
+    [bindings, references, kind, videoMode, firstFrameId, lastFrameId]);
+  // The textarea, chips, picker and copy/paste all use the visible ordinals.
+  // Keep a partially typed alias (e.g. @图片) intact until the user adds a number.
+  const projected = useMemo(() => order.forEditor(prompt), [order, prompt]);
+  const [literal, setLiteral] = useState<{ text: string; projected: string }>();
+  const editorPrompt = literal?.projected === projected ? literal.text : projected;
+  const editPrompt = (value: string, event?: Event) => {
+    const stored = order.forDraft(value);
+    const roundTrip = stored === value ? value : order.forEditor(stored);
+    setLiteral(roundTrip === value ? undefined : {text:value, projected:roundTrip});
+    setPrompt(stored);
+    if (event && smartAuto) matching.edited(event);
+  };
   useEffect(() => {
     if (firstFrameId !== savedFrames.firstFrameId || lastFrameId !== savedFrames.lastFrameId)
       setFrames({ firstFrameId, lastFrameId });
@@ -281,12 +294,43 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
     };
   }, [phone]);
   const [openReference, setOpenReference] = useState('');
-  const [hoverPreview, setHoverPreview] = useState<{ node: CanvasNode; label?: string; style: CSSProperties } | null>(null);
+  const [hoverPreview, setHoverPreview] = useState<{ node: CanvasNode; style: CSSProperties } | null>(null);
+  const hoverLabel = hoverPreview && order.positions.get(hoverPreview.node.id)?.label;
   useEffect(() => {
     if (openReference && !references.some(node => node.id === openReference)) setOpenReference('');
     if (hoverPreview && !references.some(node => node.id === hoverPreview.node.id)) setHoverPreview(null);
   }, [openReference, hoverPreview, references]);
   const files = useRef<HTMLElement>(null);
+  const referenceMenu = useRef<HTMLDivElement>(null);
+  // The strip scrolls horizontally. Keep its controls in the top layer so
+  // moving an input never clicks through the clipped menu into the board.
+  useLayoutEffect(() => {
+    const menu = referenceMenu.current;
+    const anchor = menu?.previousElementSibling;
+    if (!openReference || !menu || !anchor) return;
+    if (typeof menu.showPopover === 'function') {
+      menu.popover = 'manual';
+      menu.showPopover();
+    }
+    const align = () => {
+      const box = anchor.getBoundingClientRect();
+      const {width, height} = menu.getBoundingClientRect();
+      const top = box.top >= height + 16 ? box.top - height - 6 : box.bottom + 6;
+      menu.style.top = Math.max(10, Math.min(top, window.innerHeight - height - 10)) + 'px';
+      menu.style.left = Math.max(10, Math.min(box.left, window.innerWidth - width - 10)) + 'px';
+    };
+    align();
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(align) : undefined;
+    observer?.observe(menu);
+    window.addEventListener('resize', align);
+    window.addEventListener('scroll', align, true);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', align);
+      window.removeEventListener('scroll', align, true);
+      if (menu.isConnected) menu.hidePopover?.();
+    };
+  }, [openReference, referenceSignature]);
   const highlightReference = useCallback((id: string | null) => {
     // Only touch the visible attachment list. No application state or graph
     // traversal is needed to show a hover outline.
@@ -355,11 +399,11 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
     onDragOver={e => { e.preventDefault(); e.stopPropagation(); }}
     onDrop={e => { e.preventDefault(); e.stopPropagation(); onDropReferences?.(kind, Array.from(e.dataTransfer.files)); }}>
     {!!references.length && <div className="studio-linked-media">{references.map((node, index) => {
-      const label = referenceLabel(bindings, node.id);
-      const cleanName = node.title.trim().replace(/(?:\s*·\s*(?:引用|编辑|副本))+$/i, '').trim().replace(mediaExtension, '').trim() || node.title.trim();
+      const position = order.positions.get(node.id);
+      const label = position?.label;
       const title = node.title + ((node.kind === 'text' ? !node.text.trim() : !node.src) ? ' · 待添加内容' : node.job?.status === 'running' ? ' · 生成中' : '');
       const open = openReference === node.id;
-      const badgeNum = label ? label.replace(/^\D+/, '') : String(index + 1);
+      const badgeNum = position?.ordinal ?? (node.kind === 'text' ? '文' : '…');
       const role = inFrames ? firstFrameId === node.id ? 'first'
         : lastFrameId === node.id ? 'last' : 'unused' : 'reference';
       return <div className="studio-attachment" key={node.id} data-source={node.id} data-open={open || undefined}
@@ -374,7 +418,6 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
             const openAbove = rect.top > 220;
             setHoverPreview({
               node,
-              label,
               style: {
                 position: 'fixed',
                 width,
@@ -400,9 +443,9 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
             <span className="studio-chip-number">{badgeNum}</span>
           </span>
           <span className="studio-chip-name">{label ? '@' + label : title}</span>
-          <span className="studio-chip-alias" aria-hidden="true">@{cleanName}</span>
+          <span className="studio-chip-alias" aria-hidden="true">{node.title}</span>
         </button>
-        <div className="studio-asset-options">
+        <div className="studio-asset-options" ref={open ? referenceMenu : undefined}>
           {open && <div className="studio-asset-identity">{label && <b className="studio-reference-label">@{label}</b>} {title}</div>}
           <div className="studio-attachment-preview">
             {node.kind === 'image' && node.src ? open && <ImageThumbnail src={node.src} alt={node.title}/> :
@@ -446,7 +489,7 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
       <div className="studio-attachment-hover-card" style={hoverPreview.style} aria-hidden="true" data-canvas-ui>
         <ImageThumbnail src={hoverPreview.node.src} alt="" />
         <div className="studio-attachment-hover-meta">
-          {hoverPreview.label && <b>@{hoverPreview.label}</b>}
+          {hoverLabel && <b>@{hoverLabel}</b>}
           <span>{hoverPreview.node.title.replace(/(?:\s*·\s*(?:引用|编辑|副本))+$/i, '')}</span>
         </div>
       </div>,
@@ -473,7 +516,7 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
       {kind === 'image' && activeModel && !activeModel.available && <p className="studio-inline-error" role="status">{modelAvailabilityMessage(activeModel)}</p>}
       {error && <div className="studio-inline-error" role="alert">{error}<button disabled={refreshing} onClick={refresh}><RefreshCw size={13} /> 重试</button></div>}
       {mentionResult.error && <p className="studio-inline-error" role="alert">
-        {mentionResult.error}
+        {invalidSource ? mentionResult.error : order.forEditor(mentionResult.error)}
         {invalidSource && <>请检查文本节点「{invalidSource.title}」。
           {onLocateReference && <button type="button" onClick={() => onLocateReference(invalidSource.id)}>定位文本节点</button>}
         </>}
@@ -486,7 +529,7 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
       {phone && <div aria-hidden="true" className="studio-editor-grip"/>}
       <div className="studio-prompt-label"><label htmlFor="canvas-prompt">你想创作什么？</label></div>
       <ReferencePrompt onLocateReference={onLocateReference} onHighlightReference={openReference ? undefined : highlightReference}
-        onPreviewReference={onPreviewReference} value={prompt} onChange={editPrompt} references={references} bindings={bindings} document={canvasDocument} projects={projects} target={selected} kind={kind}
+        onPreviewReference={onPreviewReference} value={editorPrompt} onChange={editPrompt} references={references} bindings={order.visible} document={canvasDocument} projects={projects} target={selected} kind={kind}
         smartAction={choosingManually => kind !== 'audio' && onSmartReferences && <SmartReference headless mentionsOnly compact prompt={prompt} current={current} limits={limits}
           {...matching.props} draftKey={JSON.stringify([canvasDocument?.id, selected?.id, kind])}
           modelId={model} paused={choosingManually}
@@ -504,17 +547,26 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
           }} />}
         toolbar={toolbar} attachments={addReferences} expandedAction={smartSwitch} notices={notices}
         counter={<div className="studio-prompt-count" aria-label="提示词字数">{activeModel?.promptMax ?
-          prompt.length.toLocaleString('zh-CN') + ' / ' + activeModel.promptMax.toLocaleString('zh-CN') : prompt.length + ' 字符'}</div>}
+          editorPrompt.length.toLocaleString('zh-CN') + ' / ' + activeModel.promptMax.toLocaleString('zh-CN') : editorPrompt.length + ' 字符'}</div>}
         panelActions={<>{onFocus && <button type="button" className="studio-prompt-panel-action" onClick={onFocus} aria-label="聚焦节点" title="聚焦节点"><Crosshair size={15}/></button>}<button type="button" className="studio-prompt-panel-action" onClick={onClose} aria-label="收起创作面板" title="收起创作面板"><X size={16}/></button></>}
         onPick={(source,start,end) => {
-          if (!/^[@＠][^@＠\s，。、：；！？,;:!?()（）[\]【】"“”'‘’<>《》|]{0,60}$/.test(prompt.slice(start, end))) return { error: '提示词已变化，请重新选择引用位置。' };
+          if (source.kind === 'text' || !/^[@＠][^@＠\s，。、：；！？,;:!?()（）[\]【】"“”'‘’<>《》|]{0,60}$/.test(editorPrompt.slice(start, end))) return { error: '提示词已变化，请重新选择引用位置。' };
+          // A saved @Image12 can be @Image1 on screen. Convert selection offsets
+          // too, so inserting a mention mid-sentence never clips adjacent text.
+          const from = order.forDraft(editorPrompt.slice(0, start)).length;
+          const to = prompt.length - order.forDraft(editorPrompt.slice(end)).length;
+          let label: string;
           let result;
           if (references.some(n => n === source || (n.id === source.id && (!source.origin || source.origin.projectId === canvasDocument?.id)))) {
-            const next = bindReferences(bindings,[source]);
-            result = {...insertReference(prompt,start,end,referenceLabel(next,source.id)!),bindings:next};
-          } else result = onMentionReference?.(source,{mjOptions,kind,prompt,model,ratio,resolution,seconds,count,videoMode,firstFrameId,lastFrameId,voice,referenceBindings:bindings},start,end);
+            label = order.positions.get(source.id)!.label;
+            result = {...insertReference(prompt,from,to,referenceLabel(bindings,source.id)!),bindings};
+          } else {
+            label = MEDIA_REFERENCE_NAMES[source.kind] + (references.filter(n => n.kind === source.kind && n.src).length + 1);
+            result = onMentionReference?.(source,{mjOptions,kind,prompt,model,ratio,resolution,seconds,count,videoMode,firstFrameId,lastFrameId,voice,referenceBindings:bindings},from,to);
+          }
           if (!result || 'error' in result) return result;
-          setPrompt(result.prompt);setBindings(result.bindings);return result.caret;
+          setPrompt(result.prompt); setBindings(result.bindings); setLiteral(undefined);
+          return start + label.length + 2;
         }} placeholder={kind === 'image' ? '描述你想要生成的画面内容，输入 @ 引用素材…' : kind === 'audio' ? '输入希望朗读的文字…' : videoMode === 'edit' ? '描述想修改的部分，以及需要保留的主体与动作，输入 @ 引用素材…' : '描述你想要生成的画面内容，输入 @ 引用素材…'}/>
     <div className="studio-composer-tools">
       {!phone && typeSelect}

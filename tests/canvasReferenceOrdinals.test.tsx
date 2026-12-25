@@ -1,0 +1,205 @@
+// @vitest-environment jsdom
+import React from 'react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import CanvasStudio from '../client/src/canvas/CanvasStudio';
+import { streamGeneration } from '../client/src/canvas/generation';
+import { newDocument, newNode, parseDocument, type CanvasDocument, type CanvasNode, type GenerationDraft } from '../client/src/canvas/model';
+import { useAuthStore } from '../client/src/stores/authStore';
+
+vi.mock('../client/src/canvas/useCanvasModels', () => {
+  const image = [{ id: 'test-image', name: 'Image', available: true, maxReferenceImages: 5 }];
+  const video = [{ id: 'ad-seedance-2.5-480p', name: 'Video', available: true, rates: { '480p': 1 }, allowedSeconds: [5] }];
+  return { useCanvasModels: (kind: string) => ({ models: kind === 'image' ? image : video, loading: false, refreshing: false }) };
+});
+vi.mock('../client/src/api/video', () => ({
+  getCachedVideoModels: () => [],
+  fetchVideoQuote: async (model: string, resolution: string, seconds: number) => ({ model, resolution, seconds, cost: 1, billingType: 'per_call' }),
+}));
+vi.mock('../client/src/canvas/videoInputs', async original => ({ ...await original<object>(), readVideoDuration: async () => 8 }));
+vi.mock('../client/src/canvas/generation', async original => ({
+  ...await original<object>(), referenceDataUrl: async (src: string) => 'bytes:' + src, streamGeneration: vi.fn(),
+}));
+
+beforeEach(() => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Unexpected network access')));
+  localStorage.setItem('token', 'canvas-test-session');
+  useAuthStore.setState({ user: { id: 1 } as any, isAuthenticated: true, isLoading: false });
+  vi.mocked(streamGeneration).mockImplementation(async (kind, _params, _signal, notify) => {
+    notify(kind === 'image' ? { type: 'complete', imageUrl: '/result.png' } : { type: 'complete', videoUrl: '/result.mp4' });
+  });
+});
+afterEach(() => {
+  cleanup();
+  localStorage.removeItem('token');
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
+
+const media = (kind: 'image' | 'video' | 'audio', title: string, src: string) => ({
+  ...newNode(kind, { x: 30, y: 40 }), title, src,
+});
+function project(inputs: CanvasNode[], draft: GenerationDraft, extra: CanvasNode[] = []): CanvasDocument {
+  const target = { ...newNode(draft.kind, { x: 500, y: 100 }), title: '创作节点', generator: true };
+  return {
+    ...newDocument(), nodes: [...inputs, ...extra, target],
+    edges: inputs.map(n => ({ id: 'edge-' + n.id, from: n.id, to: target.id })),
+    drafts: { [target.id]: draft },
+  };
+}
+
+function openBoard(doc: CanvasDocument) {
+  let current = doc;
+  const { unmount } = render(<MemoryRouter><CanvasStudio initial={doc} projects={[doc]} status="已保存"
+    onChange={next => { current = next; }} onCreate={vi.fn()} onSwitch={vi.fn()} /></MemoryRouter>);
+  fireEvent.doubleClick(screen.getByRole('article', { name: '创作节点' }));
+  const input = screen.getByLabelText('你想创作什么？') as HTMLTextAreaElement;
+  return { input, current: () => current, unmount };
+}
+
+// Compare each visible number with the underlying node, including repeated mentions.
+function expectNumbers(attachments: [CanvasNode, number][], mentions: [CanvasNode, string][]) {
+  expect.soft(Array.from(document.querySelectorAll('.studio-attachment'), chip => [
+    chip.getAttribute('data-source'), chip.querySelector('.studio-chip-number')?.textContent,
+  ])).toEqual(attachments.map(([node, number]) => [node.id, String(number)]));
+  expect.soft(Array.from(document.querySelectorAll('.studio-prompt-mention'), mark => [
+    mark.getAttribute('data-node'), mark.querySelector('.studio-prompt-chip')?.getAttribute('data-token'),
+  ])).toEqual(mentions.map(([node, token]) => [node.id, token]));
+}
+
+async function submit(kind: 'image' | 'video') {
+  const button = screen.getByRole('button', { name: kind === 'image' ? '生成图像' : '生成视频' }) as HTMLButtonElement;
+  await waitFor(() => expect(button.disabled).toBe(false));
+  fireEvent.click(button);
+  await waitFor(() => expect(streamGeneration).toHaveBeenCalledTimes(1));
+  const [type, params] = vi.mocked(streamGeneration).mock.calls[0];
+  expect(type).toBe(kind);
+  return params;
+}
+
+function pickPortrait(input: HTMLTextAreaElement, prefix: string, suffix: string) {
+  fireEvent.change(input, { target: { value: prefix + suffix, selectionStart: prefix.length, selectionEnd: prefix.length } });
+  const picker = screen.getByRole('listbox', { name: '可引用素材' });
+  fireEvent.mouseDown(within(picker).getByRole('option', { name: /^图片1/ }), { button: 0 });
+}
+
+it('numbers a newly picked portrait by attachment order even when its title is 图片1 and it is mentioned first', async () => {
+  const box = media('image', '图片3', '/box.png');
+  const person = media('image', '图片1', '/person.png');
+  const initial = project([box], {
+    kind: 'image', model: 'test-image', ratio: '16:9', resolution: '1K', seconds: 5, prompt: '手持 @Image1 翠绿小盒',
+  }, [person]);
+  const { input, current } = openBoard(initial);
+  pickPortrait(input, '同款衣物与腕表的 @', '马特，' + input.value);
+
+  expectNumbers([[box, 1], [person, 2]], [[person, '@图片2'], [box, '@图片1']]);
+  expect(current().nodes.slice(0, 2)).toEqual([box, person]);
+  expect(current().edges[0]).toEqual(initial.edges[0]);
+  expect(current().edges.map(e => e.from)).toEqual([box.id, person.id]);
+  expect(await submit('image')).toMatchObject({
+    prompt: '同款衣物与腕表的 @Image2 马特，手持 @Image1 翠绿小盒',
+    reference_images: ['bytes:/box.png', 'bytes:/person.png'],
+  });
+});
+
+it('inserts a picked image at the visible caret after a two-digit legacy slot without clipping the rest of the prompt', async () => {
+  const box = media('image', '图片3', '/box.png');
+  const person = media('image', '图片1', '/person.png');
+  const { input } = openBoard(project([box], {
+    kind: 'image', model: 'test-image', ratio: '16:9', resolution: '1K', seconds: 5,
+    prompt: '产品 @Image12 特写，', referenceBindings: { 图片12: box.id },
+  }, [person]));
+  expect(input.value).toBe('产品 @Image1 特写，');
+  pickPortrait(input, input.value + '人物 @', '位于窗边。');
+  expectNumbers([[box, 1], [person, 2]], [[box, '@图片1'], [person, '@图片2']]);
+  expect(await submit('image')).toMatchObject({
+    prompt: '产品 @Image1 特写，人物 @Image2 位于窗边。',
+    reference_images: ['bytes:/box.png', 'bytes:/person.png'],
+  });
+});
+
+function legacyBoard() {
+  const image = media('image', '肖像.png', '/portrait.png');
+  const video = media('video', '转身', '/turn.mp4');
+  const audio = media('audio', '露西', '/lucy.wav');
+  const sky = media('image', '天空', '/sky.png');
+  const walk = media('video', '慢走', '/walk.mp4');
+  const wind = media('audio', '风声', '/wind.wav');
+  const doc = project([sky, walk, wind, image, video, audio], {
+    kind: 'video', model: 'ad-seedance-2.5-480p', ratio: '16:9', seconds: 5, resolution: '480p', videoMode: 'multimodal',
+    prompt: '露西 @Image7 @Video1 @音频8。背景 @图片1 @Video4 @Audio1。',
+    referenceBindings: { 图片7: image.id, 视频1: video.id, 音频8: audio.id, 图片1: sky.id, 视频4: walk.id, 音频1: wind.id },
+  });
+  return { doc, image, video, audio, sky, walk, wind };
+}
+
+it('preserves legacy bindings while interpreting newly typed ordinals by current per-kind order', async () => {
+  const { doc, image, video, audio, sky, walk, wind } = legacyBoard();
+  const { input, current } = openBoard(doc);
+  const badges: [CanvasNode, number][] = [[sky, 1], [walk, 1], [wind, 1], [image, 2], [video, 2], [audio, 2]];
+  const tokens: [CanvasNode, string][] = [
+    [image, '@图片2'], [video, '@视频2'], [audio, '@音频2'], [sky, '@图片1'], [walk, '@视频1'], [wind, '@音频1'],
+  ];
+  expectNumbers(badges, tokens);
+  for (const part of ['补充 @', '图片', '1 @', '视频', '1 @', '音频', '2。']) {
+    const value = input.value + part;
+    fireEvent.change(input, { target: { value } });
+    expect(input.value).toBe(value);
+  }
+  expectNumbers(badges, [...tokens, [sky, '@图片1'], [walk, '@视频1'], [audio, '@音频2']]);
+  expect(current().edges).toEqual(doc.edges);
+  expect(await submit('video')).toMatchObject({
+    prompt: '露西 @Image2 @Video2 @Audio2。背景 @Image1 @Video1 @Audio1。补充 @Image1 @Video1 @Audio2。',
+    reference_images: ['bytes:/sky.png', 'bytes:/portrait.png'], reference_videos: ['/walk.mp4', '/turn.mp4'],
+    audio_urls: ['/wind.wav', '/lucy.wav'],
+  });
+});
+
+it('renumbers on reordering and disconnecting, then reopens the saved board with the same source identities', async () => {
+  const { doc, image, video, audio, sky, walk, wind } = legacyBoard();
+  const board = openBoard(doc);
+  fireEvent.click(screen.getByRole('button', { name: /^参考素材 露西/ }));
+  for (let i = 0; i < 3; i++) fireEvent.click(screen.getByRole('button', { name: '前移参考 露西' }));
+  expectNumbers([[sky, 1], [walk, 1], [audio, 1], [wind, 2], [image, 2], [video, 2]], [
+    [image, '@图片2'], [video, '@视频2'], [audio, '@音频1'], [sky, '@图片1'], [walk, '@视频1'], [wind, '@音频2'],
+  ]);
+  fireEvent.click(screen.getByRole('button', { name: '移除参考 天空' }));
+  fireEvent.click(screen.getByRole('button', { name: '移除参考 慢走' }));
+  const saved = board.current();
+  expect(saved.edges).toEqual([audio, wind, image, video].map(n => doc.edges.find(e => e.from === n.id)));
+  expect(saved.nodes).toEqual(doc.nodes);
+  board.unmount();
+  openBoard(parseDocument(JSON.parse(JSON.stringify(saved))));
+  expectNumbers([[audio, 1], [wind, 2], [image, 1], [video, 1]], [
+    [image, '@图片1'], [video, '@视频1'], [audio, '@音频1'], [wind, '@音频2'],
+  ]);
+  expect(await submit('video')).toMatchObject({
+    prompt: '露西 @Image1 @Video1 @Audio1。背景 @Audio2。',
+    reference_images: ['bytes:/portrait.png'], reference_videos: ['/turn.mp4'], audio_urls: ['/lucy.wav', '/wind.wav'],
+  });
+});
+
+it('does not reassign stale or out-of-range numbers to the remaining image', async () => {
+  const kept = media('image', '图片2', '/box.png');
+  const draft: GenerationDraft = {
+    kind: 'image', model: 'test-image', ratio: '16:9', resolution: '1K', seconds: 5,
+    prompt: '露西 @Image1 手持 ＠图片2。', referenceBindings: { 图片1: 'missing', 图片2: kept.id },
+  };
+  const doc = project([kept], draft);
+  const { input, current } = openBoard(doc);
+  expect(current().drafts?.[doc.edges[0].to]).toMatchObject(draft);
+  expectNumbers([[kept, 1]], [[kept, '@图片1']]);
+  expect(screen.getByRole('alert').textContent).toContain('@Image2');
+  fireEvent.click(screen.getByRole('button', { name: '清理失效引用' }));
+  expect(input.value).toBe('露西 手持 ＠图片1。');
+  fireEvent.change(input, { target: { value: input.value + '背景 @图片2' } });
+  expect(screen.getByRole('alert').textContent).toContain('@图片2');
+  expect((screen.getByRole('button', { name:'生成图像' }) as HTMLButtonElement).disabled).toBe(true);
+  expectNumbers([[kept, 1]], [[kept, '@图片1']]);
+  expect(streamGeneration).not.toHaveBeenCalled();
+  fireEvent.change(input, { target: { value: '露西 手持 @图片1。' } });
+  expect(await submit('image')).toMatchObject({ prompt: '露西 手持 @Image1。', reference_images: ['bytes:/box.png'] });
+  expect(current().edges).toEqual(doc.edges);
+});

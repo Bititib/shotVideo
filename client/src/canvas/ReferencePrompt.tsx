@@ -5,11 +5,9 @@ import { type CanvasDocument, type CanvasNode } from './model';
 import { cyclicReferenceIds, referenceKinds, referenceLabel, type ReferenceBindings } from './referenceMentions';
 import { connectionError } from './videoInputs';
 import { promptEditKind } from '../hooks/useDraftMatching';
-import { MEDIA_REFERENCE_NAMES, mediaExtension, mediaLiteralRanges, parseMediaReferences } from '../../../shared/mediaReferences';
+import { MEDIA_REFERENCE_NAMES, mediaLiteralRanges, parseMediaReferences } from '../../../shared/mediaReferences';
 import type { CSSProperties, ReactNode } from 'react';
 import { AudioLines, Crosshair, Maximize2, Pencil, Video, X } from 'lucide-react';
-
-const trailingCopySuffix = /(?:\s*·\s*(?:引用|编辑|副本))+$/i;
 
 type Props = {
   value: string; onChange: (value: string, event?: Event) => void; placeholder: string;
@@ -41,14 +39,11 @@ function promptMentions(value: string, bindings: ReferenceBindings, references: 
     const node = available.get(id);
     if (!node || node.kind !== kind || !node.src || node.job?.status === 'running') continue;
     const label = '@' + MEDIA_REFERENCE_NAMES[kind] + index;
-    const rawTitle = node.title.trim().replace(/^[@＠]/, '');
-    const strippedCopy = rawTitle.replace(trailingCopySuffix, '').trim();
-    const name = strippedCopy.replace(mediaExtension, '').replace(trailingCopySuffix, '').trim() || strippedCopy || rawTitle;
     // Only mask the marker. A preceding name may be the subject of the
     // sentence, even if the connected voice or portrait has the same name.
     parts.push(value.slice(cursor, start));
     parts.push(<span key={start} className="studio-prompt-mention" data-reference={label} data-node={id} data-kind={kind} data-start={start}>
-      {text}<span className="studio-chip-bounds"><span className="studio-chip-mask"><span className="studio-prompt-chip" data-token={name ? '@' + name : label}>
+      {text}<span className="studio-chip-bounds"><span className="studio-chip-mask"><span className="studio-prompt-chip" data-token={'@' + referenceKinds[kind] + index}>
         {kind === 'image' ? <ImageThumbnail src={node.src} alt=""/> : kind === 'video'
           ? <span className="studio-clip-poster"><Video size={14} /><VideoPoster src={node.src}/></span>
           : <AudioLines size={16}/>}

@@ -135,7 +135,9 @@ describe.each([false, true])('canvas frame submission (phone=%s)', phone => {
     });
     expect(submit.disabled).toBe(true);
     expect(screen.getByText(/未设为首帧或尾帧/)).toBeTruthy();
-    change('你想创作什么？', '从 @Image3 到 @Image2');
+    expect((screen.getByLabelText('你想创作什么？') as HTMLTextAreaElement).value).toBe('使用 @Image3');
+    expect([...document.querySelectorAll('.studio-chip-number')].map(badge => badge.textContent)).toEqual(['3', '2', '1']);
+    change('你想创作什么？', '从 @Image1 到 @Image2');
     const body = await run();
     expect(body).toMatchObject({ first_frame: 'bytes:/A.png', last_frame: 'bytes:/B.png', prompt: '从 首帧参考图片 到 尾帧参考图片' });
     expect(vi.mocked(referenceDataUrl).mock.calls.map(call => call[0]).sort()).toEqual(['/A.png', '/B.png']);

@@ -4,7 +4,7 @@ import { getCachedVideoModels } from '../api/video';
 import { isZhiyingVideoModel, zhiyingVideoDisplayName } from '../../../shared/zhiyingVideo';
 import { HUSS_MJ_MODEL } from '../../../shared/hussMidjourney';
 import { publicGenerationError } from '../../../shared/generationMessages';
-import { bindReferences, cyclicReferenceIds, detachedDrafts, referenceLabel, insertReference, type DetachedDraft } from './referenceMentions';
+import { bindReferences, cyclicReferenceIds, detachedDrafts, referenceLabel, referencePositions, insertReference, type DetachedDraft } from './referenceMentions';
 import { planSmartReferences } from './smartReferences';
 import CanvasWelcome from './CanvasWelcome';
 import CanvasEditMenu from './CanvasEditMenu';
@@ -1619,17 +1619,13 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
       setNotice(`已添加 ${created.length} 个分镜草稿，尚未生成视频。`);
     },
   };
-  const savedBindings = doc.drafts?.[active?.id || 'general']?.referenceBindings;
+  const labelMode = doc.drafts?.[active?.id || 'general'];
   const labels = useMemo(() => {
     const result = new Map<string, string>();
     if (!usesIncoming && !panel) return result;
-    const linked = new Set(references.filter(n => n.src).map(n => n.id));
-    if (!linked.size) return result;
-    for (const [key, id] of Object.entries(bindReferences(savedBindings, references))) {
-      if (linked.has(id) && !result.has(id)) result.set(id, referenceLabel({[key]: id}, id) || key);
-    }
+    for (const [id, position] of referencePositions(references, labelMode)) result.set(id, position.label);
     return result;
-  }, [references, savedBindings, usesIncoming, panel]);
+  }, [references, labelMode?.kind, labelMode?.videoMode, labelMode?.firstFrameId, labelMode?.lastFrameId, usesIncoming, panel]);
   const generate = async (options: GenerateOptions) => {
     if (importLock.current) { setNotice('参考素材仍在导入，请稍后再生成。'); return; }
     if (!guard()) return;
