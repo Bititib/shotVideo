@@ -1281,7 +1281,23 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
     };
     surface.current?.setPointerCapture(event.pointerId);
   };
-  const begin = (event: ReactPointerEvent, ids?: string[], resize = false) => {
+  // Native controls consume pointerdown. Wait for actual movement before
+  // taking capture so taps and scrubbing keep their browser behavior.
+  const videoDrag = useRef<{id:string; pointer:number; start:Point} | null>(null);
+  const trackVideoPress = (event:ReactPointerEvent) => {
+    videoDrag.current=null;
+    if (focusSession || event.button!==0 || event.isPrimary===false || gesture.current) return;
+    const player=event.target;
+    if (!(player instanceof HTMLVideoElement) || !player.controls || document.fullscreenElement===player) return;
+    const id=player.closest<HTMLElement>('.studio-node.kind-video')?.dataset.nodeId;
+    if (!id) return;
+    const bounds=player.getBoundingClientRect();
+    const controlsHeight=Math.min(64,player.offsetHeight*.45)*bounds.height/(player.offsetHeight || 1);
+    if (!bounds.height || event.clientY>=bounds.bottom-controlsHeight) return;
+    videoDrag.current={id,pointer:event.pointerId,start:localPoint(event.clientX,event.clientY)};
+  };
+  const begin = (event: ReactPointerEvent, ids?: string[], resize = false, videoStart?: Point) => {
+    const button = videoStart ? 0 : event.button;
     if (focusSession) return;
     if (linkDrag.current) return;
     if (event.pointerType === 'touch') {
@@ -1293,18 +1309,18 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
         gesture.current = null; setActiveGesture(null); setMarquee(null); setSectionDraft(null); surface.current?.setPointerCapture(event.pointerId); return;
       }
     }
-    if ((event.button !== 0 && event.button !== 1 && event.button !== 2) || gesture.current) return;
-    const rightDragCandidate = event.button === 2;
+    if ((button !== 0 && button !== 1 && button !== 2) || gesture.current) return;
+    const rightDragCandidate = button === 2;
     if (!rightDragCandidate) event.preventDefault();
     event.stopPropagation();
     if (!rightDragCandidate) setContext(null);
     suppressContextMenu.current = false;
-    const point = localPoint(event.clientX, event.clientY);
-    const forcePan = space || mode === 'hand' || event.button === 1 || rightDragCandidate;
+    const point = videoStart ?? localPoint(event.clientX, event.clientY);
+    const forcePan = space || mode === 'hand' || button === 1 || rightDragCandidate;
     // Pointer capture prevents the normal focus transfer. Leave a title or
     // prompt editor when the user clicks back into the board.
-    if (!forcePan && event.button === 0 && isEditing(document.activeElement)) surface.current?.focus({ preventScroll: true });
-    if (!forcePan && mode === 'section' && event.button === 0) {
+    if (!forcePan && button === 0 && isEditing(document.activeElement)) surface.current?.focus({ preventScroll: true });
+    if (!forcePan && mode === 'section' && button === 0) {
       setPanel(false); setSelected([]); setSelectedSectionId(null);
       const wpt = screenToWorld(point, docRef.current.view);
       setSectionDraft({ a: wpt, b: wpt });
@@ -1362,6 +1378,15 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
     event.currentTarget.setPointerCapture(event.pointerId);
   };
   const move = (event: ReactPointerEvent) => {
+    const press=videoDrag.current;
+    if (press && press.pointer===event.pointerId) {
+      const point=localPoint(event.clientX,event.clientY);
+      if (!(event.buttons & 1)) videoDrag.current=null;
+      else if (Math.hypot(point.x-press.start.x,point.y-press.start.y)>=5) {
+        videoDrag.current=null;
+        begin(event,[press.id],false,press.start);
+      }
+    }
     if (event.pointerType !== 'touch') cursor.current = { x: event.clientX, y: event.clientY };
     if (titleCandidate.current && titleCandidate.current.pointer === event.pointerId) {
       if (Math.hypot(event.clientX - titleCandidate.current.start.x, event.clientY - titleCandidate.current.start.y) >= 4) {
@@ -1497,6 +1522,9 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
     }
   };
   const end = (event?: ReactPointerEvent) => {
+    if (event?.type==='lostpointercapture' && event.target instanceof HTMLVideoElement &&
+        surface.current?.hasPointerCapture?.(event.pointerId)) return;
+    if (!event || event.pointerId===videoDrag.current?.pointer) videoDrag.current=null;
     flushInteraction();
     const tc = titleCandidate.current;
     if (tc && (!event || event.pointerId === tc.pointer)) {
@@ -2105,6 +2133,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
           onDoubleClick={event => {
             if (!focusSession && event.target === event.currentTarget && mode === 'select' && !space) setContext(localPoint(event.clientX, event.clientY));
           }}
+          onPointerDownCapture={trackVideoPress}
           onPointerDown={event => { if (!focusSession) begin(event); }} onPointerMove={move} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end}
           onContextMenu={event => {
             if (focusSession) { if (!isEditing(event.target)) event.preventDefault(); return; }

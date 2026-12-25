@@ -2219,6 +2219,34 @@ it('Midjourney canvas continues original-task queries after review and recovers 
 },12000);
 
 describe('smooth canvas ergonomics & sections', () => {
+  it.each(['mouse','touch'])('moves a played video by its picture with %s but leaves taps and native seeking alone',pointerType=>{
+    const node={...newNode('video',{x:100,y:120}),src:'/api/media/movie',title:'视频1'};
+    const board=mount({...newDocument(),nodes:[node],view:{x:0,y:0,zoom:1}});
+    const stage=screen.getByLabelText('无限画布编辑区');
+    const video=screen.getByRole('article',{name:'视频1'}).querySelector('video')!;
+    fireEvent.play(video);
+    fireEvent.pause(video);
+    video.currentTime=7;
+    Object.defineProperty(video,'offsetHeight',{value:320});
+    vi.spyOn(video,'getBoundingClientRect').mockReturnValue({height:160,bottom:260,top:100} as DOMRect);
+    const drag=(y:number,delta:number)=>{
+      const send=(element:Element,type:string,x:number,buttons:number)=>{
+        const event=new PointerEvent(type,{bubbles:true,pointerId:1,button:type==='pointermove'?-1:0,buttons,clientX:x,clientY:y});
+        Object.defineProperty(event,'pointerType',{value:pointerType});
+        fireEvent(element,event);
+      };
+      send(video,'pointerdown',150,1);
+      send(stage,'pointermove',150+delta,1);
+      send(stage,'pointerup',150+delta,0);
+    };
+    drag(250,55);
+    drag(150,2);
+    expect(board.current().nodes[0].x).toBe(100);
+    drag(150,55);
+    expect(board.current().nodes[0].x).toBe(155);
+    expect(video.currentTime).toBe(7);
+    expect(video.controls).toBe(true);
+  });
   it('drags a card by its title bar and only focuses title input on click-when-selected or double-click', () => {
     const node = { ...newNode('image', { x: 100, y: 120 }), title: '标题栏可拖拽' };
     const board = mount({ ...newDocument(), nodes: [node], view: { x: 0, y: 0, zoom: 1 } });

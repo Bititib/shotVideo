@@ -87,7 +87,7 @@ const NodeVideo = memo(function NodeVideo({ src, title, overview, reportSize }: 
   return <>
     {posterOnly ? <img src={poster} alt={title} loading="lazy" decoding="async" fetchPriority="low" draggable={false}
       onError={failedPoster} style={unavailable?{opacity:0}:undefined} onLoad={e => measurePoster(e.currentTarget)}/>
-      : <video ref={video} aria-label={title} src={canvasVideoSource(src)} controls={!cover} playsInline
+      : <video ref={video} draggable={false} aria-label={title} src={canvasVideoSource(src)} controls={!cover} playsInline
       preload={!overview && src.startsWith('data:video/') ? 'metadata' : 'none'} poster={poster}
       onLoadedMetadata={measureVideo} onResize={measureVideo}
       onPointerDown={event => { if (!cover) event.stopPropagation(); }}
