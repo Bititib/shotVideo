@@ -1,6 +1,5 @@
-import { existsSync } from 'node:fs';
-import path from 'node:path';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { directUploadAlias, getPrivateMedia, type PrivateMedia } from './privateMediaStore.js';
 import { sqlite } from '../db/index.js';
 import { r2Session, type EdgeBucket } from './r2Session.js';
 import * as storage from './r2StorageService.js';
@@ -247,10 +246,15 @@ export async function transferImage(prefix:string,source:string|Buffer,headers:H
 }
 
 type DirectInput={size:number;mime:string;digest:string;filename?:string;musicKey?:string};
-function checkQuota(owner:number,size:number,digest:string) {
-  const existing=sqlite.prepare('SELECT * FROM private_media WHERE user_id=? AND digest=?').get(owner,digest) as
-    {id:string;mime:string;bytes:number}|undefined;
-  if (existing) return existing;
+function mediaByDigest(owner:number,digest:string) {
+  return sqlite.prepare('SELECT * FROM private_media WHERE user_id=? AND digest=?').get(owner,digest) as PrivateMedia|undefined;
+}
+function checkQuota(owner:number,size:number,digest:string,mime:string) {
+  const existing=mediaByDigest(owner,digest);
+  if (existing) {
+    if (existing.bytes!==size || existing.mime!==mime) throw Error('上传素材与原件的大小或类型不匹配');
+    return existing;
+  }
   const used=sqlite.prepare('SELECT COALESCE(SUM(bytes),0) AS total FROM private_media WHERE user_id=?').get(owner) as {total:number};
   if (used.total+size>Number(process.env.MEDIA_USER_QUOTA_MB||2048)*MB) throw Error('账号素材空间已满，请联系管理员扩容');
 }
@@ -267,12 +271,9 @@ export function directGrant(owner:number,{size,mime,digest,filename,musicKey}:Di
     throw Error('不支持的素材内容，图片限 20 MB，视频和音频限 40 MB');
   if (musicKey!==undefined && (kind!=='audio' || typeof musicKey!=='string' || !/^[A-Za-z0-9_-]{8,64}$/.test(musicKey)))
     throw Error('音乐上传请求编号无效');
-  const existing=musicKey?undefined:checkQuota(owner,size,digest);
-  if (existing && (edgeRecord('media/'+existing.id+'.bin') ||
-      existsSync(path.resolve(process.env.MEDIA_STORAGE_DIR || 'data/private-media',existing.id+'.bin')) ||
-      sqlite.prepare('SELECT 1 FROM r2_private_files WHERE local_key=? AND verified=1').get('media/'+existing.id+'.bin'))) {
-    return {enabled:true,media:mediaResult(existing)};
-  }
+  const existing=musicKey?undefined:checkQuota(owner,size,digest,mime);
+  const direct=existing && directCopy(existing);
+  if (direct) return {enabled:true,media:mediaResult(direct)};
   const id=randomUUID();
   const grant=ticket({action:'upload',owner,until:Date.now()+600_000,id,kind,max,size,mime,digest,musicKey,
     filename:String(filename||'素材').split(/[\\/]/).pop()?.slice(0,160),private:true,prefix:'',stem:(musicKey?'private/sources/':'private/media/')+id});
@@ -287,39 +288,63 @@ export function completeDirect(owner:number,token:string) {
   const job:Destination={id:result.id,private:true,bucket:'',prefix:'',cdn:'',kind,max:(kind==='image'?20:40)*MB,stem:'private/media/'+result.id};
   validate(job,result);
   return sqlite.transaction(()=>{
-    const existing=checkQuota(owner,file.size,file.digest);
-    const id=existing?.id || result.id;
+    const existing=checkQuota(owner,file.size,file.digest,file.mime);
+    const direct=existing && directCopy(existing);
+    if (direct) return mediaResult(direct);
+    const id=result.id;
     const path='media/'+id+'.bin';
-    if (existing && edgeRecord(path)) return mediaResult(existing);
+    // Never register a new edge path against a pre-existing local URL.
+    if (getPrivateMedia(sqlite,id) || edgeRecord(path)) throw Error('上传素材编号已使用，请重新上传');
     if (!existing) sqlite.prepare('INSERT INTO private_media(id,user_id,mime,bytes,filename,digest) VALUES(?,?,?,?,?,?)')
       .run(id,owner,file.mime,file.size,result.filename || '素材',file.digest);
-    index(job,result,null,path);
+    index(job,result,existing?directUploadAlias(existing.id):null,path);
     return mediaResult({id,mime:file.mime,bytes:file.size});
   }).immediate();
 }
 
-// A channel may need bytes for validation or multipart submission. Reuse the
-// owner's verified R2 reference instead of storing a second copy.
-export function existingDirectInput(owner:number|undefined,digest:string) {
-  if (!owner || !sqlite.prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('private_media','r2_edge_objects') HAVING COUNT(*)=2").get()) return;
-  const row=sqlite.prepare("SELECT m.id FROM private_media m JOIN r2_edge_objects e ON e.path='media/'||m.id||'.bin' AND e.digest=m.digest WHERE m.user_id=? AND m.digest=?")
-    .get(owner,digest) as {id:string}|undefined;
-  if (row) return '/api/media/'+row.id;
+type PrivateOriginal = { mime: string; bytes: number; digest: string };
+function matchesPrivateOriginal(row: Stored, media: PrivateOriginal) {
+  return row.private===1 && row.digest===media.digest && row.size===media.bytes && row.mime===media.mime;
+}
+function checkPrivateOriginal(row: Stored, media: PrivateOriginal) {
+  if (!matchesPrivateOriginal(row,media)) throw Error('R2 参考素材与原件记录不匹配');
+}
+function hasMediaIndex() {
+  return sqlite.prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('private_media','r2_edge_objects')").pluck().get()===2;
+}
+// Check the requested URL itself. Historical local IDs never become direct
+// references just because the owner later uploaded identical bytes to R2.
+export function verifiedDirectMedia(id:string,owner:number): (PrivateOriginal & {id:string}) | undefined {
+  if (!owner || !hasMediaIndex()) return;
+  const media=getPrivateMedia(sqlite,id);
+  if (!media || media.user_id!==owner) return;
+  const row=edgeRecord('media/'+id+'.bin');
+  if (row && matchesPrivateOriginal(row,media)) return {id,mime:media.mime,bytes:media.bytes,digest:media.digest};
+}
+function directCopy(media:PrivateMedia) {
+  const original=edgeRecord('media/'+media.id+'.bin');
+  if (original && matchesPrivateOriginal(original,media)) return media;
+  if (!hasMediaIndex()) return;
+  const alias=sqlite.prepare('SELECT path FROM r2_edge_objects WHERE logical=?').get(directUploadAlias(media.id)) as {path:string}|undefined;
+  const id=alias && /^media\/([a-f0-9-]{36})\.bin$/.exec(alias.path)?.[1];
+  const copy=id ? verifiedDirectMedia(id,media.user_id) : undefined;
+  if (copy?.digest===media.digest) return copy;
 }
 
-type PrivateOriginal = { mime: string; bytes: number; digest: string };
-function checkPrivateOriginal(row: Stored, media: PrivateOriginal) {
-  if (!row.private || row.digest !== media.digest || row.size !== media.bytes || row.mime !== media.mime)
-    throw Error('R2 参考素材与原件记录不匹配');
+// Reuse the owner's verified R2 reference for validation or multipart submission.
+export function existingDirectInput(owner:number|undefined,digest:string) {
+  if (!owner || !hasMediaIndex()) return;
+  const media=mediaByDigest(owner,digest);
+  const direct=media && directCopy(media);
+  if (direct) return '/api/media/'+direct.id;
 }
 
 // Resolve the original, never a thumbnail, playback transcode or the active
 // write bucket. A signed read grant is for the outgoing request only.
 export function upstreamMediaReadUrl(id: string, owner: number | undefined, kind?: Kind, maxBytes?: number) {
   if (!owner || !/^[a-f0-9-]{36}$/.test(id)) throw Error('参考素材不存在或无权访问，请重新选择');
-  const media = sqlite.prepare('SELECT mime,bytes,digest FROM private_media WHERE id=? AND user_id=?')
-    .get(id, owner) as PrivateOriginal | undefined;
-  if (!media) throw Error('参考素材不存在或无权访问，请重新选择');
+  const media = getPrivateMedia(sqlite,id);
+  if (!media || media.user_id!==owner) throw Error('参考素材不存在或无权访问，请重新选择');
   if (kind && !media.mime.startsWith(kind + '/')) throw Error('参考素材类型不匹配');
   if (maxBytes && media.bytes > maxBytes) throw Error('参考素材超过 ' + maxBytes / MB + 'MB');
   const key = 'media/' + id + '.bin';

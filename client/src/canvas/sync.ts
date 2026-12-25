@@ -24,7 +24,13 @@ export async function saveCloudWorkspace(workspace: Workspace, signal?: AbortSig
     assertActive();
     if (!src?.startsWith('data:')) return src;
     if (uploaded.has(src)) return uploaded.get(src)!;
-    const media = await directMedia(src,filename,signal) ?? await api.post<{url:string}>('/media', {dataUrl:src,filename}, {timeoutMs:120000, signal});
+    const direct = await directMedia(src, filename, signal);
+    assertActive();
+    // Only a disabled grant returns null. A failed direct upload must leave
+    // the draft pending, with no local server copy or partial cloud update.
+    const media = direct === null
+      ? await api.post<{url:string}>('/media', {dataUrl:src,filename}, {timeoutMs:120000, signal})
+      : direct;
     assertActive();
     uploaded.set(src,media.url); return media.url;
   };

@@ -28,7 +28,7 @@ import { snumomSdMiniSecondsForResolution } from '../utils/videoModelCapabilitie
 import { useAuthStore } from '../stores/authStore';
 import { canvasVideoReferenceLimits } from '../../../shared/canvasVideoReferences';
 import { frameReferences, frameSelection, VIDEO_EDIT_MODEL, videoInputError } from './videoInputs';
-import type { CanvasDocument, CanvasNode, GenerationDraft } from './model';
+import { canvasVideoSource, type CanvasDocument, type CanvasNode, type GenerationDraft } from './model';
 
 export type GenerateOptions = GenerationDraft & { inputPrompt?: string; expectedCost?: number; routingLimits?: ModelInputLimits };
 const EMPTY_MODELS: CanvasModel[] = [];
@@ -451,7 +451,7 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
             {node.kind === 'image' && node.src ? open && <ImageThumbnail src={node.src} alt={node.title}/> :
               node.kind === 'audio' && node.src ? <audio controls preload="none" src={open ? node.src : undefined} aria-label={'试听 ' + node.title}/> :
               node.kind === 'video' && node.src ? <video controls playsInline preload="none"
-                src={!open ? undefined : /^(data:|blob:)/.test(node.src) ? node.src : '/api/video/play?url=' + encodeURIComponent(node.src)} aria-label={'预览 ' + node.title}/> : open && <p>{node.text}</p>}
+                src={open ? canvasVideoSource(node.src) : undefined} aria-label={'预览 ' + node.title}/> : open && <p>{node.text}</p>}
           </div>
           <div className="studio-asset-controls">
             {node.kind === 'image' && node.src && onPreviewReference && <button type="button" aria-label={'放大参考图 ' + node.title}

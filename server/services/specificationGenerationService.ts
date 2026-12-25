@@ -38,6 +38,8 @@ import { isHussChannel, recoverHussSubmission, normalizeHussTask } from './hussV
 import { publicApiModelId } from '../../shared/publicApiModelId.js';
 import { videoCapabilities, normalizeVideoParameters } from './videoCapabilities.js';
 import { isZonghengChannel, normalizeZonghengTask } from './zonghengAdapter.js';
+import { validateCanvasR2References } from './canvasR2References.js';
+import { preparePrivateReferences } from '../middleware/privateReferences.js';
 import { acceptZonghengVideoReceipt, recordZonghengSubmissionError } from './zonghengTaskService.js';
 import { recordV6kDeliveryUnavailable } from './v6kDeliveryState.js';
 import { zonghengProtocol, zonghengTaskChannel, isRetiredZonghengTask, RETIRED_ZONGHENG_MESSAGE, v6kQueryRetryDelay } from './zonghengProtocol.js';
@@ -45,7 +47,7 @@ import { modelAvailabilityMessage } from '../../shared/upstreamAvailability.js';
 import { startSseHeartbeat } from './sseHeartbeat.js';
 import { publicGenerationError, publicGenerationEvent } from '../../shared/generationMessages.js';
 import { funAiCredential, isFunAiChannel, validateFunAiImageRequest } from './funAiAdapter.js';
-import { muyePayload, validateSpecificationVideoParameters } from './specificationAdapters.js';
+import { acceptsCanvasUrls, muyePayload, validateSpecificationVideoParameters } from './specificationAdapters.js';
 import { SNUMOM_MUSE_MODEL } from '../../shared/snumomMuse.js';
 import { KK_VIDEO_MODEL } from '../../shared/kkVideoRouting.js';
 import { V6K_FULL_720_MODEL, normalizeFull720VideoInput } from '../../shared/v6kFullReferenceVideo.js';
@@ -699,7 +701,15 @@ async function runVideo(id: number, candidates: RouteCandidate[], request: Speci
       try {
         if (!['zhiying','yinhe'].includes(target.channel.type) && !markBatchSubmitting(id)) throw fail('任务已停止', 409);
         beforeSend = 'preparation';
-        taskId = await submitSpecificationVideo(target, metadata(id).kkLogicalRequestId ? { ...request, submissionKey: metadata(id).kkLogicalRequestId } : request, submissionMetadata => {
+        // A mixed specification can fall back to an adapter requiring bytes.
+        // Materialize only that attempt, never mutate the stable V6K inputs.
+        let selected=request;
+        if (request.canvasOwner && !acceptsCanvasUrls(target.channel,'video')) {
+          selected=await preparePrivateReferences(request,()=>request.canvasOwner) as SpecificationRequest;
+          delete selected.canvasOwner;
+          await prepareSpecificationReferenceImages(selected,[target],[request.publicBaseUrl]);
+        }
+        taskId = await submitSpecificationVideo(target, metadata(id).kkLogicalRequestId ? { ...selected, submissionKey: metadata(id).kkLogicalRequestId } : selected, submissionMetadata => {
           if (target.channel.type === 'zhiying') {
             if (submissionMetadata?.zhiyingInitialTask) {
               const task = submissionMetadata.zhiyingInitialTask as { taskId: string };
@@ -1211,12 +1221,23 @@ function scheduleHussImage(id: number) {
 type ApiContext = { token: any; reserve: (amount: number, model: string, pricingSnapshot?: PricingSnapshot) => any };
 // Express accepts case variations and an optional trailing slash on this route.
 export function isVideoValidationPath(path: string) { return /^\/validate\/?$/i.test(path); }
-export async function handleSpecificationGeneration(req: Request, res: Response, kind: MediaKind, apiContext?: ApiContext): Promise<boolean> {
+export async function handleSpecificationGeneration(req: Request, res: Response, kind: MediaKind, apiContext?: ApiContext, canvasOwner?: number): Promise<boolean> {
   let suppliedId: string;
   try { suppliedId = typeof req.body?.model === 'string' ? resolvePublicModelId(req.body.model, req.body) : ''; }
   catch (error: any) { res.status(error.status || 400).json({ error:error.message }); return true; }
   if (isBlockedRetiredVideoModel(sqlite, suppliedId)) { res.status(410).json({ error:RETIRED_VIDEO_MODEL_MESSAGE }); return true; }
   const spec = getModelSpecification(suppliedId);
+  if (!apiContext && kind==='image' && req.body?.canvasR2Direct===true && /^\/generate\/?$/i.test(req.path)) {
+    delete req.body.canvasR2Direct;
+    const routes=spec?.routes.filter(route=>route.enabled);
+    const owner=(req as any).userId;
+    if (owner && routes?.length && routes.every(route=>acceptsCanvasUrls(ChannelService.getChannelRaw(route.channelId),'image'))) {
+      canvasOwner=owner;
+    } else {
+      try { req.body=await preparePrivateReferences(req.body,()=>owner); }
+      catch (error:any) { res.status(400).json({error:error.message});return true; }
+    }
+  }
   if (!spec && isZhiyingVideoModel(suppliedId)) {
     res.status(503).json({ error: '智赢视频缺少模型规格与原渠道映射，请先同步渠道模型' }); return true;
   }
@@ -1304,6 +1325,13 @@ export async function handleSpecificationGeneration(req: Request, res: Response,
     if (!candidates.length) throw fail(modelAvailabilityMessage(specificationAvailability(spec)) || '该规格暂时没有满足参数的可用线路', 503);
     if (v6kBinding && candidates.some(target => target.route.channelId !== v6kBinding.channelId
       || target.route.upstreamModel !== v6kBinding.upstreamModel)) throw fail('V6K 线路与后台核对的型号不一致，请重新保存配置', 503);
+    if (canvasOwner && !candidates.some(t=>acceptsCanvasUrls(t.channel,kind))) {
+      // Filtering by resolution/availability removed all URL routes. Restore
+      // the ordinary validation and billing inputs before reserving a charge.
+      try { Object.assign(request,await preparePrivateReferences(request,()=>userId)); }
+      catch (error:any) { throw fail(error.message); }
+      canvasOwner=undefined;
+    }
     if (kind === 'video') { try { validateSpecificationVideoParameters(request, candidates); } catch (error: any) { throw fail(error.message); } }
     if (kind === 'video' && isZhiyingVideoModel(modelId)) await checkZhiyingLegacyLine(candidates);
     if (kind === 'image') {
@@ -1324,7 +1352,13 @@ export async function handleSpecificationGeneration(req: Request, res: Response,
       catch (error: any) { throw fail(error.message); }
     }
     const trustedOrigins = [request.publicBaseUrl, req.protocol + '://' + req.get('host')];
-    await prepareSpecificationReferenceImages(request, kind === 'video' ? candidates : [], trustedOrigins);
+    if (canvasOwner) {
+      if (apiContext || userId!==canvasOwner)
+        throw fail('画布素材线路已变化，请重新提交');
+      try { validateCanvasR2References(canvasOwner,request,candidates.every(t=>isZonghengChannel(t.channel))?'v6k':'url'); }
+      catch (error:any) { throw fail(error.message); }
+      request.canvasOwner=canvasOwner;
+    } else await prepareSpecificationReferenceImages(request, kind === 'video' ? candidates : [], trustedOrigins);
     const batch = !apiContext && kind === 'video' ? batchContextForRequest(req as any) : null;
     const usage = { resolution: request.input.resolution, seconds: configuredSnumomBilling?.billableSeconds ?? snumomBilling?.billableSeconds ?? request.input.seconds, count: nativeImageOutputs ? 1 : request.input.outputs };
     const quote = batch?.pricingSnapshot ? { ...PricingService.quoteSnapshot(batch.pricingSnapshot, usage), pricingSnapshot: batch.pricingSnapshot }

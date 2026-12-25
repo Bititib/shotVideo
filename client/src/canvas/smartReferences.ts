@@ -2,7 +2,7 @@ import type { SmartAsset, SmartReferenceResult } from '../components/SmartRefere
 import { isImportedSource, LOCAL_ASSET_PROJECT } from '../utils/smartReferences';
 import { canvasVideoReferenceLimits } from '../../../shared/canvasVideoReferences';
 import { imageReferenceLimit } from '../api/imageGen';
-import { newNode, uid, type CanvasDocument, type CanvasNode, type GenerationDraft, type Point } from './model';
+import { newNode, uid, possibleWav, type CanvasDocument, type CanvasNode, type GenerationDraft, type Point } from './model';
 import { bindReferences, cyclicReferenceIds, referenceLabel, resolveReferenceMentions, type ReferenceBindings } from './referenceMentions';
 import { connectionError, frameSelection } from './videoInputs';
 import type { CanvasModel } from './useCanvasModels';
@@ -41,14 +41,12 @@ export function currentAssets(nodes: CanvasNode[], bindings: ReferenceBindings, 
   return assets;
 }
 
-const isWav = (src: string) => /^data:audio\/(x-)?wav[;,]/i.test(src) || src.split('?')[0].toLowerCase().endsWith('.wav');
-
 /** Lazily build one reachability index when matching, never on ordinary typing. */
 export function candidateFilter(projectId: string | undefined, edges: CanvasDocument['edges'] | undefined,
   targetId: string | undefined, wavOnly: boolean | undefined) {
   let blocked: Set<string> | undefined;
   return (asset: SmartAsset) => {
-    if (asset.node?.job?.status === 'running' || (wavOnly && asset.kind === 'audio' && !isWav(asset.src))) return false;
+    if (asset.node?.job?.status === 'running' || (wavOnly && asset.kind === 'audio' && !possibleWav(asset.src))) return false;
     if (!targetId || !edges || asset.projectId !== projectId) return true;
     blocked ??= cyclicReferenceIds(edges, targetId);
     return !blocked.has(asset.node?.id ?? asset.id);

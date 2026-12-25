@@ -67,5 +67,24 @@ export const privateReferences: RequestHandler = async (req,res,next) => {
   if(req.method!=='POST'||!req.body) {next();return;}
   // These routes resolve assets after API-key authentication, including multipart fields.
   if (req.baseUrl === '/v1' && /^\/(?:videos|videos\/generations|video\/generations|images\/(?:generations|edits))\/?$/i.test(req.path)) return next();
-  try {req.body=await preparePrivateReferences(req.body, () => mediaUser(req));next();}catch(e){res.status(400).json({error:(e as Error).message});}
+  try {
+    if (req.baseUrl.toLowerCase()==='/api/video' && /^\/quote\/?$/i.test(req.path)) {
+      // Old clients attach videos to every quote. Check access and sizes,
+      // then let the pricing policy decide whether duration probing is needed.
+      resolvePrivateReferences(req.body,()=>mediaUser(req),new Set(),new Map());
+      return next();
+    }
+    if (req.body.canvasR2Direct === true && /^\/api\/(video|image-gen)$/i.test(req.baseUrl) && /^\/generate\/?$/i.test(req.path)) {
+      if (!req.body.canvasRequestId) throw new Error('画布任务编号缺失，请刷新后重新提交');
+      if (typeof req.body.model !== 'string' || !req.body.model.trim()) throw new Error('画布任务缺少模型');
+      // Keep ownership, signature and aggregate-size checks. Defer materializing
+      // inputs until the authenticated route knows the provider protocol.
+      const owner=mediaUser(req);
+      if (!owner) return void res.status(401).json({error:'请先登录'});
+      resolvePrivateReferences(req.body,()=>owner,new Set(),new Map());
+      return next();
+    }
+    req.body=await preparePrivateReferences(req.body, () => mediaUser(req));
+    next();
+  } catch(e){res.status(400).json({error:(e as Error).message});}
 };

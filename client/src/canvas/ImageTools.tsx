@@ -1,4 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
+import { getAuthSession, isCurrentAuthSession } from '../api/authSession';
+import { fitReferenceBlob } from '../utils/imageNormalization';
+import { canvasEditOriginal } from './directReferences';
 import { referenceDataUrl } from './generation';
 import type { CanvasNode } from './model';
 
@@ -10,12 +13,21 @@ export function cropBounds(width: number, height: number, ratio: number) {
 export default function ImageTools({ node, onClose, onApply }: { node: CanvasNode; onClose: () => void; onApply: (src: string) => void }) {
   const [ratio, setRatio] = useState(0), [turn, setTurn] = useState(0), [flip, setFlip] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('');
   const mounted = useRef(true);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; pending.current?.abort(); }; }, []);
   const apply = async () => {
+    const session = getAuthSession();
+    const controller = new AbortController();
+    pending.current = controller;
     setBusy(true); setError('');
     try {
-      const image = new Image(); image.src = await referenceDataUrl(node.src!); await image.decode();
+      const original = await canvasEditOriginal(node.src!, controller.signal);
+      const image = new Image();
+      image.src = original ? await fitReferenceBlob(original, undefined, undefined, {browserOnly:true})
+        : await referenceDataUrl(node.src!);
+      await image.decode();
       if (!mounted.current) return;
+      if (!isCurrentAuthSession(session)) throw new Error('登录账号已变化，请重新选择图片');
       const rotated = document.createElement('canvas'); const odd = turn % 2 !== 0;
       const scale = Math.min(1, 4096 / Math.max(image.naturalWidth, image.naturalHeight));
       const width = Math.round(image.naturalWidth * scale), height = Math.round(image.naturalHeight * scale);

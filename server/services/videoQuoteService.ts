@@ -59,7 +59,12 @@ export async function quoteVideoRequestWithReferences(body: any, userId?: number
   if(!policy?.referenceVideoBilling)return initial;
   const videos=body.reference_videos??[];
   if(!Array.isArray(videos)||videos.length>spec!.limits.maxVideos||!videos.every((v:any)=>typeof v==='string'&&v.trim()))throw fail('参考视频格式或数量无效');
-  const measured=await probeReferenceVideoSeconds(videos).catch((error:any)=>{throw fail(error.message);});
+  // The browser first requests a quote without disclosing any media. Only
+  // models charging for reference duration require a second, measured quote.
+  if (!videos.length) return { ...initial, referenceVideoBilling: true };
+  const {preparePrivateReferences}=await import('../middleware/privateReferences.js');
+  const originals=await preparePrivateReferences(videos,()=>userId).catch((error:any)=>{throw fail(error.message);});
+  const measured=await probeReferenceVideoSeconds(originals).catch((error:any)=>{throw fail(error.message);});
   return quoteVideoRequest(body,userId,measured.total);
 }
 /** Browser clients pin the displayed total; old API clients may omit expectedCost. */

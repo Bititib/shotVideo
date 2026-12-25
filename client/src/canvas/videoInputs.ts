@@ -1,5 +1,5 @@
 import { routingMismatches, type ModelInputLimits } from '../../../shared/modelRouting';
-import type { CanvasNode, GenerationDraft } from './model';
+import { canvasVideoSource, possibleWav, type CanvasNode, type GenerationDraft } from './model';
 import { validateZonghengVideoReferences } from '../../../shared/zonghengVideo';
 import { canvasVideoReferenceLimits } from '../../../shared/canvasVideoReferences';
 
@@ -65,7 +65,7 @@ export function videoInputError(options: Pick<GenerationDraft, 'kind' | 'videoMo
     const limits = canvasVideoReferenceLimits(options.model);
     if (!limits) return '请选择支持视频 / 音频参考的模型。';
     if (references.filter(n => n.kind === 'image' && n.src).length > limits.images || videos.length > limits.videos || audios.length > limits.audios) return `此模型最多支持 ${limits.images} 张图片、${limits.videos} 个视频、${limits.audios} 段音频参考。`;
-    if (limits.wavOnly && audios.some(n => !/^data:audio\/(x-)?wav[;,]/i.test(n.src!) && !n.src!.split('?')[0].toLowerCase().endsWith('.wav'))) return '此模型的参考音频仅支持 WAV，请更换音频或模型。';
+    if (limits.wavOnly && audios.some(n => !possibleWav(n.src!))) return '此模型的参考音频仅支持 WAV，请更换音频或模型。';
   } else {
     if (options.model === VIDEO_EDIT_MODEL) return '请切换到视频编辑模式。';
     if (videos.length || audios.length) return '当前模式不支持视频或音频参考。请切换多模态参考；编辑原视频请切换视频编辑模式。';
@@ -91,7 +91,7 @@ export function readVideoDuration(src: string, signal: AbortSignal): Promise<num
     video.preload = 'metadata';
     video.onloadedmetadata = () => finish(!Number.isFinite(video.duration) || video.duration <= 0 ? new Error('无法确认原视频时长，请重新导入视频。') : video.duration > 15 ? new Error('原视频超过 15 秒，请先截取到 15 秒以内。') : undefined);
     video.onerror = () => finish(new Error('无法读取原视频，请检查素材地址或重新导入。'));
-    video.src = src.startsWith('data:') || src.startsWith('blob:') ? src : `/api/video/play?url=${encodeURIComponent(src)}`;
+    video.src = canvasVideoSource(src);
   });
 }
 

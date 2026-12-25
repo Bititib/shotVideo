@@ -4,7 +4,7 @@ import { flushSync } from 'react-dom';
 import { memo, useRef, useState, type MutableRefObject, type PointerEvent, type MouseEvent } from 'react';
 import { CheckCircle2, Download, Ellipsis, History, Image as ImageIcon, Loader2, Maximize2, Music2, Play, Plus, Replace, RotateCw, Type, Video } from 'lucide-react';
 import { publicCanvasJobMessage } from '../../../shared/generationMessages';
-import type { CanvasNode } from './model';
+import { canvasVideoSource, type CanvasNode } from './model';
 import { mediaFrame, type ReportMediaSize } from './mediaFrames';
 export type CanvasNodeActions = {
   begin: (event: PointerEvent, ids?: string[], resize?: boolean) => void;
@@ -30,7 +30,6 @@ type Props = {
   storyImage?: string; storyCount?: number; storyText?: string; storySeconds?: number;
   referenceLabel?: string; vertical?: boolean; phone?: boolean; overview?: boolean;
 };
-const playable = (src: string) => src.startsWith('data:') || src.startsWith('blob:') ? src : '/api/video/play?url=' + encodeURIComponent(src);
 
 type NodeMediaProps = { src: string; title: string; overview: boolean; reportSize?: ReportMediaSize };
 const NodeImage = memo(function NodeImage({ src, title, overview, reportSize }: NodeMediaProps) {
@@ -76,7 +75,7 @@ const NodeVideo = memo(function NodeVideo({ src, title, overview, reportSize }: 
   return <>
     {posterOnly ? <img src={poster} alt={title} loading="lazy" decoding="async" fetchPriority="low" draggable={false}
       onLoad={e => measurePoster(e.currentTarget)}/>
-      : <video ref={video} aria-label={title} src={playable(src)} controls={!cover} playsInline
+      : <video ref={video} aria-label={title} src={canvasVideoSource(src)} controls={!cover} playsInline
       preload={!overview && src.startsWith('data:video/') ? 'metadata' : 'none'} poster={poster}
       onLoadedMetadata={measureVideo} onResize={measureVideo}
       onPointerDown={event => { if (!cover) event.stopPropagation(); }}

@@ -1,7 +1,7 @@
 import { ImageThumbnail, VideoPoster } from '../components/MediaPreview';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { type CanvasDocument, type CanvasNode } from './model';
+import { canvasVideoSource, type CanvasDocument, type CanvasNode } from './model';
 import { cyclicReferenceIds, referenceKinds, referenceLabel, type ReferenceBindings } from './referenceMentions';
 import { connectionError } from './videoInputs';
 import { promptEditKind } from '../hooks/useDraftMatching';
@@ -416,7 +416,7 @@ export default function ReferencePrompt(props: Props) {
       onPointerDown={event => {event.stopPropagation(); if (!peek.pinned) setPeek({...peek, pinned:true});}}>
       {previewNode.kind === 'image' ? <ImageThumbnail src={previewNode.src} alt={previewNode.title}/> :
        previewNode.kind === 'video' ? <video controls playsInline preload="none" aria-label={'预览 ' + previewNode.title}
-        src={/^(data:|blob:)/.test(previewNode.src) ? previewNode.src : '/api/video/play?url=' + encodeURIComponent(previewNode.src)}/> :
+        src={canvasVideoSource(previewNode.src)}/> :
        <audio controls preload="none" aria-label={'试听 ' + previewNode.title} src={previewNode.src}/>}
       <div><span title={previewNode.title}>{previewNode.title}</span>
         {peek.anchor.closest('[data-start]') && <button type="button" aria-label="编辑引用标记" title="编辑引用标记" onClick={editToken}><Pencil size={14}/></button>}

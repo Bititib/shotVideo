@@ -12,7 +12,13 @@ export async function streamGeneration(kind: 'image' | 'video', params: Record<s
   const response = await fetch(`/api/${kind === 'image' ? 'image-gen' : 'video'}/generate`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('token') || ''}` }, body: JSON.stringify(params), signal,
   });
-  if (!response.ok) { const error = await response.json().catch(() => ({})); throw new Error(publicGenerationError(error.error || `请求失败 (${response.status})`)); }
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    const message = publicGenerationError(error.error || `请求失败 (${response.status})`);
+    // Site authentication runs before the generation handler. Network failures
+    // and ambiguous server responses still require request reconciliation.
+    throw Object.assign(new Error(message), { beforeSubmission: response.status === 401 || response.status === 403 });
+  }
   const reader = response.body?.getReader();
   if (!reader) throw new Error('没有收到生成响应，请在生成记录中核实任务');
   const decoder = new TextDecoder(); let buffer = '';

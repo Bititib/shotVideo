@@ -1,4 +1,5 @@
 import { directMedia } from '../api/directMedia';
+import { canvasStorageStatus, prepareCanvasDirect } from './directReferences';
 import CachedVideo from '../components/CachedVideo';
 import { getCachedVideoModels } from '../api/video';
 import { isZhiyingVideoModel, zhiyingVideoDisplayName } from '../../../shared/zhiyingVideo';
@@ -45,7 +46,7 @@ import { VIDEO_EDIT_MODEL, videoInputError, readVideoDuration, frameReferences }
 import { canvasVideoReferenceLimits } from '../../../shared/canvasVideoReferences';
 import type { GenerateOptions } from './GeneratorPanel';
 import { canvasImageParameters, applyGenerationEvent, applyPendingGeneration, referenceDataUrl, streamGeneration } from './generation';
-import { bounds, canConnect, checkpoint, clamp, duplicateSelection, fitView, intersects, newDocument, newNode, newSection, nodesInSection, parseDocument, safeMedia, screenToWorld, SECTION_COLORS, stepHistory, templateNodes, uid, zoomAround } from './model';
+import { bounds, canConnect, canvasMediaPath, canvasVideoSource as playable, checkpoint, clamp, duplicateSelection, fitView, intersects, newDocument, newNode, newSection, nodesInSection, parseDocument, safeMedia, screenToWorld, SECTION_COLORS, stepHistory, templateNodes, uid, zoomAround } from './model';
 import type { CanvasDocument, CanvasNode, CanvasSection, CanvasVersion, GenerationDraft, History, NodeKind, Point, Snapshot } from './model';
 import { formatBeijingTime } from '../../../shared/time';
 
@@ -93,7 +94,6 @@ function incompatibleInput(sources: CanvasNode[], target: Pick<CanvasNode, 'kind
   return '';
 }
 const iconFor = (kind: NodeKind) => kind === 'image' ? ImageIcon : kind === 'video' ? Video : kind === 'audio' ? Music2 : Type;
-const playable = (src: string) => src.startsWith('data:') || src.startsWith('blob:') ? src : `/api/video/play?url=${encodeURIComponent(src)}`;
 
 export default function CanvasStudio({ signedIn, initial, projects, status, onSync, onImportGuest, onPersist, onChange, onSwitch, onCreate }: Props) {
   const [doc, setDoc] = useState(() => parseDocument(initial));
@@ -166,6 +166,8 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
   });
   const [importing, setImporting] = useState(false);
   const importLock = useRef(false);
+  // Only trust images rendered and size-checked in this editor session.
+  const normalizedImages = useRef(new Map<string, number>());
   const surface = useRef<HTMLDivElement>(null);
   const [clipboard, setClipboard] = useState<{ token: string; data: NodeClipboard } | null>(null);
   const cursor = useRef<Point | null>(null);
@@ -921,58 +923,69 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
     const projectId = docRef.current.id;
     const session = getAuthSession();
     const stillCurrent = () => mounted.current && docRef.current.id === projectId && isCurrentAuthSession(session);
+    const persist = !!(signedIn && session.token && navigator.onLine !== false);
+    const controller = new AbortController();
+    controllers.current.set('import', controller);
     importLock.current = true;
     setImporting(true);
     const imported: CanvasNode[] = [], failures: string[] = [];
-    let failedImage = false;
+    let failedReference = false;
     for (const [i, file] of files.entries()) {
       if (!stillCurrent()) break;
       try {
         const position = { x: at.x + (i % 3) * 468, y: at.y + Math.floor(i / 3) * 330 };
         if (isSupportedImageFile(file)) {
           if (file.size > REFERENCE_IMAGE_MAX_BYTES) throw new Error('单张原图不能超过 500 MB');
-          const persist = !!(signedIn && session.token);
-          const image = await normalizeImageFile(file, { ...referenceImageOptions(selectedModel || undefined), deferDataUrl: persist });
+          const image = await normalizeImageFile(file, {
+            ...referenceImageOptions(selectedModel || undefined), deferDataUrl: persist,
+            browserOnly: async () => !persist || (await canvasStorageStatus([], controller.signal)).enabled,
+          });
           if (!stillCurrent()) break;
           let src = image.dataUrl;
           if (persist && image.blob) {
-            try {
-              const remote=await directMedia(image.blob,file.name);
-              if (remote) src=remote.url;
-              else {
-                const response = await fetch('/api/media/image?filename=' + encodeURIComponent(file.name), {
-                  method: 'POST', redirect: 'error', body: image.blob, headers: { Authorization: 'Bearer ' + session.token },
-                  signal: AbortSignal.timeout(60000),
-                });
-                if (response.ok) {
-                  const media = await response.json();
-                  if (media.bytes === image.blob.size && /^\/api\/media\/[\w-]+$/.test(media.url)) src = media.url;
-                }
-              }
-            } catch { /* Offline edits are persisted by normal canvas sync. */ }
+            const remote = await directMedia(image.blob, file.name, controller.signal);
             if (!stillCurrent()) break;
-            if (!src) src = await blobToDataUrl(image.blob);
+            if (remote) {
+              if (!canvasMediaPath.test(remote.url) || remote.bytes !== image.blob.size) throw new Error('图片上传回执不匹配');
+              src = remote.url;
+              normalizedImages.current.set(src, remote.bytes);
+            } else {
+              // The grant explicitly confirmed local storage. Never retry a failed
+              // Worker upload through this endpoint.
+              const response = await fetch('/api/media/image?filename=' + encodeURIComponent(file.name), {
+                method: 'POST', redirect: 'error', body: image.blob, headers: { Authorization: 'Bearer ' + session.token },
+                signal: AbortSignal.timeout(60000),
+              });
+              const media = await response.json();
+              if (!response.ok || media.bytes !== image.blob.size || !/^\/api\/media\/[\w-]+$/.test(media.url))
+                throw new Error(media.error || '图片上传回执不匹配');
+              src = media.url;
+            }
           }
           imported.push({ ...studioNode('image', position), title: file.name, generator: false, src });
         } else if (['video/mp4', 'video/webm', 'audio/mpeg', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'audio/webm'].includes(file.type) && file.size <= 40 * 1024 * 1024) {
-          const src = await new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = () => reject(reader.error); reader.readAsDataURL(file); });
+          const remote = persist ? await directMedia(file, file.name, controller.signal) : null;
+          if (!stillCurrent()) break;
+          if (remote && (!canvasMediaPath.test(remote.url) || remote.bytes !== file.size)) throw new Error('素材上传回执不匹配');
+          const src = remote?.url ?? await blobToDataUrl(file);
           imported.push({ ...studioNode(file.type.startsWith('audio/') ? 'audio' : 'video', position), title: file.name, src });
         } else throw new Error('请使用常见图片（单张 ≤500 MB）、MP4 / WebM 视频或 MP3 / WAV / OGG 音频（≤40 MB）');
       } catch (error) {
         if (error instanceof Error && error.name === 'AbortError') {
           imported.length = 0;
-          failures.push('已取消图片上传');
+          failures.push('已取消素材上传');
           break;
         }
-        failedImage ||= isSupportedImageFile(file);
+        failedReference ||= isSupportedImageFile(file) || /^(video|audio)\//.test(file.type);
         failures.push(file.name + '（' + (error instanceof Error ? publicGenerationError(error.message) : '文件读取失败') + '）');
       }
     }
     importLock.current = false;
+    controllers.current.delete('import');
     if (!mounted.current) return;
     setImporting(false);
     if (!stillCurrent()) { setNotice('画布或登录账号已变化，未导入素材。'); return; }
-    if (failedImage && intent?.mode === 'reference' && imported.length) {
+    if (failedReference && intent?.mode === 'reference' && imported.length) {
       // Never shift @Image slots or promote a last frame to first after a failed import.
       setNotice(`${failures.length} 个文件未能导入，本次未添加参考素材，避免引用错位。请检查 ${failures.join('、')}`);
       return;
@@ -1686,14 +1699,18 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
         if (!safeMedia(src)) throw new Error('音频格式暂不支持，请到配音工作台查看');
         patch(n => applyGenerationEvent(n, { type: 'complete', imageUrl: src })); return;
       }
-      const refs: string[] = [];
-      if (imageRefs.length && !(options.kind === 'video' && options.videoMode === 'text')) {
-        const otherChars = options.kind === 'video' ? capturedRefs.reduce((size, node) => {
-          const included = (node.kind === 'video' && (options.videoMode === 'edit' || options.videoMode === 'multimodal'))
-            || (node.kind === 'audio' && options.videoMode === 'multimodal');
-          return size + (included ? node.src?.length || 0 : 0);
-        }, 0) : 0;
-        const maxBytes = referenceImageBudget(imageRefs.length, otherChars);
+      const includeVideo = options.kind === 'video' && (options.videoMode === 'edit' || options.videoMode === 'multimodal');
+      const includeAudio = options.kind === 'video' && options.videoMode === 'multimodal';
+      const originals = {
+        images: options.kind === 'video' && options.videoMode === 'text' ? [] : imageRefs.map(n => n.src!),
+        videos: includeVideo ? capturedRefs.filter(n => n.kind === 'video' && n.src).map(n => n.src!) : [],
+        audios: includeAudio ? capturedRefs.filter(n => n.kind === 'audio' && n.src).map(n => n.src!) : [],
+      };
+      const otherChars = [...originals.videos, ...originals.audios].reduce((size, src) => size + src.length, 0);
+      const maxBytes = referenceImageBudget(originals.images.length, otherChars);
+      const direct = signedIn ? await prepareCanvasDirect(originals, options.model, maxBytes, normalizedImages.current, session, controller.signal) : undefined;
+      const refs = direct?.images ?? [];
+      if (!direct && originals.images.length) {
         // Keep remote downloads bounded and preserve the exact frame / mention order.
         for (let i = 0; i < imageRefs.length; i += 2) {
           if (controller.signal.aborted) return;
@@ -1703,16 +1720,27 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
       }
       if (controller.signal.aborted) return;
       if (!isCurrentAuthSession(session)) throw new Error('登录账号已变化，未提交任务。');
-      submitted = true;
       const params = { canvasRequestId: result.job!.requestId, prompt: options.prompt, model: options.model, aspect_ratio: options.ratio, resolution: options.resolution,
-        ...(options.kind === 'video' && (options.videoMode === 'edit' || options.videoMode === 'multimodal') ? { reference_videos: capturedRefs.filter(n => n.kind === 'video' && n.src).map(n => n.src!), ...(options.videoMode === 'multimodal' ? { audio_urls: capturedRefs.filter(n => n.kind === 'audio' && n.src).map(n => n.src!) } : {}) } : {}),
+        ...(direct ? {canvasR2Direct:true} : {}),
+        ...(includeVideo ? {reference_videos: direct?.videos ?? originals.videos} : {}),
+        ...(includeAudio ? {audio_urls: direct?.audios ?? originals.audios} : {}),
         reference_images: options.kind === 'video' && (options.videoMode === 'text' || options.videoMode === 'frames') ? undefined : refs.length ? refs : undefined,
         ...(options.kind === 'video' && options.videoMode === 'frames' ? { first_frame: refs[imageRefs.findIndex(n => n.id === options.firstFrameId)], last_frame: refs[imageRefs.findIndex(n => n.id === options.lastFrameId)] } : {}),
         ...(options.kind === 'image' ? imageParams : { video_length: options.seconds, expectedCost: options.expectedCost }) };
+      submitted = true;
       await streamGeneration(options.kind, params, controller.signal, event => patch(n => applyGenerationEvent(n, event)));
       patch(n => n.job?.status === 'running' ? { ...n, job: { ...n.job, status: n.job.contentId || n.job.requestId ? 'running' : 'interrupted', message: '响应已结束，正在核实结果。可到生成记录查看。' } } : n);
     } catch (error: any) {
-      if (!controller.signal.aborted) patch(n => n.job?.status === 'done' ? n : { ...n, job: { ...n.job!, status: n.job?.contentId || submitted && n.job?.requestId ? 'running' : submitted ? 'interrupted' : 'error', message: submitted ? `${publicGenerationError(error.message)}。${options.kind === 'audio' ? '请先到生成记录核实配音结果，再决定是否重试。' : '正在核实任务，避免重复提交。'}` : publicGenerationError(error.message) } });
+      if (!submitted || error.beforeSubmission) {
+        patch(n => n.job?.contentId || n.job?.status === 'done' ? n : {
+          ...n, job: { ...n.job!, requestId: undefined, status: 'error', message: publicGenerationError(error.message) },
+        });
+        return;
+      }
+      if (!controller.signal.aborted) patch(n => n.job?.status === 'done' ? n : { ...n, job: {
+        ...n.job!, status: n.job?.contentId || n.job?.requestId ? 'running' : 'interrupted',
+        message: `${publicGenerationError(error.message)}。${options.kind === 'audio' ? '请先到生成记录核实配音结果，再决定是否重试。' : '正在核实任务，避免重复提交。'}`,
+      } });
     } finally { controllers.current.delete(result.id); }
   };
   const reconciledJobs = useRef(new Set<string>());

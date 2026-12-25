@@ -191,7 +191,7 @@ export function generateVideo(
   return controller;
 }
 
-export interface VideoQuote { model: string; resolution: string; seconds: number; referenceVideoSeconds?: number; billableSeconds?: number; cost: number; rate: number; billingType: 'per_call' | 'per_second' }
+export interface VideoQuote { model: string; resolution: string; seconds: number; referenceVideoBilling?: boolean; referenceVideoSeconds?: number; billableSeconds?: number; cost: number; rate: number; billingType: 'per_call' | 'per_second' }
 export async function fetchVideoQuote(model: string, resolution: string, seconds: number, signal?: AbortSignal, referenceVideoSeconds = 0, referenceVideos?: string[]): Promise<VideoQuote> {
   const token = localStorage.getItem('token');
   const response = await fetch('/api/video/quote', { method: 'POST', signal,

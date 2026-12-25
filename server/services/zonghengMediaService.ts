@@ -3,7 +3,7 @@ import path from 'node:path';
 import { publishReferenceBytesAsync, upstreamReferenceUrl } from './publicReferenceService.js';
 import type { ZonghengProtocol } from './zonghengProtocol.js';
 export type ZonghengMediaKind = 'image' | 'video' | 'audio';
-export interface ZonghengMediaOptions { baseUrl: string; apiKey: string; publicBaseUrl: string; uploadsRoot?: string; timeout?: number; protocol?: ZonghengProtocol }
+export interface ZonghengMediaOptions { baseUrl: string; apiKey: string; publicBaseUrl: string; uploadsRoot?: string; timeout?: number; protocol?: ZonghengProtocol; canvasOwner?: number }
 const MAX_BYTES = 25 * 1024 * 1024;
 const types: Record<string, string> = { '.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.webp':'image/webp','.gif':'image/gif', '.mp4':'video/mp4','.webm':'video/webm', '.mp3':'audio/mpeg','.wav':'audio/wav','.ogg':'audio/ogg','.flac':'audio/flac' };
 function publicUrl(source: string) {
@@ -48,6 +48,10 @@ export async function validateZonghengMedia(sources: string[], kind: ZonghengMed
 }
 /** This provider does not follow 302s. Resolve originals at dispatch. */
 export async function prepareZonghengMedia(sources: string[], kind: ZonghengMediaKind, options: ZonghengMediaOptions): Promise<string[]> {
+  if (options.canvasOwner) {
+    const {canvasR2Urls}=await import('./canvasR2References.js');
+    return canvasR2Urls(options.canvasOwner,sources,kind);
+  }
   const urls: string[] = [];
   for (const source of sources) {
     const media = await readMedia(source, kind, options);

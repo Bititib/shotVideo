@@ -125,6 +125,17 @@ export function zonghengRequestNotSent(error: unknown, httpStatus?: number): boo
   };
   return check(error);
 }
+// Fixed labels only. Never log a user-controlled host, object path, ticket or
+// expiring provider URL. Positions match the JSON sent to /v1/videos.
+function referenceTarget(source: string) {
+  try {
+    const url = new URL(source);
+    if (url.origin === process.env.R2_WORKER_URL?.trim().replace(/\/+$/, '') && url.pathname === '/read') return 'r2-worker';
+    if (process.env.BACKEND_URL && url.origin === new URL(process.env.BACKEND_URL).origin) return 'website';
+  } catch { /* A malformed value must never change the result or be logged. */ }
+  return 'other';
+}
+
 export async function submitZonghengVideo(base: string, apiKey: string, input: ZonghengVideoInput, idempotencyKey: string,
   beforeSubmit: () => void, timeout = 120_000, protocol: ZonghengProtocol = 'v6k', onAccepted?: (taskId: string) => void) {
   const body = JSON.stringify(buildZonghengVideoPayload(input, protocol));
@@ -189,6 +200,8 @@ export async function submitZonghengVideo(base: string, apiKey: string, input: Z
     try {
       console.info('[v6k-submit-transport]', JSON.stringify({
         orderId: /^[a-f0-9-]{36}$/i.test(idempotencyKey) && idempotencyKey !== apiKey ? idempotencyKey : undefined,
+        referenceTargets: { images: input.images.map(referenceTarget), videos: input.videos.map(referenceTarget),
+          audios: input.audios.map(referenceTarget) },
         ...transport(),
       }));
     } catch { /* Logging must never change the submission outcome. */ }

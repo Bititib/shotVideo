@@ -24,6 +24,7 @@ import { isMegabyChannel, buildMegabyVideoPayload, submitMegabyVideo, pollMegaby
 import { buildZonghengVideoPayload, isZonghengChannel, submitZonghengVideo, normalizeZonghengTask, readZonghengTaskResponse, zonghengTaskUrl, ZonghengSubmissionError } from './zonghengAdapter.js';
 import { zonghengProtocol, zonghengProtocolSnapshot } from './zonghengProtocol.js';
 import { prepareZonghengMedia } from './zonghengMediaService.js';
+import { CanvasReferenceError, signCanvasInputs } from './canvasR2References.js';
 import { fetchVideoTaskResponse } from './videoPollDeadline.js';
 import { imageGenerationTimeout } from './imageGenerationTimeout.js';
 import { isMjChannel, mjBaseUrl, buildMjImagePayload, MJ_ASYNC_TIMEOUT_MS, type MjAsyncImageState } from './mjAdapter.js';
@@ -95,8 +96,19 @@ import { submitSiYueTianMinimax, pollSiYueTianMinimax, SiYueTianMinimaxError } f
 
 import { buildWanfengVideoPayload, createWanfengVideo, pollWanfengVideo, wanfengCredential, WanfengSubmissionError } from './wanfengVideoAdapter.js';
 
-export type SpecificationRequest = { prompt: string; input: RoutingInput; images: string[]; videos: string[]; audios: string[]; firstFrame: string; lastFrame: string; body: Record<string, any>; publicBaseUrl: string; submissionKey?: string; ownerId?: number; v6kConfigured?: boolean; editorReferences?: boolean };
+export type SpecificationRequest = { prompt: string; input: RoutingInput; images: string[]; videos: string[]; audios: string[]; firstFrame: string; lastFrame: string; body: Record<string, any>; publicBaseUrl: string; submissionKey?: string; ownerId?: number; canvasOwner?:number; v6kConfigured?: boolean; editorReferences?: boolean };
 /** Validate extra-parameter/media combinations before reserving money or creating a task. */
+// Only adapters whose original-reference fields accept direct URLs and
+// whose recovery does not replay persisted, potentially expired URLs.
+export function acceptsCanvasUrls(c:RouteCandidate['channel'],kind:'video'|'image') {
+  if (!c) return false;
+  if (isXdealChannel(c) || isMaxforaiChannel(c) || isPokooChannel(c) || c.type==='muye') return true;
+  if (kind==='image') return false;
+  return isZonghengChannel(c) || isApipathChannel(c) || isAsyncVideoChannel(c) ||
+    isWxHaidiYueChannel(c) || isMjNewApiChannel(c) || isMiaowuChannel(c) ||
+    isMinikeyChannel(c) || ['wanfeng','yinhe','sudashui'].includes(c.type);
+}
+
 export function validateSpecificationVideoParameters(request: SpecificationRequest, candidates: RouteCandidate[]) {
   if (isZhiyingVideoModel(request.body.model)) {
     const problems = validateZhiyingVideoInput(request.body.model, request.prompt, request.input, configuredZhiyingProfile(request.body.model));
@@ -319,6 +331,10 @@ async function submitMuye(kind: 'image' | 'video', target: RouteCandidate, reque
 
 export async function submitSpecificationVideo(target: RouteCandidate, request: SpecificationRequest, onStarting: (metadata?: Record<string, unknown>) => void,
   observeSiYueTian?: (trace: import('../../shared/siYueTianSubmissionTrace.js').SiYueTianSubmissionTrace) => void) {
+  if (request.canvasOwner && !isZonghengChannel(target.channel)) {
+    if (!acceptsCanvasUrls(target.channel,'video')) throw new CanvasReferenceError('画布素材线路已变化，请重新提交');
+    request=await signCanvasInputs(request.canvasOwner,request);
+  }
   if (target.channel.type === 'muye') {
     const { taskId, initial } = await submitMuye('video',target,request,onStarting);
     // Persist the receipt even if an inline result is malformed. Recovery only queries this ID.
@@ -579,7 +595,7 @@ export async function submitSpecificationVideo(target: RouteCandidate, request: 
     let acceptedTaskId = '';
     try {
       const protocol = zonghengProtocol(c), snapshot = zonghengProtocolSnapshot(c), orderId = exec === KK_VIDEO_MODEL && request.submissionKey ? request.submissionKey : randomUUID();
-      const options = { ...c, publicBaseUrl: request.publicBaseUrl, protocol };
+      const options = { ...c, publicBaseUrl: request.publicBaseUrl, protocol, canvasOwner:request.canvasOwner };
       const images = await prepareZonghengMedia(request.images, 'image', options);
       const videos = await prepareZonghengMedia(request.videos, 'video', options);
       const audios = await prepareZonghengMedia(request.audios, 'audio', options);
@@ -599,7 +615,9 @@ export async function submitSpecificationVideo(target: RouteCandidate, request: 
         if (error instanceof ZonghengSubmissionError) wrapped.zonghengSubmissionError = error;
         throw wrapped;
       }
-      if (error instanceof SpecificationUpstreamError) throw error;
+      // Original validation and signing happen before the paid request. Do
+      // not penalize the video route or retry the same media on another key.
+      if (error instanceof CanvasReferenceError || error instanceof SpecificationUpstreamError) throw error;
       if (error instanceof ZonghengSubmissionError) {
         // V6K auth/rate-limit rejections have no accepted task. Socket/body errors,
         // 5xx and every saved receipt remain on the original request, never fail over.
@@ -947,6 +965,10 @@ export async function generateSpecificationImage(target: RouteCandidate, request
   onPidoiFallback?: (state: import('./pidoiImageAdapter.js').PidoiFallbackState) => void,
   onImageQuery?: (error: string | null) => void) {
   const c = { ...target.channel, timeout: imageGenerationTimeout(target.channel) }, model = target.route.upstreamModel, i = request.input;
+  if (request.canvasOwner) {
+    if (!acceptsCanvasUrls(c,'image')) throw new CanvasReferenceError('画布素材线路已变化，请重新提交');
+    request=await signCanvasInputs(request.canvasOwner,request);
+  }
   if (c.type === 'muye') {
     const {taskId,imageUrl} = await submitMuye('image',target,request,onStarting);
     if (taskId) onSubmitted(taskId);

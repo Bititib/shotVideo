@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
+import { getAuthSession, isCurrentAuthSession } from '../api/authSession';
+import { directReferences } from '../api/directMedia';
 import { fetchVideoQuote, type VideoQuote } from '../api/video';
 import { useAuthStore } from '../stores/authStore';
 const WAN_VIDEO_MODELS = new Set(['wan3.0-video-nsfw']);
@@ -48,12 +50,27 @@ export function useVideoQuote(model: string, resolution: string, seconds: number
     const controller = new AbortController();
     setState({ key, loading: true });
     const timer = window.setTimeout(() => {
-      const request = !WAN_VIDEO_MODELS.has(model) && referenceVideos.length
-        ? fetchVideoQuote(model, resolution, seconds, controller.signal, 0, referenceVideos)
-        : (probe.seconds || 0) > 0
-        ? fetchVideoQuote(model, resolution, seconds, controller.signal, probe.seconds)
-        : fetchVideoQuote(model, resolution, seconds, controller.signal);
-      request.then(quote => {
+      const request = async () => {
+        const session = getAuthSession();
+        const { signal } = controller;
+        const initial = (probe.seconds || 0) > 0
+          ? await fetchVideoQuote(model, resolution, seconds, signal, probe.seconds)
+          : await fetchVideoQuote(model, resolution, seconds, signal);
+        // A focus change or a prompt edit can trigger a quote. Avoid sending
+        // originals unless the configured price actually includes input time.
+        if (initial.referenceVideoBilling !== true || !referenceVideos.length) return initial;
+        const check = () => {
+          signal.throwIfAborted();
+          if (!isCurrentAuthSession(session)) throw new Error('登录状态已变化，请重新预估费用');
+        };
+        check();
+        if (referenceVideos.some(src => /^data:/i.test(src) && !/^data:video\//i.test(src)))
+          throw new Error('参考视频格式无效');
+        const prepared = await directReferences({ reference_videos: referenceVideos }, signal);
+        check();
+        return fetchVideoQuote(model, resolution, seconds, signal, 0, prepared.reference_videos);
+      };
+      request().then(quote => {
         if (!controller.signal.aborted) setState({ key, loading: false, quote });
       }).catch(error => { if (!controller.signal.aborted) setState({ key, loading: false, error: error.message || '费用预估失败' }); });
     }, 250);

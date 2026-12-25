@@ -27,6 +27,8 @@ export interface NormalizeImageOptions {
   deferDataUrl?: boolean;
   maxInputBytes?: number;
   maxOutputBytes?: number;
+  /** A canvas using direct storage must not send large originals to the site's decoder. */
+  browserOnly?: boolean | (() => Promise<boolean>);
 }
 
 export function referenceImageOptions(modelId?: string, maxBytes = Infinity) {
@@ -322,7 +324,9 @@ export async function normalizeImageFile(file: File, options: NormalizeImageOpti
     const mobile = session.token && !wasHeic && outputType === 'image/jpeg'
       && (typeof matchMedia === 'function' ? matchMedia('(pointer: coarse)').matches : typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0);
     const remote = (mobile && file.size > 6 * 1024 ** 2) || await needsServerDecode(file, mobile ? 3072 : 8192);
-    const { blob, width, height } = remote && (session.token || file.size > 20 * 1024 * 1024)
+    const browserOnly = remote && (typeof options.browserOnly === 'function' ? await options.browserOnly() : options.browserOnly);
+    if (!isCurrentAuthSession(session)) throw new Error('登录状态已改变，请重新选择图片');
+    const { blob, width, height } = remote && !browserOnly && (session.token || file.size > 20 * 1024 * 1024)
       ? await uploadLargeImage(file, edge, limit, session)
       : await resizeInBackground(file, edge, quality, outputType, limit, wasHeic);
     const dataUrl = options.deferDataUrl ? '' : await blobToDataUrl(blob);
@@ -338,8 +342,9 @@ export async function normalizeImageFile(file: File, options: NormalizeImageOpti
   return task;
 }
 
-export async function fitReferenceBlob(blob: Blob, modelId?: string, maxBytes?: number): Promise<string> {
-  const options = referenceImageOptions(modelId, maxBytes);
+export async function fitReferenceBlob(blob: Blob, modelId?: string, maxBytes?: number,
+  processing: Pick<NormalizeImageOptions, 'browserOnly'> = {}): Promise<string> {
+  const options = { ...referenceImageOptions(modelId, maxBytes), ...processing };
   if (!blob.size || !(blob instanceof File ? isSupportedImageFile(blob) : blob.type.startsWith('image/')))
     throw new Error('原图不是有效图片，请重新上传');
   if (blob.size > REFERENCE_IMAGE_MAX_BYTES) throw new Error('图片超过 500MB 上限');

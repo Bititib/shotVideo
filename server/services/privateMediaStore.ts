@@ -5,6 +5,23 @@ import { createHash, randomUUID } from 'node:crypto';
 
 export type PrivateMedia = { id: string; user_id: number; mime: string; bytes: number; filename: string; digest: string };
 
+// One owner/digest has one quota entry. A fresh Worker upload of an existing
+// local file gets its own URL and points back to the immutable metadata only.
+const directPrefix = 'direct-upload:';
+export const directUploadAlias = (id: string) => directPrefix + id;
+export function getPrivateMedia(database: Database.Database, id: string): PrivateMedia | undefined {
+  if (!/^[a-f0-9-]{36}$/.test(id)) return;
+  const media = database.prepare('SELECT * FROM private_media WHERE id=?').get(id) as PrivateMedia | undefined;
+  if (media) return media;
+  if (!database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='r2_edge_objects'").get()) return;
+  const source = database.prepare(`SELECT m.* FROM r2_edge_objects e
+    JOIN private_media m ON m.id=substr(e.logical, length(?) + 1)
+    WHERE e.path=? AND e.logical=?||m.id AND e.private=1
+      AND e.digest=m.digest AND e.size=m.bytes AND e.mime=m.mime`)
+    .get(directPrefix, 'media/' + id + '.bin', directPrefix) as PrivateMedia | undefined;
+  if (source) return { ...source, id };
+}
+
 /** Match only original URLs on our own site. Never forward a caller's query
  * string (including credentials) or silently substitute an original for a preview. */
 export function siteMediaId(source: string, base = process.env.BACKEND_URL) {
@@ -41,7 +58,7 @@ export function createPrivateMediaStore(database: Database.Database, root: strin
     id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, mime TEXT NOT NULL, bytes INTEGER NOT NULL,
     filename TEXT NOT NULL, digest TEXT NOT NULL, created_at TEXT DEFAULT (datetime('now')), UNIQUE(user_id,digest)
   ); CREATE INDEX IF NOT EXISTS private_media_owner ON private_media(user_id);`);
-  const get = (id: string) => /^[a-f0-9-]{36}$/.test(id) ? database.prepare('SELECT * FROM private_media WHERE id=?').get(id) as PrivateMedia|undefined : undefined;
+  const get = (id: string) => getPrivateMedia(database, id);
   const filePath = (media: PrivateMedia) => path.join(root, `${media.id}.bin`);
   const put = database.transaction((owner: number, bytes: Buffer, declared: string, filename: string) => {
     if (!Number.isSafeInteger(owner)||owner<1) throw new Error('素材账号无效');

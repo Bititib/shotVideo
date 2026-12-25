@@ -1,4 +1,4 @@
-import { completeDirect, directGrant, edgeEnabled, edgePreview, edgeReadUrl, edgeRecord, playbackKey } from '../services/r2Edge.js';
+import { completeDirect, directGrant, edgeEnabled, edgePreview, edgeReadUrl, edgeRecord, playbackKey, upstreamMediaReadUrl, verifiedDirectMedia } from '../services/r2Edge.js';
 import { ensurePrivateFile } from '../services/r2PrivateFiles.js';
 import { raw, Router } from 'express';
 import jwt from 'jsonwebtoken';
@@ -21,6 +21,27 @@ export function mediaUser(req: AuthRequest): number | undefined {
     return user?.is_active ? decoded.userId : undefined;
   } catch {return undefined;}
 }
+router.get('/direct/status',authMiddleware,(req:AuthRequest,res)=>{
+  res.set('Cache-Control','private, no-store');
+  const rawIds=req.query.ids ?? '';
+  if (typeof rawIds!=='string' || rawIds.length>3699) return res.status(400).json({error:'素材编号列表无效'});
+  const ids=rawIds ? rawIds.split(',') : [];
+  if (ids.length>100 || ids.some(id=>!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id)))
+    return res.status(400).json({error:'请提供最多 100 个有效素材编号'});
+  const enabled=edgeEnabled();
+  const ownedIds:string[]=[], directIds:string[]=[];
+  if (enabled) for (const id of new Set(ids)) {
+    if (verifiedDirectMedia(id,req.userId!)) {
+      directIds.push(id);
+      ownedIds.push(id);
+    } else if (!edgeRecord('media/'+id+'.bin') && privateMediaStore().get(id)?.user_id===req.userId) {
+      // The public playback URL alone never authorizes importing an old file
+      // into this account. A mismatched edge record also cannot be re-imported.
+      ownedIds.push(id);
+    }
+  }
+  res.json({enabled,directIds,ownedIds});
+});
 router.post('/direct',authMiddleware,(req:AuthRequest,res)=>{
   try {
     privateMediaStore();
@@ -63,6 +84,26 @@ router.post('/:id/link',authMiddleware,(req:AuthRequest,res)=>{
   const base=process.env.BACKEND_URL||`${req.protocol}://${req.get('host')}`;
   res.setHeader('Cache-Control','no-store');
   res.json({url:`${base.replace(/\/$/, '')}/api/media/${media.id}`,expiresIn:null});
+});
+// A video's playback copy can have a different codec and digest. Only its
+// owner may select the original bytes as input for a new canvas request.
+router.get('/:id/original',authMiddleware,async (req:AuthRequest,res)=>{
+  res.set({'Cache-Control':'private, no-store','Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff'});
+  const media=privateMediaStore().get(req.params.id);
+  if (!media || media.user_id!==req.userId || !media.mime.startsWith('video/'))
+    return res.status(404).json({error:'参考视频不存在或无权访问'});
+  try {
+    const url=upstreamMediaReadUrl(media.id,req.userId,'video');
+    if (url) return res.redirect(302,url);
+    const file=await ensurePrivateFile(privateMediaStore().filePath(media));
+    res.type(media.mime).sendFile(file,{cacheControl:false},error=>{
+      if (!error) return;
+      if (res.headersSent) return res.destroy();
+      res.status(502).type('application/json').json({error:'无法读取参考视频原件'});
+    });
+  } catch {
+    res.status(502).json({error:'参考视频原件暂不可用'});
+  }
 });
 router.get('/:id',async (req:AuthRequest,res)=>{
   const media=privateMediaStore().get(req.params.id);

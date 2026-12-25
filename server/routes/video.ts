@@ -6,7 +6,7 @@ import { zonghengProtocol, zonghengProtocolSnapshot, zonghengTaskChannel, v6kQue
 import { normalizeSnumomNsfwRequestBody } from '../services/snumomWanAdapter.js';
 import { normalizeConfiguredSnumomBody, prepareConfiguredSnumomBilling } from '../services/snumomConfiguredExecution.js';
 import { normalizeVideoParameters } from '../services/videoCapabilities.js';
-import { validateSpecificationVideoParameters } from '../services/specificationAdapters.js';
+import { acceptsCanvasUrls, validateSpecificationVideoParameters } from '../services/specificationAdapters.js';
 import { v6kManualBinding } from '../services/v6kApprovedBindings.js';
 import { RETIRED_VIDEO_MODEL_MESSAGE } from '../../shared/retiredVideoModels.js';
 import { isBlockedRetiredVideoModel } from '../services/snumomReconnectedModels.js';
@@ -21,6 +21,7 @@ import { preparePrivateReferences } from '../middleware/privateReferences.js';
 import { canonicalZonghengModelId, ZONGHENG_VIDEO_MODELS, zonghengPublicModelId, getZonghengVideoSpec, normalizeZonghengVideoResolution } from '../../shared/zonghengVideo.js';
 import { isZonghengChannel, buildZonghengVideoPayload, submitZonghengVideo, ZonghengSubmissionError, zonghengTaskUrl, normalizeZonghengTask, readZonghengTaskResponse, zonghengTaskMetadata } from '../services/zonghengAdapter.js';
 import { prepareZonghengMedia, validateZonghengMedia } from '../services/zonghengMediaService.js';
+import { validateCanvasR2References } from '../services/canvasR2References.js';
 import { patchZonghengTask, reviewZonghengTask, zonghengOrder, recordZonghengSubmissionError, acceptZonghengVideoReceipt } from '../services/zonghengTaskService.js';
 import videoQuotes from './videoQuotes.js';
 import { assertExpectedVideoCost } from '../services/videoQuoteService.js';
@@ -690,6 +691,8 @@ router.get('/models', optionalAuthMiddleware, (req: AuthRequest, res: Response) 
 /** POST /api/video/generate — SSE 流式视频生成（异步轮询模式） */
 router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware, tierMiddleware('video'), userModelMiddleware('nd-seedance-2.0-720p'), quotaMiddleware, async (req: TierRequest, res: Response) => {
   let batchContext: ReturnType<typeof batchContextForRequest> = null;
+  let canvasOwner: number | undefined;
+  let canvasChannel: ReturnType<typeof findVideoChannel> | undefined;
   try {
     batchContext = batchContextForRequest(req);
     // Always use the authenticated queue snapshot, resolving its stable IDs
@@ -700,6 +703,21 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
     try {
       if (isBlockedRetiredVideoModel(sqlite, resolvePublicModelId(req.body.model))) return res.status(410).json({error:RETIRED_VIDEO_MODEL_MESSAGE});
       const canonicalModel=resolvePublicModelId(req.body.model);
+      if (!batchContext && req.body.canvasR2Direct === true && !isVideoValidationPath(req.path)) {
+        delete req.body.canvasR2Direct;
+        // The undo queue also restores stable IDs. Never rely on the browser
+        // flag for ownership, type, limits, or which provider will see a URL.
+        const spec=getModelSpecification(resolvePublicModelId(req.body.model, req.body));
+        // Preserve the weighted legacy selection. Choosing a second time
+        // could turn an R2-only request into one for a byte-based adapter.
+        if (!spec && canonicalModel!==SI_YUE_TIAN_PRIMARY_VIDEO_MODEL && ChannelService.findChannelsForModel(canonicalModel).some(isZonghengChannel))
+          canvasChannel=findVideoChannel(canonicalModel);
+        const canUseUrl=spec
+          ? spec.routes.some(route=>route.enabled && acceptsCanvasUrls(ChannelService.getChannelRaw(route.channelId),'video'))
+          : isZonghengChannel(canvasChannel);
+        if (canUseUrl) canvasOwner=req.userId!;
+        else req.body=await preparePrivateReferences(req.body,()=>req.userId);
+      }
       normalizeVideoParameters(req.body, videoCapabilities(canonicalModel).parameterSchema, Boolean(req.is('multipart/form-data')));
       if(isSnumomWanVideoModel(canonicalModel) || canonicalModel === SNUMOM_MUSE_MODEL)req.body.model=canonicalModel;
     } catch (error:any) { return res.status(error.status || 400).json({error:error.message}); }
@@ -742,7 +760,7 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
         pricingSnapshot: quote.pricingSnapshot } : { error: '没有匹配线路' });
     } catch (e: any) { return res.status(e.status || 400).json({ error: e.message }); }
   }
-  if (await handleSpecificationGeneration(req, res, 'video')) return;
+  if (await handleSpecificationGeneration(req, res, 'video', undefined, canvasOwner)) return;
   if (typeof req.body?.model === 'string') req.body.model = canonicalSnumomVideoModel(canonicalZonghengModelId(req.body.model));
   if (isSnumomWan30VideoModel(req.body?.model)) {
     const durations = [req.body.video_length, req.body.seconds, req.body.duration, req.body.parameters?.duration, req.body.duration_seconds]
@@ -1035,7 +1053,7 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
     : null;
   let channel = model === SI_YUE_TIAN_PRIMARY_VIDEO_MODEL
     ? siYueTianSelection?.channel || null
-    : findVideoChannel(model);
+    : canvasChannel ?? findVideoChannel(model);
   let executionModel = siYueTianSelection?.executionModel || model;
   if (model === SNUMOM_MUSE_MODEL && channel?.modelMapping?.[model] && channel.modelMapping[model] !== SNUMOM_MUSE_MODEL) return res.status(400).json({error:'Muse Video 上游型号映射不一致，本次未扣费'});
   let failoverReason = siYueTianSelection?.reason || '';
@@ -1163,7 +1181,11 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
   // Finish HM image preparation before any reservation/task/queue creation.
   try {
     const requestOrigin = `${req.headers['x-forwarded-proto'] || req.protocol}://${req.get('host')}`;
-    if (isHmStudioChannel(channel)) {
+    if (canvasOwner) {
+      if (!isZonghengChannel(channel)) throw new Error('画布素材线路已变化，请重新提交');
+      validateCanvasR2References(canvasOwner, {images:reference_images, videos:finalVideos,
+        audios:finalAudios, firstFrame:first_frame, lastFrame:last_frame});
+    } else if (isHmStudioChannel(channel)) {
       const count = reference_images.length;
       hmEditorMode({ model: upstreamModel, imageSources: reference_images, videoSources: finalVideos,
         audioSources: finalAudios, firstFrame: first_frame, lastFrame: last_frame, functionMode: req.body.function_mode });
@@ -1752,7 +1774,7 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
     if (isZongheng) {
       if (contentId === null) throw new Error('本地任务保存失败，未提交纵横科技');
       try {
-        const options = { baseUrl, apiKey: channel.apiKey, publicBaseUrl: requestPublicBaseUrl };
+        const options = { baseUrl, apiKey: channel.apiKey, publicBaseUrl: requestPublicBaseUrl, canvasOwner };
         const images = await prepareZonghengMedia(reference_images, 'image', options);
         const videos = await prepareZonghengMedia(finalVideos, 'video', options);
         const audios = await prepareZonghengMedia(finalAudios, 'audio', options);

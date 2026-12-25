@@ -747,7 +747,159 @@ describe('full multimodal 720P entry',()=>{
       expect(latest()).toBeUndefined();
       expect(balance()).toBe(100);
     });
-    it.each(['website', 'canvas', 'API relative', 'API absolute', 'batch'])('sends a signed first-hop 200 for each R2 media type via %s', async entry => {
+    const canvasBody=(paths:string[])=>({model:FULL,aspect_ratio:'16:9',resolution:'720p',video_length:5,expectedCost:5.8,
+      canvasRequestId:crypto.randomUUID(),canvasR2Direct:true,prompt:'canvas R2',reference_images:paths});
+    const sendCanvas=(body:object)=>nativeFetch(local+'/api/video/generate',{
+      method:'POST',headers:{Authorization:'Bearer '+jwt.sign({ userId:1 },'test'),'Content-Type':'application/json'},body:JSON.stringify(body),
+    });
+    it.each(['ownership','type','index','inline','preview','local'])('refuses invalid direct reference %s without reservation, upload or generation',async fault=>{
+      const media=seed(fault==='type'?'audio/mpeg':'image/jpeg','.jpg',Buffer.from('test data'),fault==='ownership'?2:1);
+      if (fault==='index') sqlite.prepare('UPDATE r2_edge_objects SET digest=?').run('0'.repeat(64));
+      if (fault==='local') sqlite.exec('DELETE FROM r2_edge_objects');
+      vi.mocked(fetch).mockClear();
+      const res=await sendCanvas(canvasBody([fault==='inline'?reference:media.path+(fault==='preview'?'?preview=image':'')]));
+      expect(res.status,await res.text()).toBe(400);
+      expect(latest()).toBeUndefined();
+      expect(balance()).toBe(100);
+      expect(fetch).not.toHaveBeenCalled();
+    });
+    it('sends only first-hop Worker grants to V6K after the three real direct uploads and confirmations',async()=>{
+      const {requireStorageReady}=await import('../server/services/r2Edge');
+      const storage=await import('../server/services/r2StorageService');
+      const host='https://combined.edge.example';
+      vi.stubEnv('R2_WORKER_URL',host);
+      const cfg=vi.spyOn(storage,'getR2Config').mockReturnValue({enabled:true} as any);
+      vi.spyOn(storage,'getOrderedWritableR2Buckets').mockReturnValue([{id:1,accountId:'a',bucket:'b'}] as any);
+      const objects=new Map<string,Buffer>();
+      const env={SIGNING_SECRET:secret,BUCKETS:{'a/b':'STORE_1'},STORE_1:{head:async()=>null},PRIVATE:{
+        head:async(key:string)=>objects.has(key)?{size:objects.get(key)!.length}:null,
+        async put(key:string,body:ReadableStream,options:any) {
+          const bytes=Buffer.from(await new Response(body).arrayBuffer());
+          expect(createHash('sha256').update(bytes).digest('hex')).toBe(options.sha256);
+          objects.set(key,bytes);
+          return {key};
+        },
+        async get(key:string,options?:any) {
+          const bytes=objects.get(key)!;
+          const part=options?.range ? bytes.subarray(0,options.range.length) : bytes;
+          return {size:bytes.length,body:new Response(part).body,etag:'one',
+            checksums:{sha256:createHash('sha256').update(bytes).digest()}};
+        },
+      }};
+      const submitted:any[]=[],controls:string[]=[],checked:string[]=[];
+      upstream=async(url,init)=>{
+        if(url.startsWith(host+'/')){
+          controls.push(new URL(url).pathname);
+          expect(new Headers(init.headers).has('authorization')).toBe(false);
+          if(url===host+'/ready') {
+            expect(init.method).toBe('POST');
+            expect(init.body).not.toContain('test-key');
+          } else {
+            expect(init.method).toBe('HEAD');
+            expect(init.redirect).toBe('error');
+            expect(init.body).toBeUndefined();
+            checked.push(url);
+          }
+          return worker.fetch(new Request(url,init),env);
+        }
+        expect(url).toBe('https://www.v6k.top/v1/videos');
+        submitted.push(JSON.parse(init.body));
+        return Response.json({id:'combined_canvas',status:'completed'});
+      };
+      await requireStorageReady();
+      const post=async(path:string,data:object)=>{
+        const res=await nativeFetch(local+'/api/media/direct'+path,{method:'POST',
+          headers:{'Content-Type':'application/json',Authorization:'Bearer test'},body:JSON.stringify(data)});
+        const reply=await res.json() as any;
+        expect(res.ok,reply.error).toBe(true);
+        return reply;
+      };
+      const upload=async(mime:string,bytes:Buffer)=>{
+        const job=await post('',{mime,size:bytes.length,digest:createHash('sha256').update(bytes).digest('hex')});
+        const response=await worker.fetch(new Request(job.endpoint,{method:'PUT',body:bytes,
+          headers:{'Content-Length':String(bytes.length),'X-Upload-Ticket':job.grant}}),env);
+        const confirmed=await post('/complete',await response.json() as object);
+        return confirmed.url;
+      };
+      const image=Buffer.from(reference.split(',')[1],'base64'),video=Buffer.from('000000206674797069736f6d00000000','hex'),audio=Buffer.from('ID3-reference-audio');
+      const form={...canvasBody([await upload('image/png',image)]),reference_videos:[await upload('video/mp4',video)],audio_urls:[await upload('audio/mpeg',audio)]};
+      cfg.mockRestore();
+      const response=await sendCanvas(form);
+      const result=await response.text();
+      expect(response.ok,result).toBe(true);
+      await vi.waitFor(()=>expect(latest()?.status,result).toBe('completed'));
+      expect(controls).toEqual(['/ready','/read','/read','/read']);
+      expect(submitted).toHaveLength(1);
+      const urls=[...submitted[0].images,...submitted[0].videos,...submitted[0].audios];
+      expect(urls).toEqual(checked);
+      for (const [index,url] of urls.entries()) {
+        expect(url.startsWith(host+'/read?ticket=')).toBe(true);
+        // Simulate an unauthenticated gateway fetching the exact JSON URLs.
+        const read=await worker.fetch(new Request(url,{redirect:'error'}),env);
+        expect(read.status).toBe(200);
+        expect(read.headers.has('location')).toBe(false);
+        expect(Buffer.from(await read.arrayBuffer())).toEqual([image,video,audio][index]);
+      }
+      expect(JSON.stringify(submitted)).not.toMatch(/\/api\/media\/|\/reference-assets\/|base64,|\/v1\/media\//);
+      expect(latest().metadata).not.toMatch(/ticket=|test-key/);
+      expect(balance()).toBeCloseTo(94.2);
+    });
+    it.each(['ready','missing','redirect','mismatch','timeout'])('only checks original headers once per unique Worker reference, status %s',async outcome=>{
+      const a=seed('image/jpeg','.jpg',Buffer.from('direct A'));
+      const b=seed('image/jpeg','.jpg',Buffer.from('direct B'));
+      const ref=[a.path,b.path,a.path];
+      const form=canvasBody(ref);
+      const checks=new Map<string,string>(),creates:any[]=[],traffic:string[]=[];
+      const logs=vi.spyOn(console,'info').mockImplementation(()=>{});
+      upstream=async(url,init)=>{
+        traffic.push(init.method+' '+new URL(url).pathname);
+        if(url.startsWith(edge+'/read?ticket=')){
+          expect(init.method).toBe('HEAD');
+          expect(init.redirect).toBe('error');
+          const data=new URL(url).searchParams.get('ticket')!.split('.')[0];
+          const grant=JSON.parse(Buffer.from(data,'base64url').toString());
+          expect(grant).toMatchObject({action:'read',private:true,mime:'image/jpeg'});
+          expect(grant.until).toBeGreaterThan(Date.now()+3500000);
+          checks.set(grant.key,url);
+          if(grant.key===b.key){
+            if(outcome==='missing') return new Response(null,{status:404});
+            if(outcome==='redirect') return new Response(null,{status:302,headers:{Location:base+'/reference-assets/test.jpg'}});
+            if(outcome==='timeout') throw Error('network error '+url);
+          }
+          return new Response(null,{headers:{'content-type':'image/jpeg','content-length':
+            String(grant.key===b.key && outcome==='mismatch'?1:a.bytes.length)}});
+        }
+        expect(url).toBe('https://www.v6k.top/v1/videos');
+        creates.push(JSON.parse(init.body));
+        return Response.json({id:'signed_canvas',status:'completed'});
+      };
+      const response=await sendCanvas(form);
+      const result=await response.text();
+      expect(response.ok,result).toBe(true);
+      const ok=outcome==='ready';
+      await vi.waitFor(()=>expect(latest()?.status,result).toBe(ok?'completed':'failed'));
+      expect([...checks.keys()]).toEqual([a.key,b.key]);
+      expect(traffic).toEqual(['HEAD /read','HEAD /read',...(ok?['POST /v1/videos']:[])]);
+      expect(latest().metadata).not.toMatch(/ticket=|test-key/);
+      expect(JSON.parse(latest().metadata).reference_images).toEqual(ref);
+      expect(result).not.toMatch(/ticket=|test-key/);
+      const traces=logs.mock.calls.filter(([tag])=>tag==='[v6k-submit-transport]').map(([,data])=>data);
+      if(ok) {
+        expect(creates[0].images).toEqual([checks.get(a.key),checks.get(b.key),checks.get(a.key)]);
+        expect(traces).toHaveLength(1);
+        expect(JSON.parse(traces[0]).referenceTargets.images).toEqual(['r2-worker','r2-worker','r2-worker']);
+        expect(traces[0]).not.toMatch(/ticket=|test-key|private\/media\/|https?:/);
+      } else {
+        expect(traces).toHaveLength(0);
+        expect(latest().metadata).toContain('参考图2');
+      }
+      logs.mockRestore();
+      await (await sendCanvas(form)).text();
+      expect(creates).toHaveLength(ok?1:0);
+      expect(traffic).toHaveLength(ok?3:2);
+      expect(balance()).toBeCloseTo(ok?94.2:100);
+    });
+    it.each(['website', 'canvas', 'canvas-direct', 'API relative', 'API absolute', 'batch'])('sends a signed first-hop 200 for each R2 media type via %s', async entry => {
       // The web picker stores a normalized JPEG. Re-encoded PNGs have different digests.
       const sharp = (await import('sharp')).default;
       const jpeg = await sharp(Buffer.from(reference.split(',')[1], 'base64')).jpeg({ quality: 88, mozjpeg: true }).toBuffer();
@@ -759,6 +911,7 @@ describe('full multimodal 720P entry',()=>{
       const objects = new Map(Object.values(files).map(file => [file.key, file.bytes]));
       const read = (url: string, init?: RequestInit) => worker.fetch(new Request(url, init), {
         SIGNING_SECRET: secret, PRIVATE: {
+          async head(key:string) { return {size:objects.get(key)!.length}; },
           async get(key: string) {
             const bytes = objects.get(key);
             return bytes ? { size: bytes.length, body: new Response(bytes).body } : null;
@@ -767,7 +920,10 @@ describe('full multimodal 720P entry',()=>{
       });
       const submissions: Record<string, string[]>[] = [];
       upstream = async (url, init) => {
-        if (url.startsWith(edge + '/read?')) return read(url, init);
+        if (url.startsWith(edge + '/read?')) {
+          if (entry==='canvas-direct') expect(init.method).toBe('HEAD');
+          return read(url, init);
+        }
         if (url.startsWith('http://127.0.0.1:9876/api/video/')) return nativeFetch(local + new URL(url).pathname, init);
         expect(url).toBe('https://www.v6k.top/v1/videos');
         submissions.push(JSON.parse(init.body));
@@ -784,7 +940,7 @@ describe('full multimodal 720P entry',()=>{
       const config = { model: FULL, aspect_ratio: '16:9', resolution: '720p', video_length: 5 };
       const body = entry === 'batch'
         ? { ...config, requestKey: key, expectedUnitCost: 5.8, autoRetry: false, maxRetries: 0, creatives: [{ ...creative, count: 1 }] }
-        : { ...config, ...creative, ...(entry === 'canvas' ? { canvasRequestId, expectedCost: 5.8 } : {}) };
+        : { ...config, ...creative, ...(entry.startsWith('canvas') ? { canvasRequestId, expectedCost: 5.8,canvasR2Direct:entry==='canvas-direct' } : {}) };
       const endpoint = entry === 'API absolute' ? '/v1/videos/generations'
         : api ? '/v1/videos' : entry === 'batch' ? '/api/video-batches' : '/api/video/generate';
       const token = api ? 'test' : jwt.sign({ userId: 1 }, 'test');

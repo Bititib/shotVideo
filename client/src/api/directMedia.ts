@@ -21,24 +21,29 @@ async function sendMedia(input:Blob|string,filename:string,signal?:AbortSignal,m
     n=>n.toString(16).padStart(2,'0')).join('');
   check();
   const musicTypes:Record<string,string>={aac:'audio/aac',flac:'audio/flac',mp3:'audio/mpeg',wav:'audio/wav',ogg:'audio/ogg',m4a:'audio/mp4'};
-  const mime=musicKey?musicTypes[filename.split('.').pop()!.toLowerCase()]:blob.type.split(';')[0].replace('audio/x-wav','audio/wav').replace('image/jpg','image/jpeg');
+  const mime=musicKey?musicTypes[filename.split('.').pop()!.toLowerCase()]:blob.type.split(';')[0].replace('audio/x-wav','audio/wav').replace('audio/mp3','audio/mpeg').replace('image/jpg','image/jpeg');
   const job=await api.post<Grant>('/media/direct',{filename,size:blob.size,digest,mime,musicKey},{signal});
   check();
-  if (job.enabled===false) return null;
+  if (job?.enabled===false) return null;
+  if (job?.enabled!==true) throw Error('R2 直传授权无效');
   if (job.media) return job.media;
   if (!job.grant || !job.endpoint?.startsWith('https://')) throw Error('R2 直传授权无效');
+  const uploadSignal=signal && typeof AbortSignal.any==='function' ? AbortSignal.any([signal,AbortSignal.timeout(180000)]) : signal || AbortSignal.timeout(180000);
   const response=await fetch(job.endpoint,{method:'PUT',body:blob,redirect:'error',credentials:'omit',
-    headers:{'X-Upload-Ticket':job.grant},signal:signal || AbortSignal.timeout(180000)});
+    headers:{'X-Upload-Ticket':job.grant},signal:uploadSignal});
   const result=await response.json();
   if (!response.ok || !result.receipt) throw Error('R2 直传失败 '+(result.error || response.status));
   check();
   if (musicKey) return {directReceipt:String(result.receipt)};
-  return api.post<Media>('/media/direct/complete',{receipt:result.receipt},{signal});
+  const completed=await api.post<Media>('/media/direct/complete',{receipt:result.receipt},{signal});
+  check();
+  if (!completed?.url) throw Error('素材上传回执无效');
+  return completed;
 }
 
 export async function directMedia(input:Blob|string,filename:string,signal?:AbortSignal) {
   const result=await sendMedia(input,filename,signal);
-  if (result && !('url' in result)) throw Error('素材上传回执无效');
+  if (result && (!('url' in result) || !/^\/api\/media\/[\w-]+$/.test(result.url))) throw Error('素材上传回执无效');
   return result as Media|null;
 }
 export async function directMusic(input:File,filename:string,musicKey:string) {
