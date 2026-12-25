@@ -1,6 +1,6 @@
 import { useNavigate } from 'react-router-dom';
 import { BUILTIN_SKILLS, useSkillStore } from '../stores/skillStore';
-import { saveStudioHandoff } from './ExploreHubPage';
+import { saveStudioHandoff } from '../utils/studioHandoff';
 
 export default function EcommerceHubPage() {
   const navigate = useNavigate();

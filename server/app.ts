@@ -71,9 +71,19 @@ export async function createApp() {
   // 安全中间件
   app.use(helmet({ contentSecurityPolicy: false }));  // CSP 关闭以兼容 Vite
   app.use(applicationCors());
-  // Compress API responses and static assets. The reverse proxy currently
-  // forwards them uncompressed, so doing this here avoids full-size transfers.
-  app.use(compression());
+  // Compress API responses and static assets, skipping SSE streams and binary
+  // responses that are already compressed.
+  app.use(compression({
+    threshold: 1024,
+    filter: (req, res) => {
+      const accept = String(req.headers.accept || '');
+      const contentType = String(res.getHeader('Content-Type') || '');
+      if (accept.includes('text/event-stream') || contentType.includes('text/event-stream')) {
+        return false;
+      }
+      return compression.filter(req, res);
+    },
+  }));
   // Body parsing
   app.use('/api/reference-images', referenceImageRoutes());
   // Fail before a new billable submission if the required transfer path is absent.
@@ -211,6 +221,16 @@ export async function createApp() {
     app.use('/assets', express.static(path.join(distPath, 'assets'), {
       immutable: true,
       maxAge: '1y',
+    }));
+    // Cache static imagery and large local ONNX face-processing models so
+    // repeat visits skip re-downloading ~21 MB of static assets.
+    for (const dir of ['brand', 'showcase', 'comic-styles']) {
+      app.use(`/${dir}`, express.static(path.join(distPath, dir), {
+        maxAge: '7d',
+      }));
+    }
+    app.use('/face-processing', express.static(path.join(distPath, 'face-processing'), {
+      maxAge: '30d',
     }));
     // Keep index.html and other unhashed files revalidatable so deployments
     // are picked up without leaving users on an old application shell.

@@ -1275,7 +1275,7 @@ export default function ExploreHubPage() {
                   onKeyDown={(e) => e.key === 'Enter' && handleCardClick(item)}
                   className="lx-card group relative rounded-xl overflow-hidden aspect-[4/5] cursor-pointer"
                 >
-                  {work && work.mediaType === 'video' ? (
+                  {work && work.mediaType === 'video' && (!work.coverUrl || work.coverUrl === work.mediaUrl || /\.(mp4|webm|mov|mkv|m4v)(\?|$)/i.test(work.coverUrl)) ? (
                     <video
                       src={work.mediaUrl}
                       muted

@@ -4,7 +4,7 @@ import { ttsVoices, audioExtension, ttsPriceLabel, type TtsVoice } from '../../.
 import React, { useState, useEffect, useRef } from 'react';
 import { Volume2, Play, Pause, Download, Loader2, Sparkles, AlertCircle, RefreshCw, FileText, Check, Music, Trash2 } from 'lucide-react';
 import { analysisApi, getCachedTtsModels, type StudioVoice } from '../../api/analysis';
-import { consumeStudioHandoff } from '../ExploreHubPage';
+import { consumeStudioHandoff } from '../../utils/studioHandoff';
 import { contentApi } from '../../api/content';
 import { formatBeijingTime, parseUtcTimestamp } from '../../../../shared/time';
 import { useAuthGuard } from '../../hooks/useAuthGuard';

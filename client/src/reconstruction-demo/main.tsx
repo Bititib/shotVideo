@@ -1179,7 +1179,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
       <header className="studio-topbar">
         <div className="topbar-left">
           <Link to={embedded ? (phone ? '/' : '/app') : root} className="brand-link">
-            <img src="/brand/lingxu-mascot.png" alt="" />
+            <img src="/brand/lingxu-mascot.webp?v=4" alt="" />
             <strong>灵序 AI</strong>
           </Link>
           <span className="brand-divider" style={{ margin: '0 6px' }}>/</span>

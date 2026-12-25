@@ -6,7 +6,7 @@ import {
   emitPetInsertPrompt,
   type PetLifecycleDetail,
 } from '../utils/petEvents';
-import { saveStudioHandoff } from '../pages/ExploreHubPage';
+import { saveStudioHandoff } from '../utils/studioHandoff';
 import { skillsApi } from '../api/skills';
 
 const PET_VISIBLE_KEY = 'lx_mascot_pet_visible';
@@ -725,8 +725,9 @@ export default function MascotPet({
           </span>
 
           <img
-            src="/brand/lingxu-mascot.png?v=3"
+            src="/brand/lingxu-mascot.webp?v=4"
             alt="灵序小宠"
+            decoding="async"
             draggable={false}
             style={{ transform: facing === 'right' ? 'scaleX(-1)' : 'scaleX(1)' }}
             className="w-14 h-14 object-contain drop-shadow-[0_6px_12px_rgba(79,70,229,0.28)] transition-transform duration-300"

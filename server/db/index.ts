@@ -19,8 +19,17 @@ const dbPath = path.join(dataDir, 'app.db');
 // Test workers must never mutate the application's on-disk database.
 const sqlite = new Database(process.env.NODE_ENV === 'test' ? ':memory:' : dbPath);
 
-// 开启 WAL 模式提升并发性能
+// 开启 WAL 模式及高并发读写性能参数
 sqlite.pragma('journal_mode = WAL');
+sqlite.pragma('synchronous = NORMAL');
+sqlite.pragma('busy_timeout = 5000');
+sqlite.pragma('cache_size = -64000'); // 64 MB page cache
+sqlite.pragma('temp_store = MEMORY');
+try {
+  sqlite.pragma('mmap_size = 268435456'); // 256 MB memory-mapped IO
+} catch {
+  // Some constrained filesystems/containers reject mmap_size; ignore safely.
+}
 sqlite.pragma('foreign_keys = ON');
 ensureUserModelTables(sqlite);
 

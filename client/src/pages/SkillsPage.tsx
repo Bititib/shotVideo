@@ -30,7 +30,7 @@ import {
 } from '../../../shared/skills';
 import { useSkillStore, type UserSkill } from '../stores/skillStore';
 import { useAuthStore } from '../stores/authStore';
-import { saveStudioHandoff } from './ExploreHubPage';
+import { saveStudioHandoff } from '../utils/studioHandoff';
 import { fetchVideoModels, getCachedVideoModels } from '../api/video';
 import { fetchImageModels, getCachedImageModels } from '../api/imageGen';
 import { useReferenceFiles } from './useReferenceFiles';

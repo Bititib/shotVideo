@@ -3,7 +3,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Megaphone, UploadCloud, RefreshCw, Wand2, X, Plus, ShoppingCart, Tag, Download, Image as ImageIcon, FileText, Pencil, Check, Copy, Save } from 'lucide-react';
 import { analysisApi } from '../../api/analysis';
-import { consumeStudioHandoff } from '../ExploreHubPage';
+import { consumeStudioHandoff } from '../../utils/studioHandoff';
 import { contentApi } from '../../api/content';
 import { ResultSection, CopyButton, LoadingOverlay } from '../../components/UIComponents';
 import CopywritingDetail from '../../components/CopywritingDetail';

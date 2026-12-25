@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Flame, Globe, Heart, Play, Plus, RefreshCw, Search, Star, X } from 'lucide-react';
 import { showcaseApi, type ShowcaseCategory, type ShowcaseWork } from '../api/showcase';
 import { useAuthStore } from '../stores/authStore';
-import { saveStudioHandoff } from './ExploreHubPage';
+import { saveStudioHandoff } from '../utils/studioHandoff';
 import type { SkillTargetMode } from '../stores/skillStore';
 
 const CATEGORY_TABS: Array<{ id: 'all' | ShowcaseCategory; label: string }> = [
@@ -225,7 +225,7 @@ export default function CommunityPage() {
                 onKeyDown={(e) => e.key === 'Enter' && setPreviewWork(work)}
                 className="lx-card group relative rounded-2xl overflow-hidden aspect-[4/5] cursor-pointer"
               >
-                {work.mediaType === 'video' ? (
+                {work.mediaType === 'video' && (!work.coverUrl || work.coverUrl === work.mediaUrl || /\.(mp4|webm|mov|mkv|m4v)(\?|$)/i.test(work.coverUrl)) ? (
                   <video
                     src={work.mediaUrl}
                     muted
