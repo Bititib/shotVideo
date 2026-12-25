@@ -18,6 +18,38 @@ export function cardViewport(view: View, size: Size, overview: boolean) {
   return { left: start(view.x), top: start(view.y), right: end(view.x, size.width), bottom: end(view.y, size.height) };
 }
 
+// The frame follows rendered media, but the handle keeps a constant screen hit area.
+export function selectionOverlay(b: Point & Size, frames: CanvasNode[], view: View, overview: boolean, vertical: boolean) {
+  const { zoom } = view;
+  const title = overview ? 0 : 34;
+  const frame = {
+    left: b.x * zoom + view.x - 24,
+    top: (b.y - title) * zoom + view.y - 12,
+    width: b.width * zoom + 48,
+    height: (b.height + title) * zoom + 32,
+  };
+  const right = frame.left + frame.width;
+  const mid = frame.top + frame.height / 2;
+  // A neighbouring card can start just where the handle would normally sit.
+  // Dock it on the outline and leave both cards' individual ports accessible.
+  const crowded = frames.some(n => n.x * zoom + view.x < right + 36
+    && (n.x + n.width) * zoom + view.x > right
+    && (n.y - title) * zoom + view.y < mid + 18 && (n.y + n.height) * zoom + view.y > mid - 18);
+  const x = crowded ? right - 2 : right + 18;
+  let y = mid;
+  if (crowded) {
+    const gap = 18 + 9 * zoom;
+    const clear = (cy: number) => !frames.some(n => {
+      const dx = Math.abs((n.x + n.width / 2) * zoom + view.x - x);
+      const dy = Math.abs((n.y + n.height / 2) * zoom + view.y - cy);
+      return Math.hypot(dx - (vertical ? 0 : n.width * zoom / 2), dy - (vertical ? n.height * zoom / 2 : 0)) < gap;
+    });
+    const step = Math.min(gap, frame.height / 2 - 12);
+    y = [mid, mid - step, mid + step, frame.top + 14, frame.top + frame.height - 14].find(clear) ?? mid;
+  }
+  return { frame, handle: { left: x - frame.left, top: y - frame.top } };
+}
+
 // The title is above the node, in world units. The toolbar is 50 screen pixels tall.
 // Falling back to the top of the screen would put actions over the editable title.
 export function selectionToolbarTop(bounds: { y: number; height: number }, view: View, height: number, above = 0) {

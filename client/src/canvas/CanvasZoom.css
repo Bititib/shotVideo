@@ -1,0 +1,56 @@
+.studio-redesign .board-controls > .board-view:has(.board-zoom-popup) { z-index: 24; }
+.studio-redesign .board-view .board-zoom-popup {
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: 210px;
+  font-size: 13px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.studio-redesign .board-view .board-zoom-popup button { border-radius: 8px; }
+.studio-redesign .board-view .board-zoom-popup kbd {
+  margin-left: auto;
+  font: inherit;
+  font-weight: 400;
+  color: var(--board-muted);
+}
+.studio-redesign .board-zoom-popup form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-top: 1px solid var(--board-edge);
+  margin-top: 4px;
+  padding: 8px 2px 0;
+}
+.studio-redesign .board-zoom-popup form input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding-inline: 10px;
+  border-radius: 8px;
+  font: inherit;
+}
+.studio-redesign .board-zoom-popup [role="alert"] { padding: 2px 5px; font-size: 12px; color: var(--node-warn); }
+/* When the composer moves the toolbar to the top, open downwards. */
+@media (min-width: 1360px) {
+  .studio-redesign[data-composing] .board-controls > .board-view .board-zoom-popup {
+    top: calc(100% + 8px);
+    bottom: auto;
+  }
+}
+/* The phone and compact composer use a scrollable parent menu. Keep the
+   controls inline there so no submenu is clipped by the scrolling area. */
+.studio-redesign .board-options .board-view:has(.board-zoom-popup) { flex-wrap: wrap; }
+.studio-redesign .board-options .board-view .board-zoom-popup {
+  position: static;
+  transform: none;
+  grid-column: 1 / -1;
+  order: 1;
+  flex-basis: 100%;
+  width: auto;
+  max-height: none;
+  box-shadow: none;
+}
+@media (max-width: 767px) {
+  .studio-redesign .board-options .board-view .board-zoom-popup input { font-size: 16px; height: 42px; }
+}

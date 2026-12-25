@@ -2,7 +2,7 @@ import { ImageThumbnail } from '../components/MediaPreview';
 import { mediaPreviewUrl } from '../utils/mediaPreview';
 import { flushSync } from 'react-dom';
 import { memo, useRef, useState, type MutableRefObject, type PointerEvent, type MouseEvent } from 'react';
-import { CheckCircle2, Download, Ellipsis, History, Image as ImageIcon, Loader2, Maximize2, Music2, Play, Replace, RotateCw, Type, Video } from 'lucide-react';
+import { CheckCircle2, Download, Ellipsis, History, Image as ImageIcon, Loader2, Maximize2, Music2, Play, Plus, Replace, RotateCw, Type, Video } from 'lucide-react';
 import { publicCanvasJobMessage } from '../../../shared/generationMessages';
 import type { CanvasNode } from './model';
 import { mediaFrame, type ReportMediaSize } from './mediaFrames';
@@ -119,6 +119,17 @@ export default memo(function CanvasNodeCard({ node, mediaRatio, reportSize, inco
   const summary = !compact && isSelected && node.src && node.kind !== 'text' && (done || versions > 0);
   const showJob = node.job && (!done || !node.src || (message && message !== '已完成'));
   const frame = mediaFrame(node, mediaRatio);
+  const connector = (side: 'in' | 'out', connected?: boolean) => {
+    const input = side === 'in';
+    const ready = input ? incomingReady : outgoingReady;
+    return <button type="button" data-board-add data-connected={connected || undefined}
+      className={`studio-port port-${side} ${ready ? 'ready' : ''} ${linkState ? 'link-' + linkState : ''}`}
+      aria-label={input ? `连接到 ${node.title}` : `从 ${node.title} 连接`} aria-haspopup="menu"
+      title={input ? '添加上游节点，或拖动连接参考素材' : '添加下游节点，或拖动连接已有节点'}
+      onKeyDown={e => { if (e.code === 'Space') e.stopPropagation(); }}
+      onPointerDown={e => actions.current.beginLink(e, node, side)}
+      onClick={e => actions.current.connectClick(e, node.id)}><Plus size={14} aria-hidden="true"/></button>;
+  };
   return <article className={`studio-node kind-${node.kind} ${node.src ? 'has-media' : 'is-empty'} ${isSelected ? 'is-selected' : ''}`}
     data-vertical={vertical || undefined} data-phone={phone || undefined} data-job={node.job?.status}
     data-overview-title={overviewTitle} data-node-id={node.id}
@@ -137,7 +148,7 @@ export default memo(function CanvasNodeCard({ node, mediaRatio, reportSize, inco
       actions.current.select(node.id, true);
     }}
     onContextMenu={event => actions.current.context(event, node)}>
-    <button data-connected={incomingConnected || undefined} className={`studio-port port-in ${incomingReady ? 'ready' : ''} ${linkState ? 'link-' + linkState : ''}`} aria-label={`连接到 ${node.title}`} title="按住拖拽连接参考素材，也可点击连线" onPointerDown={e => actions.current.beginLink(e, node, 'in')} onClick={e => actions.current.connectClick(e, node.id)} />
+    {connector('in', incomingConnected)}
     {!compact && <header>
       <span className="studio-node-icon"><Icon size={16}/></span>
       <input aria-label="素材名称" value={node.title} maxLength={120} title="拖动标题栏移动卡片，再次点击或双击修改名称"
@@ -194,7 +205,7 @@ export default memo(function CanvasNodeCard({ node, mediaRatio, reportSize, inco
         <History size={14}/>历史版本 {versions}
       </button>}
     </footer>}
-    <button data-connected={outgoingConnected || undefined} className={`studio-port port-out ${outgoingReady ? 'ready' : ''} ${linkState ? 'link-' + linkState : ''}`} aria-label={`从 ${node.title} 连接`} title="按住拖拽连接到下一步，也可点击连线" onPointerDown={e => actions.current.beginLink(e, node, 'out')} onClick={e => actions.current.connectClick(e, node.id)} />
+    {connector('out', outgoingConnected)}
     {isSelected && <button className="studio-resize" aria-label="调整素材大小" title="拖动调整大小" onPointerDown={e => actions.current.begin(e, [node.id], true)} />}
   </article>;
 });

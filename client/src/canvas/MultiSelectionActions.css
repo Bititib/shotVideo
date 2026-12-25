@@ -1,0 +1,10 @@
+.studio-redesign .board-selection .board-layout-options {
+  right: 12%;
+  min-width: 132px;
+}
+.studio-redesign .board-selection .board-multi-action:disabled { opacity: .55; cursor: default; }
+@media (max-width: 940px) {
+  .studio-redesign .board-selection .board-multi-action span,
+  .studio-redesign .board-selection .board-multi-action svg:nth-of-type(2) { display: none; }
+  .studio-redesign .board-selection .board-multi-action { padding-inline: 3px; min-width: 34px; }
+}

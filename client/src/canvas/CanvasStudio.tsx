@@ -4,17 +4,20 @@ import { getCachedVideoModels } from '../api/video';
 import { isZhiyingVideoModel, zhiyingVideoDisplayName } from '../../../shared/zhiyingVideo';
 import { HUSS_MJ_MODEL } from '../../../shared/hussMidjourney';
 import { publicGenerationError } from '../../../shared/generationMessages';
-import { bindReferences, detachedDrafts, referenceLabel, insertReference, type DetachedDraft } from './referenceMentions';
+import { bindReferences, cyclicReferenceIds, detachedDrafts, referenceLabel, insertReference, type DetachedDraft } from './referenceMentions';
 import { planSmartReferences } from './smartReferences';
 import CanvasWelcome from './CanvasWelcome';
-import StudioControls, { SelectionMore, useCanvasContextDismiss, type StudioTool } from './StudioControls';
-import { cardViewport, composerPosition, focusForComposer, nextNode, referencePosition, selectionToolbarTop, studioNode } from './studioLayout';
+import CanvasEditMenu from './CanvasEditMenu';
+import StudioControls, { CanvasShortcutHelp, SelectionMore, useCanvasContextDismiss, type StudioTool } from './StudioControls';
+import { cardViewport, composerPosition, focusForComposer, nextNode, referencePosition, selectionOverlay, selectionToolbarTop, studioNode } from './studioLayout';
 import ProjectLibrary from './ProjectLibrary';
 import { isLibraryDrag, readLibraryDrag } from './libraryDrag';
 import StoryboardAssistant, { type AssistantActions } from './StoryboardAssistant';
 import { appendStoryboard } from './storyboardPlan';
 import AssetPicker from './AssetPicker';
 import { connectionError } from './videoInputs';
+import { captureNodes, pasteNodes, type NodeClipboard } from './nodeClipboard';
+import { expandGroupIds } from './nodeGroups';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { usePhoneLayout } from '../hooks/usePhoneLayout';
@@ -30,7 +33,8 @@ import { getAuthSession, isCurrentAuthSession } from '../api/authSession';
 import { startPolling } from '../utils/polling';
 import GeneratorPanel from './GeneratorPanel';
 import CanvasNodeCard, { type CanvasNodeActions } from './CanvasNodeCard';
-import CanvasConnections, { connectionPath, connectionPort, prefersVerticalPorts } from './CanvasConnections';
+import MultiSelectionActions, { arrangeSelection, downloadSelection } from './MultiSelectionActions';
+import CanvasConnections, { connectionAt, connectionPath, connectionPort, prefersVerticalPorts } from './CanvasConnections';
 import CanvasMinimapNodes from './CanvasMinimapNodes';
 import { resizeMedia, useMediaFrames } from './mediaFrames';
 import CanvasImagePreview from './CanvasImagePreview';
@@ -41,7 +45,7 @@ import { VIDEO_EDIT_MODEL, videoInputError, readVideoDuration, frameReferences }
 import { canvasVideoReferenceLimits } from '../../../shared/canvasVideoReferences';
 import type { GenerateOptions } from './GeneratorPanel';
 import { canvasImageParameters, applyGenerationEvent, applyPendingGeneration, referenceDataUrl, streamGeneration } from './generation';
-import { arrange, bounds, canConnect, checkpoint, clamp, duplicateSelection, fitView, intersects, newDocument, newNode, newSection, nodesInSection, parseDocument, safeMedia, screenToWorld, SECTION_COLORS, stepHistory, templateNodes, uid, zoomAround } from './model';
+import { bounds, canConnect, checkpoint, clamp, duplicateSelection, fitView, intersects, newDocument, newNode, newSection, nodesInSection, parseDocument, safeMedia, screenToWorld, SECTION_COLORS, stepHistory, templateNodes, uid, zoomAround } from './model';
 import type { CanvasDocument, CanvasNode, CanvasSection, CanvasVersion, GenerationDraft, History, NodeKind, Point, Snapshot } from './model';
 import { formatBeijingTime } from '../../../shared/time';
 
@@ -50,9 +54,44 @@ type Props = { signedIn?: boolean; key?: string; initial: CanvasDocument; projec
 type AssetIntent = { id: string; mode: 'fill' | 'reference'; viaMention?: boolean; pending?: {
   target: CanvasNode & { kind: GenerationDraft['kind'] }; inputs: CanvasNode[]; draftKey: string;
 } };
-type Gesture = { kind: 'pan' | 'move' | 'box' | 'resize' | 'section-draw' | 'section-move' | 'section-resize'; pointer: number; start: Point; last: Point; doc: CanvasDocument; originals: Map<string, CanvasNode>; origSection?: CanvasSection; additive: boolean; checkpointed: boolean; altClone?: boolean; blankDeselect?: boolean; shiftToggleOff?: string };
-const isEditing = (target: EventTarget | null) => target instanceof HTMLElement && Boolean(target.closest('input,textarea,select,[contenteditable="true"]'));
+type Gesture = { kind: 'pan' | 'move' | 'box' | 'resize' | 'section-draw' | 'section-move' | 'section-resize'; pointer: number; start: Point; last: Point; doc: CanvasDocument; originals: Map<string, CanvasNode>; origSection?: CanvasSection; additive: boolean; checkpointed: boolean; altClone?: boolean; blankDeselect?: boolean; shiftToggleOff?: ReadonlySet<string> };
+const isEditing = (target: EventTarget | null) => target instanceof Element && Boolean(target.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"]'));
+const CLIPBOARD_TYPE = 'application/x-lingxu-canvas-selection';
+const EDGE_HINT = '已选中连线，按 Delete 或 Backspace 断开。';
 const LARGE_BOARD_SIZE = 60;
+type LinkPort = { id: string; side: 'in' | 'out'; sourceIds?: ReadonlySet<string>; selectionOnly?: false };
+// A selection handle never falls back to connecting just one member.
+type SelectionPort = { selectionOnly: true; id?: never; side: 'out'; sourceIds: ReadonlySet<string> };
+type LinkOrigin = LinkPort | SelectionPort;
+const generatorTarget = (node: CanvasNode) => node.kind !== 'text' && (!node.src || node.generator);
+const generatorKinds = ['image', 'video', 'audio'] as const;
+const kindNames = { image: '图像', video: '视频', audio: '音频', text: '文字' };
+const readySource = (node: CanvasNode) => node.job?.status !== 'running' && Boolean(node.kind === 'text' ? node.text.trim() : node.src);
+
+// All additions point at one target. Its descendants cannot change as inputs
+// are added, so one traversal covers the whole preview or drop.
+function batchSources(doc: CanvasDocument, ids: ReadonlySet<string>, target?: CanvasNode) {
+  const incoming = new Set(target ? doc.edges.filter(e => e.to === target.id).map(e => e.from) : []);
+  const blocked = target ? cyclicReferenceIds(doc.edges, target.id) : undefined;
+  const sources: CanvasNode[] = [];
+  let existing = 0, skipped = 0;
+  for (const node of doc.nodes) {
+    if (!ids.has(node.id) || node.id === target?.id) continue;
+    if (incoming.has(node.id)) { existing++; continue; }
+    if (!readySource(node) || blocked?.has(node.id)) {
+      skipped++; continue;
+    }
+    sources.push(node);
+  }
+  return { sources, existing, skipped, error: target ? incompatibleInput(sources, target) : '' };
+}
+function incompatibleInput(sources: CanvasNode[], target: Pick<CanvasNode, 'kind' | 'job'>) {
+  for (const source of sources) {
+    const reason = connectionError(source, target);
+    if (reason) return reason;
+  }
+  return '';
+}
 const iconFor = (kind: NodeKind) => kind === 'image' ? ImageIcon : kind === 'video' ? Video : kind === 'audio' ? Music2 : Type;
 const playable = (src: string) => src.startsWith('data:') || src.startsWith('blob:') ? src : `/api/video/play?url=${encodeURIComponent(src)}`;
 
@@ -65,6 +104,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
     outputs: new Set(doc.edges.map(edge => edge.from)),
   }), [doc.edges]);
   const [selected, setSelected] = useState<string[]>([]);
+  const [edgeId, setEdgeId] = useState<string>();
   const [selectedSectionId, setSelectedSectionId] = useState<string | null>(null);
   const [sectionDraft, setSectionDraft] = useState<{ a: Point; b: Point } | null>(null);
   const [history, setHistory] = useState<History>({ past: [], future: [] });
@@ -73,6 +113,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
   const [space, setSpace] = useState(false);
   const [alt, setAlt] = useState(false);
   const [panel, setPanel] = useState(false);
+  const [focusSession, setFocusSession] = useState<{ id: string; view: CanvasDocument['view']; panel: boolean } | null>(null);
   const phone = usePhoneLayout();
   // Lock the port orientation for this document so dragging never moves the handles mid-gesture.
   const vertical = useMemo(() => phone && prefersVerticalPorts(docRef.current), [phone, doc.id]);
@@ -87,7 +128,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
   const [assistant, setAssistant] = useState(false);
   const [assistantVisited, setAssistantVisited] = useState(false);
   const [highlightId, setHighlightId] = useState<string | null>(null);
-  const storyboardEdits = useRef(new WeakMap<Snapshot, string[]>());
+  const addedDraftIds = useRef(new WeakMap<Snapshot, string[]>());
   const notifySourceMigration = useRef<((changed: Map<string, string>) => void) | null>(null);
   const [projectMenu, setProjectMenu] = useState(false);
   const [help, setHelp] = useState(false);
@@ -98,13 +139,13 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
     const timer = window.setTimeout(() => setNotice(current => current === notice ? '' : current), 12000);
     return () => window.clearTimeout(timer);
   }, [notice]);
-  const [connecting, setConnecting] = useState<string | null>(null);
-  const linkDrag = useRef<{ id: string; side: 'in' | 'out'; pointer: number; start: Point; moved: boolean } | null>(null);
+  const [connecting, setConnecting] = useState<LinkPort | null>(null);
+  const linkDrag = useRef<{ origin: LinkOrigin; pointer: number; start: Point; moved: boolean } | null>(null);
   const suppressPortClick = useRef(false);
   const [linkPointer, setLinkPointer] = useState<Point | null>(null);
   const [marquee, setMarquee] = useState<{ a: Point; b: Point } | null>(null);
-  const [context, setContext] = useState<(Point & { nodeId?: string; link?: { id: string; side: 'in' | 'out'; at: Point } }) | null>(null);
-  useCanvasContextDismiss(!!context, () => setContext(null));
+  const [context, setContext] = useState<(Point & { nodeId?: string; link?: LinkOrigin & { at: Point } }) | null>(null);
+  useCanvasContextDismiss(!!context, () => { setContext(null); setConnecting(null); });
   const [preview, setPreview] = useState<CanvasNode | null>(null);
   const [compare, setCompare] = useState<CanvasNode[] | null>(null);
 
@@ -126,6 +167,8 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
   const [importing, setImporting] = useState(false);
   const importLock = useRef(false);
   const surface = useRef<HTMLDivElement>(null);
+  const [clipboard, setClipboard] = useState<{ token: string; data: NodeClipboard } | null>(null);
+  const cursor = useRef<Point | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const importAt = useRef<Point | undefined>(undefined);
   const referenceInput = useRef<HTMLInputElement>(null);
@@ -134,7 +177,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
   const gesture = useRef<Gesture | null>(null);
   const [activeGesture, setActiveGesture] = useState<Gesture['kind'] | null>(null);
   const suppressContextMenu = useRef(false);
-  const titleCandidate = useRef<{ input: HTMLInputElement; pointer: number; start: Point; moved: boolean; wasSelected: boolean } | null>(null);
+  const titleCandidate = useRef<{ input: HTMLInputElement | HTMLTextAreaElement; pointer: number; start: Point; moved: boolean; wasSelected: boolean } | null>(null);
   const minimapDrag = useRef<number | null>(null);
   const touches = useRef(new Map<number, Point>());
   const pinch = useRef<{ distance: number; anchor: Point; zoom: number } | null>(null);
@@ -172,7 +215,18 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
     return pending;
   };
   const selectedHasEdges = useMemo(() => active && doc.edges.some(e => e.from === active.id || e.to === active.id), [active, doc.edges]);
-  const connectableVideos = useMemo(() => selection.length > 1 ? doc.nodes.filter(n => n.kind === 'video') : [], [doc.nodes, selection.length]);
+  const selectedEdge = useMemo(() => {
+    if (!edgeId || selected.length || selectedSectionId || !showConnections || panel) return;
+    const edge = doc.edges.find(item => item.id === edgeId);
+    const from = edge && frames.find(n => n.id === edge.from), to = edge && frames.find(n => n.id === edge.to);
+    if (edge && from && to) return { id: edge.id, path: connectionPath(connectionPort(from, 'out', vertical), connectionPort(to, 'in', vertical), vertical) };
+  }, [edgeId, selected.length, selectedSectionId, showConnections, panel, doc.edges, frames, vertical]);
+  useEffect(() => {
+    if (selectedEdge) return;
+    if (edgeId) setEdgeId(undefined);
+    setNotice(current => current === EDGE_HINT ? '' : current);
+  }, [selectedEdge, edgeId]);
+  const connectableTargets = useMemo(() => selection.length > 1 ? doc.nodes.filter(generatorTarget) : [], [doc.nodes, selection.length]);
 
   const previousInitial = useRef(initial);
   useEffect(() => {
@@ -226,8 +280,8 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
       if (edit) smartEdits.current.set(migrated, edit);
       const detached = detachEdits.current.get(snapshot);
       if (detached) detachEdits.current.set(migrated, detached);
-      const addedDrafts = storyboardEdits.current.get(snapshot);
-      if (addedDrafts) storyboardEdits.current.set(migrated, addedDrafts);
+      const addedDrafts = addedDraftIds.current.get(snapshot);
+      if (addedDrafts) addedDraftIds.current.set(migrated, addedDrafts);
       return migrated;
     };
     const past = historyRef.current.past.map(migrateSnapshot), future = historyRef.current.future.map(migrateSnapshot);
@@ -312,6 +366,10 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
   });
   const undo = (direction: 'undo' | 'redo') => {
     if (running) { setNotice('生成过程中可以继续编辑；任务完成后可撤销或重做。'); return; }
+    if (!(direction === 'undo' ? historyRef.current.past : historyRef.current.future).length) return;
+    setNotice('');
+    setConnecting(null);
+    setEdgeId(undefined);
     manualLinks.current.clear();
     const result = stepHistory(historyRef.current, docRef.current, direction);
     const latestNodes = new Map<string, CanvasNode>(docRef.current.nodes.map(node => [node.id, node]));
@@ -359,7 +417,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
         }
       }
     }
-    const removedDrafts = storyboardEdits.current.get(result.snapshot);
+    const removedDrafts = addedDraftIds.current.get(result.snapshot);
     if (removedDrafts?.length) {
       restored.drafts = { ...restored.drafts };
       for (const id of removedDrafts) delete restored.drafts[id];
@@ -370,6 +428,9 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
       if (smart.before) restored.drafts[smart.id] = smart.before;
       else delete restored.drafts[smart.id];
     }
+    // Dropping the selection must not reopen the general composer or write
+    // an empty general draft when undo removes the new video target.
+    if (panel && selection.length) setPanel(false);
     update(restored); setSelected([]); setSelectedSectionId(null);
   };
   const localPoint = (clientX: number, clientY: number): Point => {
@@ -396,9 +457,53 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
     };
   };
   const fit = (nodes = docRef.current.nodes, secs = nodes === docRef.current.nodes ? (docRef.current.sections || []) : []) => update({ ...docRef.current, view: safeFit(nodes, size.width, size.height, library, secs) });
+  const fitSelection = () => {
+    const section = docRef.current.sections?.find(s => s.id === selectedSectionId);
+    if (selection.length) fit(selection.map(frameFor));
+    else if (section) fit([], [section]);
+    else setNotice('先选中需要查看的节点或分区。');
+  };
+  const zoomBy = (factor: number) => {
+    const current = docRef.current;
+    update({ ...current, view: zoomAround(current.view, { x: size.width / 2, y: size.height / 2 }, factor) });
+  };
   const focusNode = (node: CanvasNode) => {
     setPanel(false); setSelected([node.id]); fit([node]);
     if (phone) setLibrary(false);
+  };
+  const exitFocus = () => {
+    if (!focusSession) return;
+    setFocusSession(null); setPanel(focusSession.panel);
+    update({ ...docRef.current, view: focusSession.view });
+    surface.current?.focus({ preventScroll: true });
+  };
+  const focusEditor = () => {
+    if (!active) return;
+    const current = docRef.current, f = frameFor(active);
+    const text = active.kind === 'text';
+    const zoom = clamp(Math.min((workSize.width - 80) / f.width,
+      (size.height - (text ? 160 : composerHeight + 145)) / f.height), .15, text ? 2.25 : 1.4);
+    setContext(null); setNotice(''); setConnecting(null); setMode('select');
+    setFocusSession({ id: active.id, view: current.view, panel });
+    setPanel(!text);
+    update({ ...current, view: { zoom,
+      x: workSize.width / 2 - (f.x + f.width / 2) * zoom,
+      y: (size.height - (text ? 0 : composerHeight)) / 2 - (f.y + f.height / 2) * zoom + 15 } });
+    requestAnimationFrame(() => {
+      if (text) surface.current?.querySelector<HTMLTextAreaElement>('.studio-node.is-selected textarea')?.focus({ preventScroll: true });
+      else composerElement.current?.querySelector<HTMLElement>('#canvas-prompt')?.focus({ preventScroll: true });
+    });
+  };
+  const showRelated = (node: CanvasNode) => {
+    const current = docRef.current;
+    const ids = new Set<string>([node.id]);
+    for (const edge of current.edges) {
+      if (edge.from === node.id) ids.add(edge.to);
+      if (edge.to === node.id) ids.add(edge.from);
+    }
+    setContext(null); setPanel(false); setShowConnections(true);
+    fit(current.nodes.filter(item => ids.has(item.id)).map(frameFor));
+    setNotice(`已定位「${node.title}」和 ${ids.size - 1} 个直接关联的节点。`);
   };
   const addAssets = (assets: CanvasNode[]) => {
     const at = center();
@@ -507,6 +612,11 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
     }));
   };
   const remove = () => {
+    if (selectedEdge) {
+      commit(d => ({ ...d, edges: d.edges.filter(edge => edge.id !== selectedEdge.id) }));
+      setEdgeId(undefined); setNotice('已断开这条连线，素材仍保留在画布上。');
+      return;
+    }
     if (!selected.length && selectedSectionId) {
       removeSection(selectedSectionId, false);
       return;
@@ -516,76 +626,199 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
     commit(d => ({ ...d, nodes: d.nodes.filter(n => !allowed.includes(n.id)), edges: d.edges.filter(e => !allowed.includes(e.from) && !allowed.includes(e.to)) }));
     setSelected([]); setNotice('已删除素材，可按 Ctrl / ⌘ Z 撤销。');
   };
-  const duplicate = () => {
-    const result = duplicateSelection(docRef.current, selected); commit(d => ({ ...d, ...result.snapshot })); setSelected(result.ids);
+  const copyNodes = (transfer?: DataTransfer) => {
+    if (!selection.length) return;
+    const token = uid();
+    // Keep private media and prompts in this editor. Only a marker travels
+    // through the system clipboard, so a later external paste still works.
+    transfer?.setData(CLIPBOARD_TYPE, token);
+    setClipboard({ token, data: captureNodes(docRef.current, selected) });
+    setNotice(`已复制 ${selection.length} 个节点，可在当前画布粘贴。`);
   };
-  const group = () => { const id = uid(); commit(d => ({ ...d, nodes: d.nodes.map(n => selectedIds.has(n.id) ? { ...n, group: id } : n) })); };
+  const copyFromMenu = () => {
+    // Request the same native copy event as Ctrl+C. If custom clipboard
+    // formats are unavailable the canvas context menu still supports paste.
+    let written = false;
+    const write = (event: ClipboardEvent) => {
+      if (!event.clipboardData) return;
+      event.preventDefault();
+      copyNodes(event.clipboardData);
+      written = true;
+    };
+    document.addEventListener('copy', write, { once: true });
+    try { document.execCommand?.('copy'); }
+    catch { /* The menu can still paste this editor's in-memory snapshot. */ }
+    finally { document.removeEventListener('copy', write); }
+    if (!written) copyNodes();
+    setContext(null);
+  };
+  const insertCopies = (data: NodeClipboard, point?: Point) => {
+    const current = docRef.current;
+    const result = pasteNodes(current, data, point && screenToWorld(point, current.view));
+    if (!result.ids.length) { setNotice('画布容量不足，请减少复制的节点。'); return; }
+    const entry = record();
+    addedDraftIds.current.set(entry, result.ids);
+    update(result.document);
+    setSelectedSectionId(null);
+    setSelected(result.ids);
+    setPanel(false);
+    setContext(null);
+  };
+  const duplicate = () => insertCopies(captureNodes(docRef.current, selected));
+  const group = () => {
+    if (selection.length < 2 || (selection[0].group && selection.every(n => n.group === selection[0].group))) return;
+    const id = uid();
+    const members = expandGroupIds(docRef.current.nodes, selected);
+    const ids = new Set(members);
+    commit(d => ({ ...d, nodes: d.nodes.map(n => ids.has(n.id) ? { ...n, group: id } : n) }));
+    setSelected(members);
+  };
+  const ungroup = () => {
+    const ids = new Set(selection.map(node => node.group).filter(Boolean));
+    if (ids.size) commit(d => ({ ...d, nodes: d.nodes.map(n => n.group && ids.has(n.group) ? { ...n, group: undefined } : n) }));
+  };
   const linkError = (from: string, to: string) => {
     const a = docRef.current.nodes.find(n => n.id === from), b = docRef.current.nodes.find(n => n.id === to);
     return a && b ? connectionError(a, b) : '节点不存在';
   };
-  const connect = (id: string) => {
-    if (!connecting) { setConnecting(id); setNotice('再点击另一张卡片的连接点，将它们关联。'); return; }
-    if (!canConnect(docRef.current.edges, connecting, id)) { setNotice('不能重复连接、连接自身或形成循环。'); setConnecting(null); return; }
-    const error = linkError(connecting, id); if (error) { setNotice(error); setConnecting(null); return; }
-    markLink(connecting, id);
-    commit(d => ({ ...d, edges: [...d.edges, { id: uid(), from: connecting, to: id }] })); setConnecting(null); setNotice('已连接为参考，请在目标节点中查看素材。');
-  };
-  const connectSelectionToVideo = (targetId: string) => {
+  // Capture membership at the source. Later selection changes cannot add
+  // unrelated inputs to a pending drag or its blank-drop menu.
+  const linkPort = (id: string, side: LinkPort['side']): LinkPort => ({
+    id, side, sourceIds: side === 'out' && selectedIds.size > 1 && selectedIds.has(id) ? selectedIds : undefined,
+  });
+  const connectSelection = (targetId: string, ids: ReadonlySet<string> = selectedIds) => {
     const current = docRef.current;
-    const target = current.nodes.find(n => n.id === targetId && n.kind === 'video');
-    if (!target || target.job?.status === 'running') { setNotice('请选择未在生成中的视频节点。'); return; }
-    const edges = [...current.edges];
-    let added = 0, existing = 0, skipped = 0;
-    for (const source of current.nodes.filter(n => selectedIds.has(n.id) && n.id !== targetId)) {
-      if (edges.some(e => e.from === source.id && e.to === targetId)) { existing++; continue; }
-      if (source.job?.status === 'running' || (source.kind === 'text' ? !source.text.trim() : !source.src)
-        || connectionError(source, target) || !canConnect(edges, source.id, targetId)) { skipped++; continue; }
-      edges.push({ id: uid(), from: source.id, to: targetId }); added++;
-      markLink(source.id, targetId);
-    }
-    if (added) commit(d => ({ ...d, edges }));
+    const target = current.nodes.find(n => n.id === targetId && generatorTarget(n));
     setConnecting(null);
-    setNotice(`已连接 ${added} 项素材到「${target.title}」${existing ? `，${existing} 项已连接` : ''}${skipped ? `，跳过 ${skipped} 项未就绪或会形成循环的素材` : ''}。生成前可在视频节点中确认参考和模型限制。`);
+    if (!target) { setNotice('请选择图像、视频或音频生成节点。'); return; }
+    if (target.job?.status === 'running') { setNotice('此节点正在生成，请完成后再调整参考。'); return; }
+    const { sources, existing, skipped, error } = batchSources(current, ids, target);
+    if (error) { setNotice(error); return; }
+    const skippedNote = skipped ? `跳过 ${skipped} 项未就绪或会形成循环的素材。` : '';
+    if (!sources.length) {
+      setNotice(existing ? `${existing} 项素材已连接到「${target.title}」，未重复添加。${skippedNote}` : skippedNote || '请先选择已就绪的参考素材。');
+      return;
+    }
+    if (current.edges.length + sources.length > 5000) { setNotice('连线数量已达上限，请减少所选素材。'); return; }
+    const edges = sources.map(s => ({ id: uid(), from: s.id, to: targetId }));
+    for (const source of sources) markLink(source.id, targetId);
+    commit(d => ({ ...d, edges: [...d.edges, ...edges] }));
+    setNotice(`已连接 ${sources.length} 项素材到「${target.title}」${existing ? `，${existing} 项已连接` : ''}。${skippedNote}生成前可在${kindNames[target.kind]}节点中确认参考和模型限制。`);
+  };
+  const createFromSelection = (ids: ReadonlySet<string>, kind: GenerationDraft['kind'] = 'video', positionedNode?: CanvasNode) => {
+    const current = docRef.current;
+    setContext(null);
+    setConnecting(null);
+    const { sources, skipped } = batchSources(current, ids);
+    if (!sources.length) { setNotice('请先选择已就绪的参考素材。'); return; }
+    const error = incompatibleInput(sources, { kind });
+    if (error) { setNotice(error); return; }
+    if (current.nodes.length >= 1000 || current.edges.length + sources.length > 5000) {
+      setNotice('画布节点或连线数量已达上限，未新增节点。'); return;
+    }
+    const target = { ...(positionedNode ?? studioNode(kind, { x: 0, y: 0 })), generator: true, title: 'AI ' + kindNames[kind] };
+    if (!positionedNode) {
+      const b = bounds(sources);
+      target.x = Math.round(b.x + (vertical ? (b.width - target.width) / 2 : b.width + 140));
+      target.y = Math.round(b.y + (vertical ? b.height + 140 : Math.max(0, (b.height - target.height) / 2)));
+    }
+    const edges = sources.map(s => ({ id: uid(), from: s.id, to: target.id }));
+    for (const source of sources) markLink(source.id, target.id);
+    const draft: GenerationDraft = {
+      kind, ...(kind === 'video' ? {videoMode: sources.some(s => s.kind === 'video' || s.kind === 'audio') ? 'multimodal' : 'reference'} : {}),
+      prompt: '', model: '', ratio: kind === 'image' ? '1:1' : '16:9', resolution: kind === 'image' ? '1K' : '720p',
+      seconds: 5, referenceBindings: bindReferences({}, sources),
+    };
+    const entry = record();
+    addedDraftIds.current.set(entry, [target.id]);
+    update({ ...current, nodes: [...current.nodes, target], edges: [...current.edges, ...edges],
+      drafts: { ...current.drafts, [target.id]: draft } });
+    setSelected([target.id]); setPanel(true);
+    setNotice(`已自动连线 ${sources.length} 项参考素材到新${kindNames[kind]}节点${skipped ? `，跳过 ${skipped} 项未就绪的素材` : ''}。`);
+  };
+  const connect = (id: string, side: LinkPort['side']) => {
+    if (!connecting) {
+      const current = docRef.current;
+      const source = current.nodes.find(n => n.id === id);
+      if (!source) return;
+      const port = linkPort(id, side);
+      const anchor = portPoint(source, side);
+      const sign = side === 'out' ? 1 : -1;
+      const { view } = current;
+      const at = { x: anchor.x + (vertical ? 0 : sign * 120), y: anchor.y + (vertical ? sign * 120 : 0) };
+      setConnecting(port);
+      setNotice('');
+      setContext({ x: anchor.x * view.zoom + view.x + (side === 'out' ? 16 : -214),
+        y: anchor.y * view.zoom + view.y + 16, link: { ...port, at } });
+      return;
+    }
+    setContext(null); setConnecting(null);
+    if (connecting.id === id || connecting.side === side) return;
+    const from = side === 'in' ? connecting.id : id, to = side === 'in' ? id : connecting.id;
+    if (connecting.sourceIds) {
+      if (connecting.sourceIds !== selectedIds) { setNotice('选区已变化，请重新选择连接点。'); return; }
+      if (!connecting.sourceIds.has(to)) connectSelection(to, connecting.sourceIds);
+      return;
+    }
+    if (!canConnect(docRef.current.edges, from, to)) { setNotice('不能重复连接、连接自身或形成循环。'); return; }
+    const error = linkError(from, to); if (error) { setNotice(error); return; }
+    markLink(from, to);
+    commit(d => ({ ...d, edges: [...d.edges, { id: uid(), from, to }] })); setNotice('已连接为参考，请在目标节点中查看素材。');
   };
   const portPoint = (node: CanvasNode, side: 'in' | 'out') => connectionPort(frameFor(node), side, vertical);
-  const linkTarget = (point: Point, drag: NonNullable<typeof linkDrag.current>) => {
+  const linkTarget = (point: Point, drag: LinkOrigin) => {
     const opposite = drag.side === 'out' ? 'in' : 'out';
     const {nodes, view} = docRef.current;
     let nearest: CanvasNode | undefined;
+    let over: CanvasNode | undefined;
     let distance = 24 / view.zoom;
     for (const node of nodes) {
-      if (node.id === drag.id) continue;
-      const port = portPoint(node, opposite);
+      const frame = frameFor(node);
+      if (intersects(frame, point, point)) over = node;
+      if (node.id === drag.id || (drag.sourceIds?.has(node.id) && !generatorTarget(node))) continue;
+      const port = connectionPort(frame, opposite, vertical);
       const delta = Math.hypot(port.x - point.x, port.y - point.y);
       if (delta <= distance) { distance = delta; nearest = node; }
     }
+    // An explicit port wins. Only the top card can accept a body drop.
+    // A selected clip with media is a source unless its input is targeted.
+    if (!nearest && over && over.id !== drag.id && (drag.side === 'in' || generatorTarget(over)) && !(over.src && drag.sourceIds?.has(over.id))) return over;
     return nearest;
   };
-  const beginLink = (event: ReactPointerEvent, node: CanvasNode, side: 'in' | 'out') => {
+  const beginLinkDrag = (event: ReactPointerEvent, origin: LinkOrigin) => {
     event.stopPropagation();
     if (event.button !== 0 || linkDrag.current || gesture.current) return;
+    setEdgeId(undefined);
     suppressPortClick.current = false;
-    linkDrag.current = { id: node.id, side, pointer: event.pointerId, start: localPoint(event.clientX, event.clientY), moved: false };
+    if (origin.selectionOnly) { setConnecting(null); setContext(null); }
+    linkDrag.current = { origin, pointer: event.pointerId, start: localPoint(event.clientX, event.clientY), moved: false };
     // Capture on the port: a short press still produces its ordinary accessible click.
     event.currentTarget.setPointerCapture(event.pointerId);
   };
+  const beginLink = (event: ReactPointerEvent, node: CanvasNode, side: 'in' | 'out') =>
+    beginLinkDrag(event, linkPort(node.id, side));
   const cancelLink = () => { linkDrag.current = null; setLinkPointer(null); };
   // A poster can finish loading while the pointer stays still. Resolve both
   // endpoints against the same current frames as the final drop.
-  const previewLink = (point: Point, drag: NonNullable<typeof linkDrag.current>) => {
+  const previewLink = (point: Point, drag: LinkOrigin) => {
+    const target = linkTarget(point, drag);
+    const moving = target ? portPoint(target, drag.side === 'out' ? 'in' : 'out') : point;
+    if (drag.sourceIds) {
+      const { sources, error } = batchSources(doc, drag.sourceIds, target);
+      const preview = sources.length ? sources : drag.selectionOnly ? selection.filter(readySource) : doc.nodes.filter(n => n.id === drag.id);
+      const paths = preview.map(n => ({
+        id: n.id, from: portPoint(n, 'out'), to: moving,
+      }));
+      return { paths, target: target?.id, valid: sources.length > 0 && !error && (!target || !!generatorTarget(target)) };
+    }
     const source = doc.nodes.find(n => n.id === drag.id);
     if (!source) return null;
-    const target = linkTarget(point, drag), fixed = portPoint(source, drag.side);
-    const moving = target ? portPoint(target, drag.side === 'out' ? 'in' : 'out') : point;
+    const fixed = portPoint(source, drag.side);
     const from = drag.side === 'out' ? drag.id : target?.id, to = drag.side === 'out' ? target?.id : drag.id;
-    const batchVideo = drag.side === 'out' && target?.kind === 'video' && selected.length > 1 && selectedIds.has(drag.id);
-    const valid = batchVideo ? target.job?.status !== 'running' && doc.nodes.some(n => selectedIds.has(n.id)
-      && n.job?.status !== 'running' && (n.kind === 'text' ? n.text.trim() : n.src)
-      && canConnect(doc.edges, n.id, target.id) && !connectionError(n, target))
-      : Boolean(from && to && canConnect(doc.edges, from, to) && !linkError(from, to));
-    return { from: drag.side === 'out' ? fixed : moving, to: drag.side === 'out' ? moving : fixed,
-      target: target?.id, valid };
+    return {
+      paths: [{ id: source.id, from: drag.side === 'out' ? fixed : moving, to: drag.side === 'out' ? moving : fixed }],
+      target: target?.id, valid: Boolean(from && to && canConnect(doc.edges, from, to) && !linkError(from, to)),
+    };
   };
   const useTemplate = (type: 'story' | 'product' | 'mood') => {
     const at = center(); const existing = docRef.current.nodes;
@@ -833,13 +1066,29 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
     else { referenceUploadTarget.current = intent; referenceInput.current?.click(); }
   };
   const actions = useRef<any>(null);
-  actions.current = { assistant, library, sideSheet: phone && (assistant || library), undo, remove, duplicate, duplicateSectionById, fit, add, group, importFiles, selected, selectedSectionId, mode, projectMenu, assetBrowser, preview: preview || compare || batch || nodeHistory || assetBrowser || imageTools || context, help };
+  actions.current = { assistant, library, sideSheet: phone && (assistant || library), undo, remove, duplicate, duplicateSectionById,
+    focusSession, focusEditor, exitFocus, active,
+    fit, fitSelection, zoomBy, add, group, ungroup, copyNodes, insertCopies, clipboard, importFiles, selected, selectedSectionId,
+    mode, projectMenu, assetBrowser, context, preview: preview || compare || batch || nodeHistory || assetBrowser || imageTools || context, help };
   useEffect(() => {
+    let arrowRun: { key: string; ids: string[]; history: History } | undefined;
     const down = (event: KeyboardEvent) => {
-      if (event.isComposing || event.keyCode === 229 || (event.target as HTMLElement)?.closest?.('.smart-ref-overlay')) return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || (event.target as HTMLElement)?.closest?.('.smart-ref-overlay')) return;
       if (event.altKey) setAlt(true);
       const a = actions.current, key = event.key.toLowerCase(), mod = event.ctrlKey || event.metaKey;
-      if (!a.preview && !a.projectMenu && !a.help && key === 'escape' && (a.assistant || a.library)) {
+      if (a.focusSession && !a.preview && !a.help && !a.projectMenu) {
+        if (key === 'escape' || (mod && event.shiftKey && key === 'f')) {
+          event.preventDefault();
+          if (!event.repeat) a.exitFocus();
+        }
+        return;
+      }
+      if (mod && event.shiftKey && key === 'f' && a.active && !a.preview && !a.help && !a.projectMenu
+        && !gesture.current && !linkDrag.current && !event.altKey && !a.sideSheet
+        && (!isEditing(event.target) || (event.target as Element).closest('.studio-node'))) {
+        event.preventDefault(); if (!event.repeat) a.focusEditor(); return;
+      }
+      if (!a.preview && !a.projectMenu && !a.help && key === 'escape' && (a.assistant || a.library) && !gesture.current && !linkDrag.current) {
         if (a.assistant) setAssistant(false); else setLibrary(false);
         return;
       }
@@ -859,37 +1108,107 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
         if (surface.current?.hasPointerCapture?.(pointer)) surface.current.releasePointerCapture(pointer);
         return;
       }
-      if (key === 'escape') { suppressPortClick.current = true; cancelLink(); setConnecting(null); setContext(null); setHelp(false); setProjectMenu(false); setPreview(null); setCompare(null); setBatch(false); setNodeHistory(null); setAssetBrowser(false); setAssetIntent(null); setImageTools(null); setSectionDraft(null); if (a.mode === 'section') setMode('select'); setSelected([]); setSelectedSectionId(null); return; }
+      if (key === 'escape' && (linkDrag.current || a.context || a.help)) {
+        suppressPortClick.current = true;
+        cancelLink(); setConnecting(null); setContext(null); setHelp(false);
+        return;
+      }
+      if (key === 'escape') {
+        suppressPortClick.current = true;
+        cancelLink(); setConnecting(null); setContext(null); setHelp(false); setProjectMenu(false); setPreview(null);
+        setCompare(null); setBatch(false); setNodeHistory(null); setAssetBrowser(false); setAssetIntent(null);
+        setImageTools(null); setSectionDraft(null); setEdgeId(undefined);
+        if (a.mode !== 'select') setMode('select');
+        setSelected([]); setSelectedSectionId(null); return;
+      }
       if (isEditing(event.target)) return;
-      if (a.help || a.projectMenu || a.preview) return;
-      if (event.code === 'Space') { event.preventDefault(); setSpace(true); }
+      if (a.help || a.projectMenu || a.preview || event.altKey) return;
+      if (event.code === 'Space' || key === ' ') {
+        if (!mod) { event.preventDefault(); setSpace(true); }
+        return;
+      }
+      if (gesture.current || linkDrag.current || pinch.current) return;
+      if (!mod && selectedRef.current.length && ['arrowleft', 'arrowright', 'arrowup', 'arrowdown'].includes(key)) {
+        const focus = event.target instanceof Element ? event.target : document.activeElement;
+        if (isEditing(focus) || focus?.closest('audio,video,[role="dialog"],[role="menu"],[role="slider"],[data-board-menu],.studio-composer-anchor,.studio-library')) return;
+        event.preventDefault();
+        const current = docRef.current;
+        const members = expandGroupIds(current.nodes, selectedRef.current);
+        const ids = new Set(members);
+        if (members.length !== selectedRef.current.length) setSelected(members);
+        // Keep a held arrow in one undo step, without merging a fresh press,
+        // another selection or edits made in the meantime.
+        if (!event.repeat || arrowRun?.key !== key || arrowRun.ids !== selectedRef.current || arrowRun.history !== historyRef.current) {
+          record(current);
+          arrowRun = { key, ids: members, history: historyRef.current };
+        }
+        const step = event.shiftKey ? 10 : 1;
+        const dx = key === 'arrowleft' ? -step : key === 'arrowright' ? step : 0;
+        const dy = key === 'arrowup' ? -step : key === 'arrowdown' ? step : 0;
+        update({ ...current, nodes: current.nodes.map(node => ids.has(node.id) ?
+          { ...node, x: node.x + dx, y: node.y + dy } : node) });
+        return;
+      }
+      const digit = event.code?.startsWith('Digit') ? event.code.slice(5) : key;
+      if (mod && ['+', '=', '-'].includes(key)) { event.preventDefault(); a.zoomBy(key === '-' ? 1 / 1.2 : 1.2); }
+      else if (mod && !event.shiftKey && (digit === '1' || digit === '0')) { event.preventDefault(); a.zoomBy(1 / docRef.current.view.zoom); }
+      else if (!mod && event.shiftKey && (digit === '1' || digit === '2')) {
+        event.preventDefault();
+        if (digit === '1') a.fit(); else a.fitSelection();
+      }
       else if (mod && key === 'z') { event.preventDefault(); a.undo(event.shiftKey ? 'redo' : 'undo'); }
       else if (mod && key === 'y') { event.preventDefault(); a.undo('redo'); }
-      else if (mod && key === 'a') { event.preventDefault(); setSelectedSectionId(null); setSelected(docRef.current.nodes.map(n => n.id)); }
-      else if (mod && key === 'd') { event.preventDefault(); if (a.selected.length) a.duplicate(); else if (a.selectedSectionId) a.duplicateSectionById(a.selectedSectionId); }
-      else if (mod && key === 'g') { event.preventDefault(); if (a.selected.length > 1) a.group(); }
-      else if (key === 'delete' || key === 'backspace') { event.preventDefault(); a.remove(); }
+      else if (mod && key === 'a') { event.preventDefault(); setPanel(false); setSelectedSectionId(null); setSelected(docRef.current.nodes.map(n => n.id)); }
+      else if (mod && key === 'd') { event.preventDefault(); if (event.repeat) return; if (a.selected.length) a.duplicate(); else if (a.selectedSectionId) a.duplicateSectionById(a.selectedSectionId); }
+      else if (mod && key === 'g') { event.preventDefault(); if (event.repeat) return; if (event.shiftKey) a.ungroup(); else if (a.selected.length > 1) a.group(); }
+      else if (!mod && (key === 'delete' || key === 'backspace')) { event.preventDefault(); if (!event.repeat) a.remove(); }
+      else if (event.repeat) return;
+      else if (!mod && key === '?') { event.preventDefault(); setHelp(true); }
       else if (!mod && key === 'v') setMode('select');
       else if (!mod && key === 'b') setMode('box');
       else if (!mod && key === 's') { setMode('section'); setSelected([]); setPanel(false); }
       else if (!mod && key === 'h') setMode('hand');
       else if (!mod && key === 't') a.add('text');
       else if (!mod && key === 'f') a.fit();
-      else if (!mod && key === '/') { event.preventDefault(); setPanel(true); document.getElementById('canvas-prompt')?.focus(); }
+      else if (!mod && key === '/') {
+        event.preventDefault();
+        setPanel(true);
+        requestAnimationFrame(() => composerElement.current?.querySelector<HTMLElement>('#canvas-prompt')?.focus({ preventScroll: true }));
+      }
     };
     const up = (event: KeyboardEvent) => {
-      if (event.code === 'Space') setSpace(false);
+      if (arrowRun?.key === event.key.toLowerCase()) arrowRun = undefined;
+      if (event.code === 'Space' || event.key === ' ') setSpace(false);
       if (!event.altKey) setAlt(false);
     };
-    const blur = () => { flushInteraction(); suppressPortClick.current = true; suppressContextMenu.current = false; titleCandidate.current = null; minimapDrag.current = null; cancelLink(); setSpace(false); setAlt(false); gesture.current = null; setActiveGesture(null); pinch.current = null; touches.current.clear(); setMarquee(null); setSectionDraft(null); };
+    const blur = () => { arrowRun = undefined; flushInteraction(); suppressPortClick.current = true; suppressContextMenu.current = false; titleCandidate.current = null; minimapDrag.current = null; cancelLink(); setSpace(false); setAlt(false); gesture.current = null; setActiveGesture(null); pinch.current = null; touches.current.clear(); setMarquee(null); setSectionDraft(null); };
+    const canUseClipboard = (event: ClipboardEvent) => !event.defaultPrevented && !isEditing(event.target) && !actions.current.focusSession
+      && !gesture.current && !linkDrag.current && !actions.current.sideSheet && !actions.current.projectMenu
+      && !actions.current.help && !actions.current.preview;
+    const copy = (event: ClipboardEvent) => {
+      if (!canUseClipboard(event) || !event.clipboardData || !actions.current.selected.length || window.getSelection()?.toString()) return;
+      event.preventDefault();
+      actions.current.copyNodes(event.clipboardData);
+    };
     const paste = (event: ClipboardEvent) => {
-      if (isEditing(event.target) || actions.current.projectMenu || actions.current.help || actions.current.preview) return;
+      if (!canUseClipboard(event)) return;
+      const saved = actions.current.clipboard;
+      if (saved && event.clipboardData?.getData(CLIPBOARD_TYPE) === saved.token) {
+        event.preventDefault();
+        const pointer = cursor.current;
+        actions.current.insertCopies(saved.data, pointer ? localPoint(pointer.x, pointer.y) : undefined);
+        return;
+      }
       const files = Array.from(event.clipboardData?.files ?? []);
       if (files.length) { event.preventDefault(); void actions.current.importFiles(files); }
       else { const text = event.clipboardData?.getData('text/plain'); if (text) { event.preventDefault(); actions.current.add('text', undefined, text); } }
     };
-    window.addEventListener('keydown', down); window.addEventListener('keyup', up); window.addEventListener('blur', blur); window.addEventListener('paste', paste);
-    return () => { window.removeEventListener('keydown', down); window.removeEventListener('keyup', up); window.removeEventListener('blur', blur); window.removeEventListener('paste', paste); };
+    window.addEventListener('keydown', down); window.addEventListener('keyup', up); window.addEventListener('blur', blur);
+    window.addEventListener('copy', copy); window.addEventListener('paste', paste);
+    return () => {
+      window.removeEventListener('keydown', down); window.removeEventListener('keyup', up); window.removeEventListener('blur', blur);
+      window.removeEventListener('copy', copy); window.removeEventListener('paste', paste);
+    };
   }, []);
 
   useEffect(() => {
@@ -937,6 +1256,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
     surface.current?.setPointerCapture(event.pointerId);
   };
   const begin = (event: ReactPointerEvent, ids?: string[], resize = false) => {
+    if (focusSession) return;
     if (linkDrag.current) return;
     if (event.pointerType === 'touch') {
       touches.current.set(event.pointerId, localPoint(event.clientX, event.clientY));
@@ -944,7 +1264,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
         event.preventDefault(); event.stopPropagation();
         const [a, b] = [...touches.current.values()];
         pinch.current = { distance: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), anchor: screenToWorld({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, docRef.current.view), zoom: docRef.current.view.zoom };
-        gesture.current = null; setMarquee(null); setSectionDraft(null); surface.current?.setPointerCapture(event.pointerId); return;
+        gesture.current = null; setActiveGesture(null); setMarquee(null); setSectionDraft(null); surface.current?.setPointerCapture(event.pointerId); return;
       }
     }
     if ((event.button !== 0 && event.button !== 1 && event.button !== 2) || gesture.current) return;
@@ -955,6 +1275,9 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
     suppressContextMenu.current = false;
     const point = localPoint(event.clientX, event.clientY);
     const forcePan = space || mode === 'hand' || event.button === 1 || rightDragCandidate;
+    // Pointer capture prevents the normal focus transfer. Leave a title or
+    // prompt editor when the user clicks back into the board.
+    if (!forcePan && event.button === 0 && isEditing(document.activeElement)) surface.current?.focus({ preventScroll: true });
     if (!forcePan && mode === 'section' && event.button === 0) {
       setPanel(false); setSelected([]); setSelectedSectionId(null);
       const wpt = screenToWorld(point, docRef.current.view);
@@ -972,28 +1295,28 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
       surface.current?.setPointerCapture(event.pointerId);
       return;
     }
-    const blankPan = !ids && !resize && !forcePan && mode === 'select' && !event.shiftKey;
-    const pan = forcePan || blankPan;
+    const blank = !ids && !resize && !forcePan;
+    const pan = forcePan || (blank && event.pointerType === 'touch' && mode === 'select' && !event.shiftKey);
     // Selecting or moving a node never opens the composer; creation is explicit.
-    if (ids && !rightDragCandidate) { setPanel(false); setSelectedSectionId(null); }
+    if (ids && !forcePan) { setPanel(false); setSelectedSectionId(null); }
     let moving = ids ?? [];
-    let shiftToggleOff: string | undefined;
+    let shiftToggleOff: ReadonlySet<string> | undefined;
     if (!forcePan && ids) {
-      if (!resize && event.shiftKey && ids.length === 1) {
+      const picked = resize ? ids : expandGroupIds(docRef.current.nodes, ids);
+      const alreadySelected = picked.every(id => selectedIds.has(id));
+      if (!resize && event.shiftKey) {
         titleCandidate.current = null;
-        if (selectedIds.has(ids[0])) {
+        if (alreadySelected) {
           moving = selected;
-          shiftToggleOff = ids[0];
+          shiftToggleOff = new Set(picked);
         } else {
-          moving = [...selected, ids[0]];
+          moving = expandGroupIds(docRef.current.nodes, [...selected, ...picked]);
           setSelected(moving);
         }
       } else {
-        moving = ids.every(id => selectedIds.has(id)) ? selected : ids;
+        moving = !resize && alreadySelected ? selected : picked;
         setSelected(moving);
       }
-    } else if (!pan && !event.shiftKey) {
-      setSelected([]); setSelectedSectionId(null);
     }
     const movingIds = new Set(moving);
     const originals = new Map(docRef.current.nodes.filter(n => movingIds.has(n.id)).map(n => [n.id, n]));
@@ -1007,12 +1330,13 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
       additive: event.shiftKey,
       checkpointed: false,
       altClone: Boolean(!pan && !resize && ids && event.altKey),
-      blankDeselect: blankPan,
+      blankDeselect: blank && !event.shiftKey,
       shiftToggleOff,
     };
     event.currentTarget.setPointerCapture(event.pointerId);
   };
   const move = (event: ReactPointerEvent) => {
+    if (event.pointerType !== 'touch') cursor.current = { x: event.clientX, y: event.clientY };
     if (titleCandidate.current && titleCandidate.current.pointer === event.pointerId) {
       if (Math.hypot(event.clientX - titleCandidate.current.start.x, event.clientY - titleCandidate.current.start.y) >= 4) {
         titleCandidate.current.moved = true;
@@ -1022,8 +1346,10 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
     if (drag) {
       if (drag.pointer !== event.pointerId) return;
       const local = localPoint(event.clientX, event.clientY);
-      if (!drag.moved && Math.hypot(local.x - drag.start.x, local.y - drag.start.y) < 4) return;
-      drag.moved = true; suppressPortClick.current = true; setConnecting(null);
+      if (!drag.moved) {
+        if (Math.hypot(local.x - drag.start.x, local.y - drag.start.y) < 4) return;
+        drag.moved = true; suppressPortClick.current = true; setConnecting(null); setContext(null); setNotice('');
+      }
       setLinkPointer(local);
       return;
     }
@@ -1042,14 +1368,19 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
       // Keep the gesture's original coordinates, but clone and checkpoint the latest document.
       if (g.kind !== 'pan') g.doc = docRef.current;
       if (g.kind === 'move' && g.altClone) {
-        record(g.doc);
         const origIds = [...g.originals.keys()];
-        const cloned = duplicateSelection(g.doc, origIds);
+        const cloned = pasteNodes(g.doc, captureNodes(g.doc, origIds));
+        if (!cloned.ids.length) {
+          setNotice('画布容量不足，请减少复制的节点。');
+          gesture.current = null;
+          return;
+        }
+        addedDraftIds.current.set(record(g.doc), cloned.ids);
         const cloneSet = new Set(cloned.ids);
-        const zeroOffsetNodes = cloned.snapshot.nodes.map(n =>
+        const zeroOffsetNodes = cloned.document.nodes.map(n =>
           cloneSet.has(n.id) ? { ...n, x: n.x - 40, y: n.y - 40 } : n,
         );
-        const baseDoc = { ...docRef.current, nodes: zeroOffsetNodes, edges: cloned.snapshot.edges };
+        const baseDoc = { ...cloned.document, nodes: zeroOffsetNodes };
         g.doc = baseDoc;
         g.originals = new Map(zeroOffsetNodes.filter(n => cloneSet.has(n.id)).map(n => [n.id, n]));
         docRef.current = baseDoc;
@@ -1119,6 +1450,14 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
         if (Math.abs(dx) >= Math.abs(dy)) moveDy = 0;
         else moveDx = 0;
       }
+      // Snap one translation, never the individual members. Preserve an axis
+      // left untouched by the mouse, even for an initially off-grid group.
+      const anchor = g.originals.values().next().value;
+      let worldDx = moveDx / d.view.zoom, worldDy = moveDy / d.view.zoom;
+      if (g.kind === 'move' && snap && anchor) {
+        if (moveDx) worldDx = Math.round((anchor.x + worldDx) / 24) * 24 - anchor.x;
+        if (moveDy) worldDy = Math.round((anchor.y + worldDy) / 24) * 24 - anchor.y;
+      }
       updateInteraction({ ...d, nodes: d.nodes.map(n => {
         const original = g.originals.get(n.id);
         if (!original) return n;
@@ -1127,7 +1466,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
           if (frame !== original) return { ...n, ...resizeMedia(original, frame, dx / d.view.zoom, dy / d.view.zoom) };
           return { ...n, width: clamp(original.width + dx / d.view.zoom, 220, 1000), height: clamp(original.height + dy / d.view.zoom, 160, 1000) };
         }
-        return { ...n, x: snap ? Math.round((original.x + moveDx / d.view.zoom) / 24) * 24 : original.x + moveDx / d.view.zoom, y: snap ? Math.round((original.y + moveDy / d.view.zoom) / 24) * 24 : original.y + moveDy / d.view.zoom };
+        return { ...n, x: original.x + worldDx, y: original.y + worldDy };
       }) });
     }
   };
@@ -1137,8 +1476,8 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
     if (tc && (!event || event.pointerId === tc.pointer)) {
       titleCandidate.current = null;
       if (event?.type === 'pointerup' && !tc.moved && tc.wasSelected && !event.altKey && !event.shiftKey) {
-        tc.input.focus();
-        tc.input.select();
+        tc.input.focus({ preventScroll: true });
+        if (tc.input instanceof HTMLInputElement) tc.input.select();
       }
     }
     const drag = linkDrag.current;
@@ -1148,11 +1487,12 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
       if (event?.type !== 'pointerup') { suppressPortClick.current = true; setConnecting(null); return; }
       if (!drag.moved) return;
       const local = localPoint(event.clientX, event.clientY), at = screenToWorld(local, docRef.current.view);
-      const target = linkTarget(at, drag);
-      const from = drag.side === 'out' ? drag.id : target?.id, to = drag.side === 'out' ? target?.id : drag.id;
-      if (drag.side === 'out' && target?.kind === 'video' && selected.length > 1 && selectedIds.has(drag.id)) {
-        connectSelectionToVideo(target.id); return;
+      const origin = drag.origin;
+      const target = linkTarget(at, origin);
+      if (origin.sourceIds && target) {
+        connectSelection(target.id, origin.sourceIds); return;
       }
+      const from = origin.side === 'out' ? origin.id : target?.id, to = origin.side === 'out' ? target?.id : origin.id;
       if (from && to && linkError(from, to)) { setNotice(linkError(from, to)); return; }
       if (from && to && canConnect(docRef.current.edges, from, to)) {
         markLink(from, to);
@@ -1163,7 +1503,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
         const hit = document.elementFromPoint?.(event.clientX, event.clientY);
         const overNode = docRef.current.nodes.some(n => intersects(frameFor(n), at, at));
         if (!overNode && local.x >= 0 && local.y >= 0 && local.x <= size.width && local.y <= size.height && (!hit || hit.closest('.studio-stage'))) {
-          setContext({ ...local, link: { id: drag.id, side: drag.side, at } });
+          setContext({ ...local, link: { ...origin, at } });
           setPanel(false);
         }
       }
@@ -1190,13 +1530,21 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
       return;
     }
     if (g && !g.checkpointed && event?.type === 'pointerup') {
-      if (g.blankDeselect) { setSelected([]); setSelectedSectionId(null); setPanel(false); }
-      else if (g.shiftToggleOff) setSelected(current => current.filter(id => id !== g.shiftToggleOff));
+      if (g.blankDeselect) {
+        const current = docRef.current;
+        const hit = showConnections && mode === 'select' && event.pointerType !== 'touch'
+          ? connectionAt(frames, current.edges, screenToWorld(g.start, current.view), current.view, vertical) : undefined;
+        setEdgeId(hit);
+        if (hit) setNotice(EDGE_HINT);
+        setConnecting(null); setSelected([]); setSelectedSectionId(null); setPanel(false);
+      }
+      else if (g.shiftToggleOff) setSelected(current => current.filter(id => !g.shiftToggleOff?.has(id)));
     } else if (g?.kind === 'box' && g.checkpointed && event?.type === 'pointerup') {
-      const a = screenToWorld(g.start, docRef.current.view), b = screenToWorld(g.last, docRef.current.view);
+      const a = screenToWorld(g.start, docRef.current.view), b = screenToWorld(localPoint(event.clientX, event.clientY), docRef.current.view);
       const ids = docRef.current.nodes.filter(n => intersects(frameFor(n), a, b)).map(n => n.id);
+      setEdgeId(undefined); setConnecting(null); setPanel(false);
       setSelectedSectionId(null);
-      setSelected(current => [...new Set([...(g.additive ? current : []), ...ids])]);
+      setSelected(current => expandGroupIds(docRef.current.nodes, g.additive ? [...current, ...ids] : ids));
     }
     gesture.current = null; setActiveGesture(null); setMarquee(null);
   };
@@ -1264,7 +1612,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
     add: plan => {
       const { created, next } = appendStoryboard(docRef.current, plan, vertical);
       const entry = record();
-      storyboardEdits.current.set(entry, created.map(n => n.id));
+      addedDraftIds.current.set(entry, created.map(n => n.id));
       update({ ...next, view: safeFit(created) });
       setSelectedSectionId(null); setSelected([created[0].id]); setPanel(false);
       if (phone) setAssistant(false);
@@ -1452,9 +1800,15 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
     select: (id, open) => { setSelected([id]); setSelectedSectionId(null); setPanel(open); },
     context: (event, node) => {
       if (suppressContextMenu.current || activeGesture === 'pan') { event.preventDefault(); event.stopPropagation(); suppressContextMenu.current = false; return; }
-      event.stopPropagation(); if (isEditing(event.target)) return; event.preventDefault(); setSelected([node.id]); setSelectedSectionId(null); setContext({ ...localPoint(event.clientX, event.clientY), nodeId: node.id });
+      event.stopPropagation(); if (isEditing(event.target)) return; event.preventDefault();
+      if (!selectedIds.has(node.id)) setSelected(expandGroupIds(docRef.current.nodes, [node.id]));
+      setSelectedSectionId(null); setContext({ ...localPoint(event.clientX, event.clientY), nodeId: node.id });
     },
-    connectClick: (event, id) => { event.stopPropagation(); if (suppressPortClick.current && event.detail !== 0) { suppressPortClick.current = false; return; } connect(id); },
+    connectClick: (event, id) => {
+      event.stopPropagation();
+      if (suppressPortClick.current && event.detail !== 0) { suppressPortClick.current = false; return; }
+      connect(id, event.currentTarget.classList.contains('port-out') ? 'out' : 'in');
+    },
     startEdit: () => { textStart.current = docRef.current; },
     finishEdit: () => { if (textStart.current && textStart.current.nodes !== docRef.current.nodes) record(textStart.current); textStart.current = null; },
     titlePointerDown: (e, _id, isSelected) => {
@@ -1463,14 +1817,26 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
       e.preventDefault();
       titleCandidate.current = { input: e.currentTarget, pointer: e.pointerId, start: { x: e.clientX, y: e.clientY }, moved: false, wasSelected: isSelected };
     },
-    textPointerDown: (event, id) => { if (space || mode === 'hand') begin(event); else { event.stopPropagation(); setSelected([id]); setSelectedSectionId(null); } },
+    textPointerDown: (event, id) => {
+      if (space || mode === 'hand' || event.button === 1) begin(event);
+      else if (event.shiftKey && document.activeElement !== event.target) begin(event, [id]);
+      else if (event.button === 0 && event.currentTarget instanceof HTMLTextAreaElement && document.activeElement !== event.target
+        && docRef.current.nodes.some(n => n.id === id && n.group)) {
+        // A grouped note can be dragged by its body. A second click without
+        // moving enters the textarea; subsequent pointer actions edit text.
+        titleCandidate.current = { input: event.currentTarget, pointer: event.pointerId,
+          start: { x: event.clientX, y: event.clientY }, moved: false, wasSelected: selectedIds.has(id) };
+        begin(event, [id]);
+      }
+      else { event.stopPropagation(); setSelected([id]); setSelectedSectionId(null); }
+    },
     pick: id => { setSelected([id]); setSelectedSectionId(null); openAssets({id, mode: 'fill'}); },
   };
   const groups = useMemo(() => {
     const grouped = new Map<string, CanvasNode[]>();
-    for (const node of doc.nodes) if (node.group) { const group = grouped.get(node.group) || []; group.push(node); grouped.set(node.group, group); }
+    for (const node of frames) if (node.group) { const group = grouped.get(node.group) || []; group.push(node); grouped.set(node.group, group); }
     return [...grouped].map(([id, nodes]) => ({ id, nodes, bounds: bounds(nodes) }));
-  }, [doc.nodes]);
+  }, [frames]);
   const sections = useMemo(() => doc.sections ?? [], [doc.sections]);
   const selectedSection = sections.find(s => s.id === selectedSectionId);
   const sectionCounts = useMemo(() => {
@@ -1496,7 +1862,37 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
   const anchor = originals?.get(doc.nodes[0]?.id);
   const offset = anchor ? { x: doc.nodes[0].x - anchor.x, y: doc.nodes[0].y - anchor.y } : null;
   const { left, top, right, bottom } = cardViewport(doc.view, size, overview);
-  const linkPreview = linkPointer && linkDrag.current ? previewLink(screenToWorld(linkPointer, doc.view), linkDrag.current) : null;
+  const linkPreview = linkPointer && linkDrag.current ? previewLink(screenToWorld(linkPointer, doc.view), linkDrag.current.origin) : null;
+  const menuSources = context?.link?.sourceIds ? batchSources(doc, context.link.sourceIds).sources : undefined;
+  const menuOrigin = context?.link?.id ? doc.nodes.find(n => n.id === context.link?.id) : undefined;
+  const disabledReason = (kind: NodeKind) => {
+    if (!context?.link) return '';
+    if (menuSources) return menuSources.length ? incompatibleInput(menuSources, {kind}) : '请先添加可用的参考素材';
+    if (!menuOrigin) return '原节点已移除';
+    return context.link.side === 'in' ? connectionError({kind}, menuOrigin) : connectionError(menuOrigin, {kind});
+  };
+  const addLinkedNode = (kind: NodeKind) => {
+    if (!context || disabledReason(kind)) return;
+    const link = context.link;
+    if (!link) { add(kind, screenToWorld(context, doc.view)); return; }
+    const current = docRef.current;
+    setContext(null); setConnecting(null);
+    if (current.nodes.length >= 1000 || current.edges.length >= 5000) { setNotice('画布节点或连线数量已达上限。'); return; }
+    const node = { ...studioNode(kind, link.at), generator: kind !== 'text' };
+    node.x = link.at.x - (vertical ? node.width / 2 : link.side === 'in' ? node.width : 0);
+    node.y = link.at.y - (vertical ? link.side === 'in' ? node.height : 0 : node.height / 2);
+    if (link.sourceIds) {
+      if (kind !== 'text') createFromSelection(link.sourceIds, kind, node);
+      return;
+    }
+    if (!link.id || !current.nodes.some(n => n.id === link.id)) return;
+    const from = link.side === 'out' ? link.id : node.id, to = link.side === 'out' ? node.id : link.id;
+    markLink(from, to);
+    const entry = record();
+    addedDraftIds.current.set(entry, [node.id]);
+    update({ ...current, nodes: [...current.nodes, node], edges: [...current.edges, { id: uid(), from, to }] });
+    setSelected([node.id]); setPanel(kind !== 'text');
+  };
   const linkMoving = Boolean(linkPreview);
   const linkTo = linkPreview?.target;
   const linkValid = linkPreview?.valid;
@@ -1532,7 +1928,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
         incomingConnected={connected.inputs.has(node.id)} outgoingConnected={connected.outputs.has(node.id)}
         storyImage={source?.image} storyCount={source?.count} storyText={draft?.prompt} storySeconds={draft?.seconds}
         referenceLabel={labels.get(node.id)} node={card} isSelected={isSelected}
-        incomingReady={Boolean(connecting || linkMoving)} outgoingReady={connecting === node.id || linkMoving}
+        incomingReady={Boolean(connecting || linkMoving)} outgoingReady={connecting?.id === node.id || linkMoving}
         linkState={linkTo === node.id ? linkValid ? 'valid' : 'invalid' : ''} actions={nodeActions}/>;
     });
   }, [storySources, storyDrafts, doc.nodes, left, top, right, bottom, selectedIds, phone, vertical, overview, originals, labels, connecting, linkMoving, linkTo, linkValid, sizes, report, connected]);
@@ -1551,12 +1947,21 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
   const mjImages = active ? latestMjImages(active) : [];
   const composerStyle = composerPosition(workSize, library, phone, active, doc.view, composerHeight);
   const selBounds = useMemo(() => selection.length ? bounds(selection) : null, [selection]);
-  const selCenterX = selBounds ? (selBounds.x + selBounds.width / 2) * doc.view.zoom + doc.view.x : size.width / 2;
+  // Media slots can be much wider than the rendered cards. Only the visible
+  // rectangles belong in the selection outline; keep layout/section bounds intact.
+  const visibleBounds = useMemo(() => selection.length > 1 ? bounds(selection.map(frameFor)) : null, [selection, frameFor]);
+  const selectionPort: SelectionPort = { selectionOnly: true, side: 'out', sourceIds: selectedIds };
+  const zoom = doc.view.zoom;
+  const overlay = useMemo(() => visibleBounds && !panel
+    ? selectionOverlay(visibleBounds, frames, doc.view, overview, vertical)
+    : null, [visibleBounds, frames, doc.view, overview, vertical, panel]);
+  const toolbarBounds = active ? frameFor(active) : visibleBounds;
+  const selCenterX = toolbarBounds ? (toolbarBounds.x + toolbarBounds.width / 2) * zoom + doc.view.x : size.width / 2;
   const mjClearance = active && mjImages.length === 4 ? 136 : 0;
   const halfToolbar = active ? 192 : Math.min(370, size.width / 2 - 16);
   const minToolbarLeft = (library ? 335 : 16) + halfToolbar;
   const selToolbarLeft = clamp(selCenterX, Math.min(minToolbarLeft, workSize.width / 2 + (library ? 156 : 0)), workSize.width - 16 - halfToolbar);
-  const selToolbarTop = selBounds ? selectionToolbarTop(active ? frameFor(active) : selBounds, doc.view, size.height, mjClearance) : 84;
+  const selToolbarTop = toolbarBounds ? selectionToolbarTop(toolbarBounds, doc.view, size.height, mjClearance) : 84;
   const secCenterX = selectedSection ? (selectedSection.x + selectedSection.width / 2) * doc.view.zoom + doc.view.x : size.width / 2;
   const halfSection = Math.min(size.width / 2 - 14, 345);
   const secToolbarLeft = clamp(secCenterX, halfSection + 14, workSize.width - halfSection - 14);
@@ -1570,6 +1975,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
   // The temporary mobile reframe should not leave a tiny overview after the bottom sheet closes.
   const phoneFrame = useRef<{ id: string; before: CanvasDocument['view']; focused: CanvasDocument['view'] } | null>(null);
   const closeComposer = () => {
+    if (focusSession) { exitFocus(); return; }
     const frame = phoneFrame.current;
     const current = docRef.current;
     if (phone && frame && frame.id === active?.id && current.view === frame.focused) {
@@ -1596,16 +2002,42 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
   useLayoutEffect(() => {
     // Only reframe on entry, when switching nodes or layout. Typing, zooming and dragging stay independent.
     phoneFrame.current = null;
-    if (panel && active) focusActive(false);
+    if (panel && active && !focusSession) focusActive(false);
   }, [panel, active?.id, phone, library, assistant]);
   const highlighted = highlightId && panel ? references.find(n => n.id === highlightId) : undefined;
   const highlightFrame = highlighted && frameFor(highlighted);
   const contextNode = context?.nodeId ? doc.nodes.find(n => n.id === context.nodeId) : undefined;
   const historyNode = nodeHistory ? doc.nodes.find(n => n.id === nodeHistory) : undefined;
   const twoSelectedImages = selection.filter(n => n.kind === 'image' && n.src);
+  const isGrouped = Boolean(selection[0]?.group && selection.every(n => n.group === selection[0].group));
+  const layoutSelection = (layout: 'grid' | 'smart') => {
+    const current = docRef.current;
+    const nodes = arrangeSelection(current.nodes, selected, layout);
+    if (nodes !== current.nodes) commit(d => ({ ...d, nodes }));
+  };
+  const saveToProject = (project: CanvasDocument) => {
+    setContext(null);
+    if (project.id === doc.id || !selection.length) return;
+    const clip = captureNodes(docRef.current, selected);
+    const b = bounds(project.nodes, project.sections), source = bounds(clip.nodes);
+    const at = project.nodes.length || project.sections?.length
+      ? { x: b.x + b.width + 100 + source.width / 2, y: b.y + source.height / 2 }
+      : screenToWorld({x: workSize.width / 2, y: workSize.height / 2}, project.view);
+    const result = pasteNodes(project, clip, at);
+    if (!result.ids.length) { setNotice('目标画布容量不足，未复制素材。'); return; }
+    onChange({ ...result.document, updatedAt: Date.now() });
+    setNotice(`已将 ${result.ids.length} 个节点和选区内的连线复制到「${project.title}」。`);
+  };
+  const editMenu = context && !context.link && <CanvasEditMenu key={context.nodeId || 'blank'}
+    onCopy={contextNode ? copyFromMenu : undefined} onDuplicate={contextNode ? duplicate : undefined}
+    pasteCount={clipboard?.data.nodes.length ?? 0} onPaste={clipboard ? () => insertCopies(clipboard.data, context) : undefined}
+    destinations={projects.filter(p => p.id !== doc.id)} onSaveTo={contextNode ? saveToProject : undefined}
+    onUndo={!running && history.past.length ? () => { setContext(null); undo('undo'); } : undefined}
+    onRedo={!running && history.future.length ? () => { setContext(null); undo('redo'); } : undefined} />;
 
-  return <main data-library={library || undefined} data-assistant={assistant || undefined} data-editing={phone && panel || undefined} data-composing={panel || undefined} data-has-content={!!doc.nodes.length || !!sections.length || undefined} data-theme={dark ? 'dark' : 'mood'}
+  return <main data-focus-edit={focusSession ? true : undefined} data-library={library || undefined} data-assistant={assistant || undefined} data-editing={phone && panel || undefined} data-composing={panel || undefined} data-has-content={!!doc.nodes.length || !!sections.length || undefined} data-theme={dark ? 'dark' : 'mood'}
     className={`studio-shell studio-node-first studio-redesign ${dark ? 'studio-dark' : ''}`}>
+    {focusSession && <button className="board-exit-focus" onClick={exitFocus} aria-label="退出聚焦编辑"><X size={16}/>退出聚焦 <kbd>Esc</kbd></button>}
     <StudioControls title={doc.title} status={status} onSync={onSync} projectsOpen={projectMenu} onProjects={() => setProjectMenu(v => !v)}
       assistant={assistant} onAssistant={() => {
         if (!assistant && !sideBySide) setLibrary(false);
@@ -1613,16 +2045,17 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
         setAssistant(!assistant);
       }}
       phone={phone} dark={dark} panel={panel} hasSelection={!!selection.length || !!selectedSection} library={library}
-      importing={importing} snap={snap} connections={showConnections} mode={mode} zoom={doc.view.zoom}
+      importing={importing} snap={snap} connections={showConnections} mode={space ? 'hand' : mode} zoom={doc.view.zoom}
       canUndo={!!history.past.length && !running} canRedo={!!history.future.length && !running}
       onAdd={kind => add(kind)} onTool={tool => {
         setMode(mode === 'section' && tool === 'section' ? 'select' : tool);
         if (tool === 'section') { setSelected([]); setPanel(false); }
       }}
-      onZoom={factor => update({ ...doc, view: zoomAround(doc.view, { x: size.width / 2, y: size.height / 2 }, factor) })}
+      onZoom={zoomBy} onFitSelection={fitSelection}
       onUndo={undo} onFit={() => fit()} onTheme={() => {setDark(!dark); localStorage.setItem('canvas-theme', dark ? 'light' : 'dark');}}
       onMoreNodes={() => {
         setPanel(false);
+        setConnecting(null);
         setContext(context && !context.nodeId && !context.link ? null : {x: library ? 412 : 92, y: Math.max(80, size.height / 2 - 168)});
       }}
       onAssets={() => {setAssetIntent(null);setAssetBrowser(true);}} onExport={exportBackup} onCreate={() => setPanel(v => !v)}
@@ -1634,12 +2067,14 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
         if (isLibraryDrag(event.dataTransfer)) {event.preventDefault(); event.dataTransfer.dropEffect = 'copy';}
       }}>
         <div ref={surface} className={`studio-stage ${space || mode === 'hand' ? 'is-hand' : ''} ${mode === 'box' ? 'is-box-mode' : ''} ${mode === 'section' ? 'is-section-mode' : ''} ${alt ? 'is-alt' : ''} ${activeGesture === 'pan' ? 'is-panning' : ''} ${activeGesture === 'move' || activeGesture === 'section-move' ? 'is-moving-node' : ''} ${connecting ? 'is-connecting' : ''}`} aria-label="无限画布编辑区"
+          tabIndex={-1} onPointerLeave={() => { cursor.current = null; }}
           style={{ backgroundSize: `${gridScreen}px ${gridScreen}px`, backgroundPosition: `${gridOffsetX}px ${gridOffsetY}px` }}
           onDoubleClick={event => {
-            if (event.target === event.currentTarget && mode === 'select' && !space) setContext(localPoint(event.clientX, event.clientY));
+            if (!focusSession && event.target === event.currentTarget && mode === 'select' && !space) setContext(localPoint(event.clientX, event.clientY));
           }}
-          onPointerDown={event => begin(event)} onPointerMove={move} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end}
+          onPointerDown={event => { if (!focusSession) begin(event); }} onPointerMove={move} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end}
           onContextMenu={event => {
+            if (focusSession) { if (!isEditing(event.target)) event.preventDefault(); return; }
             if (suppressContextMenu.current || activeGesture === 'pan') { event.preventDefault(); suppressContextMenu.current = false; return; }
             if (isEditing(event.target)) return;
             event.preventDefault();
@@ -1647,6 +2082,21 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
           }}
 
           onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); void importFiles(Array.from(event.dataTransfer.files), screenToWorld(localPoint(event.clientX, event.clientY), doc.view)); }}>
+          {overlay && <div className="board-selection-frame" data-testid="selection-frame" style={overlay.frame}>
+            <button type="button" className="board-selection-plus" style={overlay.handle} data-board-add aria-label="从选区批量连线"
+              title="拖到图像、视频或音频生成节点，或拖到空白处新建" aria-haspopup="menu" aria-expanded={!!context?.link?.selectionOnly}
+              onPointerDown={e => beginLinkDrag(e, selectionPort)}
+              onKeyDown={e => { if (e.code === 'Space') e.stopPropagation(); }}
+              onClick={e => {
+                e.stopPropagation();
+                if (suppressPortClick.current && e.detail !== 0) { suppressPortClick.current = false; return; }
+                const x = overlay.frame.left + overlay.handle.left + 22, y = overlay.frame.top + overlay.handle.top;
+                setConnecting(null); setNotice('');
+                setContext({ x, y, link: { ...selectionPort, at: screenToWorld({ x: x + 56, y }, doc.view) } });
+              }}>
+              <Plus size={16} aria-hidden="true" />
+            </button>
+          </div>}
           <div className="studio-world" data-overview={doc.view.zoom < .5 || undefined} data-small-nodes={phone && doc.view.zoom < .76 || undefined} style={{ transform: `translate(${doc.view.x}px, ${doc.view.y}px) scale(${doc.view.zoom})` }}>
             {sections.map(sec => {
               const insideCount = sectionCounts.get(sec.id) ?? 0;
@@ -1686,8 +2136,23 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
                 <span>新分区 · {Math.round(Math.max(260, w))} × {Math.round(Math.max(180, h))}{enclosed ? ` · 包入 ${enclosed} 项` : ''}</span>
               </div>;
             })()}
-            {groups.map(g => { const b = g.bounds; return <div key={g.id} className="studio-group" style={{ left: b.x - 20, top: b.y - 45, width: b.width + 40, height: b.height + 65 }}><button onPointerDown={e => begin(e, g.nodes.map(n => n.id))}><Frame size={13} /> 素材分组 · {g.nodes.length} 项</button></div>; })}
-            <CanvasConnections vertical={vertical} nodes={frames} edges={doc.edges} view={doc.view} viewport={size} visible={showConnections || Boolean(linkPreview)} color={dark ? '#777e98' : '#899775'} activeTargetId={active?.id}/><svg className="studio-connections" aria-label="正在连接素材">{linkPreview && <path className={`studio-link-preview ${linkPreview.target && !linkPreview.valid ? 'invalid' : ''}`} data-testid="connection-preview" d={connectionPath(linkPreview.from, linkPreview.to, vertical)} />}</svg>
+            {groups.map(g => {
+              const b = g.bounds;
+              return <div key={g.id} className="studio-group" style={{ left: b.x - 20, top: b.y - 65, width: b.width + 40, height: b.height + 85 }}>
+                <button type="button" onPointerDown={e => begin(e, g.nodes.map(n => n.id))} onClick={e => {
+                  if (e.detail !== 0) return;
+                  setPanel(false); setSelectedSectionId(null); setSelected(g.nodes.map(n => n.id));
+                }}><Frame size={13} /> 素材分组 · {g.nodes.length} 项</button>
+              </div>;
+            })}
+            <CanvasConnections vertical={vertical} nodes={frames} edges={doc.edges} view={doc.view} viewport={size} visible={showConnections || Boolean(linkPreview)} color={dark ? '#777e98' : '#899775'} activeTargetId={active?.id}/>
+            {selectedEdge && <svg className="studio-connections" aria-label="已选中的连线">
+              <path className="board-selected-edge" vectorEffect="non-scaling-stroke" d={selectedEdge.path}/>
+            </svg>}
+            <svg className="studio-connections" aria-label="正在连接素材">
+              {linkPreview?.paths.map(path => <path key={path.id} className={`studio-link-preview ${linkPreview.target && !linkPreview.valid ? 'invalid' : ''}`}
+                data-testid="connection-preview" d={connectionPath(path.from, path.to, vertical)} />)}
+            </svg>
             <div className="studio-card-layer" style={offset ? {transform: `translate(${offset.x}px,${offset.y}px)`} : undefined}>{cards}</div>
             {highlighted && <>
               {active && usesIncoming && <svg className="studio-connections studio-ref-trace" aria-hidden="true">
@@ -1729,54 +2194,18 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
           </>}
           {!active && <>
             <span>{selection.length} 项已选</span>
-            {selection.some(n => (n.kind === 'text' ? n.text.trim() : n.src) && n.job?.status !== 'running') && (
-              <button
-                type="button"
-                onClick={() => {
-                  const sources = selection.filter(n => (n.kind === 'text' ? n.text.trim() : n.src) && n.job?.status !== 'running');
-                  if (!sources.length) return;
-                  const b = bounds(sources);
-                  const pos = vertical
-                    ? { x: Math.round(b.x + (b.width - 416) / 2), y: Math.round(b.y + b.height + 140) }
-                    : { x: Math.round(b.x + b.width + 140), y: Math.round(b.y + Math.max(0, (b.height - 234) / 2)) };
-                  const targetNode: CanvasNode = { ...studioNode('video', pos), generator: true, title: 'AI 视频' };
-                  const validSources = sources.filter(s => !connectionError(s, targetNode));
-                  if (!validSources.length) { setNotice('所选素材暂无法连接到视频节点。'); return; }
-                  const newEdges = validSources.map(s => ({ id: uid(), from: s.id, to: targetNode.id }));
-                  for (const s of validSources) markLink(s.id, targetNode.id);
-                  const hasVideoOrAudio = validSources.some(s => s.kind === 'video' || s.kind === 'audio');
-                  const bindings = bindReferences({}, validSources);
-                  commit(d => ({
-                    ...d,
-                    nodes: [...d.nodes, targetNode],
-                    edges: [...d.edges, ...newEdges],
-                    drafts: {
-                      ...d.drafts,
-                      [targetNode.id]: {
-                        kind: 'video',
-                        videoMode: hasVideoOrAudio ? 'multimodal' : 'reference',
-                        prompt: '',
-                        model: '',
-                        ratio: '16:9',
-                        resolution: '720p',
-                        seconds: 5,
-                        referenceBindings: bindings,
-                      },
-                    },
-                  }));
-                  setSelected([targetNode.id]);
-                  setPanel(true);
-                  setNotice(`已自动连线 ${validSources.length} 项参考素材到新视频节点。`);
-                }}
-              >
-                <Video size={15}/>新建视频并连线
+            {selection.some(readySource) && (
+              <button className="board-quick-video" type="button" aria-label="新建视频并连线" title="新建视频并连线" onClick={() => createFromSelection(selectedIds)}>
+                <Video size={15}/><span>新建视频并连线</span>
               </button>
             )}
-            <select className="studio-batch-connect" aria-label="批量连接到视频节点" value="" onChange={e => connectSelectionToVideo(e.target.value)}>
+            <MultiSelectionActions selection={selection} grouped={isGrouped} above={phone || selToolbarTop > size.height / 2}
+              onGroup={group} onUngroup={ungroup} onLayout={layoutSelection} onNotice={setNotice} />
+            {!phone && connectableTargets.some(n => n.kind === 'video') && <select className="studio-batch-connect" aria-label="批量连接到视频节点" value="" onChange={e => connectSelection(e.target.value)}>
               <option value="" disabled>连接到视频…</option>
-              {connectableVideos.map(n => <option key={n.id} value={n.id} disabled={n.job?.status === 'running'}>{n.title}{n.job?.status === 'running' ? '（生成中）' : ''}</option>)}
-            </select>
-            {twoSelectedImages.length === 2 && !phone && <button onClick={() => setCompare(twoSelectedImages)}><Layers3 size={15}/>并排对比这两张图</button>}
+              {connectableTargets.filter(n => n.kind === 'video').map(n => <option key={n.id} value={n.id} disabled={n.job?.status === 'running'}>{n.title}{n.job?.status === 'running' ? '（生成中）' : ''}</option>)}
+            </select>}
+            {twoSelectedImages.length === 2 && !phone && <button aria-label="并排对比这两张图" title="并排对比这两张图" onClick={() => setCompare(twoSelectedImages)}><Layers3 size={15}/></button>}
           </>}
           <SelectionMore key={active?.id || 'multiple'} phone={phone} above={phone || selToolbarTop > size.height / 2}>
             {twoSelectedImages.length === 2 && phone && <button onClick={() => setCompare(twoSelectedImages)}><Layers3 size={15}/>并排对比这两张图</button>}
@@ -1790,9 +2219,11 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
             {active && <button onClick={() => setNodeHistory(active.id)}><HistoryIcon size={15}/>节点历史 · {active.versions?.length || 0}</button>}
             <button onClick={wrapSelectionInSection}><Frame size={15}/>划为分区</button>
             <button onClick={duplicate} title="复制 Ctrl / ⌘ D"><Copy size={15}/>复制所选</button>
-            <button onClick={() => commit(d => ({ ...d, nodes: arrange(d.nodes, selected) }))}><LayoutGrid size={15}/>排列所选</button>
-            {selection.length > 1 && <button onClick={group} title="组合 Ctrl / ⌘ G"><Frame size={15}/>组合所选</button>}
-            {selection.some(n => n.group) && <button onClick={() => commit(d => ({ ...d, nodes: d.nodes.map(n => selectedIds.has(n.id) ? { ...n, group: undefined } : n) }))}><Frame size={15}/>取消分组</button>}
+            {selection.length > 1 && connectableTargets.length > 0 && <select className="studio-batch-connect" aria-label="批量连接到生成节点" value="" onChange={e => connectSelection(e.target.value)}>
+              <option value="" disabled>连接到已有节点…</option>
+              {connectableTargets.map(n => <option key={n.id} value={n.id} disabled={n.job?.status === 'running'}>{kindNames[n.kind]} · {n.title}</option>)}
+            </select>}
+            {!isGrouped && selection.some(n => n.group) && <button onClick={ungroup}><Frame size={15}/>取消分组</button>}
             {active && selectedHasEdges && <button onClick={() => commit(d => ({ ...d, edges: d.edges.filter(e => e.from !== active.id && e.to !== active.id) }))}><Link2 size={15}/>断开素材连线</button>}
             <button className="board-delete" onClick={remove} disabled={selection.every(n => n.job?.status === 'running')} title="删除，可撤销"><Trash2 size={15}/>删除所选</button>
           </SelectionMore>
@@ -1804,9 +2235,22 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
           onReferenceMany={assets => attachLibraryAssets(assets)}
           onReference={(p,n)=>attachLibraryAssets([{...n,origin:{projectId:p.id,nodeId:n.id,title:p.title}}])}
           onMove={(id,folder)=>commit(d=>({...d,nodes:d.nodes.map(n=>n.id===id?{...n,assetFolder:folder}:n)}))} onCreateFolder={name=>update({...docRef.current,assetFolders:[...new Set([...(docRef.current.assetFolders||[]),name])].slice(0,100)})} onUpload={(files,folder)=>void importFiles(files,center(),undefined,folder)} onDownload={n=>void downloadNode(n)}/>}
-        {context && <div className="studio-context" data-canvas-ui role="menu" aria-label={contextNode ? '节点操作' : context.link ? '添加并连接节点' : '添加节点'} style={{ left: clamp(context.x, 8, Math.max(8, size.width - 206)), top: clamp(context.y, 8, Math.max(8, size.height - (phone ? 440 : 386))) }}>
-          {contextNode ? <>
+        {context && <div className="studio-context" data-canvas-ui role="menu" aria-label={contextNode ? '节点操作' : context.link ? '添加并连接节点' : '添加节点'} style={{ left: clamp(context.x, 8, Math.max(8, size.width - 246)), top: clamp(context.y, 8, Math.max(8, size.height - (phone ? 440 : 386))) }}>
+          {contextNode && selection.length > 1 ? <>
+            <p className="studio-context-title">已选中 {selection.length} 项</p>
+            {selection.some(readySource) && <button role="menuitem" onClick={() => createFromSelection(selectedIds)}><Video size={15}/>新建视频并连线</button>}
+            {editMenu}
+            <button role="menuitem" onClick={() => { setContext(null); void downloadSelection(selection, setNotice); }}><Download size={15}/>批量下载</button>
+            {!isGrouped && <button role="menuitem" onClick={() => { group(); setContext(null); }}><Frame size={15}/>编组</button>}
+            {selection.some(n => n.group) && <button role="menuitem" onClick={() => { ungroup(); setContext(null); }}><Frame size={15}/>取消编组</button>}
+            <button role="menuitem" onClick={() => { fitSelection(); setContext(null); }}><Maximize size={15}/>缩放至选中项</button>
+            <button role="menuitem" disabled={selection.every(n => n.job?.status === 'running')} onClick={() => { remove(); setContext(null); }}><Trash2 size={15}/>删除所选</button>
+          </> : contextNode ? <>
             <p className="studio-context-title">{contextNode.title}</p>
+            {editMenu}
+            <button role="menuitem" disabled={!selectedHasEdges} onClick={() => showRelated(contextNode)}><Link2 size={15}/>查看引用节点</button>
+            <button role="menuitem" onClick={focusEditor}><Maximize size={15}/>进入聚焦编辑视图<kbd aria-hidden="true">{/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'}+Shift+F</kbd></button>
+            {contextNode.kind === 'text' && <button role="menuitem" disabled={!contextNode.text.trim()} onClick={() => { setContext(null); void downloadSelection([contextNode], setNotice); }}><Download size={15}/>下载文本</button>}
             <button role="menuitem" onClick={() => {
               const targetId = contextNode.id;
               setSelected([targetId]);
@@ -1816,7 +2260,6 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
                 if (input) { input.focus(); input.select(); }
               });
             }}><PencilLine size={15}/> 重命名</button>
-            <button role="menuitem" onClick={() => { duplicate(); setContext(null); }}><Copy size={15}/> 复制节点</button>
             <button role="menuitem" onClick={() => { const node = { ...nextNode(contextNode, contextNode.kind, vertical), generator: contextNode.kind !== 'text' }; commit(d => ({ ...d, nodes: [...d.nodes, node] })); setSelected([node.id]); setContext(null); setPanel(node.kind !== 'text'); }}><Plus size={15}/> 克隆空节点</button>
             {contextNode.kind !== 'text' && <button role="menuitem" onClick={() => { setPanel(true); setContext(null); }}><Sparkles size={15}/> 打开创作面板</button>}
             {contextNode.src && <><hr/><button role="menuitem" onClick={() => { setPreview(contextNode); setContext(null); }}><Maximize size={15}/> 预览素材</button><button role="menuitem" onClick={() => { void downloadNode(contextNode); setContext(null); }}><Download size={15}/> 下载素材</button></>}
@@ -1824,20 +2267,19 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
             {doc.edges.some(e => e.from === contextNode.id || e.to === contextNode.id) && <button role="menuitem" onClick={() => { commit(d => ({ ...d, edges: d.edges.filter(e => e.from !== contextNode.id && e.to !== contextNode.id) })); setContext(null); }}><Link2 size={15}/> 断开连线</button>}
             <hr/><button role="menuitem" className="studio-context-danger" disabled={contextNode.job?.status === 'running'} onClick={() => { remove(); setContext(null); }}><Trash2 size={15}/> 删除节点</button>
           </> : <>
-          {context.link && <p className="studio-context-title">添加并连接节点</p>}
+          {context.link && <p className="studio-context-title">{menuSources ? `将连接 ${menuSources.length} 项素材` : context.link.side === 'in' ? '添加上游节点' : '添加下游节点'}</p>}
+          {editMenu}
           {!context.link && <button role="menuitem" disabled={importing} onClick={() => { importAt.current = screenToWorld(context, doc.view); setContext(null); fileInput.current?.click(); }}><Upload size={15}/> 上传素材</button>}
-          {(['text', 'image', 'video', 'audio'] as NodeKind[]).map(kind => { const Icon = iconFor(kind); return <button role="menuitem" key={kind} onClick={() => {
-            const link = context.link;
-            if (!link) { add(kind, screenToWorld(context, doc.view)); return; }
-            if (!docRef.current.nodes.some(n => n.id === link.id)) { setContext(null); return; }
-            const node = { ...studioNode(kind, link.at), generator: kind !== 'text' };
-            node.x = link.at.x - (vertical ? node.width / 2 : link.side === 'in' ? node.width : 0);
-            node.y = link.at.y - (vertical ? link.side === 'in' ? node.height : 0 : node.height / 2);
-            commit(d => ({ ...d, nodes: [...d.nodes, node], edges: [...d.edges, { id: uid(), from: link.side === 'out' ? link.id : node.id, to: link.side === 'out' ? node.id : link.id }] }));
-            setContext(null); setSelected([node.id]); setPanel(kind !== 'text');
-          }}><Icon size={15} /> 添加{kind === 'text' ? '文字' : kind === 'image' ? '图像节点' : kind === 'audio' ? '音频节点' : '视频节点'}</button>; })}
+          {(context.link?.sourceIds ? generatorKinds : (['text', ...generatorKinds] as const)).map(kind => {
+            const Icon = iconFor(kind), reason = disabledReason(kind);
+            const label = kind === 'text' ? '添加文字' : `添加${kindNames[kind]}节点`;
+            return <button role="menuitem" key={kind} aria-label={label} disabled={!!reason} title={reason || label}
+              onClick={() => addLinkedNode(kind)}>
+              <Icon size={15} /><span>{label}{reason && <small>{reason}</small>}</span>
+            </button>;
+          })}
           {!context.link && <><hr/><button role="menuitem" onClick={() => { const at = screenToWorld(context, doc.view); const nextIdx = (docRef.current.sections?.length || 0) + 1; const sec = newSection({ x: at.x - 40, y: at.y - 40 }, { width: 680, height: 460 }, nextIdx); commit(d => ({ ...d, sections: [...(d.sections || []), sec] })); setSelected([]); setSelectedSectionId(sec.id); setContext(null); }}><Frame size={15}/> 在此添加分区</button><button role="menuitem" onClick={() => { setAssetIntent(null); setAssetBrowser(true); setContext(null); }}><FolderOpen size={15}/> 生成资产库</button><button role="menuitem" onClick={() => { setBatch(true); setContext(null); }}><LayoutGrid size={15}/> 批量创建节点</button></>}
-          {!context.link && <button role="menuitem" onClick={() => { fit(); setContext(null); }}><Maximize size={15} /> 查看全部素材</button>}<button role="menuitem" onClick={() => setContext(null)}><X size={15} /> 关闭菜单</button></>}</div>}
+          {!context.link && <button role="menuitem" onClick={() => { fit(); setContext(null); }}><Maximize size={15} /> 查看全部素材</button>}<button role="menuitem" onClick={() => { setContext(null); setConnecting(null); }}><X size={15} /> 关闭菜单</button></>}</div>}
         <div className="studio-navigation">
           {(!!doc.nodes.length || !!sections.length) && <div className="studio-minimap" data-canvas-ui title="点击或拖动定位画布"
             onPointerDown={e => { if (e.button !== 0) return; e.stopPropagation(); minimapDrag.current = e.pointerId; e.currentTarget.setPointerCapture(e.pointerId); scrubMinimap(e); }}
@@ -1885,7 +2327,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
     {batch && <div className="studio-overlay"><section className="studio-batch-dialog" role="dialog" aria-modal="true" aria-label="批量创建生成节点"><header><h2>批量创建生成节点</h2><button onClick={() => setBatch(false)} aria-label="关闭批量节点">✕</button></header><p>每行一个提示词，最多 20 个。先创建草稿，再按节点设置模型与参考图。</p><label>节点类型<select value={batchKind} onChange={e => setBatchKind(e.target.value as 'image' | 'video')}><option value="image">图片生成</option><option value="video">视频生成</option></select></label><textarea aria-label="批量节点提示词" value={batchText} onChange={e => setBatchText(e.target.value)} placeholder={'远景：晨雾中的山间湖泊\n近景：人物沿湖边小路前行\n特写：阳光透过树叶落在水面'} /><button className="studio-primary-action" onClick={createBatch}>创建节点 · 不产生生成费用</button></section></div>}
     {historyNode && <div className="studio-overlay"><section className="studio-node-history" role="dialog" aria-modal="true" aria-label="节点生成历史"><header><div><h2>{historyNode.title} · 生成历史</h2><p>每次生成的结果都保留在节点中</p></div><button onClick={() => setNodeHistory(null)} aria-label="关闭节点历史">✕</button></header><div className="studio-version-grid">{[...(historyNode.versions || [])].reverse().map(v => <article key={v.id}>{historyNode.kind === 'image' ? <img src={v.src} alt="历史生成结果"/> : historyNode.kind === 'audio' ? <audio src={v.src} controls/> : <video src={playable(v.src)} controls preload="metadata"/>}<small title="北京时间">{formatBeijingTime(new Date(v.createdAt))} · {zhiyingVideoDisplayName(v.model) || v.model || '生成结果'}</small><p>{v.prompt}</p><div><button disabled={historyNode.job?.status === 'running'} onClick={() => { commit(d => ({ ...d, nodes: d.nodes.map(n => n.id === historyNode.id ? { ...n, src: v.src, text: v.prompt, model: v.model, ratio: v.ratio, settings:{resolution:v.resolution || '1K',seconds:historyNode.settings?.seconds || 5,mjOptions:v.mjOptions}, job: { status: 'done', contentId: v.contentId, message: '已恢复历史版本' } } : n), drafts: { ...d.drafts, [historyNode.id]: { kind: historyNode.kind === 'text' ? 'image' : historyNode.kind, prompt: v.prompt, mjOptions:v.mjOptions, model: v.model || '', ratio: v.ratio || '16:9', resolution: v.resolution || '1K', seconds: historyNode.settings?.seconds || 5 } } })); setNodeHistory(null); setPanel(false); }}>设为当前版本</button><button onClick={() => { addAssets([{ ...newNode(historyNode.kind, center()), src: v.src, text: v.prompt, model: v.model, settings:{resolution:v.resolution || '1K',seconds:5,mjOptions:v.mjOptions}, title: `${historyNode.title} · 历史版本` }]); setNodeHistory(null); }}>复制到画布</button></div></article>)}</div>{!historyNode.versions?.length && <p>此节点还没有生成结果。生成后可以在这里比较、恢复或复制各个版本。</p>}</section></div>}
     {projectMenu && <div className="studio-overlay" onClick={() => setProjectMenu(false)}><section className="studio-project-menu" role="dialog" aria-modal="true" aria-label="画布项目" onClick={e => e.stopPropagation()}><header><h2>我的创作空间</h2><button className="studio-icon" onClick={() => setProjectMenu(false)} aria-label="关闭项目列表"><X size={18} /></button></header><label className="studio-field">当前画布名称<input value={doc.title} maxLength={80} onChange={e => update({ ...docRef.current, title: e.target.value })} /></label><div className="studio-project-list">{projects.map(p => <button key={p.id} onClick={() => { onSwitch(p.id); setProjectMenu(false); }}><Layers3 size={18} /><span><strong>{p.title || '未命名画布'}</strong><small>{p.nodes.length} 个素材</small></span>{p.id === doc.id && <Check size={15} />}</button>)}</div><div className="studio-project-actions"><button onClick={() => onCreate(newDocument(`新画布 ${projects.length + 1}`))}><Plus size={16} /> 新建画布</button><button onClick={() => backupInput.current?.click()}><Upload size={16} /> 导入备份</button></div><p>{status}</p>{onImportGuest && <button className="studio-import-guest" onClick={() => void onImportGuest()}>导入此浏览器的访客作品</button>}<p>访客保存在此浏览器；登录后自动同步到账户。云端暂不可用时可继续编辑，导出备份可独立保存作品。</p></section></div>}
-    {help && <div className="studio-overlay" onClick={() => setHelp(false)}><section className="studio-help" role="dialog" aria-modal="true" aria-label="画布操作帮助" onClick={e => e.stopPropagation()}><header><div><span className="studio-eyebrow">MAKE YOURSELF AT HOME</span><h2>顺手的小技巧</h2></div><button className="studio-icon" onClick={() => setHelp(false)} aria-label="关闭操作帮助"><X size={18} /></button></header><dl>{[['左键拖动空白处', '直接平移画布（单击空白取消选中）'], ['S / 划定分区', '在画布拖拽划定区域框，整体组织与拖动卡片'], ['Shift + 拖动空白处 / B', '拉框多选素材'], ['Alt / Option + 拖动卡片/分区', '原地克隆并拖走'], ['Shift + 拖动卡片/分区', '水平 / 垂直正交直线对齐移动'], ['空格 + 拖动 / 中键 / 右键拖动', '无视卡片阻挡，强制平移画布'], ['V / B / S / H', '切换智能指针 / 框选 / 分区 / 纯平移工具'], ['鼠标滚轮 / 触控板捏合', '以指针位置为中心缩放'], ['触控板双指滑动', '平移画布'], ['Shift + 单击', '增减多选素材'], ['Ctrl / ⌘ Z / Shift Z', '撤销 / 重做'], ['Ctrl / ⌘ D / G', '复制 / 组合所选素材'], ['F', '一键查看全部'], ['双击节点', '打开创作面板'], ['T / 添加文字', '创建文字节点']].map(([keys, label]) => <div key={keys}><dt>{label}</dt><dd>{keys}</dd></div>)}</dl><p>{phone ? '单指拖动空白处平移，双指缩放。拖动卡片连接点到下一张，或依次点击两个连接点。选中素材后在底部下载或继续创作。' : '按住卡片右侧连接点，拖到另一张卡片左侧，松手完成关联。也可反向拖拽或逐点点击。拖动时按 Esc 取消。选中素材后，在工具栏的更多菜单中可排列、划为分区或复制。'}</p></section></div>}
+    {help && <CanvasShortcutHelp phone={phone} close={() => setHelp(false)}/>}
     {compare && <div className="studio-overlay" onClick={() => setCompare(null)}><section className="studio-compare" role="dialog" aria-modal="true" aria-label="版本对比" onClick={e => e.stopPropagation()}><header><h2>并排对比 · 保留每次探索</h2><button onClick={() => setCompare(null)} aria-label="关闭对比"><X size={20} /></button></header><div>{compare.map(n => <figure key={n.id}><img src={n.src} alt={n.title} /><figcaption><strong>{n.title}</strong><small>{[n.model, n.ratio, n.settings?.resolution].filter(Boolean).join(' · ') || '原始素材'}</small><p>{n.text || '未填写提示词'}</p><button onClick={() => { focusNode(n); setCompare(null); setPanel(true); }}>使用这个版本继续创作</button></figcaption></figure>)}</div></section></div>}
     {preview && (preview.kind === 'image' ? <CanvasImagePreview key={preview.src} src={preview.src!} title={preview.title} onClose={() => setPreview(null)}/> : <div className="studio-overlay studio-preview" onClick={() => setPreview(null)} role="dialog" aria-modal="true" aria-label="素材预览"><button className="studio-preview-close" onClick={() => setPreview(null)} aria-label="关闭预览"><X size={24} /></button>{preview.kind === 'audio' ? <audio src={preview.src} controls autoPlay onClick={e => e.stopPropagation()} /> : <CachedVideo cacheUrl={preview.src!} src={playable(preview.src!)} showCacheBadge controls autoPlay onClick={e => e.stopPropagation()} />}<span>{preview.title}</span></div>)}
   </main>;

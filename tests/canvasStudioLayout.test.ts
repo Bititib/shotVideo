@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cardViewport, composerPosition, focusForComposer, nextNode, referencePosition, selectionToolbarTop, studioNode } from '../client/src/canvas/studioLayout';
+import { cardViewport, composerPosition, focusForComposer, nextNode, referencePosition, selectionOverlay, selectionToolbarTop, studioNode } from '../client/src/canvas/studioLayout';
 import type { CanvasNode, View } from '../client/src/canvas/model';
 
 const oldVideo: CanvasNode = {
@@ -29,6 +29,24 @@ describe('overview culling', () => {
     const view = {x:0,y:0,zoom:.15};
     expect(cardViewport(view, size, true)).toEqual(cardViewport({...view,x:2}, size, true));
     expect(cardViewport({...view,zoom:1}, size, false)).toEqual({left:-128,top:-128,right:1568,bottom:1028});
+  });
+});
+
+describe('multi-selection outline', () => {
+  const a = studioNode('text', {x: 0, y: 0});
+  const b = { ...a, x: a.width + 50 };
+  const c = { ...a, x: b.x + b.width + 50 };
+  const visible = { x: a.x, y: a.y, width: b.x + b.width, height: b.height };
+  it.each([.15, .5, .87, 1, 2.5])('keeps the plus clear of neighbouring storyboard ports at %sx', zoom => {
+    const view = { x: 73, y: 117, zoom };
+    const { frame, handle } = selectionOverlay(visible, [a, b, c], view, false, false);
+    const x = frame.left + handle.left, y = frame.top + handle.top;
+    for (const portX of [b.x + b.width, c.x]) {
+      expect(Math.hypot(x - (view.x + portX * zoom), y - (view.y + b.height * zoom / 2))).toBeGreaterThanOrEqual(18 + 7 * zoom);
+    }
+    expect(x).toBeGreaterThan(view.x + visible.width * zoom);
+    expect(handle.top).toBeGreaterThan(0);
+    expect(handle.top).toBeLessThan(frame.height);
   });
 });
 

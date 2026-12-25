@@ -96,7 +96,7 @@ export function readVideoDuration(src: string, signal: AbortSignal): Promise<num
 }
 
 /** Type compatibility is independent of whether an upstream node is ready yet. */
-export function connectionError(source: CanvasNode, target: CanvasNode): string {
+export function connectionError(source: Pick<CanvasNode, 'kind'>, target: Pick<CanvasNode, 'kind' | 'job'>): string {
   if (target.kind === 'text') return '文字节点不接收生成参考，请连接图像、视频或音频生成节点。';
   if (target.kind === 'audio' && source.kind !== 'text') return '语音合成只支持文字参考。';
   if (target.kind === 'image' && (source.kind === 'video' || source.kind === 'audio')) return '图像生成不支持视频或音频参考，请连接视频生成节点。';

@@ -116,6 +116,204 @@ it('links by the original ports at 15% and undoes just the edge without changing
   expect(streamGeneration).not.toHaveBeenCalled();
 });
 
+function dragBlank(stage: HTMLElement, from: [number, number], to: [number, number], options: PointerEventInit = {}) {
+  const pointer = { pointerId: 14, pointerType: 'mouse', button: 0, ...options };
+  fireEvent.pointerDown(stage, { ...pointer, clientX: from[0], clientY: from[1] });
+  fireEvent.pointerMove(stage, { ...pointer, clientX: to[0], clientY: to[1] });
+  fireEvent.pointerUp(stage, { ...pointer, clientX: to[0], clientY: to[1] });
+}
+
+function selectedCards(stage: HTMLElement) {
+  return Array.from(stage.querySelectorAll('.studio-node.is-selected'), el => el.getAttribute('aria-label'));
+}
+
+it.each(['Backspace', 'Delete'])('disconnects just the clicked wire with %s and undo restores its prompt marker', key => {
+  const first = { ...newNode('image', { x: 0, y: 80 }), src: '/api/media/one' };
+  const second = { ...newNode('image', { x: 0, y: 500 }), src: '/api/media/two' };
+  const video = { ...newNode('video', { x: 800, y: 80 }), generator: true };
+  const edges = [{ id: 'a', from: first.id, to: video.id }, { id: 'b', from: second.id, to: video.id }];
+  const draft = { kind: 'video' as const, prompt: '露西 @Image1 走向 @Image2', model: '', ratio: '16:9', resolution: '720p', seconds: 5,
+    referenceBindings: { 图片1: first.id, 图片2: second.id } };
+  const nodes = [first, second, video];
+  const { stage, current } = mount({ ...newDocument(), nodes, edges, drafts: { [video.id]: draft }, view: { x: 40, y: 30, zoom: .5 } });
+  // First connection runs at y = 215 in world coordinates.
+  dragBlank(stage, [300, 138], [300, 138]);
+  expect(screen.getByLabelText('已选中的连线')).toBeTruthy();
+  fireEvent.keyDown(stage, { key });
+  expect(current().edges).toEqual([edges[1]]);
+  expect(current().nodes).toMatchObject(nodes);
+  const prompt = current().drafts![video.id].prompt;
+  expect(prompt).toContain('露西');
+  expect(prompt).not.toContain('@Image1');
+  expect(prompt).toContain('@Image2');
+  fireEvent.keyDown(stage, { key: 'z', ctrlKey: true });
+  expect(current().edges).toEqual(edges);
+  expect(current().drafts![video.id].prompt).toEqual(draft.prompt);
+  dragBlank(stage, [300, 138], [100, 70]);
+  expect(screen.queryByLabelText('已选中的连线')).toBeNull();
+  expect(selectedCards(stage)).toEqual([first.title]);
+});
+
+it('preserves the selected set for the context menu and supports paste at the cursor', () => {
+  const nodes = [100, 460].map((x, i) => ({ ...newNode('image', { x, y: 100 }), title: '图' + i, src: '/api/media/' + i }));
+  const { stage, current } = mount({ ...newDocument(), nodes });
+  dragBlank(stage, [43, 66], [800, 441]);
+  fireEvent.contextMenu(screen.getByRole('article', { name: '图1' }), { clientX: 520, clientY: 230 });
+  expect(screen.getByRole('menuitem', { name: '新建视频并连线' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('menuitem', { name: '复制' }));
+  fireEvent.contextMenu(stage, { clientX: 821, clientY: 477 });
+  fireEvent.click(screen.getByRole('menuitem', { name: '粘贴 2 个节点' }));
+  expect(current().nodes).toHaveLength(4);
+  expect(current().nodes.slice(0, 2)).toMatchObject(nodes);
+  expect(current().nodes[2]).toMatchObject({ x: 491, y: 342 });
+});
+
+it('explains the current controls and does not apply shortcuts while help is open', () => {
+  const { stage, current } = mount(newDocument());
+  fireEvent.keyDown(stage, { key: '?', shiftKey: true });
+  const help = screen.getByRole('dialog', { name: '画布操作帮助' });
+  expect(help.textContent).toContain('左键拖动空白处');
+  expect(help.textContent).toContain('空格 + 拖动');
+  expect(help.textContent).toContain('批量连线');
+  fireEvent.keyDown(window, { key: 't' });
+  expect(current().nodes).toHaveLength(0);
+  fireEvent.keyDown(window, { key: 'Escape' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('selects intersecting cards in reverse at half zoom, adds with Shift-drag and toggles with Shift-click', () => {
+  const nodes = [100, 500, 900].map((x, i) => ({ ...newNode('image', { x, y: 120 }), title: '图' + i }));
+  const view = { x: 60, y: 60, zoom: .5 };
+  const { stage, current } = mount({ ...newDocument(), nodes, view });
+  // Visible X ranges are 110–260, 310–460 and 510–660. Neither of the first two is fully enclosed.
+  dragBlank(stage, [355, 292], [190, 180]);
+  expect(selectedCards(stage)).toEqual(['图0', '图1']);
+  dragBlank(stage, [680, 300], [540, 170], { shiftKey: true });
+  expect(selectedCards(stage)).toEqual(['图0', '图1', '图2']);
+  const second = screen.getByRole('article', { name: '图1' });
+  const click = { button: 0, pointerId: 15, shiftKey: true, clientX: 330, clientY: 150 };
+  fireEvent.pointerDown(second, click);
+  fireEvent.pointerUp(stage, click);
+  expect(selectedCards(stage)).toEqual(['图0', '图2']);
+  dragBlank(stage, [290, 90], [465, 260]);
+  expect(selectedCards(stage)).toEqual(['图1']);
+  expect(current().view).toEqual(view);
+  expect(current().nodes).toEqual(nodes);
+  expect((screen.getByRole('button', { name: '撤销', exact: true }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it.each(['Escape', 'pointercancel'])('restores the selection after %s during a default marquee', cancel => {
+  const nodes = [120, 540].map((x, i) => ({ ...newNode('image', { x, y: 160 }), title: '图' + i }));
+  const { stage, current } = mount({ ...newDocument(), nodes });
+  dragBlank(stage, [90, 100], [450, 460]);
+  expect(selectedCards(stage)).toEqual(['图0']);
+  const pointer = { button: 0, pointerId: 3 };
+  fireEvent.pointerDown(stage, { ...pointer, clientX: 500, clientY: 100 });
+  fireEvent.pointerMove(stage, { ...pointer, clientX: 880, clientY: 460 });
+  expect(stage.querySelector('.studio-marquee')).toBeTruthy();
+  if (cancel === 'Escape') fireEvent.keyDown(window, { key: 'Escape' });
+  else fireEvent.pointerCancel(stage, pointer);
+  fireEvent.pointerUp(stage, { ...pointer, clientX: 880, clientY: 460 });
+  expect(stage.querySelector('.studio-marquee')).toBeNull();
+  expect(selectedCards(stage)).toEqual(['图0']);
+  expect(current().view).toEqual({ x: 0, y: 0, zoom: 1 });
+});
+
+it('uses H to pan and V to select, keeps single-finger panning and permits touch selection in B mode', () => {
+  const node = newNode('image', { x: 120, y: 160 });
+  const { stage, current } = mount({ ...newDocument(), nodes: [node] });
+  fireEvent.keyDown(window, { key: 'h' });
+  dragBlank(stage, [10, 10], [70, 40]);
+  expect(current().view).toEqual({ x: 60, y: 30, zoom: 1 });
+  fireEvent.keyDown(window, { key: 'v' });
+  dragBlank(stage, [10, 10], [530, 500]);
+  expect(selectedCards(stage)).toEqual([node.title]);
+  dragBlank(stage, [10, 10], [40, 30], { pointerType: 'touch' });
+  expect(current().view).toEqual({ x: 90, y: 50, zoom: 1 });
+  expect(selectedCards(stage)).toEqual([node.title]);
+  dragBlank(stage, [20, 20], [80, 80]);
+  expect(selectedCards(stage)).toEqual([]);
+  fireEvent.keyDown(window, { key: 'b' });
+  dragBlank(stage, [20, 20], [560, 510], { pointerType: 'touch' });
+  expect(selectedCards(stage)).toEqual([node.title]);
+  expect(current().view).toEqual({ x: 90, y: 50, zoom: 1 });
+  expect(current().nodes[0]).toMatchObject(node);
+});
+
+it('replaces a touch marquee with a pinch without changing the original selection', () => {
+  const node = newNode('image', { x: 120, y: 160 });
+  const { stage, current } = mount({ ...newDocument(), nodes: [node] });
+  dragBlank(stage, [40, 70], [500, 490]);
+  fireEvent.keyDown(window, { key: 'b' });
+  const first = { button: 0, pointerType: 'touch', pointerId: 1, clientX: 500, clientY: 80 };
+  const second = { ...first, pointerId: 2, clientX: 660 };
+  fireEvent.pointerDown(stage, first);
+  fireEvent.pointerMove(stage, { ...first, clientX: 560 });
+  expect(stage.querySelector('.studio-marquee')).toBeTruthy();
+  fireEvent.pointerDown(stage, second);
+  expect(stage.querySelector('.studio-marquee')).toBeNull();
+  fireEvent.pointerMove(stage, { ...second, clientX: 760 });
+  fireEvent.pointerUp(stage, { ...second, clientX: 760 });
+  fireEvent.pointerUp(stage, { ...first, clientX: 560 });
+  expect(current().view.zoom).toBeCloseTo(2);
+  expect(selectedCards(stage)).toEqual([node.title]);
+  expect(current().nodes[0]).toMatchObject(node);
+});
+
+it('respects input method shortcuts, ignores repeated creation and releases temporary pan on blur', () => {
+  const node = newNode('image', { x: 120, y: 160 });
+  const { stage, current } = mount({ ...newDocument(), nodes: [node] });
+  expect(fireEvent.keyDown(window, { key: ' ', code: 'Space', ctrlKey: true })).toBe(true);
+  fireEvent.keyDown(window, { key: 'h', isComposing: true });
+  fireEvent.keyDown(window, { key: 't', repeat: true });
+  expect(stage.classList.contains('is-hand')).toBe(false);
+  expect(current().nodes).toEqual([node]);
+  fireEvent.keyDown(window, { key: ' ', code: 'Space' });
+  expect(stage.classList.contains('is-hand')).toBe(true);
+  fireEvent.blur(window);
+  expect(stage.classList.contains('is-hand')).toBe(false);
+  dragBlank(stage, [40, 70], [500, 490]);
+  expect(selectedCards(stage)).toEqual([node.title]);
+});
+
+it('fits all or only selected cards with Shift+1/2 and zooms with Ctrl or Command without moving the cards', () => {
+  const near = newNode('image', { x: 150, y: 160 });
+  const far = newNode('video', { x: 2400, y: 160 });
+  const { stage, current } = mount({ ...newDocument(), nodes: [near, far] });
+  dragBlank(stage, [80, 100], [500, 500]);
+  expect(selectedCards(stage)).toEqual([near.title]);
+  fireEvent.keyDown(window, { key: '!', code: 'Digit1', shiftKey: true });
+  const all = current().view;
+  expect(all.zoom).toBeLessThan(.5);
+  fireEvent.keyDown(window, { key: '@', code: 'Digit2', shiftKey: true });
+  const focused = current().view;
+  expect(focused.zoom).toBeGreaterThan(all.zoom);
+  expect((near.x + near.width / 2) * focused.zoom + focused.x).toBeGreaterThan(200);
+  expect((near.x + near.width / 2) * focused.zoom + focused.x).toBeLessThan(800);
+  expect(fireEvent.keyDown(window, { key: '=', code: 'Equal', ctrlKey: true })).toBe(false);
+  const zoomed = current().view.zoom;
+  expect(zoomed).toBeGreaterThan(focused.zoom);
+  expect(fireEvent.keyDown(window, { key: '-', code: 'Minus', metaKey: true })).toBe(false);
+  expect(current().view.zoom).toBeLessThan(zoomed);
+  expect(fireEvent.keyDown(window, { key: '1', code: 'Digit1', ctrlKey: true })).toBe(false);
+  expect(current().view.zoom).toBeCloseTo(1);
+  expect(current().nodes).toMatchObject([near, far]);
+  expect(selectedCards(stage)).toEqual([near.title]);
+});
+
+it('ungroups selected cards with Ctrl+Shift+G, keeps other groups and allows undo', () => {
+  const nodes = [100, 450, 800, 1150].map((x, i) => ({
+    ...newNode('image', { x, y: 150 }), title: '图' + i, group: i < 2 ? 'first' : 'second',
+  }));
+  const { stage, current } = mount({ ...newDocument(), nodes });
+  dragBlank(stage, [60, 70], [760, 470]);
+  expect(selectedCards(stage)).toEqual(['图0', '图1']);
+  expect(fireEvent.keyDown(window, { key: 'G', code: 'KeyG', ctrlKey: true, shiftKey: true })).toBe(false);
+  expect(current().nodes.map(node => node.group)).toEqual([undefined, undefined, 'second', 'second']);
+  fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
+  expect(current().nodes).toMatchObject(nodes);
+});
+
 it.each(['section', 'box'])('does not commit a pending %s after Escape and a late pointer move/up', kind => {
   const node = {...newNode('image',{x:200,y:150}),title:'保留素材',src:'/api/media/ref'};
   const {stage,current} = mount({...newDocument(),nodes:[node],view:{x:0,y:0,zoom:1}});

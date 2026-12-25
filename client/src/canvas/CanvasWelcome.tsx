@@ -48,7 +48,7 @@ export default function CanvasWelcome({ phone, importing, onCreate, onImport, on
         </button>)}
     </div>
     {!phone && <p className="canvas-welcome-hint">
-      <MousePointerClick size={15} />双击空白处添加节点，也可以拖入文件或粘贴图片
+      <MousePointerClick size={15} />双击空白处添加节点 · 左键框选 · 按住空格拖动画布
     </p>}
   </section>;
 }

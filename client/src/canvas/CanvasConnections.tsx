@@ -41,6 +41,35 @@ export function connectionPath(from: Point, to: Point, vertical = false) {
   return path(from, to, controls(from, to, vertical));
 }
 
+// Hit-test only on a click, never on a move. The same test works on the SVG
+// and dense canvas layers without intercepting a marquee started over a wire.
+export function connectionAt(nodes: CanvasNode[], edges: CanvasDocument['edges'], point: Point, view: View, vertical: boolean) {
+  if (!edges.length) return;
+  const byId = new Map(nodes.map(node => [node.id, node]));
+  let best = 6 / view.zoom, id: string | undefined;
+  for (const edge of edges) {
+    const a = byId.get(edge.from), b = byId.get(edge.to);
+    if (!a || !b) continue;
+    const p = connectionPort(a, 'out', vertical), q = connectionPort(b, 'in', vertical);
+    const { cx, cy, cex, cey } = controls(p, q, vertical);
+    if (point.x < Math.min(p.x, cex) - best || point.x > Math.max(q.x, cx) + best
+      || point.y < Math.min(p.y, cey) - best || point.y > Math.max(q.y, cy) + best) continue;
+    const steps = Math.min(256, Math.ceil(Math.sqrt(Math.hypot(q.x - p.x, q.y - p.y) * view.zoom)) + 12);
+    let x = p.x, y = p.y;
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps, u = 1 - t;
+      const nextX = u ** 3 * p.x + 3 * u * t * (u * cx + t * cex) + t ** 3 * q.x;
+      const nextY = u ** 3 * p.y + 3 * u * t * (u * cy + t * cey) + t ** 3 * q.y;
+      const dx = nextX - x, dy = nextY - y;
+      const along = Math.max(0, Math.min(1, ((point.x - x) * dx + (point.y - y) * dy) / (dx * dx + dy * dy || 1)));
+      const distance = Math.hypot(point.x - x - along * dx, point.y - y - along * dy);
+      if (distance <= best) { best = distance; id = edge.id; }
+      x = nextX; y = nextY;
+    }
+  }
+  return id;
+}
+
 // Panning and editing a prompt do not change any connection geometry.
 export default memo(function CanvasConnections({ nodes, edges, view, viewport, visible = true, color = '#9bab91', vertical = false, activeTargetId }: {
   nodes: CanvasNode[]; edges: CanvasDocument['edges']; view: View; viewport: {width:number;height:number}; visible?: boolean; color?: string; vertical?: boolean; activeTargetId?: string;

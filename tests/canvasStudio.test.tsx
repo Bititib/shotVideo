@@ -2220,7 +2220,7 @@ describe('smooth canvas ergonomics & sections', () => {
     expect(screen.queryByRole('menu')).toBeNull();
   });
 
-  it('pans directly on left-drag of blank space, box-selects on Shift+blank-drag, Alt-clones on drag, and Shift-locks axis on card drag', () => {
+  it('pans while Space is held, returns to left-drag selection, Alt-clones and Shift-locks the drag axis', () => {
     const a = { ...newNode('image', { x: 50, y: 60 }), title: '原卡A', src: '/a.png' };
     const b = { ...newNode('text', { x: 420, y: 60 }), title: '原卡B', text: '文本' };
     const board = mount({ ...newDocument(), nodes: [a, b], view: { x: 0, y: 0, zoom: 1 } });
@@ -2231,9 +2231,13 @@ describe('smooth canvas ergonomics & sections', () => {
     fireEvent.pointerUp(stage, { pointerId: 1, clientX: 80, clientY: 90 });
     expect(cardA.className).toContain('is-selected');
 
+    fireEvent.keyDown(window, { key: ' ', code: 'Space' });
+    expect(stage.classList.contains('is-hand')).toBe(true);
     fireEvent.pointerDown(stage, { button: 0, pointerId: 2, clientX: 800, clientY: 500 });
     fireEvent.pointerMove(stage, { pointerId: 2, clientX: 870, clientY: 545 });
     fireEvent.pointerUp(stage, { pointerId: 2, clientX: 870, clientY: 545 });
+    fireEvent.keyUp(window, { key: ' ', code: 'Space' });
+    expect(stage.classList.contains('is-hand')).toBe(false);
     expect(board.current().view).toMatchObject({ x: 70, y: 45, zoom: 1 });
     expect(cardA.className).toContain('is-selected');
 
@@ -2241,9 +2245,11 @@ describe('smooth canvas ergonomics & sections', () => {
     fireEvent.pointerUp(stage, { pointerId: 3, clientX: 800, clientY: 500 });
     expect(cardA.className).not.toContain('is-selected');
 
-    fireEvent.pointerDown(stage, { button: 0, shiftKey: true, pointerId: 4, clientX: 0, clientY: 0 });
-    fireEvent.pointerMove(stage, { shiftKey: true, pointerId: 4, clientX: 900, clientY: 600 });
-    fireEvent.pointerUp(stage, { shiftKey: true, pointerId: 4, clientX: 900, clientY: 600 });
+    fireEvent.pointerDown(stage, { button: 0, pointerId: 4, clientX: 0, clientY: 0 });
+    fireEvent.pointerMove(stage, { pointerId: 4, clientX: 900, clientY: 600 });
+    expect(stage.querySelector('.studio-marquee')).toBeTruthy();
+    fireEvent.pointerUp(stage, { pointerId: 4, clientX: 900, clientY: 600 });
+    expect(board.current().view).toEqual({ x: 70, y: 45, zoom: 1 });
     expect(screen.getByText('2 项已选')).toBeTruthy();
 
     const cardB = screen.getByRole('article', { name: '原卡B' });
@@ -2270,6 +2276,28 @@ describe('smooth canvas ergonomics & sections', () => {
     expect(board.current().nodes[2]).toMatchObject({ x: 150, y: 140 });
     fireEvent.click(screen.getByRole('button', { name: '撤销', exact: true }));
     expect(board.current().nodes).toHaveLength(2);
+  });
+
+  it('leaves shortcut keys to the prompt while editing, including Space, Shift+2 and text selection', () => {
+    const node = { ...newNode('image', { x: 100, y: 140 }), generator: true };
+    const board = mount({ ...newDocument(), nodes: [node] });
+    fireEvent.doubleClick(screen.getByRole('article', { name: node.title }));
+    const input = screen.getByLabelText('你想创作什么？') as HTMLTextAreaElement;
+    const stage = screen.getByLabelText('无限画布编辑区');
+    fireEvent.change(input, { target: { value: '露西 hello' } });
+    const view = board.current().view;
+    for (const key of [
+      { key: ' ', code: 'Space' }, { key: '@', code: 'Digit2', shiftKey: true },
+      { key: 'a', ctrlKey: true }, { key: 'h' }, { key: 't' }, { key: 'Delete' },
+    ]) {
+      expect(fireEvent.keyDown(input, key)).toBe(true);
+      expect(stage.classList.contains('is-hand')).toBe(false);
+      fireEvent.keyUp(input, key);
+    }
+    expect(input.value).toBe('露西 hello');
+    expect(board.current().view).toEqual(view);
+    expect(board.current().nodes.map(n => n.id)).toEqual([node.id]);
+    expect(streamGeneration).not.toHaveBeenCalled();
   });
 
   it('draws a section around cards, recolors/renames it, drags contained cards together, and unframes safely with undo', () => {

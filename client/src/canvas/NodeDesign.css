@@ -251,6 +251,32 @@
 .studio-shell.studio-node-first.studio-redesign .studio-node .studio-port:is(.ready, :hover, :focus-visible) {background: var(--node-accent)}
 .studio-shell.studio-node-first.studio-redesign .studio-node .studio-port.link-valid {background: #6ba765; box-shadow: 0 0 0 6px #81b47c52}
 .studio-shell.studio-node-first.studio-redesign .studio-node .studio-port.link-invalid {background: #ca725c; box-shadow: 0 0 0 6px #ca725c52}
+/* Keep the port and curve on the exact same media edge, including portrait clips. */
+.studio-redesign .studio-node .studio-port > svg {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--node-accent);
+  color: var(--node-accent);
+  background: var(--board-bg);
+  border-radius: 50%;
+  padding: 3px;
+  box-sizing: border-box;
+  opacity: 0;
+  pointer-events: none;
+}
+.studio-redesign .studio-node:is(:hover, .is-selected, :focus-within, [data-phone]) .studio-port:not(.link-valid, .link-invalid) > svg {
+  opacity: 1;
+  pointer-events: auto;
+}
+.studio-redesign .studio-node .studio-port:is(:hover, :focus-visible) > svg {
+  background: var(--board-ink);
+  color: var(--board-bg);
+  border-color: var(--board-ink);
+}
 .studio-shell.studio-node-first.studio-redesign .studio-resize {width: 12px; height: 12px; border: 2px solid var(--node-accent)}
 .studio-shell.studio-node-first.studio-redesign .studio-connections .is-reference {stroke-dasharray: none}
 .studio-shell.studio-node-first.studio-redesign .studio-connections :is(.is-reference,.is-dashed) {stroke: var(--node-line); stroke-width: 1.7}
