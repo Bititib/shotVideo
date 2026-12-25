@@ -34,18 +34,68 @@ async function checkImage(file:string,key?:string) {
 }
 
 type Row = {id:number;user_id:number;result_url:string;metadata:string};
+const recordIdCache = new Map<string, { id: number | null; expires: number }>();
+
+function candidateImageResultUrls(resource: string): string[] {
+  const urls = [resource, '/api' + resource];
+  const rawBase = process.env.BACKEND_URL;
+  if (rawBase) {
+    try {
+      const origin = new URL(rawBase).origin;
+      urls.push(origin + resource, origin + '/api' + resource);
+    } catch { /* ignore invalid BACKEND_URL */ }
+  }
+  return urls;
+}
+
+function rowMatchesImageResource(row: Row, resource: string): boolean {
+  let m: any;
+  try { m = JSON.parse(row.metadata || '{}'); } catch { return false; }
+  return [row.result_url, m.imageUrl, ...(Array.isArray(m.imageUrls) ? m.imageUrls : [])]
+    .some(url => typeof url === 'string' && uploadPath(url) === resource);
+}
+
+function setRecordCache(resource: string, id: number | null, ttlMs: number) {
+  if (recordIdCache.size >= 2000 && !recordIdCache.has(resource)) {
+    const oldest = recordIdCache.keys().next().value;
+    if (oldest !== undefined) recordIdCache.delete(oldest);
+  }
+  recordIdCache.set(resource, { id, expires: Date.now() + ttlMs });
+}
+
 function record(resource:string) {
   // New generated filenames encode the record ID. Avoid scanning large metadata on normal R2 reads.
   const id = path.basename(resource).match(/^(?:web|spec)_image_(\d+)_/)?.[1];
   const query = "SELECT id,user_id,result_url,metadata FROM contents WHERE type='image' AND status='completed' AND ";
-  const rows = (id ? sqlite.prepare(query+'id=?').all(Number(id)) :
-    sqlite.prepare(query+'(instr(result_url,?) OR instr(metadata,?))').all(path.basename(resource),path.basename(resource))) as Row[];
-  const matches = rows.filter(row=>{
-    let m; try { m=JSON.parse(row.metadata || '{}'); } catch { return false; }
-    return [row.result_url,m.imageUrl,...(Array.isArray(m.imageUrls)?m.imageUrls:[])]
-      .some(url=>typeof url==='string' && uploadPath(url)===resource);
-  });
-  return matches.length===1 ? matches[0] : undefined;
+  if (id) {
+    const rows = sqlite.prepare(query + 'id=?').all(Number(id)) as Row[];
+    const matches = rows.filter(row => rowMatchesImageResource(row, resource));
+    return matches.length === 1 ? matches[0] : undefined;
+  }
+
+  // Fast path: indexed exact match on result_url avoids scanning 1GB+ metadata blobs.
+  const candidates = candidateImageResultUrls(resource);
+  const placeholders = candidates.map(() => '?').join(',');
+  const byUrl = sqlite.prepare(query + `result_url IN (${placeholders})`).all(...candidates) as Row[];
+  const urlMatches = byUrl.filter(row => rowMatchesImageResource(row, resource));
+  if (urlMatches.length === 1) return urlMatches[0];
+  if (urlMatches.length > 1) return undefined;
+
+  // Bounded cache for legacy multi-image filenames only stored inside metadata.
+  const cached = recordIdCache.get(resource);
+  if (cached && cached.expires > Date.now()) {
+    if (cached.id === null) return undefined;
+    const row = sqlite.prepare(query + 'id=?').get(cached.id) as Row | undefined;
+    if (row && rowMatchesImageResource(row, resource)) return row;
+    recordIdCache.delete(resource);
+  }
+
+  const basename = path.basename(resource);
+  const rows = sqlite.prepare(query + '(instr(result_url,?) OR instr(metadata,?))').all(basename, basename) as Row[];
+  const matches = rows.filter(row => rowMatchesImageResource(row, resource));
+  const matched = matches.length === 1 ? matches[0] : undefined;
+  setRecordCache(resource, matched ? matched.id : null, matched ? 10 * 60_000 : 5 * 60_000);
+  return matched;
 }
 
 async function originalImage(row:Row,resource:string,file:string) {
@@ -158,7 +208,8 @@ async function restore(resource:string,target:string,skipPublic:boolean) {
       const original=row || record(resource);
       if (original && await originalImage(original,resource,tmp)) {
         await checkImage(tmp,key);
-        const latest=record(resource);
+        const latest = sqlite.prepare("SELECT id,user_id,result_url,metadata FROM contents WHERE id=? AND type='image' AND status='completed'")
+          .get(original.id) as Row | undefined;
         if (latest?.id===original.id && latest.user_id===original.user_id && latest.metadata===original.metadata) source=tmp;
       }
     }
@@ -181,9 +232,11 @@ export async function ensureHistoryImage(resource:string,skipPublic=false) {
     try { await restore(resource,target,skipPublic); }
     catch (error) {
       if (failed.size>=500) failed.delete(failed.keys().next().value!);
-      failed.set(resource,Date.now()+30000);
+      const reason = error instanceof Error && /^(Low disk|No image record|No verified image|Image checksum mismatch)$/.test(error.message) ? error.message : 'read failure';
+      const cooldownMs = reason === 'No verified image' || reason === 'No image record' ? 10 * 60_000 : 60_000;
+      failed.set(resource,Date.now()+cooldownMs);
       console.warn('[history-image] original unavailable',path.basename(resource).match(/^(?:web|spec)_image_(\d+)_/)?.[1] || createHash('sha256').update(resource).digest('hex').slice(0,12),
-        error instanceof Error && /^(Low disk|No image record|No verified image|Image checksum mismatch)$/.test(error.message)?error.message:'read failure');
+        reason);
       throw Error('图片原件暂不可用，请稍后重试');
     } finally {
       pending.delete(resource);
