@@ -604,6 +604,7 @@ export async function initDatabase() {
     CREATE INDEX IF NOT EXISTS idx_contents_model_created ON contents(model_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_contents_created ON contents(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_contents_result_url ON contents(result_url);
+    CREATE INDEX IF NOT EXISTS idx_contents_status ON contents(status);
     CREATE INDEX IF NOT EXISTS idx_model_feedbacks_user ON model_feedbacks(user_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_model_feedbacks_status ON model_feedbacks(status, created_at);
     CREATE INDEX IF NOT EXISTS idx_model_feedbacks_model ON model_feedbacks(model_id, created_at);

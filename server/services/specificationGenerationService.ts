@@ -59,7 +59,7 @@ import type { PricingSnapshot } from './pricingService.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Request, Response } from 'express';
-import { eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { db, sqlite } from '../db/index.js';
 import { contents, models, apiLogs } from '../db/schema.js';
 import { ContentService, publicZhiyingDiagnostic } from './contentService.js';
@@ -1600,9 +1600,11 @@ async function recoverImages(id: number) {
   holdForReview(id, '图片原任务超过 2 小时仍未完成，请勿重复提交', 'query');
 }
 
+let legacyMjRepaired = false;
+
 /** Repair only the identifiable old crop when its original local file still exists. */
 export function restoreLegacyMjCompletedImages(): number {
-  const rows = sqlite.prepare("SELECT id,metadata FROM contents WHERE type='image' AND status='completed' AND CASE WHEN json_valid(metadata) THEN json_array_length(metadata,'$.nativeImageBatch.sourceUrls')=1 AND json_array_length(metadata,'$.nativeImageBatch.jobs')=4 END").all() as { id: number; metadata: string }[];
+  const rows = sqlite.prepare("SELECT id,metadata FROM contents WHERE type='image' AND status='completed' AND instr(metadata,'nativeImageBatch')>0 AND CASE WHEN json_valid(metadata) THEN json_array_length(metadata,'$.nativeImageBatch.sourceUrls')=1 AND json_array_length(metadata,'$.nativeImageBatch.jobs')=4 END").all() as { id: number; metadata: string }[];
   let restored = 0;
   for (const row of rows) {
     const meta = JSON.parse(row.metadata), batch = meta.nativeImageBatch as MjImageBatch;
@@ -1774,9 +1776,17 @@ async function recoverYinheReceipt(id: number) {
   }).immediate();
   await pollVideo(id,channel,result.id,() => {});
 }
-export function resumeSpecificationTasks() {
-  restoreLegacyMjCompletedImages();
-  for (const row of db.select().from(contents).where(inArray(contents.status, ['processing', 'queued', 'review'])).all()) {
+export function resumeSpecificationTasks(onlyContentId?: number) {
+  if (onlyContentId !== undefined) {
+    if (active.has(onlyContentId)) return;
+  } else if (!legacyMjRepaired) {
+    legacyMjRepaired = true;
+    restoreLegacyMjCompletedImages();
+  }
+  const pendingRows = onlyContentId !== undefined
+    ? db.select().from(contents).where(and(eq(contents.id, onlyContentId), inArray(contents.status, ['processing', 'queued', 'review']))).all()
+    : db.select().from(contents).where(inArray(contents.status, ['processing', 'queued', 'review'])).all();
+  for (const row of pendingRows) {
     let meta: any; try { meta = JSON.parse(row.metadata || '{}'); } catch { continue; }
     if (!meta.managedSpecification || active.has(row.id)) continue;
     if (Number(meta.funAiResumeAt || 0) > Date.now()) continue;

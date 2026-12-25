@@ -33,11 +33,12 @@ try {
 sqlite.pragma('foreign_keys = ON');
 ensureUserModelTables(sqlite);
 
-// 补充 result_url 索引，避免 /uploads 鉴权与历史图恢复触发 1GB+ contents 全表扫描
+// 补充 result_url / status 索引，避免 /uploads 鉴权、历史图恢复与任务轮询触发 1GB+ contents 全表扫描
 try {
   const hasContents = sqlite.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='contents'").get();
   if (hasContents) {
     sqlite.exec('CREATE INDEX IF NOT EXISTS idx_contents_result_url ON contents(result_url)');
+    sqlite.exec('CREATE INDEX IF NOT EXISTS idx_contents_status ON contents(status)');
   }
 } catch (e) {}
 

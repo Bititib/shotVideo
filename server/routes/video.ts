@@ -3685,8 +3685,9 @@ export function resumePollForTask(contentId: number, record: any): Promise<void>
   if (hayaLiveRequests.has(contentId) || zonghengLiveRequests.has(contentId)) return Promise.resolve();
   record = readVideoRecoveryState(contentId);
   if (!record || !['processing', 'queued', 'review'].includes(record.status)) return Promise.resolve();
-  if (videoSubmissionPending(contentId, JSON.parse(record.metadata || '{}'))) return Promise.resolve();
-  if (JSON.parse(record.metadata || '{}').managedSpecification) { resumeSpecificationTasks(); return Promise.resolve(); }
+  const recordMeta = JSON.parse(record.metadata || '{}');
+  if (videoSubmissionPending(contentId, recordMeta)) return Promise.resolve();
+  if (recordMeta.managedSpecification) { resumeSpecificationTasks(contentId); return Promise.resolve(); }
   // A queue job becomes "processing" before its POST returns a task ID.
   // Browser detail polling must not fail/refund that in-flight submission.
   // The queue owner starts polling once it has persisted the upstream ID.
