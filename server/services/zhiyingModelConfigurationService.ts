@@ -6,7 +6,7 @@ import { channels, models } from '../db/schema.js';
 import { allowsDuration, type ModelInputLimits } from '../../shared/modelRouting.js';
 import { isZhiyingVideoModel } from '../../shared/zhiyingVideo.js';
 import type { ZhiyingCatalogOption, ZhiyingModelConfiguration, ZhiyingModelDraft } from '../../shared/zhiyingModelConfiguration.js';
-import { assertZhiyingCatalogCompatibility, fetchZhiyingVideoModels } from './zhiyingCatalogService.js';
+import { fetchZhiyingVideoModels } from './zhiyingCatalogService.js';
 import { zhiyingCatalogProfile } from './zhiyingCatalogProfile.js';
 import { getModelSpecification, getModelSpecifications, saveModelSpecification, validateLimits } from './modelRoutingService.js';
 import { resolveApiModelId, validatePublicModelName } from './publicModelNameService.js';
@@ -48,18 +48,7 @@ export async function listZhiyingCatalogOptions(channelId: number): Promise<{ op
       return { id, profile: zhiyingCatalogProfile(rows[0]) };
     } catch (error) { return { id, reason: (error as Error).message }; }
   });
-  const warnings = [...catalog.warnings];
-  for (const binding of zhiyingBindings(sqlite).filter(b => b.channelId === channelId)) {
-    const option = options.find(o => o.id === binding.upstreamModel);
-    if (!option) continue; // Missing entries are marked beside their saved bindings.
-    try {
-      if (!option.profile) throw new Error(option.reason);
-      assertZhiyingCatalogCompatibility(option.profile, binding.profile);
-    } catch (err) {
-      warnings.push(binding.modelId + ' → ' + binding.upstreamModel + '，' + (err as Error).message);
-    }
-  }
-  return { options, warnings };
+  return { options, warnings: catalog.warnings };
 }
 function checkDraft(draft: ZhiyingModelDraft) {
   if (!draft || typeof draft.modelId !== 'string' || !/^Lx-[A-Za-z0-9][A-Za-z0-9._-]{0,115}$/.test(draft.modelId)
@@ -87,9 +76,6 @@ async function checkedProfile(channelId: number, draft: ZhiyingModelDraft) {
   if (!option?.profile) throw fail(option?.reason || '当前 Key 可用目录未返回该上游模型', 409);
   checkSubset(draft.limits, option.profile.limits);
   const upstream = option.profile;
-  if (upstream.adaptiveRequiresVideo && draft.limits.ratios.includes('adaptive')
-    && (!draft.limits.maxVideos || draft.limits.maxReferences! <= draft.limits.minImages))
-    throw fail('自适应画幅需要参考视频，请允许至少一段视频并预留素材名额，或移除 adaptive');
   if (draft.expectedPath !== undefined && draft.expectedPath !== upstream.transport?.createPath)
     throw fail('上游接口已变更，请重新读取目录并选择型号', 409);
   const max = draft.promptMax === undefined ? upstream.promptMax : draft.promptMax;

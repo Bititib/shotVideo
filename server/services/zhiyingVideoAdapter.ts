@@ -226,12 +226,6 @@ export async function prepareZhiyingVideo(channel: Channel, request: Request, op
         if (profile?.totalBytes && totalBytes > profile.totalBytes) throw new Error('参考素材合计大小超过该型号上限');
         const formats = kind === 'audio' ? profile?.audioFormats : kind === 'video' ? profile?.videoFormats : profile?.imageFormats;
         if (formats && !formats.includes(extensions[mime])) throw new Error('此型号要求参考素材格式为 ' + formats.join(' / '));
-        if (kind === 'image' && profile?.imageMaxPixels) {
-          const { default: sharp } = await import('sharp');
-          const { width, height } = await sharp(bytes).metadata();
-          if (!width || !height || width * height > profile.imageMaxPixels)
-            throw new Error('参考图片像素数须可读取且不能超过 ' + profile.imageMaxPixels);
-        }
         if (kind === 'audio' && (profile?.audioDurationMin || profile?.audioDurationMax || profile?.audioDurationTotalMax)
           || kind === 'video' && ((profile?.videoDurationTotal ?? model === 'sd-2.5-fullblood') || profile?.videoDurationMin !== undefined || profile?.videoDurationMax !== undefined || profile?.videoDurationTotalMax !== undefined) || kind !== 'image' && profile?.avDurationMax) {
           // Probe the bytes being uploaded, never a second fetch of a possibly changed URL.

@@ -1,6 +1,6 @@
 import PanelModelActions from './PanelModelActions';
 import { useEffect, useState } from 'react';
-import { allowsDuration, defaultRoutingLimits } from '../../../shared/modelRouting';
+import { defaultRoutingLimits } from '../../../shared/modelRouting';
 import { zhiyingVideoDisplayName } from '../../../shared/zhiyingVideo';
 import type { ZhiyingCatalogOption, ZhiyingModelConfiguration, ZhiyingModelDraft } from '../../../shared/zhiyingModelConfiguration';
 import { adminApi } from '../api/admin';
@@ -76,32 +76,20 @@ export default function ZhiyingModelConfigurationPanel({ channelId, onClose, onS
   const changeLimits = (changes: Partial<typeof limits>) => update({ limits: { ...limits, ...changes } });
   const disabled = busy || selected?.editable === false;
   const profile = options.find(row => row.id === draft.upstreamModel)?.profile;
-  function useProfile(id: string, all = false) {
+  function useProfile(id: string) {
     const profile = options.find(row => row.id === id)?.profile;
     const next = profile && structuredClone(profile.limits);
-    let promptMax = profile?.promptMax;
-    if (selected && next && !all) {
-      const previous = selected.limits;
-      // A changed catalog must not expand the sale spec at its existing price.
-      next.resolutions = previous.resolutions.filter(r => next.resolutions.includes(r));
-      next.ratios = previous.ratios.filter(r => next.ratios.includes(r));
-      const values = next.duration.values.filter(n => allowsDuration(previous.duration, n));
-      next.duration = { ...next.duration, values, min: values[0] ?? 0, max: values.at(-1) ?? 0 };
-      next.defaultSeconds = values.includes(previous.defaultSeconds!) ? previous.defaultSeconds
-        : values.includes(next.defaultSeconds!) ? next.defaultSeconds : values[0];
-      next.minImages = previous.minImages;
+    if (selected?.upstreamModel === 'seedance-2.6-line1' && id === 'seedance-2.6-line1-full' && next) {
+      // Do not silently sell higher resolutions at the existing 720p price.
+      next.resolutions = selected.limits.resolutions.filter(r => next.resolutions.includes(r));
       for (const key of ['maxImages','maxVideos','maxAudios','maxReferences'] as const)
-        next[key] = Math.min(previous[key] ?? Infinity, next[key] ?? Infinity);
-      if (selected.promptMax && promptMax) promptMax = Math.min(selected.promptMax, promptMax);
+        next[key] = Math.min(selected.limits[key] ?? Infinity, next[key] ?? Infinity);
     }
-    const expectedPath = selected?.upstreamModel === id && draft.upstreamModel === id
-      ? draft.expectedPath : profile?.transport?.createPath;
-    update({ upstreamModel: id, promptMax, expectedPath,
+    update({ upstreamModel: id, promptMax: profile?.promptMax, expectedPath: profile?.transport?.createPath,
       ...(next ? { limits: next } : {}) });
   }
   const selectableCount = options.filter(row => row.profile).length;
-  const noOverlap = selected && profile && (!limits.resolutions.length || !limits.ratios.length || !limits.duration.values.length);
-  const incomplete = !loaded || !draft.modelId.trim() || !draft.upstreamModel.trim() || Boolean(noOverlap);
+  const incomplete = !loaded || !draft.modelId.trim() || !draft.upstreamModel.trim();
   return <AdminDrawer modal panelClassName="v6k-model-dialog" title="智赢 · 模型与参数" blocked={busy} onClose={() => navigate({ close: true })}>
     <div className="v6k-workspace">
       <aside className="v6k-model-sidebar" aria-label="模型选择">
@@ -111,8 +99,6 @@ export default function ZhiyingModelConfigurationPanel({ channelId, onClose, onS
         <div className="v6k-model-list">{rows.map(row => <button key={row.modelId} className="v6k-model-list-item" disabled={busy}
           aria-current={selected?.modelId === row.modelId} onClick={() => navigate({ row })}>
           <strong>{zhiyingVideoDisplayName(row.modelId) || row.modelId}</strong><small>{row.upstreamModel}</small>
-          {!catalogLoading && !catalogError && !options.some(o => o.id === row.upstreamModel && o.profile) &&
-            <small className="text-amber-700">当前目录不可用</small>}
         </button>)}</div>
       </aside>
       <div className="min-w-0 overflow-y-auto p-6 space-y-5">
@@ -155,13 +141,8 @@ export default function ZhiyingModelConfigurationPanel({ channelId, onClose, onS
             {draft.upstreamModel && !options.some(row => row.id === draft.upstreamModel) && <option value={draft.upstreamModel}>{draft.upstreamModel}（当前目录不可用）</option>}
             {options.map(row => <option key={row.id} value={row.id} disabled={!row.profile}>{row.id}{row.reason ? ' · ' + row.reason : ''}</option>)}
           </select></label>}
-          {selected && profile && <div className="space-y-2 text-sm">
-            {selected.upstreamModel !== draft.upstreamModel && <p>换线默认保留双方兼容的规格。请核对清晰度、比例、时长和素材上限，本站售价不变，历史任务仍使用原线路。</p>}
-            {noOverlap && <p role="alert">清晰度、比例或时长没有交集，请手动填写或载入新规格后核对售价。</p>}
-            <p>上游支持 {profile.limits.resolutions.join(' / ')}，比例 {profile.limits.ratios.join(' / ')}，图片、视频、音频分别最多 {profile.limits.maxImages}、{profile.limits.maxVideos}、{profile.limits.maxAudios} 项。</p>
-            <button type="button" className="v6k-button" onClick={() => useProfile(draft.upstreamModel)}>保留兼容规格</button>
-            <button type="button" className="v6k-button" onClick={() => useProfile(draft.upstreamModel, true)}>载入上游全部规格</button>
-          </div>}
+          {selected?.upstreamModel === 'seedance-2.6-line1' && draft.upstreamModel === 'seedance-2.6-line1-full' &&
+            <p>已保留原有清晰度范围。新专线的素材合计最多 30 项，视频和音频每段至少 2 秒。请核对上游成本和本站售价后保存，历史任务仍使用原线路。</p>}
           <>
             {profile ? <div className="space-y-2 text-sm">
               {profile.transport && <div className="break-all rounded-lg border p-3">
@@ -177,9 +158,6 @@ export default function ZhiyingModelConfigurationPanel({ channelId, onClose, onS
                 min={profile.promptMin ?? 1} max={profile.localPromptLimit ? 1000000 : profile.promptMax}
                 value={draft.promptMax ?? profile.promptMax} onChange={e => update({ promptMax: e.target.value ? Number(e.target.value) : undefined })} /></label>
               {profile.promptMin && profile.promptMin > 1 && <p>提示词至少 {profile.promptMin} 字符</p>}
-              {profile.adaptiveRequiresVideo && <p>自适应画幅（adaptive）需要至少一段参考视频。</p>}
-              {profile.videoDurationMin && <p>参考视频每段至少 {profile.videoDurationMin} 秒</p>}
-              {profile.audioDurationMin && <p>参考音频每段至少 {profile.audioDurationMin} 秒</p>}
               {profile.avDurationMax && <p>参考音视频合计最多 {profile.avDurationMax} 秒</p>}
               {profile.videoDurationTotalMax && <p>参考视频合计最多 {profile.videoDurationTotalMax} 秒</p>}
               {profile.audioDurationTotalMax && <p>参考音频合计最多 {profile.audioDurationTotalMax} 秒</p>}

@@ -32,31 +32,10 @@ it('keeps the public 720p selection when explicitly replacing the missing 2.6 li
   await screen.findByRole('option',{name:upstreamModel});
   expect(api.save).not.toHaveBeenCalled();
   fireEvent.change(screen.getByLabelText('智赢上游型号'),{target:{value:upstreamModel}});
-  expect(screen.getByText(/换线默认保留双方兼容的规格/)).toBeVisible();
+  expect(screen.getByText(/已保留原有清晰度范围/)).toBeVisible();
   fireEvent.click(screen.getByText('校验并保存'));
   await waitFor(()=>expect(api.save).toHaveBeenCalledWith(4,expect.objectContaining({modelId,upstreamModel,
     expectedPath:transport.createPath, limits:expect.objectContaining({resolutions:['720p'],maxReferences:30})}),'old'));
-});
-
-it('keeps compatible limits on any replacement and only expands them on explicit selection', async () => {
-  const old = { modelId:'Lx-Happywan-rush', upstreamModel:'happywan-rush', version:'v1', editable:true, enabled:true,
-    routeEnabled:true, promptMax:12000, limits:{...limits, resolutions:['720p','1080p'],ratios:['16:9','auto'],maxImages:6} };
-  const replacement = { ...limits, resolutions:['480p','720p','1080p'], ratios:['16:9','adaptive'], maxImages:50,
-    defaultSeconds:45, duration:{...limits.duration, values:[5,10,45],max:45} };
-  api.list.mockResolvedValue([old]);
-  api.catalog.mockResolvedValue({options:[{id:'happywan-prime',profile:{adaptiveRequiresVideo:true,limits:replacement,promptMax:25000}}],warnings:[]});
-  render(<ZhiyingModelConfigurationPanel channelId={4} onClose={vi.fn()} onSaved={vi.fn()} />);
-  fireEvent.click(await screen.findByText(old.modelId));
-  fireEvent.change(screen.getByLabelText('智赢上游型号'),{target:{value:'happywan-prime'}});
-  expect(screen.getByText(/自适应画幅.*参考视频/)).toBeVisible();
-  expect(screen.getByLabelText('默认时长')).toHaveValue(5);
-  expect(screen.getByLabelText('图片上限')).toHaveValue(6);
-  expect(screen.getByLabelText('比例（逗号分隔）')).toHaveValue('16:9');
-  expect(screen.getByLabelText('清晰度（逗号分隔）')).toHaveValue('720p,1080p');
-  fireEvent.click(screen.getByText('载入上游全部规格'));
-  expect(screen.getByLabelText('图片上限')).toHaveValue(50);
-  expect(screen.getByLabelText('比例（逗号分隔）')).toHaveValue('16:9,adaptive');
-  expect(api.save).not.toHaveBeenCalled();
 });
 
 it('keeps lengthy catalog diagnostics collapsed with the video selection and add form available', async () => {

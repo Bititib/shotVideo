@@ -45,22 +45,18 @@ beforeEach(async () => {
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
-async function sendOrder(body: Record<string, unknown> = {}, catalogRow: Record<string, unknown> = documented ?? (mode === 'manual' ? manualCatalogRow : {id:model, media_type:'video', status:'available'})) {
+async function sendOrder(body: Record<string, unknown> = {}) {
   const req: any = { userId:1, headers:{}, protocol:'https', get:()=>'app.test', body:{model,prompt:'雨过天晴',seconds:7,...body} };
   const res: any = { setHeader:vi.fn(),flushHeaders:vi.fn(),write:vi.fn(),end:vi.fn(),status:vi.fn().mockReturnThis(),json:vi.fn() };
-  const wire = globalThis.fetch;
-  vi.stubGlobal('fetch', (url: string, init: RequestInit) => url === ZHIYING_BASE_URL + '/v1/models'
-    ? Promise.resolve(Response.json({data:[catalogRow]})) : wire(url, init));
-  try { await handleSpecificationGeneration(req,res,'video'); }
-  finally { vi.stubGlobal('fetch', wire); }
+  await handleSpecificationGeneration(req,res,'video');
   return res;
 }
-async function loseFirstReceipt(catalogRow?: Record<string, unknown>) {
+async function loseFirstReceipt() {
   vi.stubGlobal('fetch', vi.fn(async (_url, init: RequestInit) => {
     sent.push({key:new Headers(init.headers).get('Idempotency-Key'),body:String(init.body)});
     throw new TypeError('socket reset after request');
   }));
-  await sendOrder({}, catalogRow);
+  await sendOrder();
   expect(sent).toHaveLength(1);
   expect(balance()).toBe(98);
   expect(meta()).toMatchObject({zhiyingOrder:true, requiresReview:true, videoSubmissionState:'unknown', zhiyingKey:sent[0].key});
@@ -168,7 +164,7 @@ if (mode === 'manual') {
       limits:zhiyingCatalogProfile(row).limits},config.version);
     const post=vi.fn(async()=>new Response('<html>Not found</html>',{status:404,headers:{'x-request-id':'req_missing'}}));
     vi.stubGlobal('fetch',post);
-    await sendOrder({}, row);
+    await sendOrder();
     expect(post).toHaveBeenCalledOnce();
     expect(meta()).toMatchObject({requiresReview:true,zhiyingReplayStopped:true,videoSubmissionState:'unknown',
       zhiyingTransport:{createPath:row.create_endpoint}});
@@ -226,7 +222,7 @@ if (mode === 'manual') {
         promptMax:undefined,expectedPath:catalog.create_endpoint,limits:zhiyingCatalogProfile(catalog).limits},config.version);
     };
     await setRoute(row);
-    await loseFirstReceipt(row);
+    await loseFirstReceipt();
     expect(meta()).toMatchObject({zhiyingTransport:{createPath:row.create_endpoint},zhiyingReplayStopped:true});
     if (accepted) storeAcceptedOriginal();
     await setRoute(manualCatalogRow);

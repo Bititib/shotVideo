@@ -48,11 +48,9 @@ export function zhiyingVideoSpec(id: ZhiyingVideoModel) {
   return { ...products[id], defaultDuration, limits };
 }
 
-export function validateZhiyingVideoInput(model: string, prompt: string, input: RoutingInput, profile?: { limits: ModelInputLimits; promptMax: number; promptMin?: number; adaptiveRequiresVideo?: boolean }): string[] {
+export function validateZhiyingVideoInput(model: string, prompt: string, input: RoutingInput, profile?: { limits: ModelInputLimits; promptMax: number; promptMin?: number }): string[] {
   const { limits, promptMax } = profile ?? zhiyingVideoSpec(model as ZhiyingVideoModel);
   const reasons = routingMismatches(limits, input, 'video');
-  if (profile?.adaptiveRequiresVideo && input.ratio === 'adaptive' && !input.videos)
-    reasons.push('自适应画幅需要至少一段参考视频，请添加视频或选择固定比例');
   if (!prompt.trim()) reasons.push('请输入视频描述');
   if (profile?.promptMin && Array.from(prompt.trim()).length < profile.promptMin) reasons.push('提示词至少 ' + profile.promptMin + ' 个字符');
   if (Array.from(prompt).length > promptMax) reasons.push(`${model} 提示词最多 ${promptMax} 个字符`);

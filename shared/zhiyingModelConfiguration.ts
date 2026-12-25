@@ -22,8 +22,6 @@ export type ZhiyingModelProfile = {
   audioFormats?: string[];
   imageFormats?: string[];
   supportsAudioSwitch?: boolean;
-  adaptiveRequiresVideo?: boolean;
-  imageMaxPixels?: number;
   distinctReferences?: boolean;
   videoDurationTotal: boolean;
   fileMaxBytes: { image: number; video: number; audio: number };
