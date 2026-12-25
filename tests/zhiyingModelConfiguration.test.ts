@@ -1,5 +1,5 @@
 import { zhiyingCatalogProfile } from '../server/services/zhiyingCatalogProfile.js';
-import { decemberRows } from './helpers/zhiyingDecemberModels.js';
+import { decemberRows, primeRow } from './helpers/zhiyingDecemberModels.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sqlite } from '../server/db/index.js';
 import { ChannelService } from '../server/services/channelService.js';
@@ -51,8 +51,11 @@ it('does not accept undocumented resolution/ratio tokens or conflicting endpoint
       expect((await listZhiyingCatalogOptions(channelId)).options[0].profile).toBeUndefined();
     }
   }
-  catalog = { data: [{ ...novemberZhiyingRows[1], id: 'unknown-video' }] };
-  expect((await listZhiyingCatalogOptions(channelId)).options[0].reason).toContain('尚未适配');
+  const next = { ...novemberZhiyingRows[1], id: 'unknown-video' };
+  catalog = { data: [next] };
+  expect((await listZhiyingCatalogOptions(channelId)).options[0].profile?.limits.ratios).toContain('adaptive');
+  catalog = { data: [{ ...next, reference_input_types:['https_url'] }] };
+  expect((await listZhiyingCatalogOptions(channelId)).options[0].reason).toContain('文件 ID');
 });
 
 it.each(documentedZhiyingRows)('registers documented $id without an endpoint field, preserving its own limits and upstream mapping', async row => {
@@ -210,6 +213,20 @@ it('preserves a manual draft validation failure without creating a model or over
   expect(sqlite.prepare('SELECT model_id FROM models WHERE model_id=?').get('Lx-Manual')).toBeUndefined();
 });
 
+it('checks the actual file ID cap and Prime video requirement without conflating auto and adaptive',async()=>{
+  const profile = zhiyingCatalogProfile(primeRow);
+  expect(profile).toMatchObject({ adaptiveRequiresVideo:true, supportsAudioSwitch:true, videoDurationMin:2,
+    audioDurationMin:2, videoDurationTotalMax:30, audioDurationTotalMax:30,
+    fileMaxBytes:{ image:29999999, video:33554432, audio:15000000 }, imageMaxPixels:36000000 });
+  catalog={data:[primeRow]};
+  const draft={...manualDraft(),upstreamModel:primeRow.id,limits:{...profile.limits,maxVideos:0}};
+  await expect(saveZhiyingModelConfiguration(channelId,draft,null)).rejects.toThrow('自适应画幅需要参考视频');
+  expect(zhiyingBindings(sqlite)).toHaveLength(0);
+  expect(zhiyingCatalogProfile({...primeRow,id:'future',aspect_ratios:['adaptive','auto','16:9'],
+    reference_file_max_bytes:200000000, resolutions:{'2k':{durations:[45]}}, default_resolution:'2k'}))
+    .toMatchObject({limits:{ratios:['16:9','adaptive','auto'],resolutions:['2k']},fileMaxBytes:{video:33554432}});
+});
+
 it.each(decemberRows)('previews and revalidates $id against the actual catalog without a paid request', async row => {
   catalog = {data:[row]};
   const profile = (await listZhiyingCatalogOptions(channelId)).options[0].profile!;
@@ -233,6 +250,7 @@ it('allows a local prompt cap only within a fresh authorized protocol and pauses
   catalog={data:[{...row,prompt_max:100}]};
   await expect(previewZhiyingModelRequest(channelId,draft)).rejects.toThrow(/上游/);
   catalog={data:[{...row,create_endpoint:'/v1/new-line/generations',status_endpoint:'/v1/new-line/generations/{task_id}'}]};
+  expect((await listZhiyingCatalogOptions(channelId)).warnings.join(' ')).toContain('上游接口或查询间隔已变更');
   await expect(previewZhiyingModelRequest(channelId,draft)).rejects.toThrow(/接口已变更/);
   expect((await ChannelService.syncModels(channelId)).models).not.toContain(draft.modelId);
   expect(zhiyingBindings(sqlite)[0].profile.transport?.createPath).toBe('/v1/generations');

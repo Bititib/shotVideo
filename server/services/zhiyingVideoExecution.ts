@@ -2,23 +2,53 @@ import { createHash } from 'node:crypto';
 import type { RouteCandidate } from './modelRoutingService.js';
 import { publicApiErrorReason } from './publicApiDiagnostics.js';
 import { isConfiguredZhiyingModel as isZhiyingVideoModel, configuredZhiyingProfile } from './zhiyingModelRegistry.js';
+import { isZhiyingVideoModel as isBuiltin } from '../../shared/zhiyingVideo.js';
+import { zhiyingCatalogProfile } from './zhiyingCatalogProfile.js';
+import { zhiyingTransport } from './zhiyingTransport.js';
+import { fetchZhiyingVideoModels, assertZhiyingCatalogCompatibility } from './zhiyingCatalogService.js';
 
-// The legacy 2.6 line disappeared from the live catalog. Check new work only.
-// Never redirect a saved order (or its idempotency key) to the full-parameter line.
-export async function checkZhiyingLegacyLine(candidates: RouteCandidate[]) {
-  for (const { channel, route } of candidates) {
-    if (channel.type !== 'zhiying' || route.upstreamModel !== 'seedance-2.6-line1') continue;
-    const { fetchZhiyingVideoModels } = await import('./zhiyingCatalogService.js');
-    const { available, rows } = await fetchZhiyingVideoModels(channel, true).catch(error => {
+// Share concurrent reads only. Never reuse a prior quote's directory when dispatching a batch.
+const reading = new Map<string, ReturnType<typeof fetchZhiyingVideoModels>>();
+function currentCatalog(channel: RouteCandidate['channel']) {
+  const key = channel.id + ':' + zhiyingCredentialFingerprint(channel);
+  let pending = reading.get(key);
+  if (!pending) {
+    pending = fetchZhiyingVideoModels(channel, true).finally(() => reading.delete(key));
+    reading.set(key, pending);
+  }
+  return pending;
+}
+
+// New work only. Recovery always uses the original receipt and transport snapshot.
+export async function checkZhiyingRoutes(candidates: RouteCandidate[]) {
+  if (!candidates.length) return candidates;
+  const results = await Promise.allSettled(candidates.map(async ({channel, route}) => {
+    if (channel.type !== 'zhiying') return;
+    const { available, rows } = await currentCatalog(channel).catch(error => {
       const reason = publicApiErrorReason(error.message, [route.upstreamModel, channel.name, '智赢'].filter(Boolean));
       throw Object.assign(new Error('读取视频型号目录失败，本次未提交生成。' + reason), { status: 502 });
     });
     const matches = rows.filter(row => row.id === route.upstreamModel);
     const saved = configuredZhiyingProfile(route.executionModel, channel.id, route.upstreamModel);
-    if (!available.includes(route.upstreamModel) || matches.length !== 1 || !saved?.transport
-      || matches[0].create_endpoint !== saved.transport.createPath || matches[0].status_endpoint !== saved.transport.queryPath)
-      throw Object.assign(new Error('当前目录已无法确认该视频专线，请联系管理员重新选择上游型号。本次未提交生成。'), { status: 503 });
+    const unavailable = (reason: string) => Object.assign(new Error('当前目录已无法确认该视频专线，' + reason + '。请联系管理员核对配置，本次未提交生成。'), { status: 503 });
+    if (!available.includes(route.upstreamModel)) throw unavailable('原型号未列入可用视频目录');
+    if (matches.length !== 1) throw unavailable('目录返回重复型号');
+    if (!saved) throw unavailable('本站映射已变更');
+    const row = matches[0];
+    try {
+      if (isBuiltin(route.executionModel)) {
+        // The original two sync-only products can have sparse rows and use only the unified API.
+        if (zhiyingTransport(row.create_endpoint, row.status_endpoint, row.content_endpoint).createPath !== '/v1/generations')
+          throw new Error('原接口已变更');
+      } else assertZhiyingCatalogCompatibility(zhiyingCatalogProfile(row), saved);
+    } catch { throw unavailable('当前接口或参数与已保存的规格不兼容'); }
+  }));
+  const valid = candidates.filter((_, i) => results[i].status === 'fulfilled');
+  if (!valid.length) {
+    const failure = results.find(r => r.status === 'rejected');
+    if (failure) throw failure.reason;
   }
+  return valid;
 }
 
 const referenceAliases = {

@@ -13,7 +13,7 @@ import { logSiYueTianSettlement, saveSiYueTianTrace } from './siYueTianSubmissio
 import type { SiYueTianSubmissionTrace } from '../../shared/siYueTianSubmissionTrace.js';
 import { CHANNEL_MODEL_ROUTE_PREFIX } from '../../shared/channelModelConfiguration.js';
 import { isConfiguredZhiyingModel as isZhiyingVideoModel } from './zhiyingModelRegistry.js';
-import { checkZhiyingLegacyLine, normalizeZhiyingRequest, assertZhiyingOriginalChannel, zhiyingPayloadHash } from './zhiyingVideoExecution.js';
+import { checkZhiyingRoutes, normalizeZhiyingRequest, assertZhiyingOriginalChannel, zhiyingPayloadHash } from './zhiyingVideoExecution.js';
 import { createZhiyingVideo } from './zhiyingVideoAdapter.js';
 import { findVideoSubmissionReceipt } from './videoSubmissionReceiptService.js';
 import { videoRequestNotSent } from './videoSubmissionErrors.js';
@@ -1300,12 +1300,12 @@ export async function handleSpecificationGeneration(req: Request, res: Response,
     const mismatch = routingMismatches(spec.limits, request.input, kind);
     if (mismatch.length) throw fail(mismatch.join('；'));
     request.input.resolution = spec.limits.resolutions.find(r => r.toLowerCase() === request.input.resolution.toLowerCase()) || request.input.resolution;
-    const candidates = selectModelRoutes(spec, request.input);
+    let candidates = selectModelRoutes(spec, request.input);
     if (!candidates.length) throw fail(modelAvailabilityMessage(specificationAvailability(spec)) || '该规格暂时没有满足参数的可用线路', 503);
     if (v6kBinding && candidates.some(target => target.route.channelId !== v6kBinding.channelId
       || target.route.upstreamModel !== v6kBinding.upstreamModel)) throw fail('V6K 线路与后台核对的型号不一致，请重新保存配置', 503);
     if (kind === 'video') { try { validateSpecificationVideoParameters(request, candidates); } catch (error: any) { throw fail(error.message); } }
-    if (kind === 'video' && isZhiyingVideoModel(modelId)) await checkZhiyingLegacyLine(candidates);
+    if (kind === 'video' && isZhiyingVideoModel(modelId)) candidates = await checkZhiyingRoutes(candidates);
     if (kind === 'image') {
       for (const target of candidates) if (target.route.funai) {
         try { validateFunAiImageRequest(target.route.upstreamModel, request, target.route); }

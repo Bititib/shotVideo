@@ -1,3 +1,4 @@
+import type { ZhiyingModelProfile } from '../../shared/zhiyingModelConfiguration.js';
 import { originalZhiyingTransport } from './zhiyingTransport.js';
 import { eq } from 'drizzle-orm';
 import {
@@ -65,6 +66,28 @@ export async function fetchZhiyingVideoModels(channel: Pick<Channel, 'baseUrl' |
   return { available: (includeAll ? [...available] : [...ZHIYING_VIDEO_MODELS]).filter(id => available.has(id) && !blocked.has(id)), warnings, rows: raw.data as Record<string, any>[] };
 }
 
+export function assertZhiyingCatalogCompatibility(live: ZhiyingModelProfile, saved: ZhiyingModelProfile) {
+  if (JSON.stringify(originalZhiyingTransport(saved.transport)) !== JSON.stringify(live.transport))
+    throw new Error('上游接口或查询间隔已变更，请重新核对并保存模型配置');
+  const d = saved.limits.duration;
+  const seconds = d.mode === 'options' ? d.values : d.mode === 'fixed' ? [d.min]
+    : Array.from({ length: Math.floor((d.max - d.min) / d.step) + 1 }, (_, i) => d.min + i * d.step);
+  if (seconds.some(n => !allowsDuration(live.limits.duration, n)) || !live.localPromptLimit && saved.promptMax > live.promptMax
+    || (saved.promptMin ?? 1) < (live.promptMin ?? 1)
+    || saved.supportsAudioSwitch && !live.supportsAudioSwitch || live.adaptiveRequiresVideo && !saved.adaptiveRequiresVideo
+    || live.distinctReferences && !saved.distinctReferences
+    || (['videoFormats','audioFormats','imageFormats'] as const).some(k => live[k] && (!saved[k] || saved[k]!.some(f => !live[k]!.includes(f))))
+    || (live.audioDurationMin ?? 0) > (saved.audioDurationMin ?? 0)
+    || !saved.limits.resolutions.every(r => live.limits.resolutions.includes(r)) || !saved.limits.ratios.every(r => live.limits.ratios.includes(r))
+    || (['maxImages', 'maxVideos', 'maxAudios', 'maxReferences'] as const).some(k => saved.limits[k]! > live.limits[k]!)
+    || (['image', 'video', 'audio'] as const).some(k => saved.fileMaxBytes[k] > live.fileMaxBytes[k])
+    || live.avDurationMax !== undefined && (saved.avDurationMax === undefined || saved.avDurationMax > live.avDurationMax)
+    || live.videoDurationMin !== undefined && (saved.videoDurationMin === undefined || saved.videoDurationMin < live.videoDurationMin)
+    || (['imageMaxPixels', 'videoDurationMax', 'videoDurationTotalMax', 'audioDurationMax', 'audioDurationTotalMax', 'totalBytes'] as const).some(k => live[k] !== undefined && (saved[k] === undefined || saved[k]! > live[k]!))
+    || saved.limits.maxVideos > 0 && saved.videoDurationTotal !== live.videoDurationTotal || saved.referenceMode && !live.referenceMode || saved.directProcessing && !live.directProcessing)
+    throw new Error('上游参数已变化，请重新核对并保存模型配置');
+}
+
 export async function syncZhiyingModels(channel: Channel) {
   const { available: upstreamAvailable, warnings, rows } = await fetchZhiyingVideoModels(channel, true);
   const bindings = zhiyingBindings(sqlite).filter(row => row.channelId === channel.id);
@@ -111,24 +134,7 @@ export async function syncZhiyingModels(channel: Channel) {
       try {
         const matches = rows.filter(row => row.id === binding.upstreamModel);
         if (matches.length !== 1) throw new Error('目录存在重复 ID');
-        const live = zhiyingCatalogProfile(matches[0]), saved = binding.profile;
-        const d = saved.limits.duration;
-        const seconds = d.mode === 'options' ? d.values : d.mode === 'fixed' ? [d.min]
-          : Array.from({ length: Math.floor((d.max - d.min) / d.step) + 1 }, (_, i) => d.min + i * d.step);
-        if (seconds.some(n => !allowsDuration(live.limits.duration, n)) || !live.localPromptLimit && saved.promptMax > live.promptMax
-          || (saved.promptMin ?? 1) < (live.promptMin ?? 1)
-          || JSON.stringify(originalZhiyingTransport(saved.transport)) !== JSON.stringify(live.transport)
-          || saved.supportsAudioSwitch && !live.supportsAudioSwitch || live.distinctReferences && !saved.distinctReferences
-          || (['videoFormats','audioFormats','imageFormats'] as const).some(k => live[k] && (!saved[k] || saved[k]!.some(f => !live[k]!.includes(f))))
-          || (live.audioDurationMin ?? 0) > (saved.audioDurationMin ?? 0)
-          || !saved.limits.resolutions.every(r => live.limits.resolutions.includes(r)) || !saved.limits.ratios.every(r => live.limits.ratios.includes(r))
-          || (['maxImages', 'maxVideos', 'maxAudios', 'maxReferences'] as const).some(k => saved.limits[k]! > live.limits[k]!)
-          || (['image', 'video', 'audio'] as const).some(k => saved.fileMaxBytes[k] > live.fileMaxBytes[k])
-          || live.avDurationMax !== undefined && (saved.avDurationMax === undefined || saved.avDurationMax > live.avDurationMax)
-          || live.videoDurationMin !== undefined && (saved.videoDurationMin === undefined || saved.videoDurationMin < live.videoDurationMin)
-          || (['videoDurationMax', 'videoDurationTotalMax', 'audioDurationMax', 'audioDurationTotalMax', 'totalBytes'] as const).some(k => live[k] !== undefined && (saved[k] === undefined || saved[k]! > live[k]!))
-          || saved.limits.maxVideos > 0 && saved.videoDurationTotal !== live.videoDurationTotal || saved.referenceMode && !live.referenceMode || saved.directProcessing && !live.directProcessing)
-          throw new Error('上游参数已变化，请重新核对并保存模型配置');
+        assertZhiyingCatalogCompatibility(zhiyingCatalogProfile(matches[0]), binding.profile);
         return true;
       } catch (error) {
         warnings.push(`${binding.modelId}：${(error as Error).message}，保留配置并暂停接收新任务`); return false;

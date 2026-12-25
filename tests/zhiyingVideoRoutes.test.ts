@@ -1,4 +1,4 @@
-import { decemberRows } from './helpers/zhiyingDecemberModels.js';
+import { decemberRows, primeRow } from './helpers/zhiyingDecemberModels.js';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import express from 'express';
 import jwt from 'jsonwebtoken';
@@ -404,7 +404,8 @@ it('uses the original credential for a legacy API download without a route snaps
   localize.mockClear();
   localize.mockRejectedValueOnce(new Error('test original task refresh'));
   expect((await call('/v1/videos/' + result.id + '/content')).status).toBe(502);
-  expect(localize).toHaveBeenCalledWith('', 'video_task_abcdefghijklmn', line2,meta.channelId,meta.channelApiKeyId,undefined,meta.zhiyingCredential);
+  expect(localize).toHaveBeenCalledWith('', 'video_task_abcdefghijklmn', line2,meta.channelId,meta.channelApiKeyId,undefined,meta.zhiyingCredential,
+    undefined,undefined,undefined,undefined,undefined,{deliveryOnly:true});
   expect(created).toHaveLength(1);
   expect(tokenBalance()).toBe(98);
 });
@@ -488,12 +489,64 @@ it.each([manualCatalogRow, ...documentedZhiyingRows, ...novemberZhiyingRows, ...
   expect(JSON.parse(db.select().from(contents).get()!.metadata).error).toContain('测试渠道积分不足');
 });
 
-it.each(novemberZhiyingRows.flatMap(row => ['/api/video/generate', '/v1/videos', '/api/video-batches'].map(endpoint => ({ row, endpoint }))))
+it.each(['/api/video/validate', '/api/video/generate', '/v1/videos', '/api/video-batches'])('requires a video for Prime adaptive before reserving funds at %s', async endpoint => {
+  await enableManual(primeRow);
+  const input = { model:manualId, resolution:'720p', aspect_ratio:'adaptive', video_length:5 };
+  const prompt = 'A calm ocean at sunrise.';
+  const result = await call(endpoint, endpoint === '/api/video-batches'
+    ? { ...input, name:'prime', autoRetry:false, maxRetries:0, creatives:[{prompt,count:1}], requestKey:'prime-video-required', expectedUnitCost:2 }
+    : { ...input, prompt });
+  expect(await result.text()).toContain('自适应画幅需要');
+  expect(db.select().from(contents).all()).toHaveLength(0);
+  expect(uploaded).toHaveLength(0); expect(created).toHaveLength(0);
+  expect(accountBalance()).toBe(100); expect(tokenBalance()).toBe(100);
+});
+
+it('checks the directory again after batch reservation and releases it once if the line disappeared',async()=>{
+  await enableManual(primeRow);
+  const batch = {name:'drift',model:manualId,resolution:'720p',aspect_ratio:'16:9',video_length:5,
+    autoRetry:false,maxRetries:0,creatives:[{prompt:'ocean waves',count:1}],requestKey:'catalog-drift-001',expectedUnitCost:2};
+  const result = await (await call('/api/video-batches',batch)).json() as any;
+  expireBatchUndoWindow(result);
+  const wire = globalThis.fetch;
+  vi.stubGlobal('fetch',vi.fn(async (url:string,init?:RequestInit) => new URL(url).pathname === '/v1/models'
+    ? Response.json({data:[]}) : wire(url,init)));
+  await vi.waitFor(()=>{
+    tickVideoBatches();
+    expect(batchStore.item(result.items[0].id)).toMatchObject({status:'failed',billing_state:'refunded'});
+  });
+  tickVideoBatches();
+  expect(accountBalance()).toBe(100);
+  expect(uploaded).toHaveLength(0); expect(created).toHaveLength(0);
+});
+
+it('refuses a moved built-in endpoint before charging, without mutating its binding',async()=>{
+  const row={id:line2,media_type:'video',create_endpoint:'/v1/moved/generations',status_endpoint:'/v1/moved/generations/{task_id}'};
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({data:[row]}));
+  expect(await (await call('/api/video/generate',{model:line2,prompt:'sea'})).text()).toContain('当前目录已无法确认');
+  expect(created).toHaveLength(0); expect(accountBalance()).toBe(100);
+  expect(await (await call('/api/video/validate',{model:line2,prompt:'sea'})).json()).toMatchObject({valid:true});
+});
+
+it.each(['missing','changed path','reduced parameters','duplicate','unavailable'])('blocks a stale manual mapping before spending: %s', async change => {
+  await enableManual();
+  const row = manualCatalogRow;
+  const data = change === 'missing' ? [] : change === 'duplicate' ? [row,row]
+    : change === 'changed path' ? [{...row, create_endpoint:'/v1/changed/generations', status_endpoint:'/v1/changed/generations/{task_id}'}]
+    : change === 'reduced parameters' ? [{...row, prompt_max:100}] : [row];
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({data, unavailable:change === 'unavailable' ? [row] : []}));
+  const result = await call('/v1/videos',{model:manualId,prompt:'sea'});
+  expect(await result.text()).toContain('当前目录已无法确认');
+  expect(db.select().from(contents).all()).toHaveLength(0);
+  expect(tokenBalance()).toBe(100); expect(created).toHaveLength(0);
+});
+
+it.each([...novemberZhiyingRows, primeRow].flatMap(row => ['/api/video/generate', '/v1/videos', '/api/video-batches'].map(endpoint => ({ row, endpoint }))))
 ('preserves $row.id resolution, ratio and video references through $endpoint', async ({ row, endpoint }) => {
   await enableManual(row);
   vi.mocked(probeVideoBufferDuration).mockResolvedValueOnce(2);
   const video = 'data:video/mp4;base64,' + Buffer.from([0,0,0,24,102,116,121,112,105,115,111,109]).toString('base64');
-  const ratio = row.id.startsWith('fast-') ? 'adaptive' : '16:9';
+  const ratio = row.aspect_ratios.includes('adaptive') ? 'adaptive' : '16:9';
   const body = { model: manualId, resolution: row.default_resolution, aspect_ratio: ratio, video_length: row.default_duration,
     reference_videos: [video], prompt: 'sea' };
   if (endpoint === '/api/video-batches') {
