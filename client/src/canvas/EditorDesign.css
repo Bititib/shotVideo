@@ -32,9 +32,9 @@
     min-height: min(352px, calc(100dvh - 24px));
     display: grid;
     grid-template: "prompt prompt" minmax(min-content, 1fr)
-      "tools action" 62px "cost cost" max-content / minmax(0, 1fr) auto;
+      "tools action" 52px "cost cost" max-content / minmax(0, 1fr) auto;
     gap: 0;
-    padding: 16px 20px 15px;
+    padding: 10px 16px 9px;
     border: 1px solid var(--editor-edge) !important;
     border-radius: 23px;
     background: var(--editor-bg) !important;
@@ -55,7 +55,7 @@
     flex-direction: column;
     min-height: min-content;
     min-width: 0;
-    padding: 0 0 17px;
+    padding: 0 0 6px;
   }
   & .studio-prompt-editor:not(.is-expanded) .studio-prompt-editor-tools {
     display: flex;
@@ -69,7 +69,7 @@
     margin-left: auto;
   }
   & .studio-top-attachments {
-    margin: 10px 2px 0;
+    margin: 5px 2px 0;
   }
   & .studio-prompt-mode-strip {
     display: flex;
@@ -132,11 +132,16 @@
     flex: 1 1 auto;
     min-width: 0;
     min-height: 82px;
-    margin: 11px 3px 8px;
+    margin: 7px 2px 4px;
+  }
+  @media (min-width: 768px) {
+    & .studio-prompt-editor[data-long-prompt]:not(.is-expanded) .studio-prompt-field {
+      min-height: clamp(112px, 23dvh, 240px);
+    }
   }
   /* Reproduce the textarea's typography, wrapping and scroll origin exactly.
      Only bound mention chips are opaque. All editing stays native. */
-  & .studio-inspector .studio-prompt-editor:not(.is-expanded) :is(#canvas-prompt, .studio-prompt-mirror) {
+  & .studio-inspector .studio-prompt-editor :is(#canvas-prompt, .studio-prompt-mirror) {
     position: absolute;
     inset: 0;
     display: block;
@@ -155,7 +160,7 @@
     font-family: inherit;
     font-size: var(--prompt-font-size, 18px) !important;
     font-weight: 400;
-    line-height: 1.88;
+    line-height: 1.7;
     letter-spacing: .05px;
     font-kerning: none;
     border: 0 !important;
@@ -173,13 +178,88 @@
   }
   & .studio-prompt-field #canvas-prompt::placeholder { color: var(--editor-subtle) !important; }
   & .studio-prompt-field #canvas-prompt::-webkit-scrollbar { width: 0; }
-  & .studio-prompt-editor.is-expanded .studio-prompt-field { margin: 0; display: flex; }
-  & .studio-prompt-editor.is-expanded #canvas-prompt {
-    font-size: var(--prompt-font-size) !important;
-    height: 100%;
-    min-height: 0 !important;
-    max-height: none;
-    resize: none;
+  /* Reserve the same gutter in both layers so a long script can be dragged
+     through by its scrollbar without shifting the thumbnails by a line. */
+  @supports (scrollbar-gutter: stable) and (scrollbar-width: thin) {
+    & .studio-inspector .studio-prompt-editor[data-long-prompt] :is(#canvas-prompt, .studio-prompt-mirror) {
+      scrollbar-gutter: stable;
+      scrollbar-width: thin;
+      scrollbar-color: color-mix(in srgb, var(--editor-subtle) 48%, transparent) transparent;
+    }
+  }
+  & .studio-prompt-editor.is-expanded {
+    background: var(--editor-bg);
+    color: var(--editor-title);
+    padding: 10px 18px;
+    gap: 8px;
+    & .studio-prompt-editor-tools { padding: 0; flex: none; }
+    & .studio-prompt-editor-tools strong { white-space: nowrap; margin-right: 6px; }
+    & .studio-prompt-find { flex: 1; min-width: 0; }
+    & .studio-prompt-find input { height: 32px; min-width: 0; }
+    & .studio-prompt-find [role=status]:empty { display: none; }
+    & .studio-prompt-editor-tools > button {
+      color: var(--editor-button) !important;
+      background: var(--editor-accent);
+      border: 0;
+    }
+    & .studio-prompt-field {
+      margin: 0;
+      border-block: 1px solid var(--editor-edge);
+    }
+    & .studio-prompt-field :is(#canvas-prompt, .studio-prompt-mirror) {
+      padding: 10px 2px;
+      line-height: 1.8;
+    }
+    & .studio-prompt-editor-bottom { flex-direction: row; align-items: center; }
+    & .studio-prompt-editor-count { margin-left: auto; }
+  }
+  & .studio-prompt-sources {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    overflow-x: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+  & .studio-prompt-source {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex: none;
+    border-radius: 8px;
+    padding: 3px 8px 3px 3px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--editor-title) !important;
+    background: var(--editor-chip);
+    white-space: nowrap;
+    & > :is(img, .studio-clip-poster, svg) {
+      width: 30px;
+      height: 30px;
+      border-radius: 5px;
+      object-fit: cover;
+    }
+    & > svg { padding: 5px; }
+    &:is(:hover, :focus-visible, [aria-pressed=true]) {
+      color: var(--editor-token-text) !important;
+      background: var(--editor-token);
+    }
+  }
+  @media (max-width: 900px) {
+    & .studio-prompt-editor-count span { display: none; }
+  }
+  @media (max-width: 767px) {
+    & .studio-prompt-editor.is-expanded {
+      padding: 8px 10px;
+      & .studio-prompt-editor-tools { flex-wrap: wrap; gap: 6px; }
+      & .studio-prompt-editor-tools strong { margin-right: auto; }
+      & .studio-prompt-find { order: 1; flex-basis: 100%; }
+      & .studio-prompt-find input { max-width: none; }
+      & .studio-prompt-editor-bottom { gap: 5px; }
+      & .studio-prompt-sources { flex: 1; }
+      & .studio-prompt-sources ~ .studio-prompt-editor-count { display: none; }
+    }
   }
   & .studio-prompt-mirror {
     color: transparent;
@@ -314,7 +394,7 @@
     & .studio-prompt-chip > :is(img, svg, .studio-clip-poster) { display: none; }
     & .studio-prompt-chip::after { font-size: min(11px, 21cqi); }
   }
-  & .studio-prompt-chip .studio-clip-poster, & .studio-chip-art {
+  & .studio-clip-poster, & .studio-chip-art {
     display: grid;
     position: relative;
     place-items: center;
@@ -330,10 +410,11 @@
   & .studio-inspector .studio-inspector-scroll {
     display: flex;
     flex-direction: column;
-    flex: none;
+    flex: 1 1 auto;
+    min-width: 0;
     max-height: min(120px, 30dvh);
     gap: 5px;
-    margin-bottom: 8px;
+    margin: 0;
     padding: 0;
     overflow: auto;
     overscroll-behavior: contain;
@@ -349,7 +430,7 @@
     min-width: 0;
     overflow-wrap: anywhere;
   }
-  & .studio-inspector-scroll .studio-job-detail { padding: 6px 10px; }
+  & .studio-inspector-scroll .studio-job-detail { padding: 3px 7px; width: fit-content; }
   & .studio-inspector-scroll .studio-job-detail a { display: inline-flex; margin: 0 0 0 8px; }
   & .studio-frame-slots label { flex: 1 1 110px; min-width: 0; }
   & .studio-frame-slots select { padding: 4px 6px; max-width: 100%; }
@@ -363,7 +444,7 @@
     justify-content: flex-end;
     flex: none;
     gap: 10px;
-    min-height: 22px;
+    min-height: 18px;
     margin: 0;
   }
   & .studio-attachments {
@@ -637,7 +718,7 @@
     flex-wrap: nowrap;
     min-width: 0;
     align-items: center;
-    padding: 16px 16px 0 0;
+    padding: 6px 16px 0 0;
     gap: 14px;
     border-top: 1px solid var(--editor-edge);
   }
@@ -709,7 +790,7 @@
   & .studio-inspector .studio-generate-footer { display: contents; }
   & .studio-inspector .studio-generate {
     grid-area: action;
-    margin: 17px 0 0;
+    margin: 7px 0 0;
     height: 45px;
     min-height: 45px;
     border-radius: 13px;
@@ -729,7 +810,7 @@
   & .studio-generate::before {
     content: "";
     position: absolute;
-    top: -17px;
+    top: -7px;
     left: 0;
     right: 0;
     border-top: 1px solid var(--editor-edge);
@@ -747,8 +828,8 @@
     align-items: center;
     justify-content: flex-end;
     gap: 6px;
-    min-height: 28px;
-    padding-top: 9px;
+    min-height: 21px;
+    padding-top: 3px;
   }
   & .studio-billing-message small {
     margin: 0;
@@ -848,8 +929,6 @@
       }
       & .studio-prompt-mode-strip .studio-video-modes { max-width: 258px; }
       & .studio-inspector .studio-prompt-editor:not(.is-expanded) .studio-prompt-editor-bottom {
-        display: grid;
-        grid-template: "attachments attachments" auto "references count" auto / minmax(0, 1fr) auto;
         gap: 4px;
       }
       & .studio-attachments { grid-area: attachments; }
@@ -905,7 +984,7 @@
       background: color-mix(in srgb, var(--editor-subtle) 45%, transparent);
       justify-self: center;
     }
-    & .studio-prompt-editor:not(.is-expanded) { padding-bottom: 15px; }
+    & .studio-prompt-editor:not(.is-expanded) { padding-bottom: 6px; }
     & .studio-prompt-editor:not(.is-expanded) .studio-prompt-editor-tools { padding: 0; min-height: 42px; gap: 2px; }
     & .studio-prompt-editor-tools :is(.studio-prompt-expand, .studio-prompt-panel-action) {
       height: 39px; width: 36px; min-width: 32px;
@@ -922,13 +1001,13 @@
       justify-content: center;
     }
     & .studio-mode-select { color: var(--editor-subtle) !important; padding: 0 6px; }
-    & .studio-prompt-field { margin: 17px 2px 10px; }
+    & .studio-prompt-field { margin: 8px 2px 5px; }
     & .studio-inspector .studio-prompt-editor:not(.is-expanded) :is(#canvas-prompt, .studio-prompt-mirror) {
       font-size: 17px !important;
-      line-height: 1.82;
+      line-height: 1.7;
     }
     & .studio-prompt-editor:not(.is-expanded) .studio-prompt-editor-bottom {
-      min-height: 46px;
+      min-height: 0;
       gap: 6px;
     }
     & .studio-chip-name, & .studio-prompt-count, & .studio-reference-actions .smart-ref::before { display: none; }

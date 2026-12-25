@@ -2004,6 +2004,30 @@ describe('canvas image enlargement', () => {
     expect(screen.queryByRole('dialog',{name:'图片放大预览'})).toBeNull();
   });
 
+  it('returns from an enlarged @ image to the long prompt with the same text and wires', async () => {
+    const photo = {...newNode('image',{x:0,y:0}),title:'原图名称',src:'/api/media/reference-photo'};
+    const target = {...newNode('image',{x:400,y:0}),title:'创作目标',generator:true};
+    const edges = [{id:'ref',from:photo.id,to:target.id}];
+    const draft = {kind:'image' as const,prompt:'人物参考 @图片1。'.repeat(35),model:'test-image',ratio:'16:9',resolution:'1K',seconds:5};
+    const board = mount({...newDocument(),nodes:[photo,target],edges,drafts:{[target.id]:draft}});
+    fireEvent.doubleClick(screen.getByRole('article',{name:target.title}));
+    const input = await screen.findByLabelText('你想创作什么？') as HTMLTextAreaElement;
+    fireEvent.click(screen.getByRole('button',{name:'展开编辑'}));
+    const editor = screen.getByRole('dialog',{name:'长文提示词编辑器'});
+    fireEvent.click(editor.querySelector('.studio-prompt-chip')!);
+    fireEvent.click(within(editor).getByRole('button',{name:'放大图片'}));
+    const viewer = screen.getByRole('dialog',{name:'图片放大预览'});
+    const close = within(viewer).getByRole('button',{name:'关闭预览'});
+    expect(document.activeElement).toBe(close);
+    fireEvent.keyDown(close,{key:'Escape'});
+    expect(screen.queryByRole('dialog',{name:'图片放大预览'})).toBeNull();
+    expect(screen.getByRole('dialog',{name:'长文提示词编辑器'})).toBe(editor);
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe(draft.prompt);
+    expect(board.current().edges).toEqual(edges);
+    expect(streamGeneration).not.toHaveBeenCalled();
+  });
+
   it('opens connected reference images and reports an original image load error', async () => {
     const photo = {...newNode('image',{x:0,y:0}),title:'参考原图',src:'/api/media/reference-photo'};
     const target = {...newNode('video',{x:400,y:0}),title:'创作目标'};

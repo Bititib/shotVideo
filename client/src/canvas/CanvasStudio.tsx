@@ -1214,10 +1214,18 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
   useEffect(() => {
     if (!projectMenu && !help && !preview && !compare && !batch && !nodeHistory && !assetBrowser && !imageTools) return;
     const previous = document.activeElement as HTMLElement | null;
-    const dialog = document.querySelector<HTMLElement>('.studio-shell [role="dialog"]');
+    // A reference image can open over the long prompt. Focus and Escape
+    // belong to the viewer until it closes, without clearing the selection.
+    const viewer = preview?.kind === 'image' && document.querySelector<HTMLElement>('.studio-shell .studio-image-viewer');
+    const dialog = viewer || document.querySelector<HTMLElement>('.studio-shell [role="dialog"]');
     const focusable = () => Array.from(dialog?.querySelectorAll<HTMLElement>('button:not(:disabled),input,select,textarea,a[href]') ?? []);
     focusable()[0]?.focus();
     const trap = (event: KeyboardEvent) => {
+      if (viewer && event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) {
+        event.preventDefault();
+        setPreview(null);
+        return;
+      }
       if (event.key !== 'Tab') return;
       const elements = focusable(), first = elements[0], last = elements[elements.length - 1];
       if (!first) return;
@@ -1226,7 +1234,12 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
     };
     document.addEventListener('keydown', trap);
     // Focusing a node title selects that node again, overriding the reference target.
-    return () => { document.removeEventListener('keydown', trap); if (!previous?.closest('.studio-node')) previous?.focus(); };
+    return () => {
+      document.removeEventListener('keydown', trap);
+      const prompt = viewer && document.querySelector<HTMLElement>('.studio-prompt-editor.is-expanded #canvas-prompt');
+      if (prompt) prompt.focus({preventScroll:true});
+      else if (!previous?.closest('.studio-node')) previous?.focus();
+    };
   }, [projectMenu, help, preview, compare, batch, nodeHistory, assetBrowser, imageTools]);
 
   const beginSection = (event: ReactPointerEvent, section: CanvasSection, resize = false) => {
