@@ -62,14 +62,60 @@ const authLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+export function resolveTrustProxy(raw = process.env.TRUST_PROXY): number | boolean | string {
+  const value = (raw ?? '').trim();
+  if (!value) return 1;
+  const lower = value.toLowerCase();
+  if (lower === 'false' || lower === '0') return false;
+  // Never allow permissive `trust proxy: true` which lets clients spoof X-Forwarded-For.
+  if (lower === 'true') return 1;
+  if (/^\d+$/.test(value)) {
+    const hops = parseInt(value, 10);
+    return hops > 0 ? hops : false;
+  }
+  return value;
+}
+
+export const PRODUCTION_CSP_DIRECTIVES = {
+  defaultSrc: ["'self'"],
+  baseUri: ["'none'"],
+  objectSrc: ["'none'"],
+  frameAncestors: ["'self'"],
+  formAction: ["'self'"],
+  // 'wasm-unsafe-eval' + blob: required by local ONNX face-processing worker (importScripts(blob:));
+  // 'unsafe-eval' required by heic2any (Emscripten embind) for iPhone HEIC/HEIF uploads.
+  // Inline <script> and inline event handlers remain strictly blocked.
+  scriptSrc: ["'self'", "'wasm-unsafe-eval'", "'unsafe-eval'", 'blob:'],
+  scriptSrcAttr: ["'none'"],
+  styleSrc: ["'self'", "'unsafe-inline'", 'https://cdn.jsdelivr.net'],
+  fontSrc: ["'self'", 'https://cdn.jsdelivr.net', 'data:'],
+  imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
+  mediaSrc: ["'self'", 'data:', 'blob:', 'https:'],
+  connectSrc: ["'self'", 'data:', 'blob:', 'https:'],
+  workerSrc: ["'self'", 'blob:'],
+  childSrc: ["'self'", 'blob:'],
+};
+
+export function buildHelmetOptions(nodeEnv = process.env.NODE_ENV): Parameters<typeof helmet>[0] {
+  if (nodeEnv !== 'production') {
+    return { contentSecurityPolicy: false }; // 开发模式关闭 CSP 以兼容 Vite HMR
+  }
+  return {
+    contentSecurityPolicy: {
+      useDefaults: false,
+      directives: PRODUCTION_CSP_DIRECTIVES,
+    },
+  };
+}
+
 export async function createApp() {
   const app = express();
 
-  // 信任所有前置反向代理（Nginx / Docker 网桥 / Cloudflare），确保精准获取真实客户端 IP
-  app.set('trust proxy', true);
+  // 精确信任前置反向代理跳数（默认 1 跳，如宿主机 Caddy），防止客户端伪造 X-Forwarded-For 绕过限流
+  app.set('trust proxy', resolveTrustProxy());
 
-  // 安全中间件
-  app.use(helmet({ contentSecurityPolicy: false }));  // CSP 关闭以兼容 Vite
+  // 安全中间件（生产环境启用 CSP）
+  app.use(helmet(buildHelmetOptions()));
   app.use(applicationCors());
   // Compress API responses and static assets, skipping SSE streams and binary
   // responses that are already compressed.

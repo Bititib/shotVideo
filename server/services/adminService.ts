@@ -22,6 +22,15 @@ interface GetUsersOptions {
 const DELETED_MODELS_SETTING = 'deleted_model_ids';
 const HM_STUDIO_BASE_URL = 'https://dnyovzpgyokm.sealosbja.site';
 
+export const PUBLIC_SETTING_KEYS = [
+  'contact_wechat',
+  'contact_qq',
+  'site_notice',
+  'video_rate_480p',
+  'video_rate_720p',
+  'image_rate',
+] as const;
+
 function linkHmStudioModel(modelId: string, apiKey?: string | null) {
   let channel = db.select().from(channels).all().find(item =>
     item.type === 'hmstudio' || item.baseUrl?.replace(/\/+$/, '') === HM_STUDIO_BASE_URL
@@ -830,9 +839,13 @@ export class AdminService {
     }
   }
 
-  /** 公开接口：返回 key-value 对象 */
+  /** 公开接口：仅返回显式白名单内的前台展示配置 */
   static getPublicSettings() {
-    const rows = db.select({ key: settings.key, value: settings.value }).from(settings).all();
+    const rows = db
+      .select({ key: settings.key, value: settings.value })
+      .from(settings)
+      .where(inArray(settings.key, [...PUBLIC_SETTING_KEYS]))
+      .all();
     const result: Record<string, string> = {};
     for (const row of rows) {
       result[row.key] = row.value;
