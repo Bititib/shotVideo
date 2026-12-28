@@ -284,7 +284,11 @@ export default function ReferencePrompt(props: Props) {
     if (marker?.start === 0 && marker.numbered) { setQuery(null); return; }
     if (mediaLiteralRanges(value).some(range => start >= range.start && start < range.end)) { setQuery(null); return; }
     if (!query || query.start !== start) setScope('canvas');
-    setQuery({start, end: caret, text: match[1], value}); setIndex(0);
+    // Selecting a candidate with the caret inside @图片|2 replaces the full
+    // marker, including the digits to the right of the caret.
+    const token = props.unbound?.includes(start) && parseMediaReferences(value.slice(start))[0];
+    const end = token && token.start === 0 && token.numbered ? Math.max(caret, start + token.text.length) : caret;
+    setQuery({start, end, text: match[1], value}); setIndex(0);
   };
   // A programmatic edit can move the caret range captured by the open menu.
   useLayoutEffect(() => {

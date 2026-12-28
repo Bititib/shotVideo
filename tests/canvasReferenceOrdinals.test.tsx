@@ -35,6 +35,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  localStorage.removeItem('lx.canvas.smart-reference.auto.user-1');
   localStorage.removeItem('token');
   vi.unstubAllGlobals();
   vi.clearAllMocks();
@@ -52,9 +53,9 @@ function project(inputs: CanvasNode[], draft: GenerationDraft, extra: CanvasNode
   };
 }
 
-function openBoard(doc: CanvasDocument) {
+function openBoard(doc: CanvasDocument, projects = [doc]) {
   let current = doc;
-  const { unmount } = render(<MemoryRouter><CanvasStudio initial={doc} projects={[doc]} status="已保存"
+  const { unmount } = render(<MemoryRouter><CanvasStudio initial={doc} projects={projects} status="已保存"
     onChange={next => { current = next; }} onCreate={vi.fn()} onSwitch={vi.fn()} /></MemoryRouter>);
   fireEvent.doubleClick(screen.getByRole('article', { name: '创作节点' }));
   const input = screen.getByLabelText('你想创作什么？') as HTMLTextAreaElement;
@@ -192,7 +193,64 @@ it('keeps the cursor and placeholders aligned across saved two-digit slots and a
     reference_images:['bytes:/background.png','bytes:/actor.png']});
 });
 
-it('keeps an unbound number out of smart name matching, including a same-named file and an edit before it', async () => {
+it('matches exact project titles after opt-in even when the visible slot is occupied, and submits by identity', async () => {
+  const prior = media('image','Existing','/prior.png');
+  const wrong = media('image','Other','/wrong.png');
+  const actor = media('image','图片2','/charles.png');
+  const board = openBoard(project([prior,wrong], {...videoDraft,prompt:'原图 @Image2。'},[actor]));
+  const { input } = board;
+  const value = input.value + '@图片2（C2_Charles_After）和＠图片2。';
+  fireEvent.input(input,{inputType:'insertFromPaste',target:{value}});
+  expect(input.value).toBe(value);
+  expectNumbers([[prior,1],[wrong,2]],[[wrong,'@图片2']]);
+  expect(screen.getByRole('button',{name:'生成视频'}).hasAttribute('disabled')).toBe(true);
+  fireEvent.click(screen.getByRole('switch',{name:'智能引用'}));
+  await waitFor(()=>expect(input.value).toBe('原图 @Image2。@Image3（C2_Charles_After）和@Image3。'));
+  expectNumbers([[prior,1],[wrong,2],[actor,3]],[[wrong,'@图片2'],[actor,'@图片3'],[actor,'@图片3']]);
+  const saved = parseDocument(board.current());
+  board.unmount();
+  openBoard(saved);
+  expect(await submit('video')).toMatchObject({prompt:'原图 @Image2。@Image3（C2_Charles_After）和@Image3。',
+    reference_images:['bytes:/prior.png','bytes:/wrong.png','bytes:/charles.png']});
+});
+
+it('binds only unique local titles and preserves unresolved offsets through mixed replacements', async () => {
+  localStorage.setItem('lx.canvas.smart-reference.auto.user-1','true');
+  const actor = media('image','图片2','/charles.png');
+  const dupe = media('image','图片4','/a.png'), other = media('image','图片4','/b.png');
+  const remote = media('image','图片5','/remote.png');
+  const doc = project([dupe],videoDraft,[actor,other]);
+  const {input,current} = openBoard(doc,[doc,project([],videoDraft,[remote])]);
+  fireEvent.input(input,{inputType:'insertFromPaste',target:{value:'@图片2 Charles，@图片4 Sato，@图片5 Doctor。'}});
+  await waitFor(()=>expect(input.value).toBe('@Image2 Charles，@图片4 Sato，@图片5 Doctor。'));
+  expect(current().edges.map(e=>e.from)).toEqual([dupe.id,actor.id]);
+  expect(current().drafts?.[doc.edges[0].to].unboundReferences).toEqual([input.value.indexOf('@图片4'),input.value.indexOf('@图片5')]);
+  expect(screen.getByRole('alert').textContent).toContain('多个同名素材「图片4」');
+  expect(screen.getByRole('alert').textContent).toContain('本项目缺少素材「图片5」');
+  const caret = input.value.indexOf('4 Sato');
+  input.setSelectionRange(caret,caret);
+  fireEvent.click(input);
+  const choices = within(screen.getByRole('listbox')).getAllByRole('option',{name:/图片4/});
+  fireEvent.mouseDown(choices[1],{button:0});
+  expect(input.value).toBe('@Image2 Charles，@Image3  Sato，@图片5 Doctor。');
+  expect(current().edges.map(e=>e.from)).toEqual([dupe.id,actor.id,other.id]);
+  expect(screen.getByRole('button',{name:'生成视频'}).hasAttribute('disabled')).toBe(true);
+  expect(streamGeneration).not.toHaveBeenCalled();
+});
+
+it('keeps a missing name pending even when an unrelated link fills its number and handles a same-label rebind', async () => {
+  localStorage.setItem('lx.canvas.smart-reference.auto.user-1','true');
+  const actor = media('image','Image1','/one.png');
+  const second = media('image','图片9','/two.png');
+  const {input,current} = openBoard(project([actor],{...videoDraft,prompt:'@Image1。'},[second]));
+  fireEvent.input(input,{inputType:'insertFromPaste',target:{value:'@Image1。@Image1，@图片2，@图片9。'}});
+  await waitFor(()=>expect(input.value).toBe('@Image1。@Image1，@图片2，@Image2。'));
+  expectNumbers([[actor,1],[second,2]],[[actor,'@图片1'],[actor,'@图片1'],[second,'@图片2']]);
+  expect(current().edges.map(e=>e.from)).toEqual([actor.id,second.id]);
+  expect(screen.getByRole('alert').textContent).toContain('本项目缺少素材「图片2」');
+});
+
+it('does not treat a file stem as an exact numbered title and tracks an edit before it', async () => {
   const sato = media('image','Sato.png','/sato.png');
   const number = media('image','图片1.jpg','/number.jpg');
   const board = openBoard(project([],videoDraft,[sato,number]));
@@ -258,7 +316,7 @@ function legacyBoard() {
   return { doc, image, video, audio, sky, walk, wind };
 }
 
-it('preserves legacy bindings while interpreting newly typed ordinals by current per-kind order', async () => {
+it('preserves legacy bindings but never assigns newly typed names by per-kind order', async () => {
   const { doc, image, video, audio, sky, walk, wind } = legacyBoard();
   const { input, current } = openBoard(doc);
   const badges: [CanvasNode, number][] = [[sky, 1], [walk, 1], [wind, 1], [image, 2], [video, 2], [audio, 2]];
@@ -271,10 +329,14 @@ it('preserves legacy bindings while interpreting newly typed ordinals by current
     fireEvent.change(input, { target: { value } });
     expect(input.value).toBe(value);
   }
-  expectNumbers(badges, [...tokens, [sky, '@图片1'], [walk, '@视频1'], [audio, '@音频2']]);
+  expectNumbers(badges, tokens);
+  expect(screen.getByRole('alert').textContent).toContain('@图片1');
+  expect(screen.getByRole('button',{name:'生成视频'}).hasAttribute('disabled')).toBe(true);
+  fireEvent.change(input, { target: { value: input.value.split('补充')[0] } });
+  expectNumbers(badges, tokens);
   expect(current().edges).toEqual(doc.edges);
   expect(await submit('video')).toMatchObject({
-    prompt: '露西 @Image2 @Video2 @Audio2。背景 @Image1 @Video1 @Audio1。补充 @Image1 @Video1 @Audio2。',
+    prompt: '露西 @Image2 @Video2 @Audio2。背景 @Image1 @Video1 @Audio1。',
     reference_images: ['bytes:/sky.png', 'bytes:/portrait.png'], reference_videos: ['/walk.mp4', '/turn.mp4'],
     audio_urls: ['/wind.wav', '/lucy.wav'],
   });
@@ -322,7 +384,7 @@ it('does not reassign stale or out-of-range numbers to the remaining image', asy
   expect((screen.getByRole('button', { name:'生成图像' }) as HTMLButtonElement).disabled).toBe(true);
   expectNumbers([[kept, 1]], [[kept, '@图片1']]);
   expect(streamGeneration).not.toHaveBeenCalled();
-  fireEvent.change(input, { target: { value: '露西 手持 @图片1。' } });
+  fireEvent.change(input, { target: { value: '露西 手持 ＠图片1。' } });
   expect(await submit('image')).toMatchObject({ prompt: '露西 手持 @Image1。', reference_images: ['bytes:/box.png'] });
   expect(current().edges).toEqual(doc.edges);
 });

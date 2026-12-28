@@ -97,6 +97,7 @@ function sameDraft(a: Props, b: Props) {
     && a.modelId === b.modelId
     && a.excludeNodeId === b.excludeNodeId
     && a.document?.id === b.document?.id
+    && a.canvasPlan === b.canvasPlan
     && a.draftKey === b.draftKey
     && a.autoEditKey === b.autoEditKey
     && a.attachmentEditKey === b.attachmentEditKey
@@ -111,8 +112,8 @@ function sameDraft(a: Props, b: Props) {
 
 /**
  * Jimeng / LibTV style zero-popup silent resolution:
- * 1. Prefer already-attached asset on this node;
- * 2. Prefer asset on the current canvas board (latest node if same name on board);
+ * 1. Canvas matches require one eligible node in the current project;
+ * 2. Standalone editors prefer an already attached asset;
  * 3. Only standalone editors may fall back to a library match;
  * 4. Automatically cap additions to fit within the active model's reference limits.
  */
@@ -121,6 +122,7 @@ function resolveSilentChoices(
   limits: SmartLimits,
   modelId?: string,
   currentBoardId?: string,
+  attachedOnly = false,
 ): { choices: (SmartAsset | null)[]; capped: boolean } {
   const isKlingO3 = /^(?:funai-)?kling-o3$/i.test(modelId || '');
   const counts = {
@@ -133,14 +135,9 @@ function resolveSilentChoices(
   let capped = false;
 
   const choices = plan.groups.map(group => {
-    const attached = group.candidates.find(c => plan.current.includes(c));
-    let best: SmartAsset | undefined = attached;
-    if (!best && currentBoardId) {
-      const onBoard = group.candidates.filter(c => c.projectId === currentBoardId);
-      if (onBoard.length > 0) best = onBoard[onBoard.length - 1];
-    }
-    if (!best && !currentBoardId) best = group.candidates[0];
-    if (!best) return null;
+    if (currentBoardId && (group.candidates.length !== 1 || group.candidates[0].projectId !== currentBoardId)) return null;
+    const best = group.candidates.find(c => plan.current.includes(c)) ?? group.candidates[0];
+    if (!best || (attachedOnly && !plan.current.includes(best))) return null;
 
     if (plan.current.includes(best) || added.has(best)) {
       if (isKlingO3 && best.kind === 'image') {
@@ -311,7 +308,8 @@ export default function SmartReference(props: Props) {
       const source: SmartLibrary = attached || snapshot.mentionsOnly || snapshot.document
         ? { entries: [], warning: '' } : await assets(automatic, session);
       if (!isCurrent() || latest.current.disabled) return false;
-      const plan: SmartPlan = !attached && snapshot.canvasPlan ? snapshot.canvasPlan : matchAssets(snapshot.prompt, snapshot.current, source.entries, snapshot.limits, {
+      // Even an attachment-only scan must see duplicates elsewhere on this board.
+      const plan: SmartPlan = snapshot.canvasPlan ?? matchAssets(snapshot.prompt, snapshot.current, source.entries, snapshot.limits, {
         mentionsOnly: snapshot.mentionsOnly, unboundReferences: snapshot.unboundReferences,
       });
       const warning = [
@@ -325,7 +323,7 @@ export default function SmartReference(props: Props) {
         return !plan.unsupported.size;
       }
 
-      const { choices, capped } = resolveSilentChoices(plan, snapshot.limits, snapshot.modelId, snapshot.document?.id);
+      const { choices, capped } = resolveSilentChoices(plan, snapshot.limits, snapshot.modelId, snapshot.document?.id, attached);
       const next: SilentSelection = { plan, choices, capped, isCurrent, warning };
       const selected = prepareSelection(plan, choices);
       if (!selected.matched.length) {

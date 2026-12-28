@@ -186,6 +186,8 @@ it('only removes stale draft mentions on request and preserves links and valid m
   const input = screen.getByLabelText('你想创作什么？');
   const submit = screen.getByRole('button',{name:'生成视频'});
   const stale = '@Image8 ' + prompt + ' @Video9';
+  // Two edits outside the existing reference chips preserve their identity.
+  fireEvent.change(input, {target:{value:'@Image8 ' + prompt,selectionStart:8,selectionEnd:8}});
   fireEvent.change(input, {target:{value:stale}});
   expect(screen.getByRole('alert')).toHaveTextContent('@Image8');
   expect(submit).toBeDisabled();

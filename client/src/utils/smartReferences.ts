@@ -28,7 +28,7 @@ export type SmartReferenceResult = {
   prompt: string;
   additions: SmartAsset[];
   matched: SmartAsset[];
-  render: (label: (asset: SmartAsset) => string, onOffset?: (map: (offset: number) => number) => void) => string;
+  render: (label: (asset: SmartAsset) => string, onOffset?: (map: (offset: number) => number, replaced: ReadonlySet<number>) => void) => string;
   isCurrent: () => boolean;
 };
 export type MatchGroup = {
@@ -38,7 +38,7 @@ export type MatchGroup = {
   at: number;
   replaceRanges?: Array<{ start: number; end: number }>;
 };
-export type SmartPlan = { prompt: string; current: SmartAsset[]; groups: MatchGroup[]; reserved: Set<string>; already: number; unsupported: Set<Kind>; missing: string[] };
+export type SmartPlan = { prompt: string; current: SmartAsset[]; groups: MatchGroup[]; reserved: Set<string>; already: number; unsupported: Set<Kind>; missing: string[]; ambiguous: string[] };
 const kinds = ['image','video','audio'] as const;
 const trailingCopySuffix = /(?:\s*·\s*(?:引用|编辑|副本))+$/i;
 const categoryPrefix = /^(?:角色|人物|场景|背景|特效|道具|商品|服装|音频|配音|音效|视频|镜头)\s*[:：\-_·]\s*(.+)$/;
@@ -94,8 +94,9 @@ function lookupExactTitle(root: Branch, folded: string): Map<Kind, SmartAsset[]>
 // Index titles, never media bytes. Shared prefixes are traversed only as far
 // as the prompt matches. No regular expression is built from user filenames.
 export function matchAssets(prompt: string, current: SmartAsset[], library: SmartAsset[], limits: SmartLimits,
-  { mentionsOnly = false, unboundReferences }: { mentionsOnly?: boolean; unboundReferences?: number[] } = {}): SmartPlan {
+  { mentionsOnly = false, unboundReferences, canvasId }: { mentionsOnly?: boolean; unboundReferences?: number[]; canvasId?: string } = {}): SmartPlan {
   const root = branch();
+  const ambiguous = new Set<string>();
   const filenames = new Map<string,Map<Kind,SmartAsset[]>>();
   // Local nodes can later be edited independently even when their bytes match.
   // A remote asset can reuse a local copy only through its recorded origin.
@@ -107,6 +108,7 @@ export function matchAssets(prompt: string, current: SmartAsset[], library: Smar
     const attached = index<current.length;
     const item = attached ? current[index] : library[index-current.length];
     if (!item.src) continue;
+    if (canvasId && (item.projectId !== canvasId || item.canvasId !== canvasId)) continue;
     const filename = fold(item.title.trim().replace(/^[@＠]/,''));
     const title = clean(filename);
     let original = item;
@@ -186,9 +188,31 @@ export function matchAssets(prompt: string, current: SmartAsset[], library: Smar
     if (ref.syntax === 'bare') continue;
     const canonical = names[ref.kind] + ref.index;
     protectedText.fill(1,ref.start,ref.start+ref.text.length);
-    // A canvas placeholder belongs to the text, even if a library file has
-    // exactly that name. It also does not reserve an actual attachment slot.
-    if (pending.has(ref.start)) continue;
+    if (pending.has(ref.start)) {
+      if (!canvasId || ref.syntax !== 'mention' || !ref.numbered || !startsMention(prompt, ref.start)) continue;
+      const suffix = mediaFilenameSuffix(prompt, ref.start + ref.text.length);
+      const title = ref.text.slice(1) + suffix;
+      const key = ref.kind + ':' + title;
+      // The title index also contains filename stems and category aliases.
+      // Neither those nor the second attachment can stand in for “图片2”.
+      const candidates = lookupExactTitle(root, fold(ref.text.slice(1)))?.get(ref.kind)
+        ?.filter(asset => asset.title.trim() === title);
+      if (!candidates?.length) { missing.set(key, title); continue; }
+      if (candidates.length !== 1) { ambiguous.add(title); continue; }
+      if (!(Number(limits[ref.kind]) > 0)) { unsupported.add(ref.kind); continue; }
+      const end = ref.start + ref.text.length + suffix.length;
+      const range = { start: ref.start, end };
+      const group = directMentionGroups.get(key);
+      if (group) group.replaceRanges!.push(range);
+      else {
+        const match = { title, kind: ref.kind, candidates, at: end, replaceRanges: [range] };
+        directMentionGroups.set(key, match);
+        groups.push(match);
+      }
+      continue;
+    }
+    // On a canvas all other ordinals are stored bindings, including stale ones.
+    if (canvasId) { reserved.add(canonical); continue; }
     if (!linkedLabels.has(canonical) && (!mentionsOnly || startsMention(prompt, ref.start))) {
       const rawTitle = ref.text.slice(1);
       const foldedTitle = fold(rawTitle);
@@ -235,7 +259,7 @@ export function matchAssets(prompt: string, current: SmartAsset[], library: Smar
     for (let j=i;j<lower.length && !protectedText[j];j++) {
       cursor = cursor.next.get(lower[j]);
       if (!cursor) break;
-      if (cursor.assets && !(/\w/.test(lower[j]) && /\w/.test(lower[j+1] || ''))) {
+      if (cursor.assets && !((canvasId || /\w/.test(lower[j])) && /\w/.test(lower[j+1] || ''))) {
         media = cursor.assets; end = j+1;
       }
     }
@@ -270,10 +294,13 @@ export function matchAssets(prompt: string, current: SmartAsset[], library: Smar
     let available = false;
     for (const kind of wanted) {
       const all = media.get(kind)!;
-      const candidates = suffix && !exact ? all.filter(a=>!mediaExtension.test(a.title.trim())) : all;
+      const literal = canvasId ? all.filter(asset => asset.title.trim() === title + suffix) : [];
+      const candidates = literal.length || (canvasId && /\d$/.test(title)) ? literal
+        : suffix && !exact ? all.filter(a=>!mediaExtension.test(a.title.trim())) : all;
       if (!candidates.length) continue;
       available = true;
       const key = kind + ':' + fold(title + (exact ? suffix : ''));
+      if (canvasId && candidates.length !== 1) { ambiguous.add(title + suffix); continue; }
       if (found.has(key)) continue;
       found.add(key);
       if (candidates.some(asset => reserved.has(linked.get(asset) || '') || used.has(asset))) { already++; continue; }
@@ -291,7 +318,7 @@ export function matchAssets(prompt: string, current: SmartAsset[], library: Smar
     i = end;
   }
   groups.sort((a, b) => a.at - b.at);
-  return { prompt,current,groups,reserved,already,unsupported,missing:[...missing.values()] };
+  return { prompt,current,groups,reserved,already,unsupported,missing:[...missing.values()],ambiguous:[...ambiguous] };
 }
 
 export function selectionError(current: SmartAsset[], additions: SmartAsset[], limits: SmartLimits,
@@ -350,7 +377,7 @@ export function prepareSelection(plan: SmartPlan, choices: (SmartAsset | null | 
     }
     for (const rep of replacements) {
       const name = label(rep.asset);
-      if (!name || plan.reserved.has(name)) throw new Error('已有手写编号与新素材冲突，请先核对 ' + (name ? '@'+name : '引用编号'));
+      if (!name || (plan.reserved.has(name) && rep.asset.label !== name)) throw new Error('已有手写编号与新素材冲突，请先核对 ' + (name ? '@'+name : '引用编号'));
       ops.push({ start: rep.start, end: rep.end, text: '@' + name });
     }
     ops.sort((a, b) => a.start - b.start || a.end - b.end);
@@ -366,7 +393,7 @@ export function prepareSelection(plan: SmartPlan, choices: (SmartAsset | null | 
     const prompt = output + plan.prompt.slice(cursor);
     const newOffset = (offset: number) => deltas.reduce((n, edit) => edit.end <= offset ? n + edit.delta : n, offset);
     onRender?.(prompt, newOffset);
-    onOffset?.(newOffset);
+    onOffset?.(newOffset, new Set(replacements.map(rep => rep.start)));
     return prompt;
   };
   const result = { get prompt() {

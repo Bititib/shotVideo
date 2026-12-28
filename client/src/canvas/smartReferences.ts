@@ -120,7 +120,10 @@ export function planSmartReferences(doc: CanvasDocument, selected: CanvasNode | 
     const label = id && referenceLabel(bindings, id);
     if (!label) throw new Error('素材「' + asset.title + '」未能绑定，请重新匹配。');
     return label;
-  }, map => { unboundReferences = draft.unboundReferences?.map(map); });
+  }, (map, replaced) => {
+    const remaining = draft.unboundReferences?.filter(offset => !replaced.has(offset)).map(map);
+    unboundReferences = remaining?.length ? remaining : undefined;
+  });
   const nextDraft = { ...draft, prompt, unboundReferences, referenceBindings: bindings };
   if (draft.kind === 'video') {
     if (frames) {

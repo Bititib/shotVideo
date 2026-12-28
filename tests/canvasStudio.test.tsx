@@ -1382,6 +1382,10 @@ describe('canvas reference disconnection', () => {
     expect(board.current().edges).toEqual(edges);
     expect(board.current().drafts?.[target.id].prompt).toBe('露西 转身看向 @Image2。');
     type('露西 @Audio1 离开 @Image2。');
+    // A newly typed @Audio1 has no identity until explicitly selected.
+    const input = screen.getByLabelText('你想创作什么？');
+    fireEvent.change(input,{target:{value:'露西 @离开 @Image2。',selectionStart:4,selectionEnd:4}});
+    fireEvent.click(screen.getByRole('option',{name:/音频创作/}));
     fireEvent.click(screen.getByRole('button',{name:'重做',exact:true}));
     expect(board.current().edges).toEqual([edges[2]]);
     expect(board.current().drafts?.[target.id].prompt).toBe('露西 离开 @Image2。');
@@ -1461,6 +1465,8 @@ describe('smart canvas references', () => {
     const selected = {...newNode('image',{x:0,y:500}),title:'小红.png',src:'/red.png'};
     const target = {...newNode('image',{x:400,y:0}),title:'海报',generator:true};
     const board = mount({...newDocument(),nodes:[background,plain,selected,target],
+      drafts:{[target.id]:{kind:'image',model:'test-image',ratio:'16:9',seconds:5,resolution:'1K',
+        prompt:'林夏在 @Image1',referenceBindings:{图片1:background.id}}},
       edges:[{id:'prior',from:background.id,to:target.id}]});
     fireEvent.doubleClick(screen.getByRole('article',{name:target.title}));
     const input = screen.getByLabelText('你想创作什么？') as HTMLTextAreaElement;
@@ -1653,7 +1659,7 @@ describe('smart canvas references', () => {
     fireEvent.change(input,{target:{value:draft.prompt+' '}});
     await waitFor(()=>expect(board.current().drafts?.[target.id].prompt).toBe('@Image1，@Image2，@Video1，@Video2，@Audio1，@Audio2。 '));
     expect(input.value).toBe('@Image2，@Image1，@Video2，@Video1，@Audio2，@Audio1。 ');
-    fireEvent.change(input,{target:{value:input.value+'参考图片1 @1 参考视频1 参考音频1'}});
+    fireEvent.change(input,{target:{value:input.value+'参考图片1 参考图片1 参考视频1 参考音频1'}});
     const submit = screen.getByRole('button',{name:'生成视频',exact:true});
     await waitFor(()=>expect(submit.hasAttribute('disabled')).toBe(false));
     vi.mocked(referenceDataUrl).mockImplementationOnce(async src=>{await new Promise(r=>setTimeout(r,15));return 'bytes:'+src;})
@@ -1744,7 +1750,7 @@ describe('smart canvas references', () => {
     const voice = { ...newNode('audio', {x:0,y:650}), title:'张三.wav', src:'/voice.wav' };
     const motion = { ...newNode('video', {x:0,y:930}), title:'飞跃.mp4', src:'/motion.mp4' };
     const target = { ...newNode('video', {x:400,y:0}), generator:true, title:'短片' };
-    const draft = { kind:'video' as const, prompt:'', model:'ad-seedance-2.5-480p', resolution:'480p', seconds:5, ratio:'16:9',
+    const draft = { kind:'video' as const, prompt:'背景 @Image2。', model:'ad-seedance-2.5-480p', resolution:'480p', seconds:5, ratio:'16:9',
       referenceBindings: { 图片1:'disconnected-node', 图片2:background.id } };
     const board = mount({ ...newDocument(), nodes:[background,portrait,voice,motion,target], drafts:{[target.id]:draft},
       edges:[{id:'prior', from:background.id, to:target.id}] });
@@ -2581,6 +2587,10 @@ describe.each([false, true])('reference and section workflows on phone=%s', phon
     const {board, source, other} = await openSource();
     if (how === 'upload') fireEvent.change(screen.getByLabelText('创作类型'), {target:{value:'video'}});
     const prompt = how === 'mention' ? '从 @Image1 到 @' : '把原图与参考素材合并';
+    if (how === 'mention') {
+      fireEvent.change(screen.getByLabelText('你想创作什么？'), {target:{value:'从 @',selectionStart:3}});
+      fireEvent.click(screen.getByRole('option',{name:/原图 A/}));
+    }
     fireEvent.change(screen.getByLabelText('你想创作什么？'), {target:{value:prompt,selectionStart:prompt.length}});
     if (how === 'mention') {
       click('跨项目');
@@ -2638,12 +2648,14 @@ describe.each([false, true])('reference and section workflows on phone=%s', phon
     const a = {...newNode('image', {x:0,y:0}), id:'A', src:'/a.png',title:'角色 A'};
     const b = {...newNode('image', {x:0,y:300}), id:'B', src:'/b.png',title:'角色 B'};
     const target = {...newNode('image', {x:390,y:0}), id:'T', title:'画面', generator:true};
-    const board = mount({...newDocument(), nodes:[a,b,target], edges:[a,b].map(n=>({id:n.id,from:n.id,to:target.id}))});
+    const board = mount({...newDocument(), nodes:[a,b,target], edges:[a,b].map(n=>({id:n.id,from:n.id,to:target.id})),
+      drafts:{T:{kind:'image',model:'test-image',ratio:'16:9',seconds:5,resolution:'1K',
+        prompt:'角色 A @Image1 走向 @Image2',referenceBindings:bindReferences({},[a,b])}}});
     fireEvent.doubleClick(screen.getByRole('article',{name:target.title}));
     const badge = (name: string) => screen.getByRole('article',{name}).querySelector('.studio-node-reference')?.textContent;
     expect(badge(a.title)).toBe('@Image1');
     const input = screen.getByLabelText('你想创作什么？') as HTMLTextAreaElement;
-    fireEvent.change(input,{target:{value:'角色 A @Image1 走向 @Image2'}});
+    expect(input.value).toBe('角色 A @Image1 走向 @Image2');
     if (phone) click('参考素材 角色 A @Image1');
     click('移除参考 角色 A');
     expect(board.current().edges.map(e=>e.from)).toEqual(['B']);

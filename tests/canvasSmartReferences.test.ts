@@ -199,6 +199,28 @@ describe('canvas smart reference planning', () => {
     expect(select('@林夏').additions.map(a=>a.id)).toEqual([actor.id]);
     expect(select('林夏经过@林夏，林夏雨。').prompt).toBe('林夏经过@Image2，林夏雨。');
   });
+  it('requires an exact, unique current-project title for numbered images, audio, video and scenes', () => {
+    const nodes = [
+      {...newNode('image',at),title:'角色：图片2',src:'/alias.png'},
+      {...newNode('image',at),title:'图片2 · 副本',src:'/copy.png'},
+      {...newNode('image',at),title:'图片2',src:'/actor.png'},
+      {...newNode('image',at),title:'场景',src:'/short.png'},
+      {...newNode('video',at),title:'视频2',src:'/dance.mp4'},
+      {...newNode('audio',at),title:'音频4',src:'/voice.wav'},
+      {...newNode('audio',at),title:'音频4',src:'/another.wav'},
+      {...newNode('image',at),title:'医生',src:'/a.png'},
+      {...newNode('image',at),title:'医生',src:'/b.png'},
+    ];
+    const local = {...newDocument(),nodes};
+    const remote = {...newDocument(),nodes:[{...newNode('image',at),title:'场景4',src:'/foreign.png'}]};
+    const prompt = '@图片2（Charles），@场景4（Shop），@视频2，@音频4，@医生。';
+    const plan = matchAssets(prompt,[],projectAssets([remote],local),{image:5,audio:2,video:2},{
+      canvasId:local.id,mentionsOnly:true,unboundReferences:[0,prompt.indexOf('@视频2'),prompt.indexOf('@音频4')],
+    });
+    expect(plan.groups.map(group=>group.candidates.map(item=>item.src))).toEqual([['/actor.png'],['/dance.mp4']]);
+    expect(plan.missing).toEqual(['场景4']);
+    expect(plan.ambiguous).toEqual(['音频4','医生']);
+  });
   it('does not turn literal text, legacy placeholders or unmarked canvas numbers into new edges', () => {
     const library = ['Fox', '考图片4', 'ref_0]', '小红'].map(title => ({...first, id:title, title, src:'/'+title}));
     const text = 'fox@Fox.com https://example.com/@Fox @@Fox ＠＠小红 @ 小红 [ref_0] 参考图片4';

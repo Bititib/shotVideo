@@ -149,7 +149,7 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
   const editPrompt = (value: string, event?: Event) => {
     const caret = event?.target instanceof HTMLTextAreaElement ? event.target.selectionEnd : undefined;
     const pasted = ['insertFromPaste', 'insertFromDrop'].includes((event as InputEvent)?.inputType);
-    const pending = unboundAfterEdit(editorPrompt, editorPending, value, order.visible, caret, pasted && !smartAuto);
+    const pending = unboundAfterEdit(editorPrompt, editorPending, value, order.visible, caret, pasted ? 'paste' : 'typing');
     const stored = order.forDraft(value, pending);
     const roundTrip = stored.text === value ? value : order.forEditor(stored.text, stored.unbound).text;
     setLiteral(roundTrip === value ? undefined : {text:value, projected:roundTrip, unbound:pending});
@@ -186,9 +186,12 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
     ? projectAssets([], canvasDocument, targetId).filter(accept) : [],
     [scanNames, canvasDocument?.id, canvasDocument?.nodes, targetId, accept]);
   const canvasPlan = useMemo(() => scanNames
-    ? matchAssets(prompt, current, projectMedia, limits, {mentionsOnly:true, unboundReferences:unbound}) : undefined,
-    [scanNames, prompt, current, projectMedia, limits, unbound]);
+    ? matchAssets(prompt, current, projectMedia, limits, {mentionsOnly:true, unboundReferences:unbound, canvasId:canvasDocument?.id}) : undefined,
+    [scanNames, prompt, current, projectMedia, limits, unbound, canvasDocument?.id]);
   const missingNames = canvasPlan?.missing.join('、');
+  const duplicateNames = canvasPlan?.ambiguous.join('、');
+  const nameError = [missingNames && '本项目缺少素材「' + missingNames + '」。',
+    duplicateNames && '本项目有多个同名素材「' + duplicateNames + '」，请手动选择。'].filter(Boolean).join('');
   useLayoutEffect(() => {
     // The target can have just been created by the upload. Signal only once
     // and only if an added node is an active input (including frame roles).
@@ -271,7 +274,7 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
   }, [user?.id, selected?.id, references, prompt, unbound, model, kind, ratio, resolution, seconds, outputCount,
     videoMode, firstFrameId, lastFrameId, voice, mjOptions, videoPrice, busy, importing, smartAuto]);
   const submit = async (button: HTMLButtonElement) => {
-    if (referenceError || missingNames) return;
+    if (referenceError || nameError) return;
     const check = user && smartAuto && kind !== 'audio' && matching.props.beforeSubmitRef.current;
     if (check) {
       if (checking.current) return;
@@ -413,7 +416,7 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
     : kind === 'image' && outputCount > 1 ? ' · 按成功张数结算' : '';
   const smartSwitch = kind !== 'audio' && onSmartReferences && <button type="button" className="studio-smart-switch"
     role="switch" aria-checked={smartAuto} aria-label="智能引用"
-    title={smartAuto ? '只自动匹配本项目的 @素材名。关闭后保留已有引用' : '开启后只自动匹配本项目的 @素材名，关闭时仍可输入 @ 手动选择'}
+    title="开启后仅匹配本项目唯一同名的素材。@图片2 按素材名称匹配，关闭后可输入 @ 手动选择"
     onClick={() => {
       setSmartAuto(!smartAuto);
       // Scan on an explicit opt-in here, never just because a draft was opened.
@@ -520,8 +523,8 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
       popupHost,
     )}
   </section>;
-  const missingAssets = missingNames && <p className="studio-inline-error" role="alert">
-    本项目缺少素材「{missingNames}」。请添加到当前画布，或输入 @ 手动选择素材。
+  const missingAssets = nameError && !pendingError && <p className="studio-inline-error" role="alert">
+    {nameError}请补齐素材，或选中标记后输入 @ 手动选择。
   </p>;
   const notices = <div className="studio-inspector-scroll">
       {selected?.job && selected.job.status !== 'done' && <p className="studio-job-detail">{publicCanvasJobMessage(selected.job)}<Link to="/app/history">查看生成记录 <ArrowUpRight size={12} /></Link></p>}
@@ -544,6 +547,7 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
       {error && <div className="studio-inline-error" role="alert">{error}<button disabled={refreshing} onClick={refresh}><RefreshCw size={13} /> 重试</button></div>}
       {missingAssets}
       {referenceError && <p className="studio-inline-error" role="alert">
+        {pendingError && nameError}
         {pendingError || (invalidSource ? mentionResult.error : order.forEditor(mentionResult.error).text)}
         {invalidSource && <>请检查文本节点「{invalidSource.title}」。
           {onLocateReference && <button type="button" onClick={() => onLocateReference(invalidSource.id)}>定位文本节点</button>}
@@ -577,7 +581,7 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
         toolbar={toolbar} attachments={addReferences} expandedAction={smartSwitch} notices={notices}
         expandedNotices={(missingAssets || pendingError) && <div className="studio-inspector-scroll">
           {missingAssets}
-          {pendingError && <p className="studio-inline-error" role="alert">{pendingError}</p>}
+          {pendingError && <p className="studio-inline-error" role="alert">{nameError}{pendingError}</p>}
         </div>}
         counter={<div className="studio-prompt-count" aria-label="提示词字数">{activeModel?.promptMax ?
           editorPrompt.length.toLocaleString('zh-CN') + ' / ' + activeModel.promptMax.toLocaleString('zh-CN') : editorPrompt.length + ' 字符'}</div>}
@@ -615,7 +619,7 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
       {kind === 'video' && <label className="studio-field">视频时长<select value={seconds} onChange={e => setSeconds(Number(e.target.value))}>{unsupportedSeconds && <option value={seconds} disabled>{seconds} 秒（当前不支持）</option>}{durations.map(s => <option key={s} value={s}>{s} 秒</option>)}</select></label>}
 {kind === 'video' && videoMode === 'reference' && <small>参考上限：{managedLimits?.maxImages ?? canvasVideoReferenceLimits(model)?.images ?? 10} 张图片</small>}{referenceLimits && <small>参考上限：{referenceLimits.images} 图 / {referenceLimits.videos} 视频 / {referenceLimits.audios} 音频{referenceLimits.wavOnly ? '（仅 WAV）' : ''}</small>}<small>单张原图 ≤500 MB，自动压缩 · 视频 / 音频 ≤40 MB</small></div>, popupHost)}</div>
     <footer className="studio-generate-footer"><button aria-label={busy ? '节点正在生成' : user ? `生成${kind === 'image' ? '图像' : kind === 'audio' ? '音频' : '视频'}` : '登录后生成'} title={user ? '生成' : '登录后生成'} className="studio-generate"
-      disabled={busy || importing || (Boolean(user) && (matching.pending || !activeModel || (activeModel as any).available === false || loading || (kind === 'video' && (!videoQuote.quote || videoQuote.loading)) || (kind === 'audio' && !voices.includes(voice)) || !hasPrompt || Boolean(mjError) || Boolean(referenceError) || Boolean(missingNames) || Boolean(inputError) || missingRef || frameInvalid || kind === 'video' && videoMode === 'text' && video?.requireRef))}
+      disabled={busy || importing || (Boolean(user) && (matching.pending || !activeModel || (activeModel as any).available === false || loading || (kind === 'video' && (!videoQuote.quote || videoQuote.loading)) || (kind === 'audio' && !voices.includes(voice)) || !hasPrompt || Boolean(mjError) || Boolean(referenceError) || Boolean(nameError) || Boolean(inputError) || missingRef || frameInvalid || kind === 'video' && videoMode === 'text' && video?.requireRef))}
       onClick={event => void submit(event.currentTarget)}>
       <Sparkles size={17} />{busy ? '节点正在生成' : user ? `生成${kind === 'image' ? '图像' : kind === 'audio' ? '音频' : '视频'}` : '登录后生成'}{price && <span className="studio-button-price">{price}</span>}</button>
       <div className="studio-billing-message">

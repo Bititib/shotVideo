@@ -59,10 +59,10 @@ function boundNodeId(bindings: ReferenceBindings, { kind, index }: MediaReferenc
   return bindings[referenceKinds[kind] + index] || bindings[MEDIA_REFERENCE_NAMES[kind] + index];
 }
 
-/** Track the individual occurrences that had no source when the user wrote them.
- * A later connection can claim the same number without claiming those occurrences. */
+/** Saved labels can refer to existing bindings. Newly entered @names have no
+ * source until a picker selection or an exact project match identifies one. */
 export function unboundAfterEdit(previous: string, unbound: readonly number[] | undefined, value: string,
-  visible: ReferenceBindings, caret?: number, pasted = false): number[] | undefined {
+  visible: ReferenceBindings, caret?: number, edit?: 'paste' | 'typing'): number[] | undefined {
   const mentions = canvasMentions(value);
   if (!mentions.length && !unbound?.length) return;
   // Native textarea edits replace one range. Anchor the suffix at the caret
@@ -77,8 +77,9 @@ export function unboundAfterEdit(previous: string, unbound: readonly number[] | 
   const offsets: number[] = [], pending = new Set(unbound);
   for (const ref of mentions) {
     if (ref.start >= right) break;
+    const entered = edit === 'paste' || (edit === 'typing' && /^[@＠]/.test(ref.text));
     const keep = ref.start + ref.text.length <= left
-      ? pending.has(ref.start) : pasted || !boundNodeId(visible, ref);
+      ? pending.has(ref.start) : entered || !boundNodeId(visible, ref);
     if (keep) offsets.push(ref.start);
   }
   for (const offset of pending) if (offset >= right - delta) offsets.push(offset + delta);
