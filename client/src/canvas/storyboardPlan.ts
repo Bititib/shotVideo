@@ -1,5 +1,5 @@
 import { bounds, uid, type CanvasDocument, type CanvasNode, type GenerationDraft } from './model';
-import { bindReferences, resolveReferenceMentions } from './referenceMentions';
+import { bindReferences, resolveReferenceMentions, unboundError } from './referenceMentions';
 import { studioNode } from './studioLayout';
 import { frameSelection } from './videoInputs';
 import type { StoryboardAsset, StoryboardRequest, StoryboardShot } from './storyboardAI';
@@ -16,6 +16,8 @@ export function storyboardContext(doc: CanvasDocument, selected: string[]): Stor
   const nodes = new Map(doc.nodes.map(n => [n.id, n]));
   const active = anchorId ? nodes.get(anchorId) : undefined;
   const draft = active && doc.drafts?.[active.id];
+  const pending = draft && unboundError(draft.prompt, draft.unboundReferences);
+  if (pending) throw new Error('当前镜头的' + pending);
   const chosen = new Set(selected);
   if (selected.some(id => !nodes.has(id))) throw new Error('选中节点已变化，请重新选择。');
   // Match the composer's input order, including upstream notes and reordered references.

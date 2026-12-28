@@ -1,5 +1,5 @@
 import { bounds, duplicateSelection, type CanvasDocument, type CanvasNode, type GenerationDraft, type Point } from './model';
-import { bindReferences, cleanInvalidMentions, detachedDrafts } from './referenceMentions';
+import { bindReferences, copyLinkedMentions, detachedDrafts } from './referenceMentions';
 
 export type NodeClipboard = Pick<CanvasDocument, 'nodes' | 'edges'> & { drafts: Record<string, GenerationDraft> };
 
@@ -29,7 +29,7 @@ export function captureNodes(doc: CanvasDocument, ids: string[]): NodeClipboard 
     if (draft.lastFrameId && !linked.has(draft.lastFrameId)) draft.lastFrameId = '';
     if (!draft.referenceBindings || Object.values(draft.referenceBindings).every(from => linked.has(from))) continue;
     const bindings = bindReferences(draft.referenceBindings, inputs);
-    draft.prompt = cleanInvalidMentions(draft.prompt, bindings, inputs);
+    Object.assign(draft, copyLinkedMentions(draft, bindings, linked));
     draft.referenceBindings = Object.fromEntries(Object.entries(bindings).filter(([, from]) => linked.has(from)));
   }
   return clip;

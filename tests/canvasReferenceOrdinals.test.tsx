@@ -7,6 +7,8 @@ import CanvasStudio from '../client/src/canvas/CanvasStudio';
 import { streamGeneration } from '../client/src/canvas/generation';
 import { newDocument, newNode, parseDocument, type CanvasDocument, type CanvasNode, type GenerationDraft } from '../client/src/canvas/model';
 import { useAuthStore } from '../client/src/stores/authStore';
+import { captureNodes, pasteNodes } from '../client/src/canvas/nodeClipboard';
+import { storyboardContext } from '../client/src/canvas/storyboardPlan';
 
 vi.mock('../client/src/canvas/useCanvasModels', () => {
   const image = [{ id: 'test-image', name: 'Image', available: true, maxReferenceImages: 5 }];
@@ -84,6 +86,127 @@ function pickPortrait(input: HTMLTextAreaElement, prefix: string, suffix: string
   const picker = screen.getByRole('listbox', { name: '可引用素材' });
   fireEvent.mouseDown(within(picker).getByRole('option', { name: /^图片1/ }), { button: 0 });
 }
+
+function pickAt(input: HTMLTextAreaElement, title: string, start: number, end = start) {
+  const value = input.value.slice(0, start) + '@' + input.value.slice(end);
+  fireEvent.input(input, {inputType: 'insertText', target: {value, selectionStart: start + 1, selectionEnd: start + 1}});
+  const menu = screen.getByRole('listbox', {name: '可引用素材'});
+  fireEvent.mouseDown(within(menu).getByRole('option', {name: new RegExp(title)}), {button: 0});
+}
+
+const videoDraft: GenerationDraft = {kind: 'video', model: 'ad-seedance-2.5-480p', ratio: '16:9',
+  seconds: 5, resolution: '480p', videoMode: 'reference', prompt: ''};
+
+it('keeps a pasted placeholder unbound when another character is picked first, including after saving', async () => {
+  const charles = media('image', 'Charles', '/charles.png');
+  const sato = media('image', 'Sato', '/sato.png');
+  const board = openBoard(project([], videoDraft, [charles, sato]));
+  const { input } = board;
+  fireEvent.input(input, {inputType: 'insertFromPaste', target: {value: '@图片1 Charles，@图片3 Sato。'}});
+  pickAt(input, 'Sato', input.value.indexOf('@图片3'), input.value.indexOf('Sato'));
+  expect(input.value).toBe('@图片1 Charles，@Image1 Sato。');
+  expectNumbers([[sato, 1]], [[sato, '@图片1']]);
+  const submitButton = screen.getByRole('button', {name: '生成视频'}) as HTMLButtonElement;
+  expect(submitButton.disabled).toBe(true);
+  fireEvent.click(submitButton);
+  expect(streamGeneration).not.toHaveBeenCalled();
+  const saved = parseDocument(JSON.parse(JSON.stringify(board.current())));
+  board.unmount();
+  const reopened = openBoard(saved).input;
+  fireEvent.input(reopened, {inputType: 'insertText', target: {value: '开始 ' + reopened.value}});
+  expectNumbers([[sato, 1]], [[sato, '@图片1']]);
+  expect(screen.getByRole('alert').textContent).toContain('@图片1');
+  pickAt(reopened, 'Charles', reopened.value.indexOf('@图片1'), reopened.value.indexOf('Charles'));
+  expect(reopened.value).toBe('开始 @Image2 Charles，@Image1 Sato。');
+  expectNumbers([[sato, 1], [charles, 2]], [[charles, '@图片2'], [sato, '@图片1']]);
+  expect(await submit('video')).toMatchObject({prompt: '开始 @Image2 Charles，@Image1 Sato。',
+    reference_images: ['bytes:/sato.png', 'bytes:/charles.png']});
+});
+
+it('binds only the selected occurrence of repeated identical markers and cleans only the rest', async () => {
+  const actor = media('image', 'Actor', '/actor.png');
+  const {input} = openBoard(project([], videoDraft, [actor]));
+  fireEvent.input(input, {inputType: 'insertFromPaste', target: {value: '@Image1 A，@Image1 B，@Image1 C。'}});
+  pickAt(input, 'Actor', input.value.indexOf('@Image1 B'), input.value.indexOf('B'));
+  expect(input.value).toBe('@Image1 A，@Image1 B，@Image1 C。');
+  expectNumbers([[actor, 1]], [[actor, '@图片1']]);
+  expect(document.querySelector('.studio-prompt-mention')?.getAttribute('data-start')).toBe(String(input.value.indexOf('@Image1 B')));
+  fireEvent.click(screen.getByRole('button', {name: '清理失效引用'}));
+  expect(input.value).toBe('A，@Image1 B， C。');
+  expect(await submit('video')).toMatchObject({prompt: 'A，@Image1 B， C。', reference_images: ['bytes:/actor.png']});
+});
+
+it('preserves an existing binding when a pasted number is identical, even after a reorder and a manual edit', async () => {
+  const first = media('image', 'First', '/first.png'), other = media('image', 'Other', '/other.png');
+  const {input} = openBoard(project([first, other], {...videoDraft, prompt:'@Image1 Charles。'}));
+  fireEvent.input(input, {inputType:'insertFromPaste', target:{value:input.value + '@Image1 Sato。'}});
+  expectNumbers([[first,1],[other,2]], [[first,'@图片1']]);
+  fireEvent.click(screen.getByRole('button', {name:/^参考素材 Other/}));
+  fireEvent.click(screen.getByRole('button', {name:'前移参考 Other'}));
+  expect(input.value).toBe('@Image2 Charles。@Image1 Sato。');
+  expectNumbers([[other,1],[first,2]], [[first,'@图片2']]);
+  pickAt(input, 'Other', input.value.indexOf('@Image1'), input.value.indexOf('Sato'));
+  expectNumbers([[other,1],[first,2]], [[first,'@图片2'],[other,'@图片1']]);
+  expect(await submit('video')).toMatchObject({prompt:'@Image2 Charles。@Image1 Sato。',
+    reference_images:['bytes:/other.png','bytes:/first.png']});
+});
+
+it('protects a closed draft when a link is added, then detaches only a real mention and retains the placeholder on copy', () => {
+  const image = media('image', 'Actor', '/actor.png');
+  const doc = project([], videoDraft, [image]);
+  const target = doc.nodes.at(-1)!;
+  const board = openBoard(doc);
+  fireEvent.input(board.input, {inputType:'insertFromPaste',target:{value:'@图片1 Charles。'}});
+  const saved = board.current();
+  board.unmount();
+  const linked = {...saved, edges:[{id:'added', from:image.id, to:target.id}]};
+  const current = openBoard(linked);
+  expectNumbers([[image,1]], []);
+  pickAt(current.input, 'Actor', 0);
+  expect(current.input.value).toBe('@Image1 @图片1 Charles。');
+  expectNumbers([[image,1]], [[image,'@图片1']]);
+  expect(() => storyboardContext(current.current(),[target.id])).toThrow(/尚未绑定/);
+  const copy = pasteNodes(current.current(), captureNodes(current.current(), [target.id]));
+  expect(copy.document.drafts![copy.ids[0]]).toMatchObject({prompt:'@图片1 Charles。', unboundReferences:[0]});
+  fireEvent.click(screen.getByRole('button',{name:'移除参考 Actor'}));
+  expect(current.input.value).toBe('@图片1 Charles。');
+  expect(current.current().drafts![target.id].unboundReferences).toEqual([0]);
+  fireEvent.click(screen.getByRole('button',{name:'撤销',exact:true}));
+  expect(current.current().drafts![target.id]).toMatchObject({prompt:'@Image1 @图片1 Charles。', unboundReferences:[8]});
+});
+
+it('keeps the cursor and placeholders aligned across saved two-digit slots and a long prompt', async () => {
+  const old = media('image', 'Background', '/background.png');
+  const actor = media('image', 'Actor', '/actor.png');
+  const text = '🎬分镜'.repeat(900);
+  const {input, current} = openBoard(project([old], {...videoDraft, prompt: text + '@Image12。',
+    referenceBindings:{图片12:old.id}}, [actor]));
+  fireEvent.input(input, {inputType:'insertFromPaste',target:{value:input.value + '＠图片1 Charles，@Image2 Sato。'}});
+  pickAt(input, 'Actor', input.value.indexOf('@Image2'), input.value.indexOf('Sato'));
+  expect(input.value).toBe(text + '@Image1。＠图片1 Charles，@Image2 Sato。');
+  expectNumbers([[old,1],[actor,2]], [[old,'@图片1'],[actor,'@图片2']]);
+  const draft = current().drafts![current().edges[0].to];
+  expect(draft.unboundReferences).toEqual([draft.prompt.indexOf('＠图片1')]);
+  pickAt(input, 'Background', input.value.indexOf('＠图片1'), input.value.indexOf('Charles'));
+  expect(await submit('video')).toMatchObject({prompt:text + '@Image1。@Image1 Charles，@Image2 Sato。',
+    reference_images:['bytes:/background.png','bytes:/actor.png']});
+});
+
+it('keeps an unbound number out of smart name matching, including a same-named file and an edit before it', async () => {
+  const sato = media('image','Sato.png','/sato.png');
+  const number = media('image','图片1.jpg','/number.jpg');
+  const board = openBoard(project([],videoDraft,[sato,number]));
+  fireEvent.click(screen.getByRole('switch',{name:'智能引用'}));
+  try {
+    fireEvent.input(board.input,{inputType:'insertFromPaste',target:{value:'@Sato，@图片1 Charles。'}});
+    await waitFor(()=>expect(board.input.value).toBe('@Image1，@图片1 Charles。'));
+    expectNumbers([[sato,1]], [[sato,'@图片1']]);
+    expect(screen.getByRole('alert').textContent).toContain('@图片1');
+    expect(board.current().edges.map(e=>e.from)).toEqual([sato.id]);
+  } finally {
+    localStorage.removeItem('lx.canvas.smart-reference.auto.user-1');
+  }
+});
 
 it('numbers a newly picked portrait by attachment order even when its title is 图片1 and it is mentioned first', async () => {
   const box = media('image', '图片3', '/box.png');

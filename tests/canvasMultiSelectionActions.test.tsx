@@ -4,7 +4,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import JSZip from 'jszip';
 import MultiSelectionActions, { arrangeSelection, downloadSelection } from '../client/src/canvas/MultiSelectionActions';
-import { newNode, type CanvasNode } from '../client/src/canvas/model';
+import { newDocument, newNode, newSection, nodesInSection, type CanvasNode } from '../client/src/canvas/model';
+import { arrangeSection } from '../client/src/canvas/selectionLayout';
 
 const story = { ...newNode('text', { x: 150, y: 100 }, '原始人物名\n@图片1'), title: '分镜' };
 const picture = { ...newNode('image', { x: 430, y: 500 }), title: '图.jpg', src: '/api/media/one' };
@@ -98,6 +99,48 @@ it('uses actual widths in smart layout and keeps a consistent pitch in grid layo
   expect(grid[1].x - grid[0].x).toBe(520 + 48);
   expect(smart[1].x - smart[0].x).toBe(story.width + 48);
   expect(smart[2].y).toBeGreaterThan(smart[0].y + story.height);
+});
+
+it('wraps mixed card sizes within a roomy section and keeps a group together without changing its members', () => {
+  const section = newSection({x:0,y:0},{width:1000,height:1200});
+  const nodes = [{...story,group:'duo'}, {...picture,group:'duo'}, {...clip,x:300,y:200,width:430}];
+  const doc = {...newDocument(),nodes,sections:[section]};
+  const arranged = arrangeSection(doc,section)!;
+  expect(arranged.sections).toBe(doc.sections);
+  expect(arranged.nodes).toEqual([{...nodes[0],x:36,y:48}, {...nodes[1],x:316,y:448}, {...nodes[2],x:36,y:798}]);
+  expect(arrangeSection(arranged,section)).toBe(arranged);
+});
+
+it('avoids enlarging a section over nearby nodes and keeps its membership after a second click', () => {
+  const section = newSection({x:0,y:0});
+  const outside = newNode('text',{x:550,y:20});
+  const nodes = [newNode('image',{x:30,y:50}),newNode('image',{x:40,y:40}),outside];
+  const doc = {...newDocument(),nodes,sections:[section]};
+  const placed = arrangeSection(doc,section)!;
+  expect(placed.sections![0]).toEqual({...section,height:704});
+  expect(placed.nodes[1]).toMatchObject({x:36,y:398});
+  expect(placed.nodes[2]).toBe(outside);
+  expect(nodesInSection(placed.sections![0],placed.nodes)).toHaveLength(2);
+  expect(arrangeSection(placed,placed.sections![0])).toBe(placed);
+  const below = newNode('text',{x:35,y:430});
+  expect(arrangeSection({...doc,nodes:[...nodes,below]},section)).toBeUndefined();
+});
+
+it('does not record a second layout after dragging the section to fractional coordinates', () => {
+  const section = {...newSection({x:0,y:0}),x:0.1,y:0.3,width:720};
+  const nodes = [newNode('image',{x:322,y:80}),newNode('image',{x:40,y:112})];
+  const placed = arrangeSection({...newDocument(),nodes,sections:[section]},section)!;
+  expect(arrangeSection(placed,placed.sections![0])).toBe(placed);
+});
+
+it('leaves empty sections and singletons unchanged and never writes beyond the section size limit', () => {
+  const section = newSection({x:0,y:0});
+  const doc = {...newDocument(),sections:[section]};
+  expect(arrangeSection(doc,section)).toBe(doc);
+  const one = {...doc,nodes:[story]};
+  expect(arrangeSection(one,section)).toBe(one);
+  const crowded = {...doc,nodes:Array.from({length:150},()=>({...newNode('image',{x:-200,y:-200}),width:1000,height:1000}))};
+  expect(arrangeSection(crowded,section)).toBeUndefined();
 });
 
 it('packages text, originals, private media and audio in a single readable ZIP', async () => {

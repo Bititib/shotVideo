@@ -162,23 +162,21 @@ it('matches only explicit mentions on opt-in and keeps a separate per-account se
   expect(screen.getByLabelText('你想创作什么？')).toHaveValue(prompt);
   expect(localStorage.getItem(canvasKey)).toBe('false');
 });
-it.each(['disable','remove @'])('discards an in-flight match on %s without a late rewrite or duplicate submit', async change => {
+it.each(['disable','remove @'])('discards a scheduled canvas match on %s without a late rewrite or duplicate submit', async change => {
   localStorage.setItem(canvasKey, 'true');
-  let finish!: () => void;
-  library.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({ entries:[], warning:'' }); }));
   const view = mount();
   const input = screen.getByLabelText('你想创作什么？');
   fireEvent.change(input, {target:{value:'@林夏看海。'}});
   const submit = screen.getByRole('button',{name:'生成视频'});
-  fireEvent.click(submit);
-  await waitFor(() => expect(library).toHaveBeenCalledOnce());
+  expect(library).not.toHaveBeenCalled();
   expect(view.onGenerate).not.toHaveBeenCalled();
   const expected = change === 'disable' ? '@林夏看海。' : '林夏看海。';
   if (change === 'disable') fireEvent.click(smartSwitch());
   else fireEvent.change(input, {target:{value:expected}});
   fireEvent.click(submit);
   expect(view.onGenerate).toHaveBeenCalledWith(expect.objectContaining({prompt:expected}));
-  await act(async () => { finish(); });
+  await act(async () => { await new Promise(r=>setTimeout(r,400)); });
+  expect(library).not.toHaveBeenCalled();
   expect(view.onGenerate).toHaveBeenCalledOnce();
   expect(view.onSmartReferences).not.toHaveBeenCalled();
   expect(input).toHaveValue(expected);

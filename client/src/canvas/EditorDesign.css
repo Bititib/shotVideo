@@ -211,6 +211,7 @@
       line-height: 1.8;
     }
     & .studio-prompt-editor-bottom { flex-direction: row; align-items: center; }
+    & .studio-inspector-scroll { flex: 0 1 auto; }
     & .studio-prompt-editor-count { margin-left: auto; }
   }
   & .studio-prompt-sources {

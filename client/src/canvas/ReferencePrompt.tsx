@@ -11,13 +11,14 @@ import { AudioLines, Crosshair, Maximize2, Pencil, Video, X } from 'lucide-react
 
 type Props = {
   value: string; onChange: (value: string, event?: Event) => void; placeholder: string;
-  references: CanvasNode[]; bindings: ReferenceBindings; document?: CanvasDocument;
+  references: CanvasNode[]; bindings: ReferenceBindings; document?: CanvasDocument; unbound?: number[];
   projects?: CanvasDocument[]; target?: CanvasNode; kind: 'image' | 'video' | 'audio';
   onPick: (node: CanvasNode, start: number, end: number) => number | {error: string} | undefined;
   toolbar?: ReactNode;
   attachments?: ReactNode;
   expandedAction?: ReactNode;
   notices?: ReactNode;
+  expandedNotices?: ReactNode;
   counter?: ReactNode;
   panelActions?: ReactNode;
   smartAction?: (choosingManually: boolean) => ReactNode;
@@ -33,13 +34,15 @@ function referenceArt(node: CanvasNode) {
 
 /** Never replace the real textarea value. The mirror follows the same text runs
  * and only the decoration above a valid binding is interactive. */
-function promptMentions(value: string, bindings: ReferenceBindings, available: Map<string, CanvasNode>) {
+function promptMentions(value: string, bindings: ReferenceBindings, available: Map<string, CanvasNode>, unbound?: number[]) {
   if (!available.size || !/[@＠]|参考/.test(value)) return null;
   const mentions = parseMediaReferences(value).filter(ref => ref.syntax === 'mention' || ref.syntax === 'canvas');
   if (!mentions.length) return null;
   const parts: ReactNode[] = [];
+  const pending = new Set(unbound);
   let cursor = 0;
   for (const { kind, index, text, start } of mentions) {
+    if (pending.has(start)) continue;
     const id = bindings[referenceKinds[kind] + index] || bindings[MEDIA_REFERENCE_NAMES[kind] + index];
     const node = available.get(id);
     if (!node || node.kind !== kind) continue;
@@ -84,8 +87,8 @@ export default function ReferencePrompt(props: Props) {
     .filter(node => node.kind !== 'text' && node.src && node.job?.status !== 'running')
     .map(node => [node.id, node])), [props.references]);
   const marks = useMemo(() => props.kind === 'audio' ? null :
-    promptMentions(props.value, props.bindings, available),
-    [props.kind, props.value, props.bindings, available]);
+    promptMentions(props.value, props.bindings, available, props.unbound),
+    [props.kind, props.value, props.bindings, available, props.unbound]);
   const composing = useRef(false);
   // Some browser/IME pairs dispatch key 229 around compositionend without
   // isComposing. Leave those keystrokes to the native candidate window.
@@ -280,6 +283,7 @@ export default function ReferencePrompt(props: Props) {
     const marker = parseMediaReferences(match[0])[0];
     if (marker?.start === 0 && marker.numbered) { setQuery(null); return; }
     if (mediaLiteralRanges(value).some(range => start >= range.start && start < range.end)) { setQuery(null); return; }
+    if (!query || query.start !== start) setScope('canvas');
     setQuery({start, end: caret, text: match[1], value}); setIndex(0);
   };
   // A programmatic edit can move the caret range captured by the open menu.
@@ -403,6 +407,7 @@ export default function ReferencePrompt(props: Props) {
       onClick={event => inspectChip(event.target, true)}
       onWheel={event => { if (input.current) input.current.scrollTop += event.deltaY; }}>{marks.parts}</div>}
     </div>
+    {expanded && props.expandedNotices}
     <div className="studio-prompt-editor-bottom">
       {!expanded && props.notices}
       {!!sources.length && <div className="studio-prompt-sources" role="group" aria-label="提示词参考素材">{sources}</div>}
@@ -440,7 +445,7 @@ export default function ReferencePrompt(props: Props) {
         {node.kind==='image' ? <ImageThumbnail src={node.src!} alt="" loading="lazy" decoding="async"/> : <span className="studio-mention-media">{node.kind==='video'?'▶':'♫'}</span>}
         <span><strong>{referenceLabel(props.bindings,node.id) ? '@'+referenceLabel(props.bindings,node.id)+' · ' : ''}{node.title}</strong><small>{node.origin?.title || '已连接到当前节点'}</small></span>
       </button>)}</div>
-      {!nodes.length && <p>{query.text ? '没有匹配素材，试试其他名称。' : '暂无可用素材，请切换来源或先上传素材。'}</p>}
+      {!nodes.length && <p>{query.text ? scope === 'canvas' ? '本项目未找到「' + query.text + '」，请添加素材或手动选择其他来源。' : '没有匹配素材，试试其他名称。' : '暂无可用素材，请切换来源或先上传素材。'}</p>}
       {pickError && <p role="alert">{pickError}</p>}
       <footer>选中后自动连接为参考；输入 @ 后可继续搜索名称。</footer>
     </div>, document.body)}

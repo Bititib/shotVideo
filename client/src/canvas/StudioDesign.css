@@ -11,6 +11,13 @@
   --board-shadow: 0 6px 20px rgba(15, 23, 42, 0.06), 0 1px 4px rgba(15, 23, 42, 0.04);
   --board-inset: 24px;
 }
+.studio-redesign .studio-section-toolbar > .studio-sel-count {
+  max-width: min(116px, 25vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.studio-redesign .studio-section-toolbar > * { flex-shrink: 0; }
+.studio-redesign .studio-section-toolbar > button:disabled { opacity: .5; cursor: not-allowed; }
 .studio-redesign[data-theme="dark"] {
   --board-bg: #12141c;
   --board-edge: #242838;

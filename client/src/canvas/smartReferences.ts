@@ -1,5 +1,4 @@
 import type { SmartAsset, SmartReferenceResult } from '../components/SmartReference';
-import { isImportedSource, LOCAL_ASSET_PROJECT } from '../utils/smartReferences';
 import { canvasVideoReferenceLimits } from '../../../shared/canvasVideoReferences';
 import { imageReferenceLimit } from '../api/imageGen';
 import { newNode, uid, possibleWav, type CanvasDocument, type CanvasNode, type GenerationDraft, type Point } from './model';
@@ -54,7 +53,7 @@ export function candidateFilter(projectId: string | undefined, edges: CanvasDocu
 }
 
 /** Plan and validate every edge and every token before publishing a single canvas change. */
-export function planSmartReferences(doc: CanvasDocument, projects: CanvasDocument[], selected: CanvasNode | undefined,
+export function planSmartReferences(doc: CanvasDocument, selected: CanvasNode | undefined,
   references: CanvasNode[], draft: GenerationDraft, result: SmartReferenceResult, limits: CanvasSmartLimits, at: Point) {
   if (!result.isCurrent()) throw new Error('提示词或素材已变化，请重新匹配。');
   const byId = new Map(doc.nodes.map(node => [node.id, node]));
@@ -68,13 +67,6 @@ export function planSmartReferences(doc: CanvasDocument, projects: CanvasDocumen
 
   const accept = candidateFilter(doc.id, doc.edges, existing?.id, limits.wavOnly);
   const attached = new Map<string, CanvasNode>();
-  const copies: CanvasNode[] = [];
-  const imported = new Map<string, CanvasNode>();
-  const originKey = (projectId: string, nodeId: string) => JSON.stringify([projectId, nodeId]);
-  if (result.additions.some(asset => asset.projectId !== doc.id)) {
-    for (const node of doc.nodes) if (node.origin && node.job?.status !== 'running')
-      imported.set(originKey(node.origin.projectId, node.origin.nodeId), node);
-  }
   const localIds = new Map<string, string>();
   for (const ref of references) {
     const node = byId.get(ref.id);
@@ -96,33 +88,18 @@ export function planSmartReferences(doc: CanvasDocument, projects: CanvasDocumen
   const linkedText = priorInputs.filter(n => n.kind === 'text').map(n => n.text).join('\n\n');
   if (linkedText) {
     const { error } = resolveReferenceMentions(linkedText, bindReferences(draft.referenceBindings, priorInputs),
-      priorInputs, { ...draft, firstFrameId: draft.firstFrameId || priorInputs.find(n => n.kind === 'image' && n.src)?.id });
+      priorInputs, { ...draft, unboundReferences: undefined, firstFrameId: draft.firstFrameId || priorInputs.find(n => n.kind === 'image' && n.src)?.id });
     if (error) throw new Error('上级文字节点中的 ' + error);
   }
   for (const asset of result.additions) {
-    const id = asset.node?.id ?? asset.id;
-    const project = asset.projectId === LOCAL_ASSET_PROJECT && asset.canvasId === doc.id && asset.node
-      ? { id: LOCAL_ASSET_PROJECT, title: '本地资产库', nodes: [asset.node] }
-      : asset.projectId === doc.id ? doc : projects.find(p => p.id === asset.projectId);
-    const source = project === doc ? byId.get(id) : project?.nodes.find(node => node.id === id);
-    if (!project || !source?.src || source.src !== asset.src || source.title !== asset.title || source.kind !== asset.kind || source.job?.status === 'running')
+    if (asset.projectId !== doc.id || asset.canvasId !== doc.id)
+      throw new Error('本项目缺少素材「' + asset.title + '」，请手动选择。');
+    const node = byId.get(asset.node?.id ?? asset.id);
+    if (!node?.src || node.src !== asset.src || node.title !== asset.title || node.kind !== asset.kind || node.job?.status === 'running')
       throw new Error('素材「' + asset.title + '」已变化，请重新匹配。');
-    const error = connectionError(source, target);
+    const error = connectionError(node, target);
     if (error) throw new Error(error);
-    let node = source;
-    if (project !== doc) {
-      const key = originKey(project.id, source.id);
-      const copy = imported.get(key);
-      if (copy && isImportedSource(copy, asset)) node = copy;
-      else {
-        node = { ...newNode(source.kind, { x: target.x - 380, y: target.y + copies.length * 310 }),
-          title: source.title, src: source.src, text: source.text, model: source.model, ratio: source.ratio,
-          origin: { projectId: project.id, nodeId: source.id, title: project.title } };
-        copies.push(node);
-        imported.set(key, node);
-      }
-    }
-    if (!accept({ ...asset, projectId: doc.id, node })) throw new Error('素材「' + node.title + '」与当前节点形成循环或格式不受支持。');
+    if (!accept({ ...asset, node })) throw new Error('素材「' + node.title + '」与当前节点形成循环或格式不受支持。');
     attached.set(node.id, node);
     localIds.set(asset.id, node.id);
   }
@@ -136,14 +113,15 @@ export function planSmartReferences(doc: CanvasDocument, projects: CanvasDocumen
     throw new Error('参考素材超过当前模型或模式上限，请减少素材后重试。');
   const bindings = bindReferences(draft.referenceBindings, nodes);
   if (Object.keys(bindings).length > 1000) throw new Error('此节点引用编号已满，请新建节点。');
+  let unboundReferences = draft.unboundReferences;
   const prompt = result.render(asset => {
     const id = localIds.get(asset.id);
     if (id && unused.has(id)) throw new Error('请先将「' + asset.title + '」设为首帧或尾帧。');
     const label = id && referenceLabel(bindings, id);
     if (!label) throw new Error('素材「' + asset.title + '」未能绑定，请重新匹配。');
     return label;
-  });
-  const nextDraft = { ...draft, prompt, referenceBindings: bindings };
+  }, map => { unboundReferences = draft.unboundReferences?.map(map); });
+  const nextDraft = { ...draft, prompt, unboundReferences, referenceBindings: bindings };
   if (draft.kind === 'video') {
     if (frames) {
       nextDraft.firstFrameId = frames.firstFrameId || images.find(n => n.id !== frames.lastFrameId)?.id;
@@ -158,7 +136,7 @@ export function planSmartReferences(doc: CanvasDocument, projects: CanvasDocumen
   const prior = new Set(connected);
   const additions = nodes.filter(node => !prior.has(node.id));
   const next = {
-    ...doc, nodes: existing && !copies.length ? doc.nodes : [...doc.nodes, ...copies, ...(existing ? [] : [target])],
+    ...doc, nodes: existing ? doc.nodes : [...doc.nodes, target],
     edges: additions.length ? [...doc.edges, ...additions.map(node => ({ id: uid(), from: node.id, to: target.id }))] : doc.edges,
     drafts: { ...doc.drafts, [target.id]: nextDraft },
   };

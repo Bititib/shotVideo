@@ -10,7 +10,6 @@ import type { SmartLibrary } from '../utils/smartAssetLibrary';
 import {
   matchAssets,
   prepareSelection,
-  projectAssets,
   selectionError,
   type SmartAsset,
   type SmartLimits,
@@ -27,13 +26,13 @@ type Props = {
   modelId?: string;
   paused?: boolean;
   document?: CanvasDocument;
-  projects?: CanvasDocument[];
+  canvasPlan?: SmartPlan;
   excludeNodeId?: string;
-  accept?: (asset: SmartAsset) => boolean;
   disabled?: boolean;
   compact?: boolean;
   headless?: boolean;
   mentionsOnly?: boolean;
+  unboundReferences?: number[];
   inlineNotice?: boolean;
   className?: string;
   draftKey?: string;
@@ -94,6 +93,7 @@ function sameDraft(a: Props, b: Props) {
   return (
     a.prompt === b.prompt
     && a.mentionsOnly === b.mentionsOnly
+    && a.unboundReferences === b.unboundReferences
     && a.modelId === b.modelId
     && a.excludeNodeId === b.excludeNodeId
     && a.document?.id === b.document?.id
@@ -113,7 +113,7 @@ function sameDraft(a: Props, b: Props) {
  * Jimeng / LibTV style zero-popup silent resolution:
  * 1. Prefer already-attached asset on this node;
  * 2. Prefer asset on the current canvas board (latest node if same name on board);
- * 3. Fall back to the first/most-recent library or project match;
+ * 3. Only standalone editors may fall back to a library match;
  * 4. Automatically cap additions to fit within the active model's reference limits.
  */
 function resolveSilentChoices(
@@ -139,7 +139,7 @@ function resolveSilentChoices(
       const onBoard = group.candidates.filter(c => c.projectId === currentBoardId);
       if (onBoard.length > 0) best = onBoard[onBoard.length - 1];
     }
-    if (!best) best = group.candidates[0];
+    if (!best && !currentBoardId) best = group.candidates[0];
     if (!best) return null;
 
     if (plan.current.includes(best) || added.has(best)) {
@@ -188,7 +188,7 @@ export default function SmartReference(props: Props) {
   const deferred = useRef(false);
   const attachmentsOnly = useRef(false);
   const scheduled = useRef<(() => void) | null>(null);
-  const library = useRef<{ owner?: number; board?: string; time: number; session: Session; data: SmartLibrary } | undefined>(undefined);
+  const library = useRef<{ owner?: number; time: number; session: Session; data: SmartLibrary } | undefined>(undefined);
   const ownerRef = useRef(owner);
   const autoRef = useRef(auto);
   const appliedPrompt = useRef<string | undefined>(undefined);
@@ -241,29 +241,21 @@ export default function SmartReference(props: Props) {
     return () => clearTimeout(timer);
   }, [notice]);
 
-  async function assets(snapshot: Props, automatic: boolean, session: Session) {
-    const board = snapshot.document?.id;
-    const canvas = !!(snapshot.document || snapshot.projects);
-    const own = canvas ? projectAssets(snapshot.projects || [], snapshot.document, snapshot.excludeNodeId) : null;
-    if (own && (!owner || typeof indexedDB === 'undefined')) return { entries: own, warning: '' };
+  async function assets(automatic: boolean, session: Session) {
     const cache = library.current;
     if (!owner && session.token) return { entries: [], warning: '请等待账号加载后再匹配画布素材' };
     const cached =
-      automatic && cache && cache.owner === owner && cache.board === board && isCurrentAuthSession(cache.session) && Date.now() - cache.time < 30000;
+      automatic && cache && cache.owner === owner && isCurrentAuthSession(cache.session) && Date.now() - cache.time < 30000;
     let data: SmartLibrary;
     try {
-      data = cached
-        ? cache.data
-        : own && owner
-          ? await withLibraryTimeout(import('../utils/smartAssetLibrary').then(({ loadLocalSmartLibrary }) => loadLocalSmartLibrary(owner, board)))
-          : await readLibrary(owner, session, automatic);
+      data = cached ? cache.data : await readLibrary(owner, session, automatic);
     } catch {
       data = { entries: [], warning: '素材库暂时无法读取' };
     }
     if (!cached && live.current && owner === ownerRef.current && isCurrentAuthSession(session)) {
-      library.current = data.warning ? undefined : { owner, board, session, time: Date.now(), data };
+      library.current = data.warning ? undefined : { owner, session, time: Date.now(), data };
     }
-    return own ? { entries: [...own, ...data.entries], warning: data.warning } : data;
+    return data;
   }
 
   async function apply(selection: SilentSelection, submitted?: () => boolean) {
@@ -314,10 +306,14 @@ export default function SmartReference(props: Props) {
         && (!automatic || (autoRef.current && !latest.current.paused && !composing.current))
         && isCurrentAuthSession(session)
         && sameDraft(snapshot, latest.current);
-      const source: SmartLibrary = attached ? { entries: [], warning: '' } : await assets(snapshot, automatic, session);
+      // The canvas supplies a plan built exclusively from the active board.
+      // Never hydrate the account library or other boards for a canvas scan.
+      const source: SmartLibrary = attached || snapshot.mentionsOnly || snapshot.document
+        ? { entries: [], warning: '' } : await assets(automatic, session);
       if (!isCurrent() || latest.current.disabled) return false;
-      const available = snapshot.accept ? source.entries.filter(snapshot.accept) : source.entries;
-      const plan = matchAssets(snapshot.prompt, snapshot.current, available, snapshot.limits, { mentionsOnly: snapshot.mentionsOnly });
+      const plan: SmartPlan = !attached && snapshot.canvasPlan ? snapshot.canvasPlan : matchAssets(snapshot.prompt, snapshot.current, source.entries, snapshot.limits, {
+        mentionsOnly: snapshot.mentionsOnly, unboundReferences: snapshot.unboundReferences,
+      });
       const warning = [
         source.warning,
         plan.unsupported.size ? '当前模式不支持' + Array.from(plan.unsupported, k => labels[k]).join('、') + '参考' : '',
@@ -379,6 +375,7 @@ export default function SmartReference(props: Props) {
       || attached
       || props.prompt !== prev.prompt
       || props.mentionsOnly !== prev.mentionsOnly
+      || props.unboundReferences !== prev.unboundReferences
       || props.modelId !== prev.modelId
       || prev.current.length !== props.current.length
       || auto !== previousAuto
@@ -439,6 +436,7 @@ export default function SmartReference(props: Props) {
   }, [
     props.prompt,
     props.mentionsOnly,
+    props.unboundReferences,
     props.current.length,
     props.paused,
     props.disabled,

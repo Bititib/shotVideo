@@ -28,7 +28,10 @@ export type CanvasNode = Point & {
   job?: { status: 'running' | 'done' | 'error' | 'interrupted'; contentId?: number; requestId?: string; expectedCount?: number; message: string; progress?: number };
 };
 export type Edge = { id: string; from: string; to: string };
-export type GenerationDraft = { mjOptions?: HussMjOptions; kind: 'image' | 'video' | 'audio'; prompt: string; model: string; ratio: string; resolution: string; seconds: number; count?: number; videoMode?: 'text' | 'reference' | 'frames' | 'edit' | 'multimodal'; firstFrameId?: string; lastFrameId?: string; voice?: string; referenceBindings?: Record<string, string> };
+export type GenerationDraft = { mjOptions?: HussMjOptions; kind: 'image' | 'video' | 'audio'; prompt: string; model: string; ratio: string; resolution: string; seconds: number; count?: number; videoMode?: 'text' | 'reference' | 'frames' | 'edit' | 'multimodal'; firstFrameId?: string; lastFrameId?: string; voice?: string; referenceBindings?: Record<string, string>;
+  /** UTF-16 offsets of unbound markers in the stored prompt, independent of media order. */
+  unboundReferences?: number[];
+};
 export type CanvasDocument = { assetFolders?: string[]; id: string; title: string; nodes: CanvasNode[]; edges: Edge[]; sections?: CanvasSection[]; view: View; updatedAt: number; drafts?: Record<string, GenerationDraft> };
 export type Workspace = { version: 2; activeId: string; projects: CanvasDocument[]; cloudRevision?: number; cloudPending?: boolean };
 export type Snapshot = Pick<CanvasDocument, 'nodes' | 'edges'> & { sections?: CanvasSection[] };
@@ -205,8 +208,13 @@ export function parseDocument(raw: any): CanvasDocument {
   const drafts: Record<string, GenerationDraft> = Object.create(null);
   for (const [key, value] of Object.entries(raw.drafts && typeof raw.drafts === 'object' ? raw.drafts : {}).slice(0, 1001)) {
     const d = value as any;
-    if (d && ['image', 'video', 'audio'].includes(d.kind) && ['prompt', 'model', 'ratio', 'resolution'].every(k => typeof d[k] === 'string') && finite(d.seconds))
+    if (d && ['image', 'video', 'audio'].includes(d.kind) && ['prompt', 'model', 'ratio', 'resolution'].every(k => typeof d[k] === 'string') && finite(d.seconds)) {
       drafts[key.slice(0, 160)] = { mjOptions:storedHussMjOptions(d.mjOptions), kind: d.kind, prompt: d.prompt, model: normalizeHmStudioPublicModelId(normalizeMjModelId(d.model.slice(0, 200))), ratio: d.ratio.slice(0, 20), resolution: d.resolution.slice(0, 20), seconds: d.seconds, count: [1, 2, 4].includes(d.count) ? d.count : 1, videoMode: ['text', 'reference', 'frames', 'edit', 'multimodal'].includes(d.videoMode) ? d.videoMode : 'reference', firstFrameId: typeof d.firstFrameId === 'string' ? d.firstFrameId : '', lastFrameId: typeof d.lastFrameId === 'string' ? d.lastFrameId : '', voice: typeof d.voice === 'string' ? d.voice.slice(0, 40) : 'Zephyr', referenceBindings: d.referenceBindings && typeof d.referenceBindings === 'object' ? Object.fromEntries(Object.entries(d.referenceBindings).filter(([label, id]) => /^(图片|视频|音频)[1-9][0-9]{0,4}$/.test(label) && typeof id === 'string').slice(0, 1000).map(([label, id]) => [label, (id as string).slice(0, 160)])) : undefined };
+      if (Array.isArray(d.unboundReferences)) {
+        const offsets = d.unboundReferences.filter((n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 && n < d.prompt.length);
+        if (offsets.length) drafts[key.slice(0, 160)].unboundReferences = [...new Set<number>(offsets)].sort((a,b) => a - b);
+      }
+    }
   }
   return { id: typeof raw.id === 'string' ? raw.id : uid(), title: typeof raw.title === 'string' ? raw.title.slice(0, 80) : '我的画布', nodes, edges,
     ...(sections.length ? { sections } : {}),

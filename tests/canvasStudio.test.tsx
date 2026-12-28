@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter } from 'react-router-dom';
 import GeneratorPanel from '../client/src/canvas/GeneratorPanel';
 import CanvasStudio from '../client/src/canvas/CanvasStudio';
-import { newDocument, newNode, newSection, type CanvasDocument } from '../client/src/canvas/model';
+import { newDocument, newNode, newSection, parseDocument, type CanvasDocument } from '../client/src/canvas/model';
 import { useAuthStore } from '../client/src/stores/authStore';
 import { referenceDataUrl, streamGeneration } from '../client/src/canvas/generation';
 import { prepareMediaSubmission } from '../shared/mediaReferences';
@@ -1564,62 +1564,75 @@ describe('smart canvas references', () => {
     expect(streamGeneration).not.toHaveBeenCalled();
   });
 
-  it('leaves a restored draft untouched, then imports a local named asset once and reuses its edge', async () => {
+  it('lists missing remote and account assets without reading them and links only present project nodes', async () => {
     enableCanvasSmartReferences();
     vi.stubGlobal('indexedDB',{});
-    const src = 'data:image/png;base64,aGVsbG8=';
-    const read = vi.spyOn(localLibrary, 'getAssets').mockResolvedValue([
-      {id:'test',ownerId:1,type:'image',name:'白舟.png',dataUrl:src,createdAt:1},
+    const read = vi.spyOn(localLibrary,'getAssets').mockResolvedValue([
+      {id:'test',ownerId:1,type:'image',name:'Charles.png',dataUrl:'data:image/png;base64,aGVsbG8=',createdAt:1},
     ]);
-    try {
-      const target = {...newNode('image',{x:400,y:0}),title:'海报',generator:true};
-      const draft = {kind:'image' as const,prompt:'@白舟靠岸',model:'test-image',ratio:'16:9',resolution:'1K',seconds:5};
-      const board = mount({...newDocument(),nodes:[target],drafts:{[target.id]:draft}});
-      fireEvent.doubleClick(screen.getByRole('article',{name:target.title}));
-      const input = screen.getByLabelText('你想创作什么？') as HTMLTextAreaElement;
-      const button = screen.getByRole('button',{name:'生成图像'});
-      await waitFor(()=>expect(button.hasAttribute('disabled')).toBe(false));
-      await act(async()=>{await new Promise(r=>setTimeout(r,1000));});
-      expect(read).not.toHaveBeenCalled();
-      expect(input.value).toBe(draft.prompt);
-      for (const value of ['@白舟靠岸。','@白舟出海。']) {
-        fireEvent.change(input,{target:{value}});
-        fireEvent.click(button);
-        await waitFor(()=>expect(input.value).toBe(value.replace('@白舟','@Image1')));
-        expect(board.current().edges).toHaveLength(1);
-        expect(board.current().nodes).toHaveLength(2);
-        expect(board.current().nodes.find(node=>node.id===board.current().edges[0].from))
-          .toMatchObject({src,origin:{nodeId:'local-test',title:'本地资产库'}});
-        expect(streamGeneration).not.toHaveBeenCalled();
-      }
-      expect(read).toHaveBeenCalledTimes(1);
-    } finally { read.mockRestore(); }
+    onTestFinished(()=>read.mockRestore());
+    const local={...newNode('image',{x:0,y:0}),title:'花园.png',src:'/garden.png'};
+    const remote={...newNode('image',{x:0,y:0}),title:'Sato.png',src:'/sato.png'};
+    const target={...newNode('image',{x:400,y:0}),title:'人物合照',generator:true};
+    const doc={...newDocument(),nodes:[local,target]};
+    const other={...newDocument('其他场景'),nodes:[remote]};
+    const board=mount(doc,[doc,other]);
+    fireEvent.doubleClick(screen.getByRole('article',{name:target.title}));
+    const input=screen.getByLabelText('你想创作什么？') as HTMLTextAreaElement;
+    fireEvent.input(input,{inputType:'insertFromPaste',target:{value:'@花园，@Charles，@Sato，@Charles。'}});
+    const submit=screen.getByRole('button',{name:'生成图像'});
+    expect(submit.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(submit);
+    await waitFor(()=>expect(input.value).toBe('@Image1，@Charles，@Sato，@Charles。'));
+    expect(screen.getByRole('alert').textContent).toContain('本项目缺少素材「Charles、Sato」');
+    expect(board.current().edges.map(e=>e.from)).toEqual([local.id]);
+    expect(board.current().nodes).toEqual(doc.nodes);
+    expect(other.nodes).toEqual([remote]);
+    expect(read).not.toHaveBeenCalled();
+    expect(streamGeneration).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:'展开编辑'}));
+    expect(screen.getByRole('alert').textContent).toContain('Charles、Sato');
+    fireEvent.click(screen.getByRole('button',{name:'完成编辑'}));
+    fireEvent.change(input,{target:{value:'@Image1，@Sato。'}});
+    expect(screen.getByRole('alert').textContent).toContain('缺少素材「Sato」');
+    fireEvent.change(input,{target:{value:'@Image1，@'}});
+    fireEvent.click(screen.getByRole('button',{name:'跨项目'}));
+    fireEvent.click(screen.getByRole('option',{name:/Sato/}));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(input.value).toBe('@Image1，@Image2 ');
+    expect(board.current().nodes.find(n=>n.src===remote.src)?.origin?.projectId).toBe(other.id);
+    expect(board.current().edges).toHaveLength(2);
+    fireEvent.change(input,{target:{value:input.value+'@'}});
+    expect(screen.getByRole('button',{name:'本项目 / 画布'}).getAttribute('aria-pressed')).toBe('true');
+    expect(read).not.toHaveBeenCalled();
+    expect(streamGeneration).not.toHaveBeenCalled();
   });
 
-  it('discards a pending generate click after a prompt change, then permits an unmatched draft once', async () => {
+  it('warns on restored missing assets, ignores a pending generate click and permits submission after correction', async () => {
     enableCanvasSmartReferences();
-    vi.stubGlobal('indexedDB',{});
-    let resolve!: (assets:localLibrary.Asset[])=>void;
-    const read = vi.spyOn(localLibrary, 'getAssets').mockReturnValue(new Promise(done=>{resolve=done;}));
-    try {
-      const target={...newNode('image',{x:400,y:0}),title:'目标',generator:true};
-      mount({...newDocument(),nodes:[target]});
-      fireEvent.doubleClick(screen.getByRole('article',{name:target.title}));
-      const input = screen.getByLabelText('你想创作什么？');
-      const button = screen.getByRole('button',{name:'生成图像'});
-      fireEvent.change(input,{target:{value:'@旧文本。'}});
-      await waitFor(()=>expect(button.hasAttribute('disabled')).toBe(false));
-      fireEvent.click(button);
-      await waitFor(()=>expect(read).toHaveBeenCalledOnce());
-      fireEvent.change(input,{target:{value:'新文本'}});
-      await act(async()=>{resolve([]);});
-      expect(streamGeneration).not.toHaveBeenCalled();
-      vi.mocked(streamGeneration).mockImplementationOnce(async (_kind,_params,_signal,cb)=>cb({type:'complete',imageUrl:'/result.png'}));
-      fireEvent.click(button);
-      fireEvent.click(button);
-      await waitFor(()=>expect(streamGeneration).toHaveBeenCalledOnce());
-      expect(vi.mocked(streamGeneration).mock.calls[0][1]).toMatchObject({prompt:'新文本'});
-    } finally { read.mockRestore(); }
+    const target={...newNode('image',{x:400,y:0}),title:'目标',generator:true};
+    const draft={kind:'image' as const,prompt:'@旧文本。',model:'test-image',ratio:'16:9',resolution:'1K',seconds:5};
+    const doc={...newDocument(),nodes:[target],drafts:{[target.id]:draft}};
+    const other={...newDocument('隔离项目'),nodes:[{...newNode('image',{x:0,y:0}),title:'旧文本',src:'/remote.png'}]};
+    const board=mount(doc,[doc,other]);
+    fireEvent.doubleClick(screen.getByRole('article',{name:target.title}));
+    const input=screen.getByLabelText('你想创作什么？');
+    const button=screen.getByRole('button',{name:'生成图像'});
+    expect(screen.getByRole('alert').textContent).toContain('缺少素材「旧文本」');
+    fireEvent.input(input,{inputType:'insertFromPaste',target:{value:'@旧文本，@风景。'}});
+    fireEvent.click(button);
+    await act(async()=>{await new Promise(r=>setTimeout(r,450));});
+    expect(board.current().edges).toHaveLength(0);
+    expect(board.current().nodes).toEqual([target]);
+    expect(screen.getByRole('alert').textContent).toContain('旧文本、风景');
+    expect(streamGeneration).not.toHaveBeenCalled();
+    fireEvent.change(input,{target:{value:'新文本'}});
+    expect(screen.queryByRole('alert')).toBeNull();
+    vi.mocked(streamGeneration).mockImplementationOnce(async (_kind,_params,_signal,cb)=>cb({type:'complete',imageUrl:'/result.png'}));
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await waitFor(()=>expect(streamGeneration).toHaveBeenCalledOnce());
+    expect(vi.mocked(streamGeneration).mock.calls[0][1]).toMatchObject({prompt:'新文本'});
   });
 
   it('sends interleaved, reordered references with matching ordinals even when the first image finishes last', async () => {
@@ -2364,6 +2377,41 @@ describe('smooth canvas ergonomics & sections', () => {
     expect(input.value).toBe('露西 hello');
     expect(board.current().view).toEqual(view);
     expect(board.current().nodes.map(n => n.id)).toEqual([node.id]);
+    expect(streamGeneration).not.toHaveBeenCalled();
+  });
+
+  it.each([false,true])('arranges only the selected section in one undoable step, phone=%s', phone => {
+    vi.stubGlobal('matchMedia', () => ({ matches:phone, addEventListener(){}, removeEventListener(){} }));
+    const section = newSection({x:40,y:60});
+    const neighbor = newSection({x:1400,y:60}, undefined, 2);
+    const a = {...newNode('image',{x:160,y:100}),src:'/reference.png'};
+    const b = {...newNode('video',{x:130,y:145}),generator:true};
+    const outside = newNode('text',{x:1500,y:100},'独立分镜');
+    const initial = parseDocument({...newDocument(), sections:[section,neighbor], nodes:[a,outside,b],
+      edges:[{id:'ref',from:a.id,to:b.id}], drafts:{[b.id]:{kind:'video' as const, model:'test-video',
+        ratio:'16:9',seconds:5,resolution:'720p',prompt:'@Image1 人物',referenceBindings:{图片1:a.id}}}});
+    const board = mount(initial);
+    fireEvent.focus(screen.getAllByLabelText('分区名称')[0]);
+    const toolbar = screen.getByRole('toolbar',{name:'所选分区操作'});
+    const arrange = within(toolbar).getByRole('button',{name:'一键排列'});
+    fireEvent.click(arrange);
+    const placed = board.current();
+    expect(placed.nodes).toEqual([{...a,x:76,y:108},outside,{...b,x:424,y:108}]);
+    expect(placed.sections).toEqual([{...section,width:720},neighbor]);
+    expect(placed.drafts).toEqual(initial.drafts);
+    expect(placed.edges).toEqual(initial.edges);
+    expect(placed.view).toEqual(initial.view);
+    fireEvent.click(arrange);
+    expect(board.current()).toBe(placed);
+    if (phone) fireEvent.click(screen.getByRole('button',{name:'更多画布操作'}));
+    fireEvent.click(screen.getByRole('button',{name:'撤销',exact:true}));
+    expect(board.current().nodes).toEqual(initial.nodes);
+    expect(board.current().sections).toEqual(initial.sections);
+    fireEvent.click(screen.getByRole('button',{name:'重做',exact:true}));
+    expect(board.current().nodes).toEqual(placed.nodes);
+    expect(board.current().sections).toEqual(placed.sections);
+    fireEvent.focus(screen.getAllByLabelText('分区名称')[1]);
+    expect(screen.getByRole('button',{name:'一键排列'}).hasAttribute('disabled')).toBe(true);
     expect(streamGeneration).not.toHaveBeenCalled();
   });
 

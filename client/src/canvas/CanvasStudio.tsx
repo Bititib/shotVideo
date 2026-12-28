@@ -22,7 +22,7 @@ import { expandGroupIds } from './nodeGroups';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { usePhoneLayout } from '../hooks/usePhoneLayout';
-import { Check, Copy, Download, FolderOpen, Frame, Image as ImageIcon, LayoutGrid, Link2, Maximize, Plus, Sparkles, Trash2, Type, Upload, Video, X, Layers3, Music2, PencilLine, Crop, History as HistoryIcon } from 'lucide-react';
+import { Check, Copy, Download, FolderOpen, Frame, Image as ImageIcon, LayoutGrid, Scan, Link2, Maximize, Plus, Sparkles, Trash2, Type, Upload, Video, X, Layers3, Music2, PencilLine, Crop, History as HistoryIcon } from 'lucide-react';
 import { useAuthGuard } from '../hooks/useAuthGuard';
 import { contentApi } from '../api/content';
 import { api } from '../api/client';
@@ -35,6 +35,7 @@ import { startPolling } from '../utils/polling';
 import GeneratorPanel from './GeneratorPanel';
 import CanvasNodeCard, { type CanvasNodeActions } from './CanvasNodeCard';
 import MultiSelectionActions, { arrangeSelection, downloadSelection } from './MultiSelectionActions';
+import { arrangeSection } from './selectionLayout';
 import CanvasConnections, { connectionAt, connectionPath, connectionPort, prefersVerticalPorts } from './CanvasConnections';
 import CanvasMinimapNodes from './CanvasMinimapNodes';
 import { resizeMedia, useMediaFrames } from './mediaFrames';
@@ -356,7 +357,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
       settings: { resolution: version.resolution || item.settings?.resolution || '1K', seconds: item.settings?.seconds || 5, mjOptions: version.mjOptions || item.settings?.mjOptions },
       job: { ...item.job, status: 'done', contentId: version.contentId ?? item.job?.contentId, message: '已设为当前版本' },
     } : item), drafts: { ...current.drafts, [nodeId]: {
-      ...current.drafts?.[nodeId], kind: 'image', prompt: version.prompt, model: version.model || node.model || '',
+      ...current.drafts?.[nodeId], kind: 'image', prompt: version.prompt, unboundReferences: undefined, model: version.model || node.model || '',
       ratio: version.ratio || node.ratio || '1:1', resolution: version.resolution || node.settings?.resolution || '1K',
       seconds: node.settings?.seconds || 5, count: 4, mjOptions: version.mjOptions || node.settings?.mjOptions,
     } } }));
@@ -410,7 +411,10 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
             continue;
           }
           const draft = { ...latest };
-          if (latest.prompt === after.prompt) draft.prompt = before?.prompt ?? latestNodes.get(id)?.text ?? latest.prompt;
+          if (latest.prompt === after.prompt) {
+            draft.prompt = before?.prompt ?? latestNodes.get(id)?.text ?? latest.prompt;
+            draft.unboundReferences = before?.unboundReferences;
+          }
           if (before?.videoMode === 'frames' && latest.firstFrameId === after.firstFrameId && latest.lastFrameId === after.lastFrameId) {
             draft.firstFrameId = before.firstFrameId;
             draft.lastFrameId = before.lastFrameId;
@@ -595,6 +599,16 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
     const copySec: CanvasSection = { ...sec, id: uid(), title: `${sec.title} 副本`, x: sec.x + dx, y: sec.y };
     commit(d => ({ ...d, nodes: shiftedNodes, edges: cloned.snapshot.edges, sections: [...(d.sections || []), copySec] }));
     setSelected([]); setSelectedSectionId(copySec.id);
+  };
+  const layoutSection = (secId: string) => {
+    const current = docRef.current;
+    const section = current.sections?.find(s => s.id === secId);
+    if (!section) return;
+    const next = arrangeSection(current, section);
+    if (!next) { setNotice('分区空间不足，请移开相邻节点或拆分分区后再排列。'); return; }
+    if (next === current) { setNotice('分区内的节点已经排好。'); return; }
+    commit(() => next);
+    setNotice('已排列分区内的节点，可撤销。');
   };
   const fitSectionToContent = (secId: string) => {
     const sec = (docRef.current.sections || []).find(s => s.id === secId);
@@ -2229,13 +2243,18 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
           {marquee && <div className="studio-marquee" style={{ left: Math.min(marquee.a.x, marquee.b.x), top: Math.min(marquee.a.y, marquee.b.y), width: Math.abs(marquee.a.x - marquee.b.x), height: Math.abs(marquee.a.y - marquee.b.y) }} />}
         </div>
         {selectedSection && !selection.length && <div className="studio-selection-bar studio-context-toolbar studio-section-toolbar" data-canvas-ui role="toolbar" aria-label="所选分区操作" style={{ left: secToolbarLeft, top: secToolbarTop }}>
-          <span className="studio-sel-count">{selectedSection.title}</span>
+          <span className="studio-sel-count" title={selectedSection.title}>{selectedSection.title}</span>
+          <button type="button" className="studio-ctx-chip" onClick={() => layoutSection(selectedSection.id)}
+            disabled={(sectionCounts.get(selectedSection.id) ?? 0) < 2}
+            title={(sectionCounts.get(selectedSection.id) ?? 0) < 2 ? '分区内至少需要两个节点' : '按节点大小自动换行，整理当前分区'}>
+            <LayoutGrid size={14}/>一键排列
+          </button>
           <div className="studio-color-dots" role="group" aria-label="分区主题色">
             {SECTION_COLORS.map(c => <button key={c.id} type="button" className={`studio-color-dot ${selectedSection.color === c.id ? 'active' : ''}`} style={{ '--dot-color': c.hex } as any} aria-label={`分区颜色 ${c.label}`} title={c.label} onClick={() => { record(); editSection(selectedSection.id, { color: c.id }); }} />)}
           </div>
           <span className="studio-bar-sep" />
           <button className="studio-ctx-chip" onClick={() => update({ ...docRef.current, view: safeFit([], size.width, size.height, library, [selectedSection]) })}><Maximize size={13} />聚焦分区</button>
-          {(sectionCounts.get(selectedSection.id) ?? 0) > 0 && <button className="studio-ctx-chip" onClick={() => fitSectionToContent(selectedSection.id)}><LayoutGrid size={13} />贴合内容</button>}
+          {(sectionCounts.get(selectedSection.id) ?? 0) > 0 && <button className="studio-ctx-chip" onClick={() => fitSectionToContent(selectedSection.id)}><Scan size={13} />贴合内容</button>}
           <button onClick={() => duplicateSectionById(selectedSection.id)} aria-label="复制分区" title="复制整块分区及内部卡片"><Copy size={14} /></button>
           <button onClick={() => removeSection(selectedSection.id, false)} aria-label="移除分区框" title="仅移除分区边框，保留内部素材">解散框</button>
           {(sectionCounts.get(selectedSection.id) ?? 0) > 0 && <button className="studio-ctx-danger" onClick={() => removeSection(selectedSection.id, true)} aria-label="连同内容删除" title="删除分区及内部素材"><Trash2 size={14} /></button>}
@@ -2360,7 +2379,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
       takeManualLinks={takeManualLinks}
       onSmartReferences={(draft, result, limits) => {
         const current = docRef.current;
-        const plan = planSmartReferences(current, projects, active, references, draft, result, limits, center());
+        const plan = planSmartReferences(current, active, references, draft, result, limits, center());
         const entry = record();
         smartEdits.current.set(entry, { id: plan.target.id, before: active?.id === plan.target.id ? draft : undefined, prompt: plan.draft.prompt });
         update(plan.next);
@@ -2373,8 +2392,8 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
         const picked=nodes?.at(-1);
         if(!picked) return;
         const bindings=bindReferences(draft.referenceBindings,nodes);
-        const result=insertReference(draft.prompt,start,end,referenceLabel(bindings,picked.id)!);
-        update({...docRef.current,drafts:{...docRef.current.drafts,[intent.id]:{...draft,prompt:result.prompt,referenceBindings:bindings}}});
+        const result=insertReference(draft.prompt,start,end,referenceLabel(bindings,picked.id)!,draft.unboundReferences);
+        update({...docRef.current,drafts:{...docRef.current.drafts,[intent.id]:{...draft,prompt:result.prompt,unboundReferences:result.unboundReferences,referenceBindings:bindings}}});
         return {...result,bindings};
       }} onPickReferences={kind => openAssets(referenceIntent(kind))} onFocus={active ? () => focusActive() : undefined} onReorderReference={active ? (id, direction) => { const incoming = docRef.current.edges.filter(e => e.to === active.id); const index = incoming.findIndex(e => e.from === id); const next = index + direction; if (index < 0 || next < 0 || next >= incoming.length) return; [incoming[index], incoming[next]] = [incoming[next], incoming[index]]; commit(d => ({...d, edges:[...d.edges.filter(e => e.to !== active.id), ...incoming]})); } : undefined} importing={importing} onUploadReferences={kind => uploadReferences(kind)} onDropReferences={(kind, files) => uploadReferences(kind, files)} key={active?.id || "general"} draft={doc.drafts?.[active?.id || "general"]} onDraft={draft => { const key = active?.id || "general"; if (JSON.stringify(docRef.current.drafts?.[key]) !== JSON.stringify(draft)) update({ ...docRef.current, drafts: { ...docRef.current.drafts, [key]: draft } }); }} onRemoveReference={active && (active.generator || !active.src) ? id => { commit(d => ({ ...d, edges: d.edges.filter(e => !(e.from === id && e.to === active.id)) })); } : undefined} references={references} selected={active} busy={active?.job?.status === 'running'} onClose={closeComposer} onGenerate={options => void generate(options)} onConnect={() => { openLibrary(true); setNotice('选中一张图片即可作为参考；按 Shift 可选择多张。'); }} /></div>}
         {notice && <div className="studio-toast" role="status"><span>{notice}</span><button onClick={() => setNotice('')} aria-label="关闭提示"><X size={15} /></button></div>}

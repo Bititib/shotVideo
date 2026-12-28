@@ -41,9 +41,12 @@ export function cyclicReferenceIds(edges: Edge[], targetId: string) {
 export function referenceLabel(bindings: ReferenceBindings, id: string) {
   return Object.keys(bindings).find(key => bindings[key] === id)?.replace(/^(图片|视频|音频)/, kind => nativeNames[kind as keyof typeof nativeNames]);
 }
-export function insertReference(prompt: string, start: number, end: number, label: string) {
+export function insertReference(prompt: string, start: number, end: number, label: string, unbound?: number[]) {
   const token = '@' + label.replace(/^(图片|视频|音频)/, kind => nativeNames[kind as keyof typeof nativeNames]) + ' ';
-  return { prompt: prompt.slice(0, start) + token + prompt.slice(end), caret: start + token.length };
+  const caret = start + token.length;
+  const remaining = unbound?.filter(offset => offset < start || offset >= end)
+    .map(offset => offset < start ? offset : caret + offset - end);
+  return { prompt: prompt.slice(0, start) + token + prompt.slice(end), caret, unboundReferences: remaining?.length ? remaining : undefined };
 }
 
 function canvasMentions(prompt: string) {
@@ -54,6 +57,41 @@ function canvasMentions(prompt: string) {
 
 function boundNodeId(bindings: ReferenceBindings, { kind, index }: MediaReference) {
   return bindings[referenceKinds[kind] + index] || bindings[MEDIA_REFERENCE_NAMES[kind] + index];
+}
+
+/** Track the individual occurrences that had no source when the user wrote them.
+ * A later connection can claim the same number without claiming those occurrences. */
+export function unboundAfterEdit(previous: string, unbound: readonly number[] | undefined, value: string,
+  visible: ReferenceBindings, caret?: number, pasted = false): number[] | undefined {
+  const mentions = canvasMentions(value);
+  if (!mentions.length && !unbound?.length) return;
+  // Native textarea edits replace one range. Anchor the suffix at the caret
+  // when possible so inserting identical text before a marker keeps its identity.
+  const delta = value.length - previous.length;
+  let left = 0, right = value.length;
+  if (caret != null && caret >= delta && previous.slice(caret - delta) === value.slice(caret)) right = caret;
+  while (left < Math.min(right, right - delta) && previous[left] === value[left]) left++;
+  while (right > left && right - delta > left && previous[right - delta - 1] === value[right - 1]) right--;
+  // Keep the untouched suffix even when an adjacent picker query temporarily
+  // hides a marker from the parser (e.g. the second @ in "@@图片1").
+  const offsets: number[] = [], pending = new Set(unbound);
+  for (const ref of mentions) {
+    if (ref.start >= right) break;
+    const keep = ref.start + ref.text.length <= left
+      ? pending.has(ref.start) : pasted || !boundNodeId(visible, ref);
+    if (keep) offsets.push(ref.start);
+  }
+  for (const offset of pending) if (offset >= right - delta) offsets.push(offset + delta);
+  return offsets.length ? offsets : undefined;
+}
+
+export function unboundError(prompt: string, unbound?: number[], visible?: ReferenceBindings) {
+  if (!unbound?.length) return '';
+  const pending = new Set(unbound);
+  const ref = canvasMentions(prompt).find(item => pending.has(item.start));
+  if (!ref) return '';
+  const reason = visible && !boundNodeId(visible, ref) ? ' 的素材已断开或尚未绑定' : ' 尚未绑定素材';
+  return ref.text + reason + '，请选中该标记，输入 @ 选择素材或删除它。';
 }
 
 type ReferenceMode = Pick<GenerationDraft, 'kind' | 'videoMode' | 'firstFrameId' | 'lastFrameId'>;
@@ -108,26 +146,41 @@ export function editorReferenceOrder(bindings: ReferenceBindings, nodes: CanvasN
     toDraft.set(prefix + prior, displaced);
   }
 
-  function translate(value: string, numbers: Map<string, number>) {
-    if (!numbers.size) return value;
+  function translate(value: string, numbers: Map<string, number>, unbound?: number[]) {
+    if (!numbers.size) return {text: value, unbound};
     let start = 0, output = '';
+    const pending = new Set(unbound);
+    const moved: number[] = [];
+    let i = 0;
+    const moveThrough = (end: number) => {
+      while (unbound && i < unbound.length && unbound[i] <= end)
+        moved.push(output.length + unbound[i++] - start);
+    };
     for (const ref of canvasMentions(value)) {
+      if (pending.has(ref.start)) continue;
       const index = numbers.get(referenceKinds[ref.kind] + ref.index);
       if (!index || index === ref.index) continue;
+      moveThrough(ref.start);
       // Preserve the spelling, punctuation and surrounding text, including
       // @1, ＠图片2, 参考视频3 and @Audio4. Never touch URLs or adapter tags.
       output += value.slice(start, ref.start) + ref.text.replace(/\d*$/, String(index));
       start = ref.start + ref.text.length;
     }
-    return start ? output + value.slice(start) : value;
+    moveThrough(value.length);
+    return { text: start ? output + value.slice(start) : value, unbound: moved.length ? moved : undefined };
   }
-  return { positions, visible, forEditor: (value: string) => translate(value, toEditor),
-    forDraft: (value: string) => translate(value, toDraft) };
+  return { positions, visible, forEditor: (value: string, pending?: number[]) => translate(value, toEditor, pending),
+    forDraft: (value: string, pending?: number[]) => translate(value, toDraft, pending) };
 }
 
-function removeMentions(prompt: string, mentions: MediaReference[], remove: (ref: MediaReference) => boolean) {
+function removeMentions(prompt: string, mentions: MediaReference[], remove: (ref: MediaReference) => boolean, preserve?: number[]) {
   let cursor = 0, cleaned = '';
+  const pending = new Set(preserve), moved: number[] = [];
   for (const ref of mentions) {
+    if (pending.has(ref.start)) {
+      moved.push(cleaned.length + ref.start - cursor);
+      continue;
+    }
     if (!remove(ref)) continue;
     cleaned += prompt.slice(cursor, ref.start);
     cursor = ref.start + ref.text.length;
@@ -135,15 +188,22 @@ function removeMentions(prompt: string, mentions: MediaReference[], remove: (ref
     if (prompt[cursor] === ' ' && (!cleaned || /[ \r\n]$/.test(cleaned))) cursor++;
     if ((cursor === prompt.length || /[\r\n，。、：；！？,.:;!?]/.test(prompt[cursor])) && /\S $/.test(cleaned)) cleaned = cleaned.slice(0, -1);
   }
-  return cleaned + prompt.slice(cursor);
+  return {prompt: cleaned + prompt.slice(cursor), unboundReferences: moved.length ? moved : undefined};
 }
 
 /** Only remove broken bindings. A connected node can still be generating its source. */
-export function cleanInvalidMentions(prompt: string, bindings: ReferenceBindings, nodes: CanvasNode[]): string {
+export function cleanInvalidMentions(prompt: string, bindings: ReferenceBindings, nodes: CanvasNode[], unbound?: number[]): string {
   const mentions = canvasMentions(prompt);
   if (!mentions.length) return prompt;
   const connected = new Map(nodes.map(node => [node.id, node.kind]));
-  return removeMentions(prompt, mentions, ref => connected.get(boundNodeId(bindings, ref)) !== ref.kind);
+  const pending = new Set(unbound);
+  return removeMentions(prompt, mentions, ref => pending.has(ref.start) || connected.get(boundNodeId(bindings, ref)) !== ref.kind).prompt;
+}
+
+/** A partial copy drops missing sources, but not unassigned text in the copied draft. */
+export function copyLinkedMentions(draft: GenerationDraft, bindings: ReferenceBindings, linked: Set<string>) {
+  return removeMentions(draft.prompt, canvasMentions(draft.prompt),
+    ref => !linked.has(boundNodeId(bindings, ref)), draft.unboundReferences);
 }
 
 export type DetachedDraft = { id: string; before?: GenerationDraft; after: GenerationDraft };
@@ -183,10 +243,10 @@ export function detachedDrafts(before: CanvasDocument, after: CanvasDocument): D
     // Older drafts may have no bindings yet. Bind in the pre-removal order
     // so that removing Image1 cannot change the meaning of Image2.
     const bindings = bindReferences(draft?.referenceBindings, inputs);
-    const prompt = removeMentions(original, mentions, ref => {
+    const {prompt, unboundReferences} = removeMentions(original, mentions, ref => {
       const id = boundNodeId(bindings, ref);
       return removed.has(id) && sources.get(id)?.kind === ref.kind;
-    });
+    }, draft?.unboundReferences);
     if (prompt === original && !resetFrame && bindings === draft?.referenceBindings) continue;
     const frames = resetFrame ? frameSelection(inputs.filter(n => n.kind === 'image' && !removed.has(n.id)), {
       firstFrameId: draft.firstFrameId || '', lastFrameId: draft.lastFrameId || '',
@@ -198,14 +258,15 @@ export function detachedDrafts(before: CanvasDocument, after: CanvasDocument): D
       resolution: node.settings?.resolution || (node.kind === 'video' ? '720p' : '1K'),
       seconds: node.settings?.seconds ?? 5, mjOptions: node.settings?.mjOptions,
     };
-    changes.push({ id: node.id, before: draft, after: { ...base, ...frames, prompt, referenceBindings: bindings } });
+    changes.push({ id: node.id, before: draft, after: { ...base, ...frames, prompt, unboundReferences, referenceBindings: bindings } });
   }
   return changes;
 }
 
 /** Match the per-media order actually submitted by CanvasStudio, not visual position. */
-export function resolveReferenceMentions(prompt: string, bindings: ReferenceBindings, nodes: CanvasNode[], options: ReferenceMode) {
-  let error = '';
+export function resolveReferenceMentions(prompt: string, bindings: ReferenceBindings, nodes: CanvasNode[], options: ReferenceMode & Pick<GenerationDraft, 'unboundReferences'>) {
+  let error = unboundError(prompt, options.unboundReferences);
+  if (error) return {prompt, error};
   const mentions = canvasMentions(prompt);
   if (!mentions.length) return { prompt, error };
   const positions = referencePositions(nodes, options);
