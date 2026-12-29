@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { matchAssets, prepareSelection } from '../client/src/utils/smartReferences';
+import { bindDraftReferences, submissionPrompt } from '../client/src/pages/analysis/generationDraftReferences';
 
 vi.mock('../server/db/index.js', async () => (await import('./helpers/memoryDatabase.js')).createMemoryDatabase());
 vi.mock('../server/config/env.js', () => ({ env: { NODE_ENV: 'test', JWT_SECRET: 'test' } }));
@@ -222,20 +223,26 @@ it('stores the complete editor input and preserves its actual multipart referenc
   configure();
   const library = ['张三','客栈'].map((title,i)=>({kind:'image' as const,title,id:String(i),
     src:'data:image/png;base64,'+Buffer.from([137,80,78,71,13,10,26,10,i+1]).toString('base64')}));
-  const plan=matchAssets('客栈门口的张三'+'。'.repeat(1000),[],library,{image:5});
+  const original='  @客栈门口的@张三'+'。'.repeat(1000)+'  ';
+  const plan=matchAssets(original,[],library,{image:5});
   const result=prepareSelection(plan,plan.groups.map(g=>g.candidates[0]));
+  const editorPrompt=bindDraftReferences(result,{prompt:original});
+  const wire=submissionPrompt(editorPrompt).trim();
+  expect(wire).toBe('@Image1门口的@Image2'+'。'.repeat(1000));
   const bytes:number[]=[];
   let prompt='';
   vi.stubGlobal('fetch',vi.fn(async (_url,options)=>{
     const form=options.body as FormData;
+    expect(form.has('editorPrompt')).toBe(false);
     prompt=String(form.get('prompt'));
     for (const f of form.getAll('image[]')) bytes.push(Buffer.from(await (f as File).arrayBuffer()).at(-1)!);
     return Response.json({data:[{url:'/uploads/ready.png'}]});
   }));
-  await generate({prompt:result.prompt,reference_images:result.additions.map(a=>a.src)});
+  await generate({prompt:wire,editorPrompt,reference_images:result.additions.map(a=>a.src)});
   expect(bytes).toEqual([2,1]);
-  expect(prompt).toBe(result.prompt);
-  expect(row().inputText).toBe(result.prompt);
+  expect(prompt).toBe(wire);
+  expect(row().inputText).toBe(wire);
+  expect(meta().editorPrompt).toEqual(editorPrompt);
   expect(meta().reference_images).toHaveLength(2);
   for (const [i,url] of meta().reference_images.entries()) {
     expect(url).toMatch(/^\/uploads\/history-assets\/[\da-f]{64}\.png$/);

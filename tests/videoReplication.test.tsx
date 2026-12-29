@@ -52,6 +52,26 @@ describe('complete admin video replication',()=>{
       audio_urls:metadata.audio_urls,first_frame:metadata.first_frame,last_frame:metadata.last_frame,
     });
   });
+  it('restores original spellings, names, whitespace and all bindings without inserting unmentioned assets', async () => {
+    const editorPrompt = {
+      prompt: '  ＠院子.png 参考视频2 @视频2\n@aUdIo1 @图片1  ',
+      namedReferences: [{start: 2, text: '＠院子.png', labels: ['图片2']}],
+    };
+    const prompt = '@Image2 参考视频2 @Video2\n@Audio1 @Image1';
+    mocks.detail.mockResolvedValue({ id: 11983, metadata: { ...metadata, prompt, editorPrompt } });
+    mount();
+    const submit = screen.getByRole('button', { name: '开始生成视频' });
+    await waitFor(() => expect(submit).toBeEnabled());
+    const input = screen.getByPlaceholderText(/描述你想生成的视频/) as HTMLTextAreaElement;
+    input.select();
+    expect(input.value.slice(input.selectionStart, input.selectionEnd)).toBe(editorPrompt.prompt);
+    fireEvent.click(submit);
+    await waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce());
+    expect(mocks.generate.mock.calls[0][0]).toMatchObject({
+      prompt, editorPrompt, reference_images: metadata.reference_images,
+      reference_videos: metadata.reference_videos, audio_urls: metadata.audio_urls,
+    });
+  });
   it('does not allow a partial replication to be submitted when detail assets are missing',async()=>{
     mocks.detail.mockResolvedValue({id:11983,metadata:{...metadata,reference_videos:[],referenceAssetCounts:{videos:2}}});
     mount();

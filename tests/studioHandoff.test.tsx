@@ -207,14 +207,15 @@ it.each([false,true])('inserts each attached media type at the home caret and ha
   expect(input.selectionStart).toBe(input.value.indexOf('，'));
   insert('@视频2',input.value.lastIndexOf('，'));
   insert('@音频1',input.value.indexOf('。'));
-  expect(input.value).toBe('背景@图片2 ，动作@视频2 ，配音@音频1 。');
-  fireEvent.click(screen.getByRole('button',{name:'移除@Video1'}));
-  expect(input.value).toBe('背景@图片2 ，动作@视频1 ，配音@音频1 。');
+  expect(input.value).toBe('背景@图片2 ，动作＠视频2 ，配音@音频1 。');
+  fireEvent.click(screen.getByRole('button',{name:'移除@视频1'}));
+  expect(input.value).toBe('背景@图片2 ，动作＠视频1 ，配音@音频1 。');
   expect(screen.queryByRole('button',{name:'插入 @视频2'})).toBeNull();
   expect(mocks.library).toHaveBeenCalledTimes(1);
   expect(mocks.videos).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button',{name:'开始生成'}));
   const start = await screen.findByRole('button',{name:'开始生成视频'});
+  expect(screen.getByDisplayValue('背景@图片2 ，动作＠视频1 ，配音@音频1 。')).toBeInTheDocument();
   expect(mocks.videos).not.toHaveBeenCalled();
   fireEvent.click(start);
   await waitFor(()=>expect(mocks.videos).toHaveBeenCalledOnce());
@@ -243,7 +244,7 @@ it('inserts a home upload by clicking its thumbnail before passing the draft to 
   fireEvent.click(send);
   await waitFor(()=>expect(mocks.images).toHaveBeenCalledOnce());
   expect(mocks.images.mock.calls[0][0]).toMatchObject({
-    prompt:'修改主体@图片2 。',reference_images:['data:image/png;base64,YQ==','data:image/png;base64,Yg=='],
+    prompt:'修改主体@Image2 。',editorPrompt:{prompt:'修改主体@图片2 。'},reference_images:['data:image/png;base64,YQ==','data:image/png;base64,Yg=='],
   });
 });
 
@@ -251,15 +252,18 @@ it.each([false, true])('flushes a fast Enter, confirms the exact mixed order and
   mocks.library.mockResolvedValue({entries:library, warning:''});
   const input = homeEditor(phone);
   expect(screen.getByRole('switch', {name:'自动匹配素材'})).toHaveAttribute('aria-checked','true');
-  fireEvent.change(input,{target:{value:'花园 @花园 里小雪 @小雪 先快跑 @快跑 再散步 @散步，从高声 @高声 到低声 @低声。'}});
+  const original = '花园 @花园 里小雪 @小雪 先快跑 @快跑 再散步 @散步，从高声 @高声 到低声 @低声。';
+  fireEvent.change(input,{target:{value:original}});
   fireEvent.keyDown(input,{key:'Enter'});
-  await screen.findByRole('button',{name:'移除@Audio2'});
+  await screen.findByRole('button',{name:'移除@音频2'});
   expect(screen.getByText(/请核对后再次点击/)).toBeInTheDocument();
-  expect(input).toHaveValue('花园 @Image1 里小雪 @Image2 先快跑 @Video1 再散步 @Video2，从高声 @Audio1 到低声 @Audio2。');
-  fireEvent.click(screen.getByRole('button',{name:'移除@Video1'}));
-  expect(input).toHaveValue('花园 @Image1 里小雪 @Image2 先快跑 再散步 @Video1，从高声 @Audio1 到低声 @Audio2。');
+  expect(input).toHaveValue(original);
+  fireEvent.click(screen.getByRole('button',{name:'移除@视频1'}));
+  const remaining = original.replace('@快跑 ','');
+  expect(input).toHaveValue(remaining);
   fireEvent.click(screen.getByRole('button',{name:'开始生成'}));
   const start = await screen.findByRole('button',{ name:'开始生成视频' });
+  expect(screen.getByDisplayValue(remaining)).toBeInTheDocument();
   expect(mocks.videos).not.toHaveBeenCalled();
   expect(mocks.library).toHaveBeenCalledTimes(1);
   fireEvent.click(start);
@@ -278,10 +282,12 @@ it.each([false,true])('keeps manual matching and the setting across the home-to-
   fireEvent.click(screen.getByRole('button',{ name:'图片生成' }));
   fireEvent.change(input,{target:{value:'花园 @花园 里有小雪 @小雪。'}});
   fireEvent.click(screen.getByRole('button',{name:'智能引用'}));
-  await screen.findByRole('button',{name:'移除@Image2'});
-  fireEvent.click(screen.getByRole('button',{name:'移除@Image1'}));
+  await screen.findByRole('button',{name:'移除@图片2'});
+  fireEvent.click(screen.getByRole('button',{name:'移除@图片1'}));
+  expect(input).toHaveValue('花园 里有小雪 @小雪。');
   fireEvent.click(screen.getByRole('button',{name:'开始生成'}));
   const send = await screen.findByRole('button',{name:'开始改图'});
+  expect(screen.getByRole('textbox',{name:'修改要求'})).toHaveValue('花园 里有小雪 @小雪。');
   expect(screen.getByRole('switch',{name:'自动匹配素材'})).toHaveAttribute('aria-checked','false');
   fireEvent.click(send);
   await waitFor(()=>expect(mocks.images).toHaveBeenCalledOnce());
@@ -290,15 +296,19 @@ it.each([false,true])('keeps manual matching and the setting across the home-to-
 
 it.each([false,true])('handles text first and files second on the home page (phone=%s)', async phone => {
   const input = homeEditor(phone);
-  fireEvent.input(input, {inputType:'insertFromPaste', target:{value:'花园 @花园 里的小雪 @小雪'}});
+  const raw = '  花园 ＠花园 里的小雪 @小雪  ';
+  fireEvent.input(input, {inputType:'insertFromPaste', target:{value:raw}});
   await waitFor(()=>expect(mocks.library).toHaveBeenCalledOnce());
   const upload = document.querySelector('.lx-composer input[type=file]')!;
   fireEvent.change(upload, {target:{files:[new File(['a'],'小雪.png',{type:'image/png'}),new File(['b'],'花园.png',{type:'image/png'})]}});
-  await waitFor(()=>expect(input).toHaveValue('花园 @Image2 里的小雪 @Image1'));
+  await screen.findByText(/已引用 2 项素材/);
+  expect(input).toHaveValue(raw);
   expect(mocks.videos).not.toHaveBeenCalled();
   expect(mocks.library).toHaveBeenCalledOnce();
   fireEvent.click(screen.getByRole('button',{name:'开始生成'}));
-  fireEvent.click(await screen.findByRole('button',{name:'开始生成视频'}));
+  const start = await screen.findByRole('button',{name:'开始生成视频'});
+  expect(screen.getByDisplayValue(raw.trim())).toHaveValue(raw);
+  fireEvent.click(start);
   await waitFor(()=>expect(mocks.videos).toHaveBeenCalledOnce());
   expect(mocks.videos.mock.calls[0][0]).toMatchObject({
     prompt:'花园 @Image2 里的小雪 @Image1', reference_images:['data:image/png;base64,YQ==','data:image/png;base64,Yg=='],
@@ -310,14 +320,14 @@ it('keeps incompatible attachments visible and blocks a silent loss on mode chan
   const input = homeEditor();
   fireEvent.change(input,{target:{value:'@低声说话'}});
   fireEvent.click(screen.getByRole('button',{name:'智能引用'}));
-  await screen.findByRole('button',{name:'移除@Audio1'});
+  await screen.findByRole('button',{name:'移除@音频1'});
   fireEvent.click(screen.getByTitle('选择生成模式'));
   fireEvent.click(screen.getByRole('button',{ name:'图片生成' }));
   expect(screen.getByRole('alert')).toHaveTextContent('音频');
   expect(screen.getByRole('button',{name:'开始生成'})).toBeDisabled();
-  fireEvent.click(screen.getByRole('button',{name:'移除@Audio1'}));
+  fireEvent.click(screen.getByRole('button',{name:'移除@音频1'}));
   expect(screen.getByRole('button',{name:'开始生成'})).toBeEnabled();
-  expect((input as HTMLInputElement).value).not.toContain('@Audio');
+  expect(input).toHaveValue('说话');
 });
 
 it('never persists a partial array or transfers a private handoff across accounts', () => {

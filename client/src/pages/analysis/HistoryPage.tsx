@@ -1,4 +1,4 @@
-import { restoredImageSources } from './generationDraftReferences';
+import { readEditorPrompt, restoredImageSources } from './generationDraftReferences';
 import { generationProblemSummary } from '../../../../shared/generationMessages';
 import { zhiyingVideoDisplayName } from '../../../../shared/zhiyingVideo';
 import { useAdminFilters } from '../../hooks/useAdminView';
@@ -326,7 +326,8 @@ export default function HistoryPage({works=false}:{works?:boolean} = {}) {
   },[works,items]);
 
   const handleDelete = async (item: ContentItem) => {
-    if (!window.confirm(`确定删除“${item.title || `记录 #${item.id}`}”吗？删除后无法恢复。`)) return;
+    const title = readEditorPrompt(parseMetadata(item.metadata).editorPrompt)?.prompt.slice(0,200) || item.title;
+    if (!window.confirm(`确定删除“${title || `记录 #${item.id}`}”吗？删除后无法恢复。`)) return;
     setDeletingId(item.id);
     try {
       await (works ? contentApi.delete : contentApi.deleteMyApiHistory)(item.id);
@@ -468,11 +469,12 @@ export default function HistoryPage({works=false}:{works?:boolean} = {}) {
           const billing = getBillingRecord(item, itemMeta);
           const displayStatus = itemMeta.cancelledBeforeSubmission ? 'cancelled' : works && itemMeta.requiresReview ? 'review' : item.status;
           const modelLabel = zhiyingVideoDisplayName(item.modelId) || item.modelId || '未记录';
-          const rowTitle = item.title || item.inputText || `未命名记录 #${item.id}`;
+          const original = readEditorPrompt(itemMeta.editorPrompt)?.prompt;
+          const rowTitle = original?.slice(0,200) || item.title || item.inputText || `未命名记录 #${item.id}`;
           return (
             <article key={item.id} data-media={works && firstUrl && isCompleted ? item.type : undefined} className="history-item">
-              <button className={`history-thumbnail ${config.tone}`} onClick={() => openDetail(item)} aria-label={`查看${item.title || `记录 ${item.id}`}详情`}>
-                {item.type === 'image' && firstUrl ? <img src={firstUrl} alt={item.title || '生成图片'} loading="lazy" decoding="async" /> : works && item.type==='video' && firstUrl && isCompleted ? <><video muted playsInline preload="metadata" src={getVideoPlayUrl(firstUrl)} /><Film /></> : <TypeIcon />}
+              <button className={`history-thumbnail ${config.tone}`} onClick={() => openDetail(item)} aria-label={`查看${original?.slice(0,200) || item.title || `记录 ${item.id}`}详情`}>
+                {item.type === 'image' && firstUrl ? <img src={firstUrl} alt={original?.slice(0,200) || item.title || '生成图片'} loading="lazy" decoding="async" /> : works && item.type==='video' && firstUrl && isCompleted ? <><video muted playsInline preload="metadata" src={getVideoPlayUrl(firstUrl)} /><Film /></> : <TypeIcon />}
                 {mediaUrls.length > 1 && <span>+{mediaUrls.length - 1}</span>}
               </button>
               {phone ? (
@@ -493,7 +495,7 @@ export default function HistoryPage({works=false}:{works?:boolean} = {}) {
                 </button>
               ) : (
                 <>
-                  <button className="history-cell-title" onClick={() => openDetail(item)} title={item.inputText || rowTitle}>
+                  <button className="history-cell-title" onClick={() => openDetail(item)} title={original || item.inputText || rowTitle}>
                     <strong>{rowTitle}</strong>
                   </button>
                   <span className="history-cell-type"><em className={config.tone}><TypeIcon />{config.label}</em></span>
@@ -538,6 +540,9 @@ export default function HistoryPage({works=false}:{works?:boolean} = {}) {
         const TypeIcon = config.icon;
         const mediaUrls = getMediaUrls(selected);
         const metadata = parseMetadata(selected.metadata);
+        const editorPrompt = readEditorPrompt(metadata.editorPrompt);
+        const inputText = editorPrompt?.prompt ?? selected.inputText;
+        const detailTitle = editorPrompt?.prompt.slice(0,200) || selected.title;
         const billing = getBillingRecord(selected, metadata);
         const failure = normalizeStatus(selected.status) === 'failed' ? getContentFailureInfo(selected.metadata, selected.resultText) : null;
         return (
@@ -545,7 +550,7 @@ export default function HistoryPage({works=false}:{works?:boolean} = {}) {
             <aside className="history-drawer" role="dialog" aria-modal="true" aria-labelledby="history-detail-title">
               <header>
                 <div className={`history-detail-icon ${config.tone}`}><TypeIcon /></div>
-                <div><span>记录 #{selected.id}</span><h2 id="history-detail-title">{selected.title || '未命名记录'}</h2></div>
+                <div><span>记录 #{selected.id}</span><h2 id="history-detail-title">{detailTitle || '未命名记录'}</h2></div>
                 <button className="history-drawer-close" onClick={() => setSelected(null)} aria-label="关闭详情"><X /></button>
               </header>
               {detailLoading && <div className="history-detail-loading"><Loader2 className="animate-spin" />正在刷新任务状态</div>}
@@ -588,7 +593,7 @@ export default function HistoryPage({works=false}:{works?:boolean} = {}) {
                     {mediaUrls.map((url, index) => (
                       <div key={url}>
                         {selected.type === 'image'
-                          ? <img src={url} alt={`${selected.title || '生成图片'} ${index + 1}`} />
+                          ? <img src={url} alt={`${detailTitle || '生成图片'} ${index + 1}`} />
                           : selected.type === 'video'
                             ? <CachedVideo cacheUrl={url} src={getVideoPlayUrl(url)} showCacheBadge controls preload="metadata" />
                             : <audio src={url} controls />}
@@ -599,8 +604,8 @@ export default function HistoryPage({works=false}:{works?:boolean} = {}) {
                 )}
 
                 <section className="history-detail-section">
-                  <div className="history-detail-section-title"><h3>输入内容</h3>{selected.inputText && <button onClick={() => handleCopy(selected.inputText!)}><Copy />{copied ? '已复制' : '复制'}</button>}</div>
-                  <p className="history-detail-copy">{selected.inputText || '未记录输入内容'}</p>
+                  <div className="history-detail-section-title"><h3>输入内容</h3>{inputText && <button onClick={() => handleCopy(inputText)}><Copy />{copied ? '已复制' : '复制'}</button>}</div>
+                  <p className="history-detail-copy">{inputText || '未记录输入内容'}</p>
                 </section>
 
                 {selected.resultText && normalizeStatus(selected.status) !== 'failed' && (
@@ -617,12 +622,13 @@ export default function HistoryPage({works=false}:{works?:boolean} = {}) {
               <footer>
                 {selected.type === 'copywriting' && <button className="history-secondary-action" onClick={() => navigate(`/app/copywriting?contentId=${selected.id}`)}><Copy />查看 / 编辑文案</button>}
                 {selected.type === 'video' && <button className="history-secondary-action" onClick={() => navigate(`/app/video?replicate=${selected.id}&from=${works?'works':'api-history'}`)}><Copy />再次创作</button>}
-                {works && selected.type === 'image' && (metadata.prompt || selected.inputText) &&
+                {works && selected.type === 'image' && (metadata.prompt || inputText) &&
                   <button className="history-secondary-action" disabled={detailLoading} onClick={() => {
                     try {
                       const images = restoredImageSources(metadata);
                       navigate('/app/image-gen', { state: {
-                        workPrompt: metadata.prompt || selected.inputText,
+                        workPrompt: editorPrompt?.prompt ?? (metadata.prompt || selected.inputText),
+                        workNamedReferences: editorPrompt?.namedReferences,
                         workImages: images,
                         workModel: metadata.cancelledBeforeSubmission || images?.length ? selected.modelId : undefined,
                       } });

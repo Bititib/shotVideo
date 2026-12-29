@@ -51,7 +51,9 @@ export function parseMediaReferences(prompt: string, syntax: 'editor' | 'canvas'
         while (ranges[literal]?.end <= m.index!) literal++;
         if (ranges[literal]?.start <= m.index!) return false;
         const end = m.index! + m[0].length;
-        if (syntax !== 'api' && m[4] && mediaFilenameSuffix(prompt, end)) return false;
+        // Canvas needs numbered prefixes to resolve pending file titles. A
+        // literal filename in a website request is never a numbered slot.
+        if (syntax !== 'api' && (syntax !== 'canvas' || m[4]) && mediaFilenameSuffix(prompt, end)) return false;
         return !m[6] || Boolean(m[7]) || !/^[A-Za-z]+$/.test(m[6]);
     }).map(m => {
         if (m[1] || m[3] !== undefined)

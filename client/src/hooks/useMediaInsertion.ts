@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, type MouseEvent } from 'react';
 import { MEDIA_REFERENCE_LABELS, MEDIA_REFERENCE_NAMES, parseMediaReferences, type MediaReferenceKind } from '../../../shared/mediaReferences';
+import { draftMentions, type NamedReference } from '../../../shared/editorPrompt';
 
 export function keepPromptSelection(event: MouseEvent) {
   if (event.button === 0) event.preventDefault();
@@ -47,7 +48,7 @@ function restoreSelection({area, value, caret, scroll}: Insertion) {
 /** Read the actual selection at click time, including cursor moves without a
  * text edit. Restore it after React commits the controlled value, before the
  * next click. In a batch the textarea belongs to the clicked creative only. */
-export function useMediaInsertion() {
+export function useMediaInsertion(named?: NamedReference[]) {
   const pending = useRef<Insertion>();
   useLayoutEffect(() => {
     const edit = pending.current;
@@ -55,16 +56,19 @@ export function useMediaInsertion() {
     if (edit) restoreSelection(edit);
   });
   return useCallback((area: HTMLTextAreaElement | null, kind: MediaReferenceKind, ordinal: number,
-    onChange: (value: string) => void, spelling: 'localized' | 'native' = 'localized') => {
+    onChange: (value: string, caret: number, replaced: {start:number; end:number}) => void, namedReferences = named) => {
     if (!area || area.disabled || area.readOnly || !Number.isInteger(ordinal) || ordinal < 1) return;
-    const {start, end} = mediaInsertionRange(area, kind);
-    const names = spelling === 'native' ? MEDIA_REFERENCE_NAMES : MEDIA_REFERENCE_LABELS;
-    const token = '@' + names[kind] + ordinal + ' ';
+    const mentions = draftMentions({prompt:area.value,namedReferences});
+    const {start, end} = mediaInsertionRange(area, kind, undefined, 'canvas', mentions);
+    const original = area.value.slice(start,end).trimEnd();
+    const prefix = /^[@＠]/.test(original) ? original.slice(1).replace(/\d+$/, '') : '';
+    const name = prefix.toLowerCase() === MEDIA_REFERENCE_NAMES[kind].toLowerCase() ? prefix : MEDIA_REFERENCE_LABELS[kind];
+    const token = (original.startsWith('＠') ? '＠':'@') + name + ordinal + ' ';
     const value = area.value.slice(0, start) + token + area.value.slice(end);
     const edit = {area, value, caret: start + token.length, scroll: area.scrollTop};
-    // Replacing a selection with the same marker may skip the parent render.
-    if (value === area.value) return restoreSelection(edit);
-    pending.current = edit;
-    onChange(value);
-  }, []);
+    // Even identical text can replace an alias with a different attachment.
+    if (value === area.value) restoreSelection(edit);
+    else pending.current = edit;
+    onChange(value, edit.caret, {start, end});
+  }, [named]);
 }

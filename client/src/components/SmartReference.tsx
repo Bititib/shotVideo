@@ -34,6 +34,7 @@ type Props = {
   headless?: boolean;
   mentionsOnly?: boolean;
   unboundReferences?: number[];
+  namedReferences?: import('../../../shared/editorPrompt').NamedReference[];
   inlineNotice?: boolean;
   className?: string;
   draftKey?: string;
@@ -95,6 +96,7 @@ function sameDraft(a: Props, b: Props) {
     a.prompt === b.prompt
     && a.mentionsOnly === b.mentionsOnly
     && a.unboundReferences === b.unboundReferences
+    && a.namedReferences === b.namedReferences
     && a.modelId === b.modelId
     && a.excludeNodeId === b.excludeNodeId
     && a.document?.id === b.document?.id
@@ -260,7 +262,7 @@ export default function SmartReference(props: Props) {
       if (!isCurrent() || latest.current.disabled) return false;
       // Even an attachment-only scan must see duplicates elsewhere on this board.
       const plan: SmartPlan = snapshot.canvasPlan ?? matchAssets(snapshot.prompt, snapshot.current, source.entries, snapshot.limits, {
-        mentionsOnly: snapshot.mentionsOnly, unboundReferences: snapshot.unboundReferences,
+        mentionsOnly: snapshot.mentionsOnly, unboundReferences: snapshot.unboundReferences, namedReferences:snapshot.namedReferences,
       });
       const warning = [
         source.warning,
@@ -324,6 +326,7 @@ export default function SmartReference(props: Props) {
       || props.prompt !== prev.prompt
       || props.mentionsOnly !== prev.mentionsOnly
       || props.unboundReferences !== prev.unboundReferences
+      || props.namedReferences !== prev.namedReferences
       || props.modelId !== prev.modelId
       || prev.current.length !== props.current.length
       || auto !== previousAuto
@@ -385,6 +388,7 @@ export default function SmartReference(props: Props) {
     props.prompt,
     props.mentionsOnly,
     props.unboundReferences,
+    props.namedReferences,
     props.current.length,
     props.paused,
     props.disabled,

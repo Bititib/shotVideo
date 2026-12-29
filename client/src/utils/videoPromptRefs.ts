@@ -1,4 +1,5 @@
-import { MEDIA_REFERENCE_NAMES, parseMediaReferences, renderMediaReferences } from '../../../shared/mediaReferences';
+import { MEDIA_REFERENCE_NAMES, parseMediaReferences, renderMediaReferences, type MediaReferenceKind } from '../../../shared/mediaReferences';
+import { draftMentions, slotLabel, slotParts, type PromptDraft, type NamedReference } from '../../../shared/editorPrompt';
 export interface VideoReferenceCounts {
   images: number;
   videos: number;
@@ -68,50 +69,67 @@ export function getVideoReferenceCounts(metadata: unknown): VideoReferenceCounts
 
 export function restoreVideoPromptRefs(targetPrompt: string): string {
   if (!targetPrompt) return '';
-  return renderMediaReferences(targetPrompt,{syntax:'history'});
+  return renderMediaReferences(targetPrompt,{syntax:'history',include:ref=>ref.syntax==='legacy'});
 }
 
 export type VideoPromptReferenceLabel = '图' | '视频' | '音频';
 
 const referenceKinds = { 图: 'image', 视频: 'video', 音频: 'audio' } as const;
 
-/** Rewrite from the original offsets once, so swapping 1 and 2 cannot collapse both onto 1. */
-function rewriteReferenceIndices(
-  prompt: string, label: VideoPromptReferenceLabel, resolve: (index: number) => number | null | undefined,
-): string {
-  let result = '', cursor = 0;
-  for (const ref of parseMediaReferences(prompt)) {
-    if (ref.kind !== referenceKinds[label] || !Number.isSafeInteger(ref.index) || ref.index < 1) continue;
-    const next = resolve(ref.index);
-    // An out-of-range handwritten reference is not an asset to silently discard.
-    if (next === undefined || next !== null && (!Number.isSafeInteger(next) || next < 1)) continue;
-    result += prompt.slice(cursor, ref.start);
-    cursor = ref.start + ref.text.length;
-    // Keep inserted Chinese labels in the editor when files move or are
-    // removed. Legacy shorthand still normalizes to its canonical form.
-    if (next !== null) result += /^@(图片|视频|音频)\d+$/.test(ref.text)
-      ? ref.text.replace(/\d+$/, String(next)) : '@' + MEDIA_REFERENCE_NAMES[ref.kind] + next;
-    else if (/[ \t]/.test(prompt.charAt(cursor))) cursor++;
+/** Rewrite from the original offsets once. A swap must never collapse two labels.
+ * Named and numbered occurrences sharing a slot are moved or removed together. */
+function rewriteDraft(draft: PromptDraft, kind: MediaReferenceKind,
+  resolve: (index:number)=>number|null|undefined): PromptDraft {
+  const names: NamedReference[]=[];
+  let prompt='', cursor=0;
+  for (const ref of draftMentions(draft)) {
+    prompt+=draft.prompt.slice(cursor,ref.start);
+    cursor=ref.start+ref.text.length;
+    const labels=ref.labels.flatMap(label=>{
+      const slot=slotParts(label);
+      if (slot.kind!==kind || slot.index<1 || !Number.isSafeInteger(slot.index)) return [label];
+      const next=resolve(slot.index);
+      if (next===null) return [];
+      return next && Number.isSafeInteger(next) && next>0 ? [slotLabel(kind,next)] : [label];
+    });
+    if (!labels.length) {
+      if (/[ \t]/.test(draft.prompt.charAt(cursor))) cursor++;
+      continue;
+    }
+    if (ref.named) {
+      names.push({start:prompt.length,text:ref.text,labels});
+      prompt+=ref.text;
+    } else if (ref.labels[0]===labels[0]) {
+      prompt+=ref.text;
+    } else {
+      const {index}=slotParts(labels[0]);
+      if (ref.legacy) {
+        const file=ref.text.match(/\.[^.\]]+\]$/)?.[0] ?? ']';
+        prompt+=ref.text[0]+(kind==='image'?'[ref_'+(index-1)+file:'[ref_'+kind+'_'+index+']');
+      } else {
+        prompt+=ref.text.replace(/\d*$/, String(index));
+      }
+    }
   }
-  return result + prompt.slice(cursor);
+  return {prompt:prompt+draft.prompt.slice(cursor),namedReferences:names.length ? names : undefined};
 }
 
-/** Entry i describes old slot i+1. Values are one-based new slots, null means deleted. */
-export function remapVideoPromptReferences(
-  prompt: string, label: VideoPromptReferenceLabel, originalToNext: readonly (number | null)[],
-): string {
-  if (!prompt || originalToNext.every((next, i) => next === i + 1)) return prompt;
-  return rewriteReferenceIndices(prompt, label, index => originalToNext[index - 1]);
+export function remapDraftReferences(draft: PromptDraft, kind: MediaReferenceKind, slots: readonly (number|null)[]): PromptDraft {
+  if (slots.every((next,i)=>next===i+1)) return {prompt:draft.prompt,namedReferences:draft.namedReferences};
+  return rewriteDraft(draft,kind,index=>slots[index-1]);
 }
 
-/** Remove one visible reference mention and keep later numbered mentions aligned with the asset list. */
-export function removeVideoPromptReference(
-  prompt: string,
-  label: VideoPromptReferenceLabel,
-  removedIndex: number,
-): string {
-  if (!prompt || !Number.isSafeInteger(removedIndex) || removedIndex < 1) return prompt;
-  return rewriteReferenceIndices(prompt, label, index => index === removedIndex ? null : index > removedIndex ? index - 1 : index);
+export function removeDraftReference(draft: PromptDraft, kind: MediaReferenceKind, removedIndex: number): PromptDraft {
+  if (!Number.isSafeInteger(removedIndex) || removedIndex<1) return {prompt:draft.prompt,namedReferences:draft.namedReferences};
+  return rewriteDraft(draft,kind,index=>index===removedIndex ? null : index>removedIndex ? index-1 : index);
+}
+
+export function remapVideoPromptReferences(prompt: string, label: VideoPromptReferenceLabel, slots: readonly (number|null)[]) {
+  return remapDraftReferences({prompt},referenceKinds[label],slots).prompt;
+}
+
+export function removeVideoPromptReference(prompt: string, label: VideoPromptReferenceLabel, removedIndex: number) {
+  return removeDraftReference({prompt},referenceKinds[label],removedIndex).prompt;
 }
 
 export function buildReplicatedVideoPrompt(rawPrompt: string, counts: VideoReferenceCounts): string {

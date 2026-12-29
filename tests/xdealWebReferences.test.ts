@@ -106,13 +106,16 @@ it.each([
 });
 
 it.each(['seedance2.5', 'doubao-seedance-2-0'])('keeps independent image, video and audio bindings in the submitted %s JSON', async model => {
+  const editorPrompt = {prompt:'  ＠图片2 @视频2 @音频2；@图1 @Video1 @音频1  '};
   const response = await post('generate', model, {
-    prompt: '@Image2 @Video2 @Audio2；@Image1 @Video1 @Audio1',
+    prompt: '@Image2 @Video2 @Audio2；@Image1 @Video1 @Audio1', editorPrompt,
     reference_images: images, reference_videos: videos, audio_urls: audios,
   });
   await response.text();
   await vi.waitFor(() => expect(payloads).toHaveLength(1));
   const text = '@图片2 @视频2 @音频2；@图片1 @视频1 @音频1';
+  expect(payloads[0]).not.toHaveProperty('editorPrompt');
+  expect(JSON.parse(db.select().from(contents).get()!.metadata!).editorPrompt).toEqual(editorPrompt);
   if (model === 'seedance2.5') {
     expect(payloads[0]).toMatchObject({ prompt: text, referenceImages: images, referenceVideos: videos, referenceAudios: audios });
   } else {

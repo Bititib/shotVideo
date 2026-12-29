@@ -2,6 +2,8 @@ import { hussMjFields, type HussMjOptions } from './hussMidjourney.js';
 import { normalizeHmStudioPublicModelId } from './hmStudioVideo.js';
 import { publicCanvasJobMessage } from './generationMessages.js';
 import { normalizeMjModelId } from './mj.js';
+import {parseNamedReferences, type NamedReference} from './editorPrompt.js';
+export type {NamedReference} from './editorPrompt.js';
 export type Point = { x: number; y: number };
 export type View = Point & { zoom: number };
 export type NodeKind = 'text' | 'image' | 'video' | 'audio';
@@ -37,22 +39,6 @@ export type GenerationDraft = { mjOptions?: HussMjOptions; kind: 'image' | 'vide
   /** Exact project names as written. Each occurrence refers to stable draft slots. */
   namedReferences?: NamedReference[];
 };
-export type NamedReference = { start: number; text: string; labels: string[] };
-
-export function parseNamedReferences(prompt: string, value: unknown): NamedReference[] | undefined {
-  if (!Array.isArray(value)) return;
-  const names: NamedReference[] = [];
-  let end = 0;
-  for (const item of value) {
-    if (!item || !Number.isSafeInteger(item.start) || item.start < end || typeof item.text !== 'string' ||
-        item.text.length > 128 || !/^[@＠][^@＠\r\n]+$/u.test(item.text) || !prompt.startsWith(item.text, item.start) ||
-        !Array.isArray(item.labels) || !item.labels.length || item.labels.length > 3 ||
-        !item.labels.every((label: unknown) => typeof label === 'string' && /^(图片|视频|音频)[1-9]\d{0,4}$/.test(label))) continue;
-    names.push({start: item.start, text: item.text, labels: [...new Set<string>(item.labels)]});
-    end = item.start + item.text.length;
-  }
-  return names.length ? names : undefined;
-}
 export type CanvasDocument = { assetFolders?: string[]; id: string; title: string; nodes: CanvasNode[]; edges: Edge[]; sections?: CanvasSection[]; view: View; updatedAt: number; drafts?: Record<string, GenerationDraft> };
 export type Workspace = { version: 2; activeId: string; projects: CanvasDocument[]; cloudRevision?: number; cloudPending?: boolean };
 export type Snapshot = Pick<CanvasDocument, 'nodes' | 'edges'> & { sections?: CanvasSection[] };

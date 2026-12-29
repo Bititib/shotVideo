@@ -44,6 +44,7 @@ export async function generatedImageReference(url: string, modelId?: string, max
 }
 
 export interface ImageGenerateParams extends HussMjOptions {
+  editorPrompt?: import('../../../shared/editorPrompt').PromptDraft;
   prompt: string;
   model?: string;
   aspect_ratio?: string;

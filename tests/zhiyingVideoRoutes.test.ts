@@ -26,6 +26,7 @@ import { downloadAndLocalizeVideo } from '../server/services/videoLocalizationSe
 import { ZHIYING_BASE_URL, ZHIYING_VIDEO_MODELS } from '../shared/zhiyingVideo.js';
 import { bindReferences, resolveReferenceMentions } from '../client/src/canvas/referenceMentions';
 import { matchAssets, prepareSelection } from '../client/src/utils/smartReferences';
+import { bindDraftReferences, submissionPrompt } from '../client/src/pages/analysis/generationDraftReferences';
 import { resumeSpecificationTasks } from '../server/services/specificationGenerationService.js';
 import { newNode } from '../client/src/canvas/model';
 vi.mock('../server/services/videoDurationProbe.js', () => ({ probeVideoBufferDuration: vi.fn(async () => 1) }));
@@ -339,7 +340,8 @@ function smartMedia(numberedNames = false) {
     : '@小红和@张三@跳跃，再@跑步，@张三说：“好”。@小红说：“行”。', [], library, { image: 9, video: 3, audio: 3 });
   const result = prepareSelection(plan, plan.groups.map(g => g.candidates[0]));
   const list = (kind: string) => result.additions.filter(a => a.kind === kind).map(a => a.src);
-  return { prompt: result.prompt, reference_images: list('image'), reference_videos: list('video'), audio_urls: list('audio') };
+  const editorPrompt = bindDraftReferences(result, {prompt:plan.prompt});
+  return { prompt: submissionPrompt(editorPrompt), editorPrompt, reference_images: list('image'), reference_videos: list('video'), audio_urls: list('audio') };
 }
 
 it.each([line1, line2])('keeps numbered filenames literal next to actual smart references on %s', async model => {
@@ -352,6 +354,8 @@ it.each([line1, line2])('keeps numbered filenames literal next to actual smart r
   expect(created[0].payload).toMatchObject({ prompt: media.prompt, reference_images: ['file_1','file_2'],
     reference_videos: ['file_3','file_4'], reference_audios: ['file_5','file_6'] });
   expect(uploaded.map(bytes => bytes.at(-1))).toEqual([2,1,2,1,2,1]);
+  expect(created[0].payload).not.toHaveProperty('editorPrompt');
+  expect(JSON.parse(db.select().from(contents).get()!.metadata).editorPrompt).toEqual(media.editorPrompt);
 });
 
 async function startSmartBatch(model: string) {
@@ -364,12 +368,12 @@ async function startSmartBatch(model: string) {
   const result = await (await call('/api/video-batches', { ...batch, requestKey: 'smart-batch-0001', expectedUnitCost: 2 })).json() as any;
   expect(result.items).toHaveLength(1);
   expireBatchUndoWindow(result);
-  return { batchId: result.id, itemId: result.items[0].id, prompt: media.prompt };
+  return { batchId: result.id, itemId: result.items[0].id, prompt: media.prompt, editorPrompt: media.editorPrompt };
 }
 
 it.each([line1, line2])('keeps independent image, video and audio order through batch submission and retry on %s', async model => {
   reject = true;
-  const { batchId, itemId, prompt } = await startSmartBatch(model);
+  const { batchId, itemId, prompt, editorPrompt } = await startSmartBatch(model);
   await vi.waitFor(() => { tickVideoBatches(); expect(batchStore.item(itemId).status).toBe('failed'); });
   expect(created[0].payload).toMatchObject({ prompt, reference_images: ['file_1','file_2'],
     reference_videos: ['file_3','file_4'], reference_audios: ['file_5','file_6'] });
@@ -387,6 +391,8 @@ it.each([line1, line2])('keeps independent image, video and audio order through 
   expect(created[1].payload).toMatchObject({ prompt, reference_images: ['file_7','file_8'],
     reference_videos: ['file_9','file_10'], reference_audios: ['file_11','file_12'] });
   expect(uploaded.slice(6).map(bytes => bytes.at(-1))).toEqual([2,1,2,1,1,2]);
+  expect(created.every(task => !('editorPrompt' in task.payload))).toBe(true);
+  expect(db.select().from(contents).all().map(row => JSON.parse(row.metadata).editorPrompt)).toEqual([editorPrompt,editorPrompt]);
   expect(accountBalance()).toBe(98);
 });
 
@@ -401,7 +407,7 @@ it('recovers a lost batch receipt with the original file IDs, body and key and n
     }
     return response;
   }));
-  const { itemId } = await startSmartBatch(line1);
+  const { itemId, editorPrompt } = await startSmartBatch(line1);
   await vi.waitFor(() => { tickVideoBatches(); expect(batchStore.item(itemId).status).toBe('review'); });
   expect(created).toHaveLength(1);
   expect(created[0].key).toBeTruthy();
@@ -411,6 +417,8 @@ it('recovers a lost batch receipt with the original file IDs, body and key and n
   resumeSpecificationTasks();
   await vi.waitFor(() => { tickVideoBatches(); expect(batchStore.item(itemId).status).toBe('completed'); });
   expect(created).toEqual([created[0], created[0]]);
+  expect(created[0].payload).not.toHaveProperty('editorPrompt');
+  expect(JSON.parse(db.select().from(contents).get()!.metadata).editorPrompt).toEqual(editorPrompt);
   expect(uploaded).toHaveLength(6);
   expect(accountBalance()).toBe(98);
 });

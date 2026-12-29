@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { matchAssets, prepareSelection } from '../client/src/utils/smartReferences';
+import { bindDraftReferences, submissionPrompt } from '../client/src/pages/analysis/generationDraftReferences';
 import { prepareMediaSubmission, type MediaReferenceKind } from '../shared/mediaReferences';
 import { buildZonghengVideoPayload } from '../server/services/zonghengAdapter';
 import { buildNewTokenVideoPayload } from '../server/services/newTokenAdapter';
@@ -19,7 +20,9 @@ function editorInput(text: string) {
   const plan = matchAssets(text, [], library, {image:9,video:3,audio:3});
   const selected = prepareSelection(plan,plan.groups.map(group=>group.candidates[0]));
   const select = (kind: MediaReferenceKind) => selected.additions.filter(asset=>asset.kind===kind).map(asset=>asset.src);
-  return prepareMediaSubmission(selected.prompt,{images:select('image'),videos:select('video'),audios:select('audio')},0,true);
+  const draft = bindDraftReferences(selected,{prompt:text});
+  expect(draft.prompt).toBe(text);
+  return prepareMediaSubmission(submissionPrompt(draft),{images:select('image'),videos:select('video'),audios:select('audio')},0,true);
 }
 
 describe('smart reference order in channel-specific fields', () => {

@@ -1,12 +1,56 @@
-import { MEDIA_REFERENCE_NAMES, missingMediaReferences, type MediaReferenceKind } from '../../../../shared/mediaReferences';
-import type { SmartReferenceResult } from '../../utils/smartReferences';
+import { useCallback, type SetStateAction } from 'react';
+import { MEDIA_REFERENCE_NAMES, type MediaReferenceKind } from '../../../../shared/mediaReferences';
+import { draftMentions, moveNames, namesAfterEdit, slotLabel, slotParts, type NamedReference, type PromptDraft } from '../../../../shared/editorPrompt';
+import { usePhoneDraft } from '../../hooks/usePhoneDraft';
+import type { SmartAsset, SmartReferenceResult } from '../../utils/smartReferences';
+export {readEditorPrompt, submissionPrompt, type PromptDraft, type NamedReference} from '../../../../shared/editorPrompt';
+export {removeDraftReference, remapDraftReferences} from '../../utils/videoPromptRefs';
+
+type ReplacedRange = {start: number; end: number};
+export function editDraftPrompt(draft: PromptDraft, prompt: string, caret?: number, replaced?: ReplacedRange): PromptDraft {
+  const namedReferences = replaced
+    ? moveNames(draft.namedReferences, replaced.start, replaced.end, prompt.length - draft.prompt.length)
+    : namesAfterEdit(draft.prompt, draft.namedReferences, prompt, caret);
+  return {prompt, namedReferences};
+}
+
+/** Keep the text and its per-occurrence bindings in one state update, including
+ * a phone tab returning from a different screen. A new prompt starts clean. */
+export function useGenerationPrompt(key: string | null, initial: PromptDraft, fresh = false) {
+  const [draft,setDraft] = usePhoneDraft<PromptDraft>(key, initial, fresh);
+  const setPrompt = useCallback((next: SetStateAction<string>) => {
+    setDraft(current => ({prompt: typeof next === 'function' ? next(current.prompt) : next}));
+  }, [setDraft]);
+  const editPrompt = useCallback((value: string, caret?: number, replaced?: ReplacedRange) => {
+    setDraft(current => editDraftPrompt(current,value,caret,replaced));
+  }, [setDraft]);
+  return { draft, setDraft, prompt:draft.prompt, namedReferences:draft.namedReferences, setPrompt, editPrompt };
+}
+
+/** Smart matching resolves only the marked ranges. Keep the exact characters
+ * and store their final slots separately, even if multiple sources share one name. */
+export function bindDraftReferences(result: SmartReferenceResult, draft: PromptDraft,
+  label?: (asset: SmartAsset) => string): PromptDraft {
+  const bindings = new Map<number, NamedReference>(draft.namedReferences?.map(ref=>[ref.start,ref]));
+  const prompt = result.render(label, undefined, (asset, native, start, text) => {
+    const slot = slotLabel(asset.kind,Number(native.replace(/^\D+/,'')));
+    const labels = bindings.get(start)?.labels ?? [];
+    if (!labels.includes(slot)) bindings.set(start, {start, text, labels:[...labels,slot]});
+  });
+  if (prompt !== draft.prompt) throw new Error('提示词已变化，请重新匹配');
+  return {prompt, namedReferences:bindings.size ? [...bindings.values()].sort((a,b)=>a.start-b.start) : undefined};
+}
 
 export type ReferenceInput = { value: string; src?: string; title?: string };
 export type DraftMedia = Record<MediaReferenceKind, ReferenceInput[]>;
 
-export function missingReferenceError(prompt: string, image: number, video = 0, audio = 0) {
-  const [missing] = missingMediaReferences(prompt, { image, video, audio });
-  return missing ? `提示词中的 ${missing.text} 没有对应素材，请补齐参考素材或修改编号` : '';
+export function missingReferenceError(draft: PromptDraft, image: number, video = 0, audio = 0, location = '提示词') {
+  const counts = {image, video, audio};
+  const missing = draftMentions(draft).find(ref => ref.labels.some(label => {
+    const {kind, index} = slotParts(label);
+    return !Number.isSafeInteger(index) || index < 1 || index > counts[kind];
+  }));
+  return missing ? `${location}中的 ${missing.text} 没有对应素材，请补齐参考素材或修改编号` : '';
 }
 
 /** History with a missing slot must never shift later images to a different token. */
@@ -20,7 +64,7 @@ export function restoredImageSources(meta: Record<string, any>): string[] | unde
 
 /** An original library URL can resolve to an already attached inline image.
  * Number the final per-kind arrays, keeping every pre-existing slot in place. */
-export function mergeDraftMedia(result: SmartReferenceResult, current: DraftMedia, values: string[]) {
+export function mergeDraftMedia(result: SmartReferenceResult, current: DraftMedia, values: string[], draft: PromptDraft) {
   const next: DraftMedia = { image: [...current.image], video: [...current.video], audio: [...current.audio] };
   const labels = new Map<string, string>();
   for (const kind of ['image', 'video', 'audio'] as const) {
@@ -42,6 +86,5 @@ export function mergeDraftMedia(result: SmartReferenceResult, current: DraftMedi
     selected.add(label);
     labels.set(asset.id, label);
   });
-  const prompt = result.render(asset => labels.get(asset.id) || '');
-  return { ...next, prompt };
+  return { ...next, ...bindDraftReferences(result, draft, asset => labels.get(asset.id) || '') };
 }

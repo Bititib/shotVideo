@@ -4,11 +4,10 @@ import { ArrowUp, ChevronDown, Cpu, Heart, Play, Plus, Sparkles, X, Zap } from '
 import SmartReference from '../components/SmartReference';
 import { useDraftMatching } from '../hooks/useDraftMatching';
 import { keepPromptSelection, useMediaInsertion } from '../hooks/useMediaInsertion';
-import { MEDIA_REFERENCE_LABELS, MEDIA_REFERENCE_NAMES } from '../../../shared/mediaReferences';
-import { removeVideoPromptReference } from '../utils/videoPromptRefs';
+import { MEDIA_REFERENCE_LABELS } from '../../../shared/mediaReferences';
 import { selectionError } from '../utils/smartReferences';
 import { draftAssets, resolveDraftReferences } from './analysis/smartDraftMedia';
-import { mergeDraftMedia, type DraftMedia } from './analysis/generationDraftReferences';
+import { mergeDraftMedia, removeDraftReference, submissionPrompt, useGenerationPrompt, type DraftMedia } from './analysis/generationDraftReferences';
 import { videoDraftLimits } from './analysis/videoDraftLimits';
 import { useAuthStore } from '../stores/authStore';
 import { BUILTIN_SKILLS, useSkillStore, type SkillTargetMode, type UserSkill } from '../stores/skillStore';
@@ -184,7 +183,7 @@ export default function ExploreHubPage() {
   const [selectedVideoModelId, setSelectedVideoModelId] = useState<string>(() => activeSkill?.category === 'video' && activeSkill.modelId ? activeSkill.modelId : '');
   const [selectedImageModelId, setSelectedImageModelId] = useState<string>(() => activeSkill?.category === 'image' && activeSkill.modelId ? activeSkill.modelId : '');
 
-  const [prompt, setPrompt] = useState('');
+  const { draft: promptDraft, prompt, namedReferences, setPrompt, setDraft, editPrompt } = useGenerationPrompt(null, { prompt: '' }, false);
   const [mode, setMode] = useState<SkillTargetMode>(() => activeSkill?.mode || 'video');
   const [aspectRatio, setAspectRatio] = useState<string>(() => activeSkill?.aspectRatio || '16:9');
   const [duration, setDuration] = useState<number>(() => activeSkill?.params?.duration || 5);
@@ -216,7 +215,7 @@ export default function ExploreHubPage() {
   const [previewWork, setPreviewWork] = useState<ShowcaseWork | null>(null);
   const gallerySectionRef = useRef<HTMLElement>(null);
   const promptInputRef = useRef<HTMLTextAreaElement>(null);
-  const insertMedia = useMediaInsertion();
+  const insertMedia = useMediaInsertion(namedReferences);
 
   useEffect(() => {
     let active = true;
@@ -279,8 +278,8 @@ export default function ExploreHubPage() {
   const assets = useMemo(() => draftAssets(media), [media]);
   const referenceIssue = selectionError(assets, [], limits);
   const canUpload = limits.image > media.image.length && (limits.total == null || assets.length < limits.total);
-  const draft = useMemo(() => ({ prompt, media, mode, currentModel, aspectRatio, duration, imageCount, activeSkill, owner: user?.id }),
-    [prompt, media, mode, currentModel, aspectRatio, duration, imageCount, activeSkill, user?.id]);
+  const draft = useMemo(() => ({ prompt, namedReferences, media, mode, currentModel, aspectRatio, duration, imageCount, activeSkill, owner: user?.id }),
+    [prompt, namedReferences, media, mode, currentModel, aspectRatio, duration, imageCount, activeSkill, user?.id]);
   const latestDraft = useRef<typeof draft | null>(draft);
   React.useLayoutEffect(() => {
     latestDraft.current = draft;
@@ -510,7 +509,7 @@ export default function ExploreHubPage() {
 
   const handleSubmit = async () => {
     const trimmed = prompt.trim();
-    const finalPrompt = trimmed || activeSkill?.promptTemplate || '';
+    const finalPrompt = trimmed ? prompt : activeSkill?.promptTemplate || '';
 
     // Detect pasted video URL or share text -> jump directly to video analysis / reconstruction
     const extractedUrl = extractShareUrl(finalPrompt);
@@ -569,6 +568,7 @@ export default function ExploreHubPage() {
 
     saveStudioHandoff({
       prompt: finalPrompt,
+      namedReferences: trimmed ? namedReferences : undefined,
       modelId: chosenModelId,
       references, ownerId: user?.id,
       aspectRatio,
@@ -686,7 +686,7 @@ export default function ExploreHubPage() {
                   ref={promptInputRef}
                   rows={3}
                   value={prompt}
-                  onChange={(e) => { setPrompt(e.target.value); matching.edited(e.nativeEvent); }}
+                  onChange={(e) => { editPrompt(e.target.value, e.target.selectionEnd); matching.edited(e.nativeEvent); }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey && !e.repeat && !e.nativeEvent.isComposing) {
                       e.preventDefault();
@@ -702,19 +702,19 @@ export default function ExploreHubPage() {
               {!!assets.length && (
                 <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-h-24 overflow-auto" aria-label="已引用素材">
                   {(['image', 'video', 'audio'] as const).map(kind => media[kind].map((item, index) => {
-                    const label = '@' + MEDIA_REFERENCE_NAMES[kind] + (index + 1);
-                    const action = '插入 @' + MEDIA_REFERENCE_LABELS[kind] + (index + 1);
+                    const label = '@' + MEDIA_REFERENCE_LABELS[kind] + (index + 1);
+                    const action = '插入 ' + label;
                     return <span key={label} className="lx-pill flex items-center shrink-0 rounded-lg text-xs">
                       <button type="button" aria-label={action} title={item.title ? action + ' · ' + item.title : action}
                         className="flex items-center gap-1 rounded-lg pl-1.5 pr-1 min-h-10 sm:min-h-8 cursor-pointer hover:bg-indigo-500/10"
                         onMouseDown={keepPromptSelection}
-                        onClick={() => insertMedia(promptInputRef.current, kind, index + 1, setPrompt)}>
+                        onClick={() => insertMedia(promptInputRef.current, kind, index + 1, editPrompt)}>
                         {kind === 'image' && <img className="rounded w-6 h-6 object-cover" src={item.value} alt="" draggable={false} />}
                         <span>{label}</span>
                         {item.title && <span className="truncate max-w-20 text-[var(--lx-muted)]">{item.title}</span>}
                       </button>
                       <button type="button" aria-label={'移除' + label} className="p-1.5 min-h-10 sm:min-h-8 cursor-pointer" onClick={() => {
-                        setPrompt(removeVideoPromptReference(prompt, kind === 'image' ? '图' : kind === 'video' ? '视频' : '音频', index + 1));
+                        setDraft(old => removeDraftReference(old, kind, index + 1));
                         setMedia({ ...media, [kind]: media[kind].filter((_, i) => i !== index) });
                       }}><X size={13}/></button>
                     </span>;
@@ -1053,7 +1053,7 @@ export default function ExploreHubPage() {
                   )}
                 </div>
 
-                <SmartReference {...matching.props} compact prompt={prompt} current={assets}
+                <SmartReference {...matching.props} compact prompt={prompt} namedReferences={namedReferences} current={assets}
                   modelId={currentModel?.id} limits={limits} draftKey={mode}
                   disabled={!currentModel || reading || !(limits.image || limits.video || limits.audio)}
                   paused={Boolean(extractShareUrl(prompt))}
@@ -1062,11 +1062,12 @@ export default function ExploreHubPage() {
                     const inputs = await resolveDraftReferences(result.additions, currentModel?.id || '');
                     if (!result.isCurrent() || latestDraft.current !== draft || readingRef.current)
                       throw new Error('提示词、素材或模型发生变化，请重新匹配');
-                    const { prompt: nextPrompt, ...next } = mergeDraftMedia(result, media, inputs);
-                    if (mode === 'video' && currentVideoModel?.promptMax && nextPrompt.length > currentVideoModel.promptMax)
+                    const { prompt: nextPrompt, namedReferences: nextNames, ...next } = mergeDraftMedia(result, media, inputs, promptDraft);
+                    const nextDraft = { prompt: nextPrompt, namedReferences: nextNames };
+                    if (mode === 'video' && currentVideoModel?.promptMax && submissionPrompt(nextDraft).trim().length > currentVideoModel.promptMax)
                       throw new Error('添加引用后超过模型提示词长度上限，请缩短提示词');
                     setMedia(next);
-                    setPrompt(nextPrompt);
+                    setDraft(nextDraft);
                   }} />
 
               </div>

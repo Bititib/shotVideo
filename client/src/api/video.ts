@@ -31,6 +31,7 @@ export interface VideoModel {
 }
 
 export interface VideoGenerateParams {
+  editorPrompt?: import('../../../shared/editorPrompt').PromptDraft;
   expectedCost?: number;
   prompt: string;
   model?: string;

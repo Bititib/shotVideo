@@ -8,7 +8,7 @@ export interface VideoBatchInput {
   autoRetry: boolean;
   maxRetries: number;
   model_parameters?: Record<string, string | number | boolean>;
-  creatives: { prompt: string; count: number; reference_images: string[]; reference_videos?: string[]; audio_urls?: string[] }[];
+  creatives: { prompt: string; editorPrompt?: import('./editorPrompt.js').PromptDraft; count: number; reference_images: string[]; reference_videos?: string[]; audio_urls?: string[] }[];
 }
 export interface VideoBatchItem {
   next_run?: number;

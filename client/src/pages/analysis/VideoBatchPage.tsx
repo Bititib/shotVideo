@@ -1,6 +1,6 @@
 import { directMedia } from '../../api/directMedia';
-import { remapVideoPromptReferences, removeVideoPromptReference } from '../../utils/videoPromptRefs';
-import { MEDIA_REFERENCE_LABELS, renderMediaReferences, type MediaReferenceKind } from '../../../../shared/mediaReferences';
+import { MEDIA_REFERENCE_LABELS, type MediaReferenceKind } from '../../../../shared/mediaReferences';
+import { bindDraftReferences, editDraftPrompt, missingReferenceError, remapDraftReferences, removeDraftReference, submissionPrompt, type PromptDraft } from './generationDraftReferences';
 import SmartReference, { type SmartAsset, type SmartLimits, type SmartReferenceResult } from '../../components/SmartReference';
 import { generatedImageReference } from '../../api/imageGen';
 import { fitReferenceDataUrl, isSupportedImageFile, normalizeImageFile, referenceImageOptions, REFERENCE_IMAGE_MAX_BYTES } from '../../utils/imageNormalization';
@@ -27,10 +27,10 @@ import './VideoBatchPage.css';
 import VideoModelStatusIndicator from '../../components/VideoModelStatusIndicator';
 import { isOmniVideoEditModel, WX_HAIDIYUE_MULTIMODAL_MODEL } from '../../utils/videoModelCapabilities';
 
-// Keep file names and library identities local. Batch validation accepts only
-// prompt/count and the three ordered media arrays for each creative.
+// Only the original prompt and its bindings accompany the normalized request.
+// Keep library identities, upload metadata and draft revision counters local.
 type BatchAsset = { asset: SmartAsset; value: string };
-type Creative = { key: string; prompt: string; promptRevision: number; fastEdit: boolean; attachmentRevision: number;
+type Creative = PromptDraft & { key: string; promptRevision: number; fastEdit: boolean; attachmentRevision: number;
   count: number; images: BatchAsset[]; links: BatchAsset[];
   reference_videos: string[]; audio_urls: string[] };
 type Draft = Omit<VideoBatchInput, 'creatives'> & { creatives: Creative[] };
@@ -127,7 +127,7 @@ function CreativeReferences({ creative: c, modelId, limits, disabled, onApply, c
   ], [c.key, c.images, c.links, c.reference_videos, c.audio_urls]);
   // Renumbering markers on deletion or reorder isn't a fresh prompt edit.
   return <SmartReference compact inlineNotice draftKey={c.key} autoEditKey={c.promptRevision} fastEdit={c.fastEdit}
-    attachmentEditKey={c.attachmentRevision} modelId={modelId} prompt={c.prompt} current={current} limits={limits}
+    attachmentEditKey={c.attachmentRevision} modelId={modelId} prompt={c.prompt} namedReferences={c.namedReferences} current={current} limits={limits}
     disabled={disabled} onApply={onApply} beforeSubmitRef={check} onPendingChange={pending} />;
 }
 function BatchCountdown({detail,undo,busy}:{detail:VideoBatchDetail;undo:()=>void;busy:boolean}){
@@ -166,7 +166,7 @@ export default function VideoBatchPage() {
   const { isAuthenticated, fetchProfile } = useAuthStore();
   const [models, setModels] = useState<VideoModel[]>([]);
   const [input, setInput] = useState<Draft>(() => ({ name: '', model: '', aspect_ratio: '9:16', video_length: 6, resolution: '720p', autoRetry: false, maxRetries: 2, creatives: [emptyCreative()] }));
-  const editingLinks = useRef<{ original: Creative; field: LinkField; lastLines: string[]; lastPrompt: string }>();
+  const editingLinks = useRef<{ original: Creative; field: LinkField; lastLines: string[]; lastDraft: PromptDraft }>();
   const matchChecks = useRef(new Map<string, MatchCheck>());
   const pendingMatches = useRef(new Set<string>());
   const [pendingKeys, setPendingKeys] = useState<string[]>([]);
@@ -273,7 +273,8 @@ export default function VideoBatchPage() {
       onClick: () => {
         const area = document.getElementById('vb-prompt-' + c.key);
         // A manual choice targets this creative only and must not restart smart matching.
-        if (area instanceof HTMLTextAreaElement) insertMedia(area, kind, ordinal, prompt => creativeEdit(c, { prompt }));
+        if (area instanceof HTMLTextAreaElement) insertMedia(area, kind, ordinal,
+          (prompt, caret, replaced) => creativeEdit(c, editDraftPrompt(c, prompt, caret, replaced)), c.namedReferences);
       },
     };
   }
@@ -282,10 +283,11 @@ export default function VideoBatchPage() {
     // throughout this edit, unless another action has changed the draft.
     const session = editingLinks.current;
     const original = removedIndex == null && session?.original.key === c.key && session.field === field
-      && session.lastLines === c[field] && session.lastPrompt === c.prompt ? session.original : c;
+      && session.lastLines === c[field] && session.lastDraft.prompt === c.prompt
+      && session.lastDraft.namedReferences === c.namedReferences ? session.original : c;
     const before = cleanLinks(original[field]), after = cleanLinks(lines);
     const kind = field === 'audio_urls' ? 'audio' : 'video';
-    const prompt = remapVideoPromptReferences(original.prompt, kind === 'audio' ? '音频' : '视频', linkPositions(before, after, removedIndex));
+    const draft = remapDraftReferences(original, kind, linkPositions(before, after, removedIndex));
     // Compare with both the start and the latest state of this edit. Moving
     // a URL by cutting and pasting, or refreshing its signature, isn't an add.
     const previousNames = new Set([...before, ...cleanLinks(c[field])].map(linkTitle));
@@ -294,16 +296,17 @@ export default function VideoBatchPage() {
       const name = linkTitle(url);
       return suffix.test(name) && !previousNames.has(name);
     });
-    if (session) editingLinks.current = { original, field, lastLines: lines, lastPrompt: prompt };
+    if (session) editingLinks.current = { original, field, lastLines: lines, lastDraft: draft };
     creativeEdit(c, {
-      [field]: lines, prompt,
+      [field]: lines, ...draft,
       attachmentRevision: c.attachmentRevision + Number(added),
       links: original.links.filter(link => link.asset.kind !== kind || after.includes(link.value)),
     });
   }
-  async function applyReferences(c: Creative, { prompt, additions, isCurrent }: SmartReferenceResult) {
-    if (prompt === c.prompt && !additions.length) return;
-    if (model?.promptMax && prompt.length > model.promptMax)
+  async function applyReferences(c: Creative, result: SmartReferenceResult) {
+    const { additions, isCurrent } = result;
+    const draft = bindDraftReferences(result, c);
+    if (model?.promptMax && submissionPrompt(draft).length > model.promptMax)
       throw new Error(`添加引用后超过模型的 ${model.promptMax} 字符上限，请缩短提示词`);
     const assets: BatchAsset[] = [];
     for (const asset of additions) {
@@ -311,7 +314,8 @@ export default function VideoBatchPage() {
       assets.push(await batchAsset(asset, input.model));
     }
     const sameDraft = (item: Creative) => item.key === c.key && item.promptRevision === c.promptRevision
-      && item.prompt === c.prompt && item.images === c.images && item.reference_videos === c.reference_videos && item.audio_urls === c.audio_urls;
+      && item.prompt === c.prompt && item.namedReferences === c.namedReferences
+      && item.images === c.images && item.reference_videos === c.reference_videos && item.audio_urls === c.audio_urls;
     if (!isCurrent() || currentInput.current.model !== input.model || !currentInput.current.creatives.some(sameDraft)) {
       throw new Error('提示词、素材或模型已变化，请重新匹配');
     }
@@ -319,7 +323,7 @@ export default function VideoBatchPage() {
     // Other groups may finish matching concurrently. Never restore a stale
     // batch snapshot or apply an async response to a reindexed creative.
     edit(old => ({ creatives: old.creatives.map(item => !sameDraft(item) || old.model !== input.model ? item : {
-      ...item, prompt,
+      ...item, ...draft,
       images: [...item.images, ...assets.filter(a => a.asset.kind === 'image')],
       links: [...item.links, ...links],
       reference_videos: [...item.reference_videos, ...links.filter(a => a.asset.kind === 'video').map(a => a.value)],
@@ -353,6 +357,12 @@ export default function VideoBatchPage() {
     } catch (e: any) { setError(e.message); } finally { uploading.current = false; setBusy(false); }
   }
   async function submissionInput(): Promise<VideoBatchInput> {
+    // Validate every creative before uploading anything. Report the exact
+    // spelling that the user can locate in its editor.
+    for (const [i,c] of input.creatives.entries()) {
+      const missing = missingReferenceError(c, c.images.length, cleanLinks(c.reference_videos).length, cleanLinks(c.audio_urls).length, `创意 ${i+1} `);
+      if (missing) throw new Error(missing);
+    }
     // The model and the combined size may have changed after initial upload.
     // Fit one copy for the whole batch and reuse it for confirmation and retries.
     const count = input.creatives.reduce((sum, c) => sum + c.images.length, 0);
@@ -368,7 +378,8 @@ export default function VideoBatchPage() {
         images.push(remote?.url ?? fitted);
       }
       creatives.push({
-        prompt: renderMediaReferences(c.prompt,{syntax:'editor'}), count: c.count, reference_images: images,
+        prompt: submissionPrompt(c), count: c.count, reference_images: images,
+        editorPrompt: { prompt: c.prompt, namedReferences: c.namedReferences },
         reference_videos: cleanLinks(c.reference_videos), audio_urls: cleanLinks(c.audio_urls),
       });
     }
@@ -480,7 +491,8 @@ export default function VideoBatchPage() {
             </div>
             <textarea id={'vb-prompt-' + c.key} rows={5} value={c.prompt} placeholder="粘贴你的完整提示词。该组每一条视频均使用此提示词与参考素材。" onChange={e => {
               const kind = promptEditKind(e.nativeEvent);
-              creativeEdit(c, { prompt: e.target.value, promptRevision: c.promptRevision + Number(kind !== 'history'), fastEdit: kind === 'immediate' });
+              creativeEdit(c, { ...editDraftPrompt(c, e.target.value, e.target.selectionEnd),
+                promptRevision: c.promptRevision + Number(kind !== 'history'), fastEdit: kind === 'immediate' });
             }} />
             <div className="vb-row"><span className="vb-help">{c.prompt.length} 字符</span><label className="vb-count">生成 <input type="number" min={1} max={100} value={c.count} onChange={e => creativeEdit(c, { count: Number(e.target.value) })} /> 条</label></div>
             <div className="vb-images">{c.images.map(({value, asset}, i) => <div key={asset.id}>
@@ -488,7 +500,7 @@ export default function VideoBatchPage() {
                 <img src={value} alt={`创意 ${index + 1} 参考图 ${i + 1}`} loading="lazy" decoding="async" /><span>@图片{i + 1}</span>
               </button>
               <button type="button" className="vb-remove" aria-label={`移除参考图 ${i + 1}`} onClick={() => creativeEdit(c, {
-                images: c.images.filter((_, j) => i !== j), prompt: removeVideoPromptReference(c.prompt, '图', i + 1),
+                images: c.images.filter((_, j) => i !== j), ...removeDraftReference(c, 'image', i + 1),
               })}>×</button>
             </div>)}</div>
             <label className="vb-upload" title="单张原图 ≤500 MB，自动压缩"><Upload size={16} /> 添加参考图片<input type="file" disabled={checking === input || pendingKeys.includes(c.key)} accept="image/*,.heic,.heif" multiple onChange={e => { void upload(c, Array.from(e.target.files || [])); e.target.value = ''; }} /></label>
@@ -510,7 +522,7 @@ export default function VideoBatchPage() {
               {(['reference_videos', 'audio_urls'] as const).map(field => <label key={field}>
                 {field === 'reference_videos' ? '参考视频' : '参考音频'}链接，每行一个
                 <textarea rows={2} value={c[field].join('\n')}
-                  onFocus={() => { editingLinks.current = { original: c, field, lastLines: c[field], lastPrompt: c.prompt }; }}
+                  onFocus={() => { editingLinks.current = { original: c, field, lastLines: c[field], lastDraft: c }; }}
                   onBlur={() => { editingLinks.current = undefined; }}
                   onChange={e => editLinks(c, field, e.target.value.split('\n'), undefined, e.nativeEvent)} />
               </label>)}

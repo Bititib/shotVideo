@@ -30,7 +30,7 @@ export type SmartReferenceResult = {
   matched: SmartAsset[];
   /** Transform a draft offset through the actual labels assigned by render. */
   mapOffset?: (offset: number) => number;
-  render: (label: (asset: SmartAsset) => string, onOffset?: (map: (offset: number) => number, replaced: ReadonlySet<number>) => void,
+  render: (label?: (asset: SmartAsset) => string, onOffset?: (map: (offset: number) => number, replaced: ReadonlySet<number>) => void,
     bindOriginal?: (asset: SmartAsset, label: string, start: number, text: string) => void) => string;
   isCurrent: () => boolean;
 };
@@ -200,7 +200,7 @@ export function matchAssets(prompt: string, current: SmartAsset[], library: Smar
   const pending = new Set(unboundReferences);
   const protectedText = new Uint8Array(prompt.length);
   for (const ref of namedReferences ?? []) protectedText.fill(1,ref.start,ref.start + ref.text.length);
-  for (const ref of parseMediaReferences(prompt, canvasId ? 'canvas' : 'editor')) {
+  for (const ref of parseMediaReferences(prompt, 'canvas')) {
     if (protectedText[ref.start]) continue;
     // A filename such as @视频2.mp4 is a single name, not a number followed
     // by a literal extension. The canvas resolves its pending names below.
@@ -441,7 +441,8 @@ export function prepareSelection(plan: SmartPlan, choices: (SmartAsset | null | 
   });
   const additions = matched.filter(asset=>!plan.current.includes(asset));
   let mapOffset = (n: number) => n;
-  const render: SmartReferenceResult['render'] = (label, onOffset, bindOriginal) => {
+  const numbered = orderedLabels([...plan.current,...additions]);
+  const render: SmartReferenceResult['render'] = (label = asset => numbered.get(asset)!, onOffset, bindOriginal) => {
     type EditOp = { start: number; end: number; text: string };
     const ops: EditOp[] = [];
     for (const [at,assets] of positions) {
@@ -491,8 +492,7 @@ export function prepareSelection(plan: SmartPlan, choices: (SmartAsset | null | 
     return prompt;
   };
   const result = { get prompt() {
-    const numbered = orderedLabels([...plan.current,...additions]);
-    return render(asset=>numbered.get(asset)!);
+    return render();
   }, additions, matched, render, isCurrent, mapOffset: (n:number) => mapOffset(n) };
   return result;
 }

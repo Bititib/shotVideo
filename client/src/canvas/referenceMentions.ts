@@ -1,4 +1,6 @@
 import type { CanvasDocument, CanvasNode, Edge, GenerationDraft, NamedReference } from './model';
+import {editRange, moveNames} from '../../../shared/editorPrompt';
+export {namesAfterEdit} from '../../../shared/editorPrompt';
 import { connectionError, frameSelection } from './videoInputs';
 import { MEDIA_REFERENCE_LABELS, MEDIA_REFERENCE_NAMES, mediaExtension, mediaFilenameSuffix, parseMediaReferences, type MediaReference } from '../../../shared/mediaReferences';
 
@@ -112,37 +114,6 @@ export function canvasMentions(prompt: string, named?: NamedReference[]): Mentio
 
 function boundNodeId(bindings: ReferenceBindings, { kind, index }: Pick<Mention,'kind'|'index'>) {
   return bindings[referenceKinds[kind] + index] || bindings[MEDIA_REFERENCE_NAMES[kind] + index];
-}
-
-function moveNames(names: NamedReference[] | undefined, from: number, to: number, delta: number) {
-  if (!names) return;
-  const next = names.flatMap(ref => ref.start >= to ? [{...ref,start:ref.start+delta}]
-    : ref.start + ref.text.length <= from ? [ref] : []);
-  return next.length ? next : undefined;
-}
-
-function editRange(previous: string, value: string, caret?: number) {
-  const delta = value.length - previous.length;
-  let left = 0, right = value.length;
-  if (caret != null && caret >= delta && previous.slice(caret - delta) === value.slice(caret)) right = caret;
-  while (left < Math.min(right, right - delta) && previous[left] === value[left]) left++;
-  while (right > left && right - delta > left && previous[right - delta - 1] === value[right - 1]) right--;
-  return {left,right,delta};
-}
-
-export function namesAfterEdit(previous: string, named: NamedReference[] | undefined, value: string, caret?: number) {
-  if (!named?.length) return;
-  const {left,right,delta} = editRange(previous,value,caret);
-  const moved = moveNames(named,left,right-delta,delta)?.filter(ref => {
-    const end = ref.start + ref.text.length;
-    if (mediaFilenameSuffix(value,end)) return false;
-    if (end !== left) return true;
-    // Appending a digit or extension starts a different name. Never let a
-    // previous @图片2 binding consume the prefix of @图片23 or @图片2.png.
-    if (/[0-9_]/.test(value[end] ?? '')) return false;
-    return !/[a-z]/i.test(value[end] ?? '') || /^[@＠](?:参考)?(?:图片|图|视频|音频)\d+$/.test(ref.text);
-  });
-  return moved?.length ? moved : undefined;
 }
 
 /** Saved labels can refer to existing bindings. Newly entered @names have no
