@@ -11,7 +11,8 @@ import { sendPart } from '../reconstruction-demo/clip.mjs';
 import fs from 'node:fs/promises';
 import { existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
-import sharp from 'sharp';
+import { assetFrame, matchingSources } from '../reconstruction-demo/asset-frame.mjs';
+import { uploadAssetReference } from '../reconstruction-demo/asset-reference.mjs';
 import jwt from 'jsonwebtoken';
 import { authMiddleware, type AuthRequest } from '../middleware/auth.js';
 import { getEnabledPublicModels } from '../services/modelCatalogService.js';
@@ -178,6 +179,15 @@ async function fileToDataUrl(filePath: string, fallbackMime = 'image/png'): Prom
   return `data:${mime};base64,${buf.toString('base64')}`;
 }
 
+type LinkedAsset = { name: string; kind?: string; appearance?: string };
+
+function assetInstructions(assets?: LinkedAsset[]) {
+  if (!assets?.length) return '';
+  const categories: Record<string, string> = { person: '人物', scene: '场景', product: '商品', prop: '道具' };
+  return '\n【本镜已确认资产】若旧稿、原片与以下设定冲突，外观、场景和材质以这些设定和已确认的图为准。遵循镜头中的可见范围。\n' +
+    assets.map(a => [categories[a.kind || 'person'], a.name, a.appearance].filter(Boolean).join(' · ')).join('\n');
+}
+
 export function buildReconstructionImagePayload(params: {
   kind: 'role' | 'frame';
   modelId: string;
@@ -187,6 +197,8 @@ export function buildReconstructionImagePayload(params: {
   styleName?: string;
   roleName?: string;
   attachedRoleNames?: string[];
+  assetKind?: string;
+  linkedAssets?: LinkedAsset[];
   hasOriginalFrame?: boolean;
   referenceImages: string[];
 }) {
@@ -205,7 +217,14 @@ export function buildReconstructionImagePayload(params: {
   const roleNameHint = roleName ? `目标主体为「${roleName}」。` : '';
   const stylePrefix = style && style !== 'original' && styleName ? `【${styleName}画风】` : '';
   let styledPrompt: string;
-  if (kind === 'role') {
+  if (kind === 'role' && params.assetKind && params.assetKind !== 'person') {
+    const brief = params.assetKind === 'scene'
+      ? '制作完整场景空镜，保留空间布局、建筑、材质、光照和景深，不添加人物。'
+      : params.assetKind === 'product'
+        ? '制作单件商品标准图，准确保持包装、标识、配色、比例与材质，禁止虚构文字或添加人物。'
+        : '制作单件道具参考图，完整展示结构、材质、比例和使用痕迹，背景干净，不添加人物。';
+    styledPrompt = stylePrefix + brief + (referenceImages.length ? '参考所附图片，以最新描述为准。' : '') + roleNameHint + prompt;
+  } else if (kind === 'role') {
     styledPrompt = stylePrefix
       ? `请参考所附原片参考图中的人物/主体五官、体型与辨识特征，将其重绘为${stylePrefix}的干净单人定妆立绘（单主体居中、完整画面、禁止分屏拼图或双人对比）。${roleNameHint}${prompt}`
       : referenceImages.length
@@ -224,7 +243,7 @@ export function buildReconstructionImagePayload(params: {
   }
   return {
     model: modelId,
-    prompt: styledPrompt,
+    prompt: styledPrompt + assetInstructions(params.linkedAssets),
     aspect_ratio: aspectRatio || '9:16',
     n: 1,
     reference_images: referenceImages,
@@ -242,6 +261,7 @@ export function buildReconstructionVideoPayload(params: {
   styleName?: string;
   style?: string;
   characterAnchors?: string[];
+  linkedAssets?: LinkedAsset[];
   characterNames?: string[];
   sceneName?: string;
   caption?: string;
@@ -274,7 +294,7 @@ export function buildReconstructionVideoPayload(params: {
   }
   return {
     model: params.modelId,
-    prompt: finalPrompt,
+    prompt: finalPrompt + assetInstructions(params.linkedAssets),
     aspect_ratio: params.aspectRatio || '9:16',
     resolution: params.resolution || '720p',
     video_length: params.duration,
@@ -495,13 +515,17 @@ const worker = createWorker(store, {
       const referenceImages: string[] = [];
       const attachedRoleNames: string[] = [];
       let hasOriginalFrame = false;
-      if (task.kind === 'role') {
-        const shots: any[] = Array.isArray(state.plan?.shots) ? state.plan.shots : [];
-        const matchedShots = shots.filter(s => Array.isArray(s.characters) && s.characters.includes(input.roleId));
-        const candidateShots = matchedShots.length ? matchedShots : shots.slice(0, 1);
+      if (task.kind === 'role' && input.referenceTask) {
+        const row = store.sql.prepare("SELECT * FROM tasks WHERE id=? AND project=? AND kind='role' AND slot=? AND status='completed'")
+          .get(input.referenceTask, task.project, task.slot);
+        if (!row || !existsSync(taskFile(store, row))) throw new Error('上传的资产参考图不可用，请重新上传');
+        referenceImages.push(await fileToDataUrl(taskFile(store, row)));
+      } else if (task.kind === 'role') {
+        const candidateShots = matchingSources(state.plan, input.roleId);
         for (const shot of candidateShots) {
           if (referenceImages.length >= 2) break;
-          const origFile = path.join(directory, `original-${shot.id}.png`);
+          const origFile = state.plan.delivery ? await assetFrame(directory, shot)
+            : path.join(directory, `original-${shot.id}.png`);
           if (existsSync(origFile)) {
             referenceImages.push(await fileToDataUrl(origFile));
             hasOriginalFrame = true;
@@ -509,14 +533,11 @@ const worker = createWorker(store, {
         }
       } else if (task.kind === 'frame') {
         for (const ref of input.roles || []) {
-          const roleRow = store.sql.prepare('SELECT * FROM tasks WHERE id=?').get(ref.taskId);
-          if (roleRow) {
-            const roleFile = taskFile(store, roleRow);
-            if (existsSync(roleFile)) {
-              referenceImages.push(await fileToDataUrl(roleFile));
-              if (ref.name) attachedRoleNames.push(ref.name);
-            }
-          }
+          const roleRow = store.sql.prepare("SELECT * FROM tasks WHERE id=? AND project=? AND kind='role' AND slot=? AND status='completed'")
+            .get(ref.taskId, task.project, ref.slot);
+          if (!roleRow || !existsSync(taskFile(store, roleRow))) throw new Error('找不到已确认的资产图，请检查「' + ref.name + '」');
+          referenceImages.push(await fileToDataUrl(taskFile(store, roleRow)));
+          if (ref.name) attachedRoleNames.push(ref.name);
         }
         const origFile = path.join(directory, `original-${input.original}.png`);
         if (existsSync(origFile)) {
@@ -535,7 +556,9 @@ const worker = createWorker(store, {
         aspectRatio: state.aspectRatio || '9:16',
         style: input.style,
         styleName: input.styleName,
-        roleName: roleCharacter?.name,
+        roleName: input.name || roleCharacter?.name,
+        assetKind: input.assetKind || roleCharacter?.kind,
+        linkedAssets: input.roles,
         attachedRoleNames,
         hasOriginalFrame,
         referenceImages,
@@ -559,18 +582,10 @@ const worker = createWorker(store, {
       const frameDataUrl = await fileToDataUrl(frameFile);
       const shotObj = (state.plan?.shots || []).find((s: any) => s.id === String(task.slot));
       const charMap = new Map<string, any>((state.plan?.characters || []).map((c: any) => [c.id, c]));
-      const characterAnchors = Array.isArray(shotObj?.characters)
-        ? shotObj.characters
-            .map((cid: string) => charMap.get(cid))
-            .filter(Boolean)
-            .map((c: any) => `${c.name}（${c.appearance}）`)
-        : [];
-      const characterNames = Array.isArray(shotObj?.characters)
-        ? shotObj.characters
-            .map((cid: string) => charMap.get(cid)?.name)
-            .filter(Boolean)
-        : [];
-      const sceneName = typeof shotObj?.scene === 'string' ? shotObj.scene.split(/[·，,]/)[0]?.trim() : '';
+      const linkedAssets: LinkedAsset[] = input.linkedAssets || (shotObj?.characters || []).map((id: string) => charMap.get(id)).filter(Boolean);
+      const characterNames = linkedAssets.filter(a => a.kind !== 'scene').map(a => a.name);
+      const sceneName = linkedAssets.find(a => a.kind === 'scene')?.name ||
+        (typeof shotObj?.scene === 'string' ? shotObj.scene.split(/[·，,]/)[0]?.trim() : '');
       const videoPayload = buildReconstructionVideoPayload({
         modelId: input.modelId,
         prompt: input.prompt,
@@ -581,7 +596,7 @@ const worker = createWorker(store, {
         cameraName: input.cameraName,
         style: input.style,
         styleName: input.styleName,
-        characterAnchors,
+        linkedAssets,
         characterNames,
         sceneName,
         caption: shotObj?.caption,
@@ -784,11 +799,14 @@ router.get('/projects/:id/reference-part', wrap(async (req, res) => {
   await sendPart(file, req.query, res);
 }));
 
-router.get('/projects/:id/original/:shot', wrap((req, res) => {
+router.get('/projects/:id/original/:shot', wrap(async (req, res) => {
   const state = store.project(req.params.id);
   assertProjectAccess(state, req);
-  if (!state.plan?.shots.some((shot: any) => shot.id === req.params.shot)) throw store.error('原片首帧不存在', 404);
-  const file = path.join(store.root, state.id, 'original-' + req.params.shot + '.png');
+  const shot = state.plan?.shots.find((s: any) => s.id === req.params.shot);
+  if (!shot) throw store.error('原片首帧不存在', 404);
+  const file = req.query.frame === 'asset' && state.plan.delivery
+    ? await assetFrame(path.join(store.root, state.id), shot)
+    : path.join(store.root, state.id, 'original-' + req.params.shot + '.png');
   if (!existsSync(file)) throw store.error('原片首帧不存在', 404);
   res.type('image/png').sendFile(file);
 }));
@@ -842,33 +860,17 @@ router.post('/projects/:id/characters', wrap((req, res) => {
   res.status(201).json(store.addCharacter(req.params.id, req.body));
 }));
 
+router.post('/projects/:id/characters/:roleId', wrap((req, res) => {
+  assertProjectAccess(store.project(req.params.id), req);
+  res.json(store.updateCharacter(req.params.id, req.params.roleId, req.body));
+}));
+
+router.post('/projects/:id/characters/:roleId/reference', upload.single('file'), wrap(async (req, res) => {
+  res.status(201).json(await uploadAssetReference(store, req, assertProjectAccess));
+}));
+
 router.post('/projects/:id/subjects/upload', upload.single('file'), wrap(async (req, res) => {
-  if (!req.file) throw store.error('请上传商品/主体图片（JPG / PNG / WebP）', 422);
-  try {
-    assertProjectAccess(store.project(req.params.id), req);
-    let pngBuffer: Buffer;
-    try {
-      pngBuffer = await sharp(req.file.path)
-        .resize(576, 720, { fit: 'contain', background: { r: 245, g: 242, b: 234, alpha: 1 } })
-        .png()
-        .toBuffer();
-    } catch {
-      throw store.error('图片格式无效，请上传 JPG / PNG / WebP 商品图', 422);
-    }
-    let shots: string[] = [];
-    if (typeof req.body?.shots === 'string' && req.body.shots.trim()) {
-      try { shots = JSON.parse(req.body.shots); } catch { shots = []; }
-    }
-    const { taskId } = store.attachUploadedSubject(req.params.id, {
-      name: req.body?.name,
-      appearance: req.body?.appearance,
-      shots,
-    });
-    await fs.writeFile(path.join(store.root, req.params.id, taskId + '.png'), pngBuffer);
-    res.status(201).json(store.project(req.params.id));
-  } finally {
-    await fs.rm(req.file.path, { force: true });
-  }
+  res.status(201).json(await uploadAssetReference(store, req, assertProjectAccess));
 }));
 
 router.delete('/projects/:id/characters/:roleId', wrap((req, res) => {

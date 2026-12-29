@@ -1,6 +1,6 @@
 import { usePhoneLayout } from '../hooks/usePhoneLayout';
 import { videoBody } from '../api/videoUpload';
-import { MOBILE_IMAGE_ACCEPT, normalizeImageFile, referenceImageOptions } from '../utils/imageNormalization';
+import { AssetStudio } from './AssetStudio';
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Link, useLocation, useMatch, useNavigate } from 'react-router-dom';
@@ -18,14 +18,10 @@ import {
   Layers,
   Loader2,
   Play,
-  Plus,
   RefreshCw,
   Save,
   ShieldCheck,
   Sparkles,
-  Trash2,
-  UploadCloud,
-  Users,
   Wand2,
   X,
   Zap,
@@ -37,8 +33,8 @@ import { CreationDesk, type Launch, type Staging } from './CreationDesk';
 import './review.css';
 
 type AnalysisConfiguration = { selected: { mode: string; channelId?: number; model?: string }; notice?: string };
-type Asset = { id: string; status: string; confirmed: boolean; file: string | null; error?: string; input: Record<string, any>; created?: string };
-type Role = { id: string; name: string; appearance: string; kind?: 'person' | 'product' };
+type Asset = { outdated?: boolean; id: string; status: string; confirmed: boolean; file: string | null; error?: string; input: Record<string, any>; created?: string };
+type Role = { id: string; name: string; appearance: string; kind?: 'person' | 'product' | 'scene' | 'prop' };
 type Shot = {
   id: string;
   start: number;
@@ -69,7 +65,7 @@ type Project = {
   aspectRatio?: string;
   audioMode?: string;
   hasSource?: boolean;
-  plan: { title: string; hook?: string; continuity?: string; scriptText?: string; characters: Role[]; shots: Shot[]; duration: number } | null;
+  plan: { deliveryVersion?: number; title: string; hook?: string; continuity?: string; scriptText?: string; characters: Role[]; shots: Shot[]; duration: number } | null;
   assets: SlotMap;
   versions: { role: Record<string, Asset[]>; frame: Record<string, Asset[]>; video: Record<string, Asset[]> };
   analysis: Asset | null;
@@ -122,10 +118,10 @@ async function api<T>(endpoint: string, body?: object | FormData, methodOverride
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 function formatPlainScript(plan: NonNullable<Project['plan']>): string {
-  const castLine = plan.characters.map(c => c.name).join('、') || '无固定人物';
+  const castLine = plan.characters.map(c => c.name).join('、') || '无固定资产';
   const lines: string[] = [
     `《${plan.title}》`,
-    `时长：${plan.duration.toFixed(1)} 秒 ｜ 镜头数：${plan.shots.length} 场 ｜ 人物：${castLine}`,
+    `时长：${plan.duration.toFixed(1)} 秒 ｜ 镜头数：${plan.shots.length} 场 ｜ 资产：${castLine}`,
   ];
   if (plan.hook) lines.push(`故事梗概：${plan.hook}`);
   if (plan.continuity) lines.push(`场景氛围：${plan.continuity}`);
@@ -185,7 +181,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   const [modelCatalog, setModelCatalog] = useState<ModelCatalog | null>(null);
   const [analysisModel, setAnalysisModel] = useState<string>('');
   const [analysisElapsed, setAnalysisElapsed] = useState<number>(0);
-  const [imageSettings, setImageSettings] = useState<GenSettings>({ model: 'jimeng-image-3', count: 4 });
+  const [imageSettings, setImageSettings] = useState<GenSettings>({ model: 'jimeng-image-3', count: 1 });
   const [videoSettings, setVideoSettings] = useState<GenSettings>({ model: 'kling-2-1', count: 1, resolution: '720p' });
   const [importTab, setImportTab] = useState<'video' | 'script'>(() => new URLSearchParams(window.location.search).get('mode')==='script' ? 'script' : 'video');
   const [directScriptTitle, setDirectScriptTitle] = useState('');
@@ -244,18 +240,20 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   const [scriptCopied, setScriptCopied] = useState(false);
   const [scriptDirty, setScriptDirty] = useState(false);
   const [scriptSavedNotice, setScriptSavedNotice] = useState(false);
-  const [activeNavStep, setActiveNavStep] = useState<number>(1);
-  const [showAddRole, setShowAddRole] = useState(false);
-  const [newRoleName, setNewRoleName] = useState('');
-  const [newRoleAppearance, setNewRoleAppearance] = useState('');
-  const [newRoleShots, setNewRoleShots] = useState<string[]>([]);
-  const [showUploadProduct, setShowUploadProduct] = useState(false);
-  const [productName, setProductName] = useState('');
-  const [productAppearance, setProductAppearance] = useState('');
-  const [productShots, setProductShots] = useState<string[]>([]);
-  const [productFile, setProductFile] = useState<File | null>(null);
-  const [productPreviewUrl, setProductPreviewUrl] = useState<string>('');
-  const productFileInput = useRef<HTMLInputElement>(null);
+  const [deliveryDirty, setDeliveryDirty] = useState(false);
+  const [assetDirty, setAssetDirty] = useState(false);
+  const previousShots = useRef<Shot[]>([]);
+  const unsaved = deliveryDirty || assetDirty;
+  const pinnedHeader = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const header = pinnedHeader.current;
+    if (!header || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      header.parentElement?.style.setProperty('--studio-header-height', header.offsetHeight + 'px');
+    });
+    observer.observe(header);
+    return () => observer.disconnect();
+  }, []);
 
   const operation = useRef(false);
   const autoRunning = useRef(false);
@@ -299,6 +297,8 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
         if (!state.analysis && !state.plan && state.hasSource) return;
         if (!state.plan && ['needs_review','result_error'].includes(state.analysis?.status || '')) return;
         if ((state.plan as any)?.delivery && currentStepSlug==='script') return;
+        if (state.plan && !isWorking(state.film) && !isWorking(state.analysis) &&
+          !Object.values(state.versions).some(slots => Object.values(slots).some(list => list.some(isWorking)))) return;
       } catch (e) {
         if (live) setError((e as Error).message);
       }
@@ -332,14 +332,16 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   useEffect(() => {
     if (!project?.plan) return;
     const changedProject = shotCameraProjectRef.current !== project.id;
+    const previous = new Map<string, Shot>(previousShots.current.map(shot => [shot.id, shot]));
+    previousShots.current = project.plan.shots;
     setPrompts(prev => {
       const next: Record<string, string> = changedProject ? {} : { ...prev };
       for (const r of project.plan!.characters) {
         if (next[`role:${r.id}`] === undefined) next[`role:${r.id}`] = r.appearance;
       }
       for (const s of project.plan!.shots) {
-        if (next[`frame:${s.id}`] === undefined) next[`frame:${s.id}`] = s.framePrompt;
-        if (next[`video:${s.id}`] === undefined) next[`video:${s.id}`] = s.videoPrompt;
+        if (previous.get(s.id)?.framePrompt !== s.framePrompt || changedProject) next[`frame:${s.id}`] = s.framePrompt;
+        if (previous.get(s.id)?.videoPrompt !== s.videoPrompt || changedProject) next[`video:${s.id}`] = s.videoPrompt;
       }
       return next;
     });
@@ -376,7 +378,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
         shots: shotsMap,
       };
     });
-  }, [project?.id, Boolean(project?.plan)]);
+  }, [project?.id, Boolean(project?.plan), project?.plan?.deliveryVersion]);
 
   async function run(label: string, action: () => Promise<void>) {
     if (operation.current) return;
@@ -551,7 +553,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
     const active=()=>workflowRoute.current===targetId;
     const endpoint='/projects/'+targetId;
     try {
-      setAutoStage({step:1,text:'1/5 分析原片与角色…'});
+      setAutoStage({step:1,text:'1/5 分析原片与资产…'});
       let current=await api<Project>(endpoint);
       async function observe(){
         await sleep(900);
@@ -565,9 +567,9 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
         throw Error(current.analysis?.error||'分析尚未完成，请先核实原任务。');
       }
       const script=current.plan;
-      const ownEdits=project?.id===targetId && !!project.plan;
+      const ownEdits=project?.id===targetId && project.plan?.deliveryVersion===script.deliveryVersion;
       const steps=[
-        {kind:'role',items:script.characters,step:2,title:'生成角色'},
+        {kind:'role',items:script.characters,step:2,title:'制作资产'},
         {kind:'frame',items:script.shots,step:3,title:'生成首帧'},
         {kind:'video',items:script.shots,step:4,title:'生成分镜视频'},
       ] as const;
@@ -583,14 +585,14 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
           const prior=asset();
           if(prior?.confirmed)continue;
           if(prior && ['needs_review','result_error'].includes(prior.status))throw Error(prior.error||'已有待核实的生成记录，请先核对原任务。');
-          const done=current.versions[kind][slot]?.find(v=>v.status==='completed');
+          const done=current.versions[kind][slot]?.find(v=>v.status==='completed'&&!v.outdated);
           if(done){
             current=await api<Project>(endpoint+'/'+kind+'/'+slot+'/confirm',{taskId:done.id});
             setProject(current);
             continue;
           }
           const shot='framePrompt' in item?item:undefined;
-          const prompt=(ownEdits&&prompts[kind+':'+slot]) ||
+          const prompt=(kind!=='role'&&ownEdits&&prompts[kind+':'+slot]) ||
             ('appearance' in item ? item.appearance || item.name :
               (kind==='frame'?item.framePrompt:item.videoPrompt) || [item.scene,item.action||item.title,item.lighting].filter(Boolean).join('，'));
           const camera=(ownEdits&&shotCameras[slot])||shot?.camera;
@@ -672,15 +674,32 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
     }
   }
 
+  function confirmAssetRun(items: number) {
+    if (!modelCatalog?.image.some(m => m.id === imageSettings.model)) {
+      setError('请先选择图像生成模型。');
+      return false;
+    }
+    return !embedded || window.confirm('将生成最多 ' + (items * imageSettings.count) + ' 张资产图，按实际模型调用计费。确认继续？');
+  }
+
   async function runBatchKind(kind: 'role' | 'frame' | 'video') {
     if (!project?.plan) return;
     await run(
-      kind === 'role' ? '正在批量生成角色立绘' : kind === 'frame' ? '正在批量生成分镜首帧' : '正在批量生成分镜视频',
+      kind === 'role' ? '正在批量制作资产图' : kind === 'frame' ? '正在批量生成分镜首帧' : '正在批量生成分镜视频',
       async () => {
-        let current = project;
+        let current = await api<Project>('/projects/' + project.id);
         if (kind === 'role') {
           for (const r of current.plan!.characters) {
-            current = await generateAndAutoConfirm(current.id, 'role', r.id, prompts[`role:${r.id}`] ?? r.appearance);
+            const candidates = current.versions.role[r.id] || [];
+            if (current.assets.role[r.id]?.confirmed || candidates.some(isWorking)) continue;
+            if (candidates.some(v => ['result_error','needs_review'].includes(v.status))) throw Error('请先核对「' + r.name + '」的生成记录。');
+            const existing = candidates.find(v => !v.outdated && v.status === 'completed');
+            if (existing) {
+              current = await api<Project>('/projects/' + project.id + '/role/' + r.id + '/confirm', { taskId: existing.id });
+              setProject(current);
+            } else {
+              current = await generateAndAutoConfirm(current.id, 'role', r.id, r.appearance);
+            }
           }
         } else if (kind === 'frame') {
           for (const s of current.plan!.shots) {
@@ -712,6 +731,10 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   const anyAssetGenerated = Boolean(
     project && (Object.values(project.assets.role).length || Object.values(project.assets.frame).length),
   );
+  const styleLocked = Boolean(project && (
+    Object.values<Asset[]>(project.versions.role).some(list => list.some(v => v.status !== 'failed' && !v.input.uploaded)) ||
+    Object.values<Asset[]>(project.versions.frame).some(list => list.some(v => v.status !== 'failed'))
+  ));
   const anyFrameOrVideoGenerated = Boolean(
     project && (Object.values(project.assets.frame).length || Object.values(project.assets.video).length),
   );
@@ -721,9 +744,6 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
     width: project?.aspectRatio === '16:9' ? 1280 : project?.aspectRatio === '1:1' ? 960 : 720,
     height: project?.aspectRatio === '16:9' ? 720 : project?.aspectRatio === '1:1' ? 960 : 1280,
   };
-
-  const roleNames = (shot: Shot) =>
-    shot.characters.map(cid => plan?.characters.find(r => r.id === cid)?.name).filter(Boolean).join('、') || '空镜';
 
   const isOverview = currentStepSlug === 'overview';
   const showScript = isOverview || currentStepSlug === 'script';
@@ -809,7 +829,10 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   };
 
   function jumpToStep(stepNum: number) {
-    setActiveNavStep(stepNum);
+    if (unsaved) {
+      window.alert('请先保存或撤销当前修改，再切换步骤。');
+      return;
+    }
     if (stepNum === 1) {
       navigate(root);
       return;
@@ -862,9 +885,9 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
       if (curPlan.hook) lines.push(`- **开场钩子**：${curPlan.hook}`);
       if (curPlan.continuity) lines.push(`- **画风与连续性**：${curPlan.continuity}`);
       lines.push('');
-      lines.push('## 出场人物与商品主体');
+      lines.push('## 分镜资产');
       for (const c of curPlan.characters) {
-        lines.push(`- **${c.name}**（${c.kind === 'product' ? '商品/道具' : '人物'} · \`${c.id}\`）：${c.appearance}`);
+        lines.push(`- **${c.name}**（${({person:'人物',scene:'场景',product:'商品',prop:'道具'})[c.kind || 'person']} · \`${c.id}\`）：${c.appearance}`);
       }
       lines.push('');
       lines.push('## 分镜剧本');
@@ -969,57 +992,11 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
     });
   }
 
-  async function handleAddCharacter(e: React.FormEvent) {
-    e.preventDefault();
-    if (!id || !newRoleName.trim() || !newRoleAppearance.trim()) return;
-    await run('正在添加识别人物', async () => {
-      const updated = await api<Project>(`/projects/${id}/characters`, {
-        name: newRoleName.trim(),
-        appearance: newRoleAppearance.trim(),
-        shots: newRoleShots,
-      });
-      setProject(updated);
-      setNewRoleName('');
-      setNewRoleAppearance('');
-      setNewRoleShots([]);
-      setShowAddRole(false);
-    });
-  }
-
-  async function handleUploadProduct(e: React.FormEvent) {
-    e.preventDefault();
-    if (!id || !productName.trim() || !productFile) return;
-    await run('正在上传并锁定商品主体图', async () => {
-      const form = new FormData();
-      form.append('file', productFile);
-      form.append('name', productName.trim());
-      if (productAppearance.trim()) form.append('appearance', productAppearance.trim());
-      form.append('shots', JSON.stringify(productShots));
-      const updated = await api<Project>(`/projects/${id}/subjects/upload`, form);
-      setProject(updated);
-      setProductName('');
-      setProductAppearance('');
-      setProductShots([]);
-      setProductFile(null);
-      if (productPreviewUrl) URL.revokeObjectURL(productPreviewUrl);
-      setProductPreviewUrl('');
-      setShowUploadProduct(false);
-    });
-  }
-
-  async function handleRemoveCharacter(roleId: string) {
-    if (!id) return;
-    await run('正在移除人物', async () => {
-      const updated = await api<Project>(`/projects/${id}/characters/${roleId}`, undefined, 'DELETE');
-      setProject(updated);
-    });
-  }
-
   async function handleToggleShotCharacter(shot: Shot, roleId: string) {
     if (!id) return;
     const exists = shot.characters.includes(roleId);
     const next = exists ? shot.characters.filter(cid => cid !== roleId) : [...shot.characters, roleId];
-    await run('正在更新出镜人物', async () => {
+    await run('正在更新关联资产', async () => {
       const updated = await api<Project>(`/projects/${id}/shots/${shot.id}/characters`, { characters: next });
       setProject(updated);
     });
@@ -1207,24 +1184,17 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
 
   const navSteps = [
     {
-      num: 1,
-      title: '导入原片',
-      meta: id ? '已导入' : '待上传',
-      done: Boolean(id),
-      enabled: true,
-    },
-    {
       num: 2,
-      title: (plan as any)?.workflow==='analysis'?'分镜分析':(plan as any)?.workflow==='adapt'?'改编精修':'剧本定稿',
-      meta: plan ? `${plan.shots.length} 镜脚本` : '待拆解',
+      title: project?.hasSource === false ? '剧本定稿' : '拉片分析',
+      meta: plan ? `${plan.shots.length} 个镜头` : '待拆解',
       done: Boolean(plan && !scriptDirty),
       enabled: Boolean(id && plan),
     },
     {
       num: 3,
-      title: '画风与主体',
+      title: '资产制作',
       meta: plan ? `${rolesReadyCount}/${plan.characters.length} 项` : '待拆解',
-      done: Boolean(plan && plan.characters.length > 0 && rolesReadyCount === plan.characters.length),
+      done: Boolean(plan && rolesReadyCount === plan.characters.length),
       enabled: Boolean(id && plan),
     },
     {
@@ -1256,8 +1226,8 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
             <button
               type="button"
               className="ghost-btn is-accent"
-              disabled={Boolean(autoStage) || Boolean(busy)}
-              onClick={() => {if(!embedded||window.confirm('将使用当前模型继续生成未完成的角色、首帧、视频和成片，按实际调用计费。确认继续？'))void runAutoPilot(id);}}
+              disabled={Boolean(autoStage) || Boolean(busy) || unsaved || scriptDirty}
+              onClick={() => {if(!embedded||window.confirm('将使用当前模型继续生成未完成的资产、首帧、视频和成片，按实际调用计费。确认继续？'))void runAutoPilot(id);}}
               title="自动完成当前项目尚未生成的全部步骤"
             >
               <Zap size={13} />
@@ -1278,7 +1248,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   </>;
   return (
     <div className={'studio-shell recon-studio-shell'+(creating?' vc-home':'')+(reviewing?' ad-review':'')}>
-      {/* Minimal Modern Top Navigation */}
+      <div ref={pinnedHeader} className="studio-pinned">
       <header className="studio-topbar">
         <div className="topbar-left">
           <Link to={embedded ? (phone ? '/' : '/app') : root} className="brand-link">
@@ -1300,22 +1270,25 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
               onKeyDown={e=>{if(e.key==='Escape'){e.currentTarget.open=false;e.currentTarget.querySelector('summary')?.focus();}}}
               onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))e.currentTarget.open=false;}}>
               <summary className="ghost-btn"><Layers/>创作工具<ChevronDown/></summary>
-              <div onClick={e=>{if((e.target as HTMLElement).closest('button'))e.currentTarget.closest('details')!.open=false;}}>
+              <div onClickCapture={e=>{if(deliveryDirty){e.stopPropagation();window.alert('请先保存或撤销提示词修改。');}}}
+                onClick={e=>{if((e.target as HTMLElement).closest('button'))e.currentTarget.closest('details')!.open=false;}}>
                 <strong>剧本与分段</strong>
                 <button onClick={()=>setScriptViewMode('screenplay')}>纯文本剧本</button>
                 <button onClick={()=>setScriptViewMode('table')}>分镜脚本表</button>
                 <button onClick={()=>setManualDelivery(true)}>手动分段与旧进度</button>
                 <button onClick={()=>{setScriptViewMode('screenplay');setRewritePanelOpen(true);}}>剧情与卖点二创</button>
                 <strong>继续制作</strong>
-                {navSteps.slice(2).map(step=><button key={step.num} disabled={!step.enabled}
-                  onClick={()=>step.num===3 && scriptDirty?void handleSaveScript(true):jumpToStep(step.num)}>
-                  {step.num===3 && scriptDirty?'保存剧本并进入画风与主体':step.title}
-                </button>)}
                 <button onClick={()=>navigate(projectUrl(id,'overview'))}>单页全览</button>
                 {productionActions}
               </div>
             </details>
-          ) : productionActions}
+          ) : <>
+            {id && plan && !creating && <button className="ghost-btn overview-link" disabled={unsaved}
+              onClick={() => navigate(projectUrl(id, isOverview ? 'characters' : 'overview'))}>
+              <Layers size={13}/>{isOverview ? '分步制作' : '单页全览'}
+            </button>}
+            {productionActions}
+          </>}
           {id && !creating && (
             <Link to={root} className="ghost-btn">
               <ArrowLeft size={13} /> 新建
@@ -1323,7 +1296,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
           )}
           <select
             aria-label="项目记录"
-            disabled={!!busy || !!autoStage}
+            disabled={!!busy || !!autoStage || unsaved}
             className="project-switcher"
             value={creating?'':id || ''}
             onChange={e => {setImportTab('video');navigate(e.target.value ? projectUrl(e.target.value) : root);}}
@@ -1334,45 +1307,32 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
         </div>
       </header>
 
-      {/* 6-Step Commercial Workflow Navigation */}
-      {!creating && !reviewing && project?.id===id && <nav className="workflow-stepper" aria-label="创作步骤导航">
-        <div className="workflow-stepper-inner">
-          {navSteps.map((step, idx) => {
-            const slugByStep: Record<number, StepSlug> = { 2: 'script', 3: 'characters', 4: 'frames', 5: 'videos', 6: 'film' };
-            const isCurrent = !id ? step.num === 1 : !isOverview && currentStepSlug === slugByStep[step.num];
-            return (
-              <React.Fragment key={step.num}>
-                <button
-                  type="button"
-                  className={`stepper-item ${step.done ? 'is-done' : ''} ${isCurrent ? 'is-active' : ''}`}
-                  disabled={!step.enabled}
-                  onClick={() => jumpToStep(step.num)}
-                >
-                  <span className="stepper-badge">
-                    {step.done ? <Check size={11} /> : `0${step.num}`}
-                  </span>
-                  <span className="stepper-label">{step.title}</span>
-                  <span className="stepper-meta">{step.meta}</span>
-                </button>
-                {idx < navSteps.length - 1 && (
-                  <span className={`stepper-connector ${step.done ? 'is-done' : ''}`} aria-hidden="true" />
-                )}
-              </React.Fragment>
-            );
-          })}
-          {id && plan && (
-            <button
-              type="button"
-              className={`stepper-overview-btn ${isOverview ? 'is-active' : ''}`}
-              onClick={() => navigate(projectUrl(id, isOverview ? 'characters' : 'overview'))}
-              title="切换分步独立视图与单页全览工作台"
-            >
-              <Layers size={12} />
-              {isOverview ? '单页全览中' : '单页全览'}
-            </button>
-          )}
-        </div>
-      </nav>}
+      {!creating && id && project?.id === id && (
+        <nav className="workflow-stepper" aria-label="创作步骤导航">
+          <div className="workflow-stepper-inner">
+            {navSteps.map(({num, title, enabled, done, meta}, index) => {
+              const active = currentStepSlug === ['script','characters','frames','videos','film'][index];
+              return <button type="button" className="production-step" key={num}
+                aria-current={active ? 'step' : undefined} data-complete={done} title={meta}
+                disabled={!enabled || !!busy || !!autoStage}
+                onClick={() => {
+                  if (active) return;
+                  if (scriptDirty && showScript) {
+                    if (num === 3) void handleSaveScript(true);
+                    else setError('请先保存剧本修改。');
+                    return;
+                  }
+                  jumpToStep(num);
+                }}>
+                <span className="production-index">{done && !active ? <Check size={14}/> : index+1}</span>
+                <span>{title}</span>
+                <small>{meta}</small>
+              </button>;
+            })}
+          </div>
+        </nav>
+      )}
+      </div>
 
       <main className="studio-main">
         {/* Global notifications */}
@@ -1624,7 +1584,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                 <div className="analysis-progress-head" role="status">
                   <Loader2 size={24} className="spin" />
                   <div className="analysis-progress-titles">
-                    <h2>{project?.analysis?.input?.progressMessage || 'AI 正在拆解参考视频分镜与角色…'}</h2>
+                    <h2>{project?.analysis?.input?.progressMessage || 'AI 正在拆解参考视频分镜与资产…'}</h2>
                     <p>
                       当前模型：{project?.analysis?.input?.model || analysisModel || '自动选择'} · 已用时{' '}
                       {String(Math.floor(analysisElapsed / 60)).padStart(2, '0')}:
@@ -1665,7 +1625,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                 <div className="project-bar-left">
                   <h1>{plan.title}</h1>
                   <span className="project-meta-inline">
-                    {plan.characters.length} 位人物 · {plan.shots.length} 镜 · {plan.duration.toFixed(1)} 秒 · {styles.find(s => s.id === project.style)?.name || project.style}
+                    {plan.characters.length} 项资产 · {plan.shots.length} 镜 · {plan.duration.toFixed(1)} 秒 · {styles.find(s => s.id === project.style)?.name || project.style}
                   </span>
                 </div>
               </section>
@@ -1812,7 +1772,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                     </span>
                   )}
                   <span className="analysis-summary-meta">
-                    共 {plan.shots.length} 镜 · {plan.characters.length} 个主体 · {plan.duration.toFixed(1)} 秒
+                    共 {plan.shots.length} 镜 · {plan.characters.length} 项资产 · {plan.duration.toFixed(1)} 秒
                   </span>
                 </div>
                 <div className="analysis-summary-right">
@@ -1824,7 +1784,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                     <Sparkles size={12} /> {rewritePanelOpen ? '收起二创面板' : '按产品卖点 & 剧情走线二创'}
                   </button>
                   <button type="button" className="btn-mini" onClick={() => jumpToStep(3)}>
-                    {plan.characters.length?`锁定 ${plan.characters.length} 个主体`:'设置画风与主体'} <ArrowRight size={12} />
+                    {plan.characters.length?`锁定 ${plan.characters.length} 项资产`:'进入资产制作'} <ArrowRight size={12} />
                   </button>
                 </div>
               </div>
@@ -1932,7 +1892,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                 </div>
 
                 <div className="script-rewrite-card-foot">
-                  <label className="script-rewrite-checkbox" title={anyAssetGenerated ? '已有生成的人物立绘或分镜图，为避免素材错位已自动锁定原主体' : '勾选后将同步把第 03 步主体/商品卡替换为你的新产品与新角色'}>
+                  <label className="script-rewrite-checkbox" title={anyAssetGenerated ? '已有生成的资产图或分镜图，为避免素材错位已自动锁定原主体' : '勾选后将同步把第 02 步主体/商品卡替换为你的新产品与新角色'}>
                     <input
                       type="checkbox"
                       checked={rewriteRebuildChars && !anyAssetGenerated}
@@ -2064,7 +2024,14 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
 
                 {scriptViewMode === 'delivery' ? (
                   hasAuto && !manualDelivery ? <React.Fragment key={project.id}>
-                    <AutoDelivery id={project.id} api={api} models={modelCatalog?.text || []}/>
+                    <AutoDelivery id={project.id} api={api} models={modelCatalog?.text || []}
+                      onDirtyChange={setDeliveryDirty}
+                      onVersionChange={version => {
+                        if (version === plan.deliveryVersion) return;
+                        void api<Project>('/projects/' + project.id).then(fresh => {
+                          if (workflowRoute.current === fresh.id) setProject(fresh);
+                        }).catch(e => setError(e.message));
+                      }}/>
                   </React.Fragment> : scriptDraft.projectId === project.id && <React.Fragment key={project.id}>
                     <Delivery
                       projectId={project.id}
@@ -2121,7 +2088,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                             caption: shot.caption || '',
                             audio: shot.audio || '',
                           };
-                          const speakerOptions = ['旁白', ...plan.characters.map(c => c.name), '无对白'];
+                          const speakerOptions = ['旁白', ...plan.characters.filter(c => !c.kind || c.kind === 'person').map(c => c.name), '无对白'];
                           const updateShotDraft = (patch: Partial<typeof draftShot>) => {
                             setScriptDraft(prev => prev ? {
                               ...prev,
@@ -2136,7 +2103,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                                 <div className="tbl-shot-meta">
                                   <span className="sb-shot-num">第 {idx + 1} 场</span>
                                   <strong>{draftShot.title}</strong>
-                                  <span className="tbl-shot-time">{shot.start}s – {shot.end}s（{Number((shot.end - shot.start).toFixed(1))}秒）</span>
+                                  <span className="tbl-shot-time">{Number(shot.start.toFixed(3))}s – {Number(shot.end.toFixed(3))}s（{Number((shot.end - shot.start).toFixed(1))}秒）</span>
                                   {shot.characters.length > 0 && (
                                     <div className="sb-cast-group" style={{ marginTop: '4px' }}>
                                       {shot.characters.map(cid => {
@@ -2147,7 +2114,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                                             type="button"
                                             className="shot-link-chip"
                                             onClick={() => jumpToStep(3)}
-                                            title="点击前往第 03 步查看或锁定该主体立绘"
+                                            title="点击前往第 02 步查看或锁定该资产图"
                                           >
                                             {c.name}
                                           </button>
@@ -2161,7 +2128,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                                 {project.hasSource !== false ? (
                                   <button type="button" className="tbl-media-box is-sm" onClick={() => setPreview({ file: origUrl })}>
                                     <img src={origUrl} alt={`镜头 ${shot.id} 原片参考`} />
-                                    <span className="viewport-tag">{shot.start}s</span>
+                                    <span className="viewport-tag">{Number(shot.start.toFixed(3))}s</span>
                                   </button>
                                 ) : (
                                   <div className="tbl-no-source">纯剧本模式</div>
@@ -2242,7 +2209,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                     disabled={Boolean(busy) || Boolean(autoStage)}
                     onClick={() => (scriptDirty ? void handleSaveScript(true) : jumpToStep(3))}
                   >
-                    <span>{scriptDirty ? '保存剧本并进入下一步：画风与人物' : `下一步：画风与人物 (${rolesReadyCount}/${plan.characters.length})`}</span>
+                    <span>{scriptDirty ? '保存剧本并进入下一步：资产制作' : `下一步：资产制作 (${rolesReadyCount}/${plan.characters.length})`}</span>
                     <ArrowRight size={14} />
                   </button>
                 </div>
@@ -2250,17 +2217,22 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
             </section>
             )}
 
-            {/* STEP 3: Unified Style + Model + Multi-Character Recognition (Apple HIG) */}
             {showCharacters && (
-            <section id="section-characters" className="studio-section">
-              {isOverview && (
-                <div className="section-bar">
-                  <div className="section-bar-title">
-                    <h2>画风与多人物立绘</h2>
-                  </div>
-                </div>
-              )}
-
+              <section id="section-characters" className="studio-section">
+                {!embedded && <p className="local-production-note">本地预览 · 生成使用关联原片帧或示例图，不调用付费生图模型。</p>}
+                <AssetStudio project={{...project, plan}} api={api} embedded={embedded}
+                  busy={Boolean(busy || autoStage)} onDirtyChange={setAssetDirty}
+                  onChange={setProject} onNext={() => jumpToStep(4)}
+                  onGenerate={async (slot, prompt) => {
+                    if (!confirmAssetRun(1)) return;
+                    await run('正在生成资产图', async () => {
+                      await generateAndAutoConfirm(project.id, 'role', slot, prompt);
+                    });
+                  }}
+                  onGenerateAll={async () => {
+                    if (confirmAssetRun(plan.characters.length - rolesReadyCount)) await runBatchKind('role');
+                  }}
+                  settings={
               <div className="cast-controls-card">
                 <div className="compact-style-bar is-embedded" aria-label="目标画风选择">
                   <span className="compact-style-label">目标画风</span>
@@ -2272,12 +2244,12 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                           key={s.id}
                           type="button"
                           aria-pressed={active}
-                          disabled={Boolean(anyAssetGenerated) || Boolean(autoStage) || Boolean(busy)}
+                          disabled={styleLocked || Boolean(autoStage) || Boolean(busy)}
                           className={`compact-style-chip ${active ? 'is-selected' : ''}`}
                           onClick={() => void run('正在切换画风', async () => {
                             setProject(await api<Project>(`/projects/${id}/style`, { style: s.id }));
                           })}
-                          title={anyAssetGenerated ? '已生成素材，画风已锁定' : s.description}
+                          title={styleLocked ? '已生成素材，画风已锁定' : s.description}
                         >
                           <img src={`/demo/fixtures/${s.image}.webp`} alt="" />
                           <span>{s.name}</span>
@@ -2286,7 +2258,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                       );
                     })}
                   </div>
-                  {anyAssetGenerated && <span className="compact-style-lock">已锁定</span>}
+                  {styleLocked && <span className="compact-style-lock">已锁定</span>}
                   {modelCatalog?.aspectRatios && (
                     <div className="gen-seg-group" style={{ marginLeft: 'auto' }}>
                       <span className="gen-toolbar-label">画幅</span>
@@ -2313,303 +2285,11 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                   )}
                 </div>
 
-                {renderModelBar(
-                  'image',
-                  <>
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      disabled={Boolean(autoStage) || Boolean(busy)}
-                      onClick={() => { setShowUploadProduct(v => !v); setShowAddRole(false); }}
-                    >
-                      <UploadCloud size={13} /> 上传商品图
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      disabled={Boolean(autoStage) || Boolean(busy)}
-                      onClick={() => { setShowAddRole(v => !v); setShowUploadProduct(false); }}
-                    >
-                      <Plus size={13} /> 补充人物
-                    </button>
-                    <button
-                      type="button"
-                      className={rolesReadyCount === plan.characters.length ? 'btn-secondary' : 'btn-primary-action'}
-                      disabled={Boolean(autoStage) || Boolean(busy) || plan.characters.length === 0}
-                      onClick={() => void runBatchKind('role')}
-                    >
-                      <Sparkles size={13} />
-                      {rolesReadyCount === plan.characters.length ? '重新生成全部主体' : '一键生成全部主体'}
-                    </button>
-                  </>,
-                  true,
-                )}
+                {renderModelBar('image', undefined, true)}
               </div>
-
-              {showUploadProduct && (
-                <form className="add-role-panel" onSubmit={e => void handleUploadProduct(e)}>
-                  <div className="upload-product-row">
-                    <button
-                      type="button"
-                      className="upload-product-thumb"
-                      onClick={() => productFileInput.current?.click()}
-                    >
-                      {productPreviewUrl ? (
-                        <img src={productPreviewUrl} alt="商品预览" />
-                      ) : (
-                        <>
-                          <UploadCloud size={18} />
-                          <span>选择商品图</span>
-                        </>
-                      )}
-                    </button>
-                    <input
-                      ref={productFileInput}
-                      hidden
-                      type="file"
-                      accept={'image/*,' + MOBILE_IMAGE_ACCEPT}
-                      onChange={e => {
-                        const f = e.target.files?.[0];
-                        if (!f) return;
-                        e.target.value = '';
-                        void run('正在处理商品图', async () => {
-                          const { file } = await normalizeImageFile(f, referenceImageOptions());
-                          if (productPreviewUrl) URL.revokeObjectURL(productPreviewUrl);
-                          setProductFile(file);
-                          setProductPreviewUrl(URL.createObjectURL(file));
-                          if (!productName) setProductName(f.name.replace(/\.[^.]+$/, '').slice(0, 30));
-                        });
-                      }}
-                    />
-                    <div className="upload-product-fields">
-                      <div className="add-role-fields">
-                        <label className="add-role-field">
-                          <span>商品 / 主体名称</span>
-                          <input
-                            required
-                            placeholder="如：冰滴手冲咖啡礼盒 / 哑光口红 #08"
-                            value={productName}
-                            onChange={e => setProductName(e.target.value)}
-                          />
-                        </label>
-                        <label className="add-role-field is-wide">
-                          <span>外观卖点描述（选填，用于提示词一致性）</span>
-                          <input
-                            placeholder="如：磨砂黑瓶身配烫金字体，保留原包装细节与材质反光"
-                            value={productAppearance}
-                            onChange={e => setProductAppearance(e.target.value)}
-                          />
-                        </label>
-                      </div>
-                      <div className="add-role-footer">
-                        <div className="add-role-shots">
-                          <span>关联出镜镜头：</span>
-                          {plan.shots.map((shot, shotIdx) => {
-                            const locked = Boolean(project.assets.frame[shot.id] && project.assets.frame[shot.id].status !== 'failed');
-                            const checked = productShots.includes(shot.id);
-                            return (
-                              <button
-                                key={shot.id}
-                                type="button"
-                                disabled={locked}
-                                className={`shot-bind-chip ${checked ? 'is-selected' : ''}`}
-                                onClick={() => setProductShots(prev => (checked ? prev.filter(x => x !== shot.id) : [...prev, shot.id]))}
-                              >
-                                镜头 {shot.id}
-                              </button>
-                            );
-                          })}
-                        </div>
-                        <div className="add-role-actions">
-                          <button type="button" className="btn-mini" onClick={() => setShowUploadProduct(false)}>取消</button>
-                          <button type="submit" className="btn-mini is-primary" disabled={!productFile || !productName.trim()}>
-                            上传并锁定商品图
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </form>
-              )}
-
-              {showAddRole && (
-                <form className="add-role-panel" onSubmit={e => void handleAddCharacter(e)}>
-                  <div className="add-role-fields">
-                    <label className="add-role-field">
-                      <span>人物名称</span>
-                      <input
-                        required
-                        placeholder="如：陈默 / 咖啡师 / 路人甲"
-                        value={newRoleName}
-                        onChange={e => setNewRoleName(e.target.value)}
-                      />
-                    </label>
-                    <label className="add-role-field is-wide">
-                      <span>外貌与服装特征</span>
-                      <input
-                        required
-                        placeholder="描述发型、五官特征、上衣/外套颜色与道具，用于锁定跨镜头一致性"
-                        value={newRoleAppearance}
-                        onChange={e => setNewRoleAppearance(e.target.value)}
-                      />
-                    </label>
-                  </div>
-                  <div className="add-role-footer">
-                    <div className="add-role-shots">
-                      <span>关联出镜镜头：</span>
-                      {plan.shots.map((shot, shotIdx) => {
-                        const locked = Boolean(project.assets.frame[shot.id] && project.assets.frame[shot.id].status !== 'failed');
-                        const checked = newRoleShots.includes(shot.id);
-                        return (
-                          <button
-                            key={shot.id}
-                            type="button"
-                            disabled={locked}
-                            className={`shot-bind-chip ${checked ? 'is-selected' : ''}`}
-                            onClick={() => setNewRoleShots(prev => (checked ? prev.filter(x => x !== shot.id) : [...prev, shot.id]))}
-                            title={locked ? '该镜头已生成首帧' : `绑定到镜头 ${shot.id}`}
-                          >
-                            镜头 {shot.id}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <div className="add-role-actions">
-                      <button type="button" className="btn-mini" onClick={() => setShowAddRole(false)}>取消</button>
-                      <button type="submit" className="btn-mini is-primary">确认添加人物</button>
-                    </div>
-                  </div>
-                </form>
-              )}
-
-              <div className="cast-grid">
-                {plan.characters.map((role, roleIdx) => {
-                  const asset = project.assets.role[role.id];
-                  const key = `role:${role.id}`;
-                  const busyHere = Boolean(slotBusy[key]) || isWorking(asset);
-                  const lockedByFrame = (Object.values(project.assets.frame) as Asset[]).some(
-                    f => f.status !== 'failed' && f.input.roles?.some((r: { slot: string }) => r.slot === role.id),
-                  );
-                  const usedInShots = plan.shots.filter(s => s.characters.includes(role.id)).map(s => `镜头 ${s.id}`).join(' · ') || '暂未绑定镜头';
-                  const promptText = prompts[key] ?? role.appearance;
-                  const isEditing = editingKey === key;
-
-                  return (
-                    <article key={role.id} className="cast-card">
-                      <div className="cast-portrait">
-                        {asset?.file ? (
-                          <button type="button" className="portrait-frame" onClick={() => setPreview({ file: asset.file! })}>
-                            <img src={asset.file} alt={role.name} />
-                            <span className="media-badge is-ready"><Check size={11} /> 已锁定</span>
-                          </button>
-                        ) : (
-                          <div className="portrait-empty">
-                            {busyHere ? <Loader2 size={22} className="spin" /> : <ImageIcon size={22} />}
-                            <span>{busyHere ? '生成中…' : '待生成'}</span>
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="cast-info">
-                        <div className="cast-header">
-                          <div>
-                            <div className="cast-name-row">
-                              <span className={`cast-index ${role.kind === 'product' ? 'is-product' : ''}`}>
-                                {role.kind === 'product' ? '商品主体' : `人物 #${roleIdx + 1}`}
-                              </span>
-                              <h3>{role.name}</h3>
-                            </div>
-                            <div className="cast-shots-links">
-                              <span className="cast-shots">出镜：</span>
-                              {plan.shots.filter(s => s.characters.includes(role.id)).length > 0 ? (
-                                plan.shots
-                                  .filter(s => s.characters.includes(role.id))
-                                  .map(s => (
-                                    <button
-                                      key={s.id}
-                                      type="button"
-                                      className="shot-link-chip"
-                                      onClick={() => jumpToShotCard(4, s.id)}
-                                      title={`点击跳转到第 04 步分镜 SHOT ${s.id}`}
-                                    >
-                                      镜 {s.id}
-                                    </button>
-                                  ))
-                              ) : (
-                                <span className="cast-shots">暂未绑定镜头</span>
-                              )}
-                            </div>
-                          </div>
-                          {!lockedByFrame && (
-                            <div className="cast-card-actions">
-                              <button
-                                type="button"
-                                className={asset?.confirmed ? 'btn-mini' : 'btn-mini is-primary'}
-                                disabled={busyHere || Boolean(autoStage)}
-                                onClick={() => void generateAndAutoConfirm(id, 'role', role.id, promptText)}
-                              >
-                                {busyHere ? <Loader2 size={13} className="spin" /> : <RefreshCw size={13} />}
-                                {asset?.file ? '重抽' : '生成立绘'}
-                              </button>
-                              <button
-                                type="button"
-                                className="btn-mini is-icon-only"
-                                title="移除未锁定的角色"
-                                disabled={busyHere || Boolean(autoStage) || Boolean(busy)}
-                                onClick={() => void handleRemoveCharacter(role.id)}
-                              >
-                                <Trash2 size={12} />
-                              </button>
-                            </div>
-                          )}
-                        </div>
-
-                        {isEditing && !lockedByFrame ? (
-                          <div className="prompt-edit-box">
-                            <textarea
-                              aria-label={`${role.name} 人物设定`}
-                              rows={2}
-                              autoFocus
-                              value={promptText}
-                              onChange={e => setPrompts(prev => ({ ...prev, [key]: e.target.value }))}
-                            />
-                            <div className="prompt-edit-actions">
-                              <button type="button" className="btn-mini" onClick={() => setEditingKey(null)}>完成</button>
-                            </div>
-                          </div>
-                        ) : (
-                          <div
-                            className={`prompt-display ${!lockedByFrame ? 'is-editable' : ''}`}
-                            onClick={() => { if (!lockedByFrame) setEditingKey(key); }}
-                            title={lockedByFrame ? '角色已用于下游分镜首帧' : '点击微调人物设定提示词'}
-                          >
-                            <p>{promptText}</p>
-                            {!lockedByFrame && <span className="edit-trigger"><Edit3 size={12} /> 微调设定</span>}
-                          </div>
-                        )}
-                        {renderCandidateStrip('role', role.id, lockedByFrame)}
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
-
-              {!isOverview && (
-                <div className="step-footer-bar">
-                  <button type="button" className="btn-secondary" onClick={() => jumpToStep(2)}>
-                    <ArrowLeft size={14} /> 上一步：剧本定稿
-                  </button>
-                  <button
-                    type="button"
-                    className={rolesReadyCount === plan.characters.length ? 'btn-primary-action' : 'btn-secondary'}
-                    onClick={() => jumpToStep(4)}
-                  >
-                    <span>下一步：生成分镜首帧 ({framesReadyCount}/{plan.shots.length})</span>
-                    <ArrowRight size={14} />
-                  </button>
-                </div>
-              )}
-            </section>
+                  }
+                />
+              </section>
             )}
 
             {/* STEP 4 & 5: Focused Frame / Video Step or Overview Table (Single Unified Surface — Apple HIG) */}
@@ -2656,7 +2336,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                       className="btn-primary-action"
                       disabled={Boolean(autoStage) || Boolean(busy) || rolesReadyCount < plan.characters.length}
                       onClick={() => void runBatchKind('frame')}
-                      title={rolesReadyCount < plan.characters.length ? '请先在第 03 步生成并锁定全部角色立绘' : '批量生成全部镜头首帧'}
+                      title={rolesReadyCount < plan.characters.length ? '请先在第 02 步生成并锁定全部资产图' : '批量生成全部镜头首帧'}
                     >
                       <Sparkles size={13} /> 一键生成全部首帧
                     </button>
@@ -2695,7 +2375,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                       className={isOverview ? 'btn-secondary' : 'btn-primary-action'}
                       disabled={Boolean(autoStage) || Boolean(busy) || framesReadyCount < plan.shots.length}
                       onClick={() => void runBatchKind('video')}
-                      title={framesReadyCount < plan.shots.length ? '请先在第 04 步完成全部镜头首帧' : '批量生成全部分镜视频'}
+                      title={framesReadyCount < plan.shots.length ? '请先在第 03 步完成全部镜头首帧' : '批量生成全部分镜视频'}
                     >
                       <Film size={13} /> 一键生成全部视频
                     </button>
@@ -2731,7 +2411,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                       )}
                     </div>
                     <button type="button" className="btn-mini" onClick={() => jumpToStep(3)}>
-                      <ArrowLeft size={11} /> 返回调整主体 ({rolesReadyCount}/{plan.characters.length})
+                      <ArrowLeft size={11} /> 返回资产制作 ({rolesReadyCount}/{plan.characters.length})
                     </button>
                   </div>
                   {auditReport && (
@@ -2833,7 +2513,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                               <span className="sb-shot-num">SHOT {shot.id}</span>
                               <strong className="sb-card-title">{shot.title}</strong>
                               <span className={`sb-card-time ${isTooShort ? 'is-warn' : ''}`}>
-                                {shot.start}s – {shot.end}s（原片 {rawDur}秒{isTooShort ? ' · 短于模型最小秒数' : ''}）
+                                {Number(shot.start.toFixed(3))}s – {Number(shot.end.toFixed(3))}s（原片 {rawDur}秒{isTooShort ? ' · 短于模型最小秒数' : ''}）
                               </span>
                               {shot.shotSize && <span className="shot-cine-tag">{shot.shotSize}</span>}
                               {shot.angle && <span className="shot-cine-tag">{shot.angle}</span>}
@@ -2916,7 +2596,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                             <div className="sb-card-media-col">
                               {showFrames ? (
                                 <>
-                                  <span className="sb-card-col-label">原片参考（{shot.start}s）</span>
+                                  <span className="sb-card-col-label">原片参考（{Number(shot.start.toFixed(3))}s）</span>
                                   {project.hasSource ? (
                                     <button
                                       type="button"
@@ -2925,7 +2605,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                                       title="点击放大查看原片帧"
                                     >
                                       <img src={origUrl} alt={`原片第 ${shot.id} 镜`} />
-                                      <span className="sb-media-badge is-ref">{shot.start}s</span>
+                                      <span className="sb-media-badge is-ref">{Number(shot.start.toFixed(3))}s</span>
                                     </button>
                                   ) : (
                                     <div className="sb-card-media-box is-empty"><span>纯剧本模式</span></div>
@@ -2956,8 +2636,8 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
 
                             <div className="sb-card-director-col">
                               <div className="sb-card-cast-row">
-                                <span className="sb-card-col-label">出镜主体</span>
-                                <div className="sb-cast-group" aria-label="出镜人物">
+                                <span className="sb-card-col-label">关联资产</span>
+                                <div className="sb-cast-group" aria-label="关联资产">
                                   {activeRoles.length > 0 ? (
                                     activeRoles.map(r => (
                                       <button
@@ -2965,7 +2645,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                                         type="button"
                                         className="sb-role-tag is-active"
                                         onClick={() => jumpToStep(3)}
-                                        title="点击前往第 03 步查看或调整该主体立绘"
+                                        title="点击前往第 02 步查看或调整该资产图"
                                       >
                                         <Check size={10} /> {r.name}
                                       </button>
@@ -2979,7 +2659,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                                       className="sb-cast-toggle"
                                       onClick={() => setExpandedCastShotId(castExpanded ? null : shot.id)}
                                     >
-                                      {castExpanded ? '收起人物' : `调整人物 (${plan.characters.length})`}
+                                      {castExpanded ? '收起资产' : `调整资产 (${plan.characters.length})`}
                                     </button>
                                   )}
                                 </div>
@@ -3076,7 +2756,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                                   ) : (
                                     <div className="sb-card-media-box is-empty">
                                       {frameBusy ? <Loader2 size={18} className="spin" /> : <ImageIcon size={18} />}
-                                      <span>{frameBusy ? '生成中…' : rolesReadyForShot ? '待生成首帧' : '需先锁定出场人物'}</span>
+                                      <span>{frameBusy ? '生成中…' : rolesReadyForShot ? '待生成首帧' : '请先确认关联资产'}</span>
                                     </div>
                                   )}
                                   {renderCandidateStrip('frame', shot.id, frameLocked)}
@@ -3109,7 +2789,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                   <thead>
                     <tr>
                       <th style={{ width: '126px' }}>镜号 / 时长</th>
-                      <th style={{ width: isOverview ? '156px' : '172px' }}>出镜人物与台词</th>
+                      <th style={{ width: isOverview ? '156px' : '172px' }}>关联资产与台词</th>
                       {(isOverview || showFrames) && <th style={{ width: isOverview ? '138px' : '152px' }}>原片参考</th>}
                       {showFrames && !isOverview && <th>首帧画面描述（点击微调）</th>}
                       <th style={{ width: showFrames && !isOverview ? '268px' : isOverview ? '220px' : '152px' }}>
@@ -3144,7 +2824,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                             <div className="tbl-shot-meta">
                               <span className="sb-shot-num">SHOT {shot.id}</span>
                               <strong>{shot.title}</strong>
-                              <span className="tbl-shot-time">{shot.start}s – {shot.end}s（原片 {Number((shot.end - shot.start).toFixed(1))}秒）</span>
+                              <span className="tbl-shot-time">{Number(shot.start.toFixed(3))}s – {Number(shot.end.toFixed(3))}s（原片 {Number((shot.end - shot.start).toFixed(1))}秒）</span>
                               {showVideos && (
                                 <select
                                   aria-label={`镜头 ${shot.id} 生成时长`}
@@ -3183,7 +2863,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                           {/* Col 2: Cast Chips + Dialogue */}
                           <td>
                             <div className="tbl-cast-col">
-                              <div className="sb-cast-group" aria-label="出镜人物">
+                              <div className="sb-cast-group" aria-label="关联资产">
                                 {frameLocked ? (
                                   shot.characters.length > 0 ? (
                                     shot.characters.map(cid => {
@@ -3222,7 +2902,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                               {project.hasSource !== false ? (
                                 <button type="button" className="tbl-media-box" onClick={() => setPreview({ file: origUrl })}>
                                   <img src={origUrl} alt={`镜头 ${shot.id} 原片参考`} />
-                                  <span className="viewport-tag">{shot.start}s</span>
+                                  <span className="viewport-tag">{Number(shot.start.toFixed(3))}s</span>
                                 </button>
                               ) : (
                                 <div className="tbl-no-source">纯剧本模式</div>
@@ -3269,7 +2949,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                               ) : (
                                 <div className="tbl-media-box is-empty">
                                   {frameBusy ? <Loader2 size={18} className="spin" /> : <ImageIcon size={18} />}
-                                  <span>{frameBusy ? '生成中…' : rolesReadyForShot ? '待生成首帧' : '需先完成人物立绘'}</span>
+                                  <span>{frameBusy ? '生成中…' : rolesReadyForShot ? '待生成首帧' : '请先确认关联资产'}</span>
                                 </div>
                               )}
                               {isOverview && <p className="tbl-mini-prompt" title={framePromptText}>{framePromptText}</p>}
@@ -3386,7 +3066,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
               {!isOverview && (
                 <div className="step-footer-bar">
                   <button type="button" className="btn-secondary" onClick={() => jumpToStep(showFrames ? 3 : 4)}>
-                    <ArrowLeft size={14} /> {showFrames ? '上一步：画风与人物' : '上一步：分镜首帧'}
+                    <ArrowLeft size={14} /> {showFrames ? '上一步：资产制作' : '上一步：分镜首帧'}
                   </button>
                   <button type="button" className="btn-primary-action" onClick={() => jumpToStep(showFrames ? 5 : 6)}>
                     <span>{showFrames ? `下一步：生成分镜视频 (${videosReadyCount}/${plan.shots.length})` : '下一步：合成最终成片'}</span>

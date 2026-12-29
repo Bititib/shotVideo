@@ -140,7 +140,7 @@ type Part = {title:string;first:number;last:number;start:number;end:number;first
     geminiIds?:string[];localIds?:string[];origins?:Record<string,Origin>;
     comparisonText?:string;rewrittenIds?:string[];editedIds?:string[]};
   directorGuide?:{text:string};product?:string;locked?:boolean;check:{frames:number};conflict?:string};
-type Doc = { characters:{id:string;name:string;appearance:string;aliases?:string[];identityEvidence?:string}[];version:number;mode:string;parts:Part[];lines:Line[];shots:Shot[];settings:{limit:number};media:{duration:number;vfr:boolean;count:number;width?:number;height?:number;rotation?:number};
+type Doc = { characters:{id:string;name:string;appearance:string;kind?:string;aliases?:string[];identityEvidence?:string}[];version:number;mode:string;parts:Part[];lines:Line[];shots:Shot[];settings:{limit:number};media:{duration:number;vfr:boolean;count:number;width?:number;height?:number;rotation?:number};
   workflow?:'analysis'|'adapt'|'replicate';
   director?:{brief:string;bindings:string;images:Omit<Reference,'dataUrl'>[]};directorGuide?:unknown;
   coverage:{start:number;end:number;source:string;reason:string;speech:string;shots:number;lines:number}[];
@@ -154,7 +154,7 @@ const hasWriting=(p:Part)=>!!(p.directorGuide || p.writing?.mode==='director' ||
 const isModel=(cue:AuthoredCue)=>cue.origin==='compose' || cue.origin==='supplement';
 
 const reportTabs=(d:Doc)=>['分镜速览','逐句对白','人物','镜头与切点'].filter(name=>
-  d.mode!=='local' || (name==='人物'?d.characters?.length:name==='逐句对白'?d.lines.length||d.screenText.length:true));
+  d.mode!=='local' || (name==='人物'?d.characters?.some(r=>!r.kind||r.kind==='person'):name==='逐句对白'?d.lines.length||d.screenText.length:true));
 const isReport=(doc:Doc,part:Part)=>doc.workflow==='analysis'||!!part.sourceOnly;
 
 const shortTime=(value:number)=>stamp(value).replace(/\.000$/,'').replace(/(\.\d*?[1-9])0+$/,'$1');
@@ -492,7 +492,8 @@ function RewritePanel({doc,index,models,cues,restarting,disabled,onCancel,onStar
   </section>;
 }
 
-export function AutoDelivery({id,api,models=[]}:{id:string;api:<T>(endpoint:string,body?:object)=>Promise<T>;models?:Model[]}) {
+export function AutoDelivery({id,api,models=[],onDirtyChange,onVersionChange}:{
+  onDirtyChange?:(dirty:boolean)=>void;onVersionChange?:(version:number)=>void;id:string;api:<T>(endpoint:string,body?:object)=>Promise<T>;models?:Model[]}) {
   const endpoint='/projects/'+encodeURIComponent(id)+'/delivery';
   const [doc,setDoc]=useState<Doc|null>(null);
   const [i,setI]=useState(0);
@@ -542,6 +543,14 @@ export function AutoDelivery({id,api,models=[]}:{id:string;api:<T>(endpoint:stri
   const partDirty=p && p.text!==text;
   const pending=Object.keys(drafts);
   const dirty=partDirty || pending.length>0;
+  React.useEffect(()=>{
+    onDirtyChange?.(!!dirty || saving || submitting);
+    return ()=>onDirtyChange?.(false);
+  },[dirty,saving,submitting,onDirtyChange]);
+  React.useEffect(()=>{
+    if(doc?.version)onVersionChange?.(doc.version);
+  },[doc?.version,id]);
+  const people=doc?.characters?.filter(r=>!r.kind || r.kind==='person');
   const passages=React.useMemo(()=>excerptMap(p?.text),[p]);
   function keepDrafts(changes:Drafts,version:number){
     setDrafts(changes);
@@ -970,7 +979,7 @@ export function AutoDelivery({id,api,models=[]}:{id:string;api:<T>(endpoint:stri
               }}
               onChange={e=>draftShot(e.target.value)}
               placeholder={'写下这一镜的画面、动作和声音\n\n例如，近景，镜头缓慢推进。她低头展开信纸，夕阳从画面右侧照亮指尖。保留纸张摩擦声。'}/>
-            {(changedShot || current.manualPrompt) && <small>手改稿单独保存，供后续精修参考。{prompt.length>2000?'精修只读前 2,000 字，保存和导出会保留全文。':''}</small>}
+            {(changedShot || current.manualPrompt) && <small>保存后，首帧和视频生成会优先使用本镜修改稿。{prompt.length>2000?'精修只读前 2,000 字，保存和导出会保留全文。':''}</small>}
             {partDirty && <small>请先在「整段导演稿」保存或撤销草稿。</small>}
             <div className="rv-prompt-actions">
               {changedShot?<button type="button" onClick={()=>draftShot(savedPrompt)}>撤销修改</button>:
@@ -993,8 +1002,8 @@ export function AutoDelivery({id,api,models=[]}:{id:string;api:<T>(endpoint:stri
           {tab==='精修对照' && <CompareShots part={p} cues={perPart[i]} shots={shots} seek={seek}/>}
           {tab==='审校对照' && <AuditComparison part={p} cues={perPart[i]} shots={shots} seek={seek} flagsFirst={flagsFirst}/>}
           {tab==='人物' && <>
-            {!doc.characters?.length && <p>未提取到人物资料，请结合原片核对。</p>}
-            {doc.characters?.map(r=>{
+            {!people?.length && <p>未提取到人物资料，请结合原片核对。</p>}
+            {people?.map(r=>{
               const hits=doc.shots.filter(s=>s.characters?.includes(r.id));
               const current=shots.filter(s=>s.characters?.includes(r.id));
               return <div className="ad-line" key={r.id}><strong>{r.name} · 本段 {current.length} 镜 / 全片 {hits.length} 镜</strong>

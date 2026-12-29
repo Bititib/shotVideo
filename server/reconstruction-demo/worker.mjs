@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
+import { assetFrame, matchingSources } from './asset-frame.mjs';
 import { runAutomatic, runDirectorRewrite } from './automatic.mjs';
 import { styles, mockAnalysis } from './fixtures.mjs';
 import { animateFrame, assemble, ffmpeg, fixtureFrame } from './media.mjs';
@@ -61,17 +62,25 @@ export function createWorker(store, { settings, analysisTransport, externalExecu
         }
         store.sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify(plan), task.project);
       } else if (task.kind === 'role') {
-        const style = styles.find(style => style.id === input.style);
-        const roleIndex = Math.max(0, state.plan?.characters?.findIndex(c => c.id === input.roleId) ?? 0);
-        const crop = roleIndex === 0
-          ? { left: 340, top: 50, width: 820, height: 900 }
-          : roleIndex === 1
-            ? { left: 160, top: 110, width: 720, height: 840 }
-            : { left: 520, top: 110, width: 720, height: 840 };
-        let pipeline = sharp(path.join(fixtureRoot, style.image + '.webp')).extract(await variantCrop(path.join(fixtureRoot, style.image + '.webp'), crop, input.variant));
-        if (roleIndex === 1) pipeline = pipeline.modulate({ brightness: 0.94, saturation: 0.85, hue: 14 });
-        else if (roleIndex > 1) pipeline = pipeline.modulate({ brightness: 1.03, saturation: 0.88, hue: -14 });
-        await pipeline.resize(576, 720, { fit: 'cover' }).modulate(variantTone(input.variant)).png().toFile(temp);
+        const reference = input.referenceTask && store.sql.prepare("SELECT * FROM tasks WHERE id=? AND project=? AND slot=? AND kind='role'").get(input.referenceTask, task.project, task.slot);
+        const matched = state.plan.delivery && matchingSources(state.plan, input.roleId)[0];
+        const source = reference ? taskFile(store, reference) : matched && await assetFrame(directory, matched);
+        if (source) {
+          // Local simulation only. Show an actual bound frame or upload instead of unrelated demo art.
+          await sharp(source).resize(576, 720, { fit: 'inside' }).png().toFile(temp);
+        } else {
+          const style = styles.find(style => style.id === input.style);
+          const roleIndex = Math.max(0, state.plan?.characters?.findIndex(c => c.id === input.roleId) ?? 0);
+          const crop = roleIndex === 0
+            ? { left: 340, top: 50, width: 820, height: 900 }
+            : roleIndex === 1
+              ? { left: 160, top: 110, width: 720, height: 840 }
+              : { left: 520, top: 110, width: 720, height: 840 };
+          let pipeline = sharp(path.join(fixtureRoot, style.image + '.webp')).extract(await variantCrop(path.join(fixtureRoot, style.image + '.webp'), crop, input.variant));
+          if (roleIndex === 1) pipeline = pipeline.modulate({ brightness: 0.94, saturation: 0.85, hue: 14 });
+          else if (roleIndex > 1) pipeline = pipeline.modulate({ brightness: 1.03, saturation: 0.88, hue: -14 });
+          await pipeline.resize(576, 720, { fit: 'cover' }).modulate(variantTone(input.variant)).png().toFile(temp);
+        }
       } else if (task.kind === 'frame') {
         // The selected role asset supplies the pixels for character shots.
         const roleTask = input.roles[0]?.taskId;

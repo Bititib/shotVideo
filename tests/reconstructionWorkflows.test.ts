@@ -166,6 +166,9 @@ describe('single uploaded source, explicit creation workflow',()=>{
     expect(shot.videoPrompt).toBeTruthy();
     if(analysisModel===model){
       expect(plan.characters[0].appearance).toContain('司机');
+      const street = plan.characters.find((asset:any)=>asset.kind==='scene' && asset.name==='街道');
+      expect(street).toBeDefined();
+      expect(shot.characters).toContain(street.id);
       expect(shot.videoPrompt).toContain('缓慢抬头');
       expect(doc.shots[0].camera).toBe('从右向左小幅跟移');
     } else expect(send).not.toHaveBeenCalled();
@@ -173,7 +176,7 @@ describe('single uploaded source, explicit creation workflow',()=>{
       ...plan.characters.map((c:any)=>['role',c.id,c.appearance]),
       ['frame',shot.id,shot.framePrompt],['video',shot.id,shot.videoPrompt],['film','main',''],
     ]) {
-      const task=await post(id,kind+'/'+slot+'/generate',{requestKey:'generate-'+kind+'-'+id,prompt,camera:shot.camera});
+      const task=await post(id,kind+'/'+slot+'/generate',{requestKey:'generate-'+kind+'-'+slot+'-'+id,prompt,camera:shot.camera});
       expect(task.status).toBe(200);
       await demo.worker.idle();
       if(kind!=='film') {

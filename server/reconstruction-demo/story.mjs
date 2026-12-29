@@ -88,7 +88,7 @@ export function assembleAnalysis(m, batches, speech) {
     const roles = new Map();
     if (valid && Array.isArray(data.characters)) for (const c of data.characters) {
       if (!clean(c?.name)) continue;
-      const kind=c.kind==='product'?'product':'person';
+      const kind=['product','scene','prop'].includes(c.kind)?c.kind:'person';
       let role = characters.find(r=>r.name===c.name.trim() && r.kind===kind && ![...roles.values()].includes(r.id));
       if (!role) {
         role = { id:'role_'+(characters.length+1),name:c.name.trim(),appearance:clean(c.appearance),kind };

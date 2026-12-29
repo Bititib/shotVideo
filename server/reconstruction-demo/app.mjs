@@ -5,7 +5,8 @@ import { sendPart } from './clip.mjs';
 import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import sharp from 'sharp';
+import { assetFrame } from './asset-frame.mjs';
+import { uploadAssetReference } from './asset-reference.mjs';
 import { createStore } from './store.mjs';
 import { styles, generationModels, cameraMovements, aspectRatios, audioModes } from './fixtures.mjs';
 import { fixtureRoot, createWorker, prepareReference, taskFile } from './worker.mjs';
@@ -109,10 +110,13 @@ export async function createDemo({ directory, port, frontend = true, analysisTra
     if (!existsSync(file)) throw store.error('纯剧本模式无原片视频', 404);
     await sendPart(file, req.query, res);
   }));
-  app.get('/demo/projects/:id/original/:shot', wrap((req, res) => {
+  app.get('/demo/projects/:id/original/:shot', wrap(async (req, res) => {
     const state = store.project(req.params.id);
-    if (!state.plan?.shots.some(shot => shot.id === req.params.shot)) throw store.error('原片首帧不存在', 404);
-    const file = path.join(directory, state.id, 'original-' + req.params.shot + '.png');
+    const shot = state.plan?.shots.find(s => s.id === req.params.shot);
+    if (!shot) throw store.error('原片首帧不存在', 404);
+    const file = req.query.frame === 'asset' && state.plan.delivery
+      ? await assetFrame(path.join(directory, state.id), shot)
+      : path.join(directory, state.id, 'original-' + req.params.shot + '.png');
     if (!existsSync(file)) throw store.error('原片首帧不存在', 404);
     res.type('image/png').sendFile(file);
   }));
@@ -120,32 +124,12 @@ export async function createDemo({ directory, port, frontend = true, analysisTra
   app.post('/demo/projects/:id/aspect-ratio', wrap((req, res) => res.json(store.setAspectRatio(req.params.id, req.body?.aspectRatio))));
   app.post('/demo/projects/:id/audio-mode', wrap((req, res) => res.json(store.setAudioMode(req.params.id, req.body?.audioMode))));
   app.post('/demo/projects/:id/characters', wrap((req, res) => res.status(201).json(store.addCharacter(req.params.id, req.body))));
+  app.post('/demo/projects/:id/characters/:roleId', wrap((req, res) => res.json(store.updateCharacter(req.params.id, req.params.roleId, req.body))));
+  app.post('/demo/projects/:id/characters/:roleId/reference', upload.single('file'), wrap(async (req, res) => {
+    res.status(201).json(await uploadAssetReference(store, req));
+  }));
   app.post('/demo/projects/:id/subjects/upload', upload.single('file'), wrap(async (req, res) => {
-    if (!req.file) throw store.error('请上传商品/主体图片（JPG / PNG / WebP）', 422);
-    try {
-      let pngBuffer;
-      try {
-        pngBuffer = await sharp(req.file.path)
-          .resize(576, 720, { fit: 'contain', background: { r: 245, g: 242, b: 234, alpha: 1 } })
-          .png()
-          .toBuffer();
-      } catch {
-        throw store.error('图片格式无效，请上传 JPG / PNG / WebP 商品图', 422);
-      }
-      let shots = [];
-      if (typeof req.body?.shots === 'string' && req.body.shots.trim()) {
-        try { shots = JSON.parse(req.body.shots); } catch { shots = []; }
-      }
-      const { taskId } = store.attachUploadedSubject(req.params.id, {
-        name: req.body?.name,
-        appearance: req.body?.appearance,
-        shots,
-      });
-      await fs.writeFile(path.join(directory, req.params.id, taskId + '.png'), pngBuffer);
-      res.status(201).json(store.project(req.params.id));
-    } finally {
-      await fs.rm(req.file.path, { force: true });
-    }
+    res.status(201).json(await uploadAssetReference(store, req));
   }));
   app.delete('/demo/projects/:id/characters/:roleId', wrap((req, res) => res.json(store.removeCharacter(req.params.id, req.params.roleId))));
   app.post('/demo/projects/:id/shots/:shotId/characters', wrap((req, res) => res.json(store.setShotCharacters(req.params.id, req.params.shotId, req.body?.characters))));

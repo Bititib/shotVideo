@@ -1,3 +1,4 @@
+import { productionReader } from './production.mjs';
 import { remainingShots } from './director-rewrite.mjs';
 import Database from 'better-sqlite3';
 import crypto from 'node:crypto';
@@ -132,6 +133,7 @@ function buildMergedShot(group, characters, allowedSeconds) {
     action: actions.join('；'),
     audio: audios.join('；'),
     caption: captions.join(' / '),
+    productionSourceIds: group.flatMap(s => s.productionSourceIds || [s.id.replace(/_\d+$/, '')]),
     videoPrompt: richVideoPrompt,
   };
 }
@@ -205,10 +207,11 @@ export function createStore(root, { presentTask } = {}) {
   try { sql.exec("ALTER TABLE projects ADD COLUMN org_id INTEGER DEFAULT NULL"); } catch {}
   const error = (message, status = 409) => Object.assign(new Error(message), { status });
   const latest = (id, kind, slot) => sql.prepare('SELECT * FROM tasks WHERE project=? AND kind=? AND slot=? ORDER BY rowid DESC LIMIT 1').get(id, kind, String(slot));
+  const readPlan = productionReader(sql);
   function project(id) {
     const row = sql.prepare('SELECT * FROM projects WHERE id=?').get(id);
     if (!row) throw error('项目不存在', 404);
-    const plan = row.plan ? JSON.parse(row.plan) : null;
+    const plan = readPlan(id, row.plan);
     const tasks = sql.prepare("SELECT id,kind,slot,status,confirmed,error,created," +
       "CASE kind WHEN 'director' THEN NULL WHEN 'analysis' THEN json_remove(input,'$.director') ELSE input END AS input " +
       "FROM tasks WHERE project=? ORDER BY rowid").all(id);
@@ -225,6 +228,14 @@ export function createStore(root, { presentTask } = {}) {
         created: task.created,
         evidence: task.kind === 'analysis' ? JSON.parse(sql.prepare('SELECT evidence FROM analysis_attempts WHERE task_id=?').get(task.id)?.evidence || 'null') : null };
       if (item.cost === null) hasPaidTask = true;
+      if (task.kind === 'role') {
+        const role = plan?.characters?.find(c => c.id === task.slot);
+        if (!role) continue; // Keep deleted assets' receipts in storage only.
+        if ((input.assetRevision || 0) !== (role.assetRevision || 0)) {
+          item.outdated = true;
+          item.confirmed = false;
+        }
+      }
       presentTask?.(item);
       if (task.kind === 'analysis') analysis = item;
       else if (task.kind === 'film') film = item;
@@ -245,12 +256,99 @@ export function createStore(root, { presentTask } = {}) {
       source: hasSource ? '/demo/projects/' + id + '/source' : '', created: row.created, taskCount: tasks.length };
   }
   function requireConfirmed(asset, message) {
-    if (!asset || !asset.confirmed || asset.status !== 'completed') throw error(message);
+    if (!asset || asset.outdated || !asset.confirmed || asset.status !== 'completed') throw error(message);
     return asset;
   }
   const slotInFlight = (id, kind, slot) => sql.prepare("SELECT id FROM tasks WHERE project=? AND kind=? AND slot=? AND status IN ('queued','running') ORDER BY rowid").all(id, kind, String(slot)).map(row => row.id);
-  const roleUsedByFrames = (id, roleSlot) => sql.prepare("SELECT input FROM tasks WHERE project=? AND kind='frame' AND status!='failed'").all(id)
-    .some(row => JSON.parse(row.input).roles.some(ref => ref.slot === roleSlot));
+  // Inspect every candidate: the newest may have failed after another version succeeded.
+  function shotLocked(state, shotId) {
+    return ['frame', 'video'].some(kind => state.versions[kind][shotId]?.some(v => v.status !== 'failed'));
+  }
+  function roleUsedByFrames(state, roleId) {
+    return state.plan.shots.some(shot => shot.characters.includes(roleId) && shotLocked(state, shot.id)) ||
+      Object.values(state.versions.frame).some(versions => versions.some(v =>
+        v.status !== 'failed' && v.input.roles?.some(ref => ref.slot === roleId)));
+  }
+  function editableRole(state, roleId) {
+    const role = state.plan?.characters.find(c => c.id === roleId);
+    if (!role) throw error('资产不存在', 404);
+    if (state.versions.role[roleId]?.some(v => ['queued', 'running', 'needs_review', 'result_error'].includes(v.status))) {
+      throw error('此资产正在生成或有待核实的任务，暂时无法修改');
+    }
+    return role;
+  }
+  function clearSelection(id, roleId) {
+    sql.prepare("UPDATE tasks SET confirmed=0 WHERE project=? AND kind='role' AND slot=?").run(id, roleId);
+  }
+  function savePlan(state) {
+    sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify(state.plan), state.id);
+  }
+  function saveRole(state, body, roleId) {
+    if (!state.plan) throw error('请先完成视频拉片分析');
+    const role = roleId ? editableRole(state, roleId) : null;
+    const name = typeof body?.name === 'string' ? body.name.trim() : '';
+    const appearance = typeof body?.appearance === 'string' ? body.appearance.trim() : '';
+    const kind = body?.kind === undefined ? (role?.kind || 'person') : body.kind;
+    if (!['person', 'product', 'scene', 'prop'].includes(kind)) throw error('请选择有效的资产类型', 422);
+    if (!name || name.length > 40) throw error('请输入 40 字以内的名称', 422);
+    if (!appearance || appearance.length > 4800) throw error('请输入 4800 字以内的资产描述', 422);
+    const shotIds = (role || body.shotIds !== undefined) ? body.shotIds : (body.shots ?? []);
+    const validIds = new Set(state.plan.shots.map(s => s.id));
+    if (!Array.isArray(shotIds) || shotIds.some(id => typeof id !== 'string' || !validIds.has(id))) {
+      throw error('请选择当前项目内的镜头', 422);
+    }
+    const selected = body.referenceShotId;
+    if (selected !== undefined && (typeof selected !== 'string' || (selected && !shotIds.includes(selected)))) {
+      throw error('原片参考镜头必须来自关联镜头', 422);
+    }
+    if (role && selected !== undefined && selected !== (role.referenceShotId || '') && roleUsedByFrames(state, roleId)) {
+      throw error('该资产已用于首帧，无法更换参考镜头');
+    }
+    if (!role) {
+      if (state.plan.characters.length >= 120) throw error('单个项目最多支持 120 个资产', 422);
+      const prefix = { person: 'role_', product: 'prod_', scene: 'scene_', prop: 'prop_' }[kind];
+      roleId = prefix + crypto.randomUUID().slice(0, 8);
+      state.plan.characters.push({ id: roleId, name, appearance, kind });
+    } else if (name !== role.name || appearance !== role.appearance || kind !== (role.kind || 'person')) {
+      if (roleUsedByFrames(state, roleId)) throw error('该资产已用于首帧，仅可修改其他镜头的绑定');
+      Object.assign(role, { name, appearance, kind, assetRevision: (role.assetRevision || 0) + 1 });
+      clearSelection(state.id, roleId);
+    }
+    const wanted = new Set(shotIds);
+    for (const shot of state.plan.shots) {
+      if (shotLocked(state, shot.id)) continue;
+      if (!wanted.has(shot.id)) shot.characters = shot.characters.filter(id => id !== roleId);
+      else if (!shot.characters.includes(roleId)) shot.characters.push(roleId);
+    }
+    const item = role || state.plan.characters.find(r => r.id === roleId);
+    if (selected !== undefined) item.referenceShotId = selected;
+    if (!item.referenceShotId || !state.plan.shots.some(s => s.id === item.referenceShotId && s.characters.includes(roleId))) {
+      delete item.referenceShotId;
+    }
+    savePlan(state);
+    return roleId;
+  }
+  // Recheck the selection and asset revision after asynchronous image decoding.
+  function referenceVersion(state, roleId) {
+    const role = editableRole(state, roleId);
+    if (roleUsedByFrames(state, roleId)) throw error('该资产已用于首帧，无法替换参考图');
+    return JSON.stringify([role.assetRevision || 0, state.assets.role[roleId]?.id, state.versions.role[roleId]?.at(-1)?.id]);
+  }
+  function recordReference(state, roleId, taskId, imageHash) {
+    const role = editableRole(state, roleId);
+    // Freeze inferred IDs on the first asset write, even for an old project.
+    if (state.plan.delivery) savePlan(state);
+    const taskInput = {
+      prompt: role.appearance, name: role.name, assetKind: role.kind || 'person', assetRevision: role.assetRevision || 0,
+      roleId, style: state.style, styleName: styles.find(s => s.id === state.style)?.name || state.style,
+      modelId: 'uploaded-subject', model: role.kind === 'product' ? '用户实拍商品图' : '用户上传参考图',
+      uploaded: true, imageHash,
+    };
+    clearSelection(state.id, roleId);
+    sql.prepare('INSERT INTO tasks(id,project,kind,slot,status,request_key,input,confirmed) VALUES (?,?,?,?,?,?,?,1)')
+      .run(taskId, state.id, 'role', roleId, 'completed', 'upload-' + taskId, JSON.stringify(taskInput));
+    return { taskId, roleId, project: project(state.id) };
+  }
   function pickModel(kind, body) {
     const list = activeCatalog()[kind === 'video' ? 'video' : 'image'];
     const chosen = body.model === undefined ? list[0] : list.find(item => item.id === body.model);
@@ -269,7 +367,7 @@ export function createStore(root, { presentTask } = {}) {
       ...(kind === 'video' && Array.isArray(chosen.allowedSeconds) ? { allowedSeconds: chosen.allowedSeconds } : {}),
     };
   }
-  function prepare(id, kind, slot, body) {
+  function prepare(id, kind, slot, body, enqueuing = false) {
     if (kind === 'director') throw error('请从分段交付发起导演稿任务', 422);
     if (['analysis','film'].includes(kind) && slot !== 'main') throw error('分析与成片只能使用项目主任务', 422);
     const state = project(id);
@@ -346,39 +444,45 @@ export function createStore(root, { presentTask } = {}) {
     if (slotInFlight(id, kind, slot).length) throw error('该素材还有候选正在生成，请等待完成后再抽卡');
     const style = styles.find(item => item.id === state.style);
     let prompt = body.prompt;
-    if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 4800) throw error('请填写 4800 字以内的提示词', 422);
+    const maxPrompt = kind === 'role' ? 4800 : 24000;
+    if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > maxPrompt) throw error('请填写 ' + maxPrompt + ' 字以内的提示词', 422);
     prompt = prompt.trim();
     const picked = pickModel(kind, body);
     if (kind === 'role') {
-      const role = state.plan.characters.find(role => role.id === slot);
-      if (!role) throw error('角色不存在', 404);
-      if (roleUsedByFrames(id, slot)) throw error('该角色图已用于首帧，请新建项目尝试其他版本');
-      // Persist edited character appearance back to plan so Step 4/5 stay in sync
-      if (prompt !== role.appearance) {
-        const nextChars = state.plan.characters.map(c => (c.id === slot ? { ...c, appearance: prompt } : c));
-        sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify({ ...state.plan, characters: nextChars }), id);
+      const role = editableRole(state, slot);
+      if (roleUsedByFrames(state, slot)) throw error('该资产图已用于首帧，请新建项目尝试其他版本');
+      const changed = prompt !== role.appearance;
+      const assetRevision = (role.assetRevision || 0) + Number(changed);
+      // Quotes must not change the saved description or invalidate the active image.
+      if (enqueuing && changed) {
+        Object.assign(role, { appearance: prompt, assetRevision });
+        clearSelection(id, slot);
       }
-      return { prompt, roleId: slot, style: style.id, styleName: style.name, ...picked };
+      if (enqueuing && (changed || state.plan.delivery)) savePlan(state);
+      const referenceTask = !changed && current?.confirmed && current.input.uploaded ? current.id : null;
+      return { prompt, roleId: slot, name: role.name, assetKind: role.kind || 'person', assetRevision,
+        ...(referenceTask ? { referenceTask } : {}), style: style.id, styleName: style.name, ...picked };
     }
     const shot = state.plan.shots.find(shot => shot.id === slot);
     if (!shot) throw error('片段不存在', 404);
     if (kind === 'frame') {
       if (latest(id, 'video', slot)?.status !== 'failed' && latest(id, 'video', slot)) throw error('该首帧已用于视频');
-      if (prompt !== shot.framePrompt) {
+      if (enqueuing && prompt !== shot.framePrompt) {
         const nextShots = state.plan.shots.map(s => (s.id === slot ? { ...s, framePrompt: prompt } : s));
         sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify({ ...state.plan, shots: nextShots }), id);
       }
       const roles = shot.characters.map(roleId => {
-        const role = state.plan.characters.find(role => role.id === roleId);
-        const asset = requireConfirmed(state.assets.role[roleId], '请先确认角色图「' + role.name + '」');
-        return { slot: roleId, taskId: asset.id, name: role.name };
+        // Using an earlier selection now would permanently lock the pending replacement out.
+        const role = editableRole(state, roleId);
+        const asset = requireConfirmed(state.assets.role[roleId], '请先确认资产图「' + role.name + '」');
+        return { slot: roleId, taskId: asset.id, name: role.name, kind: role.kind || 'person', appearance: role.appearance };
       });
       return { prompt, roles, style: style.id, styleName: style.name, ...picked, crop: shot.crop,
         roleCrop: shot.id === '01' ? { left: 100, top: 400, width: 400, height: 320 } : null, original: shot.id };
     }
     if (kind === 'video') {
       if (state.film && state.film.status !== 'failed') throw error('该分镜已用于合成');
-      if (prompt !== shot.videoPrompt) {
+      if (enqueuing && prompt !== shot.videoPrompt) {
         const nextShots = state.plan.shots.map(s => (s.id === slot ? { ...s, videoPrompt: prompt } : s));
         sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify({ ...state.plan, shots: nextShots }), id);
       }
@@ -392,7 +496,9 @@ export function createStore(root, { presentTask } = {}) {
       const duration = picked.real && Array.isArray(picked.allowedSeconds) && picked.allowedSeconds.length
         ? snapDurationToAllowed(rawDur, picked.allowedSeconds)
         : rawDur;
-      return { prompt, firstFrameTask: frame.id, style: style.id, styleName: style.name,
+      const linkedAssets = shot.characters.map(id => state.plan.characters.find(c => c.id === id))
+        .filter(Boolean).map(({ name, kind, appearance }) => ({ name, kind, appearance }));
+      return { prompt, linkedAssets, firstFrameTask: frame.id, style: style.id, styleName: style.name,
         duration, camera: cam.id, cameraName: cam.name, ...picked };
     }
     throw error('无效的步骤', 422);
@@ -431,7 +537,7 @@ export function createStore(root, { presentTask } = {}) {
       const allowed = generation ? list.find(item => item.id === (body.model ?? list[0]?.id))?.counts || [1] : [1];
       const count = body.count === undefined ? 1 : body.count;
       if (!Number.isInteger(count) || !allowed.includes(count)) throw error('生成数量不受所选模型支持', 422);
-      const input = prepare(id, kind, slot, body);
+      const input = prepare(id, kind, slot, body, true);
       if (input.automatic && previous?.status === 'failed' && JSON.parse(previous.input).automatic) {
         const old = JSON.parse(previous.input);
         if (old.modelId !== input.modelId || old.goal !== input.goal || old.limit !== input.limit || old.language !== input.language ||
@@ -593,80 +699,52 @@ export function createStore(root, { presentTask } = {}) {
     },
     addCharacter(id, body) {
       return sql.transaction(() => {
-        const state = project(id);
-        if (!state.plan) throw error('请先完成视频拉片分析');
-        const name = typeof body?.name === 'string' ? body.name.trim() : '';
-        const appearance = typeof body?.appearance === 'string' ? body.appearance.trim() : '';
-        const kind = body?.kind === 'product' ? 'product' : 'person';
-        if (!name || name.length > 40) throw error('请输入 40 字以内的名称', 422);
-        if (!appearance || appearance.length > 600) throw error('请输入 600 字以内的外观特征描述', 422);
-        if (state.plan.characters.length >= 30) throw error('单个项目最多支持 30 个主体/人物', 422);
-        const roleId = (kind === 'product' ? 'prod_' : 'role_') + crypto.randomUUID().slice(0, 8);
-        const nextPlan = {
-          ...state.plan,
-          characters: [...state.plan.characters, { id: roleId, name, appearance, kind }],
-          shots: state.plan.shots.map(shot => {
-            const wantBind = Array.isArray(body?.shots) && body.shots.includes(shot.id);
-            const locked = Boolean(state.assets.frame[shot.id] && state.assets.frame[shot.id].status !== 'failed');
-            if (!wantBind || locked || shot.characters.includes(roleId)) return shot;
-            return { ...shot, characters: [...shot.characters, roleId] };
-          }),
-        };
-        sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify(nextPlan), id);
+        saveRole(project(id), body);
         return project(id);
       }).immediate();
     },
-    attachUploadedSubject(id, { name, appearance, shots }) {
+    updateCharacter(id, roleId, body) {
+      return sql.transaction(() => {
+        saveRole(project(id), body, roleId);
+        return project(id);
+      }).immediate();
+    },
+    referenceVersion,
+    attachReference(id, roleId, { taskId, imageHash, version }) {
       return sql.transaction(() => {
         const state = project(id);
-        if (!state.plan) throw error('请先完成视频拉片分析');
-        const cleanName = typeof name === 'string' ? name.trim() : '';
-        const cleanAppearance = typeof appearance === 'string' && appearance.trim()
-          ? appearance.trim().slice(0, 600)
-          : `${cleanName} 实拍商品主体，保持原包装、材质与细节一致。`;
-        if (!cleanName || cleanName.length > 40) throw error('请输入 40 字以内的商品名称', 422);
-        if (state.plan.characters.length >= 30) throw error('单个项目最多支持 30 个主体/人物', 422);
-        const roleId = 'prod_' + crypto.randomUUID().slice(0, 8);
-        const taskId = crypto.randomUUID();
-        const nextPlan = {
-          ...state.plan,
-          characters: [...state.plan.characters, { id: roleId, name: cleanName, appearance: cleanAppearance, kind: 'product' }],
-          shots: state.plan.shots.map(shot => {
-            const wantBind = Array.isArray(shots) && shots.includes(shot.id);
-            const locked = Boolean(state.assets.frame[shot.id] && state.assets.frame[shot.id].status !== 'failed');
-            if (!wantBind || locked || shot.characters.includes(roleId)) return shot;
-            return { ...shot, characters: [...shot.characters, roleId] };
-          }),
-        };
-        sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify(nextPlan), id);
-        const taskInput = {
-          prompt: cleanAppearance,
-          roleId,
-          style: state.style,
-          styleName: styles.find(s => s.id === state.style)?.name || state.style,
-          modelId: 'uploaded-subject',
-          model: '用户实拍商品图',
-          uploaded: true,
-        };
-        sql.prepare('INSERT INTO tasks(id,project,kind,slot,status,request_key,input,confirmed) VALUES (?,?,?,?,?,?,?,1)')
-          .run(taskId, id, 'role', roleId, 'completed', 'upload-' + taskId, JSON.stringify(taskInput));
-        return { taskId, roleId, project: project(id) };
+        const currentVersion = referenceVersion(state, roleId);
+        const matching = imageHash && state.versions.role[roleId]?.find(v =>
+          v.status === 'completed' && !v.outdated && v.input.uploaded && v.input.imageHash === imageHash &&
+          fs.existsSync(path.join(root, id, v.id + '.png')));
+        if (matching?.confirmed) return { taskId: matching.id, roleId, project: state };
+        if (version !== currentVersion) throw error('资产或参考图已更新，请刷新后再试');
+        if (matching) {
+          clearSelection(id, roleId);
+          sql.prepare('UPDATE tasks SET confirmed=1 WHERE id=?').run(matching.id);
+          return { taskId: matching.id, roleId, project: project(id) };
+        }
+        return recordReference(state, roleId, taskId, imageHash);
+      }).immediate();
+    },
+    attachUploadedSubject(id, { name, appearance, shots }, { taskId = crypto.randomUUID(), imageHash } = {}) {
+      return sql.transaction(() => {
+        const state = project(id);
+        const description = typeof appearance === 'string' && appearance.trim()
+          ? appearance.trim() : (typeof name === 'string' ? name.trim() : '') + ' 实拍商品主体，保持原包装、材质与细节一致。';
+        const roleId = saveRole(state, { name, appearance: description, shots, kind: 'product' });
+        return recordReference(state, roleId, taskId, imageHash);
       }).immediate();
     },
     removeCharacter(id, roleId) {
       return sql.transaction(() => {
         const state = project(id);
-        if (!state.plan) throw error('请先完成视频拉片分析');
-        if (!state.plan.characters.some(c => c.id === roleId)) throw error('角色不存在', 404);
-        const used = sql.prepare("SELECT input FROM tasks WHERE project=? AND kind='frame' AND status!='failed'").all(id)
-          .some(row => JSON.parse(row.input).roles.some(ref => ref.slot === roleId));
-        if (used) throw error('该角色已用于生成分镜首帧，无法移除');
-        const nextPlan = {
-          ...state.plan,
-          characters: state.plan.characters.filter(c => c.id !== roleId),
-          shots: state.plan.shots.map(shot => ({ ...shot, characters: shot.characters.filter(cid => cid !== roleId) })),
-        };
-        sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify(nextPlan), id);
+        editableRole(state, roleId);
+        if (roleUsedByFrames(state, roleId)) throw error('该资产已用于生成分镜首帧，无法移除');
+        state.plan.characters = state.plan.characters.filter(c => c.id !== roleId);
+        for (const shot of state.plan.shots) shot.characters = shot.characters.filter(cid => cid !== roleId);
+        clearSelection(id, roleId);
+        savePlan(state);
         return project(id);
       }).immediate();
     },
@@ -676,11 +754,13 @@ export function createStore(root, { presentTask } = {}) {
         if (!state.plan) throw error('请先完成视频拉片分析');
         const shot = state.plan.shots.find(s => s.id === shotId);
         if (!shot) throw error('镜头不存在', 404);
-        const frame = state.assets.frame[shotId];
-        if (frame && frame.status !== 'failed') throw error('该镜头已生成首帧，无法修改出镜人物');
-        if (!Array.isArray(characterIds)) throw error('出镜人物列表格式无效', 422);
+        if (shotLocked(state, shotId)) throw error('该镜头已生成首帧，无法修改资产绑定');
+        if (!Array.isArray(characterIds)) throw error('关联资产列表格式无效', 422);
         const validSet = new Set(state.plan.characters.map(c => c.id));
         const deduped = [...new Set(characterIds)].filter(cid => validSet.has(cid));
+        for (const roleId of validSet) {
+          if (shot.characters.includes(roleId) !== deduped.includes(roleId)) editableRole(state, roleId);
+        }
         const nextPlan = {
           ...state.plan,
           shots: state.plan.shots.map(s => (s.id === shotId ? { ...s, characters: deduped } : s)),
@@ -887,7 +967,7 @@ export function createStore(root, { presentTask } = {}) {
       return sql.transaction(() => {
         const state = project(id);
         if (!styles.some(option => option.id === style)) throw error('请选择可用风格', 422);
-        if (state.style !== style && sql.prepare("SELECT 1 FROM tasks WHERE project=? AND kind NOT IN ('analysis','director') AND status!='failed'").get(id)) {
+        if (state.style !== style && sql.prepare("SELECT 1 FROM tasks WHERE project=? AND kind NOT IN ('analysis','director') AND status!='failed' AND NOT (kind='role' AND COALESCE(json_extract(input,'$.uploaded'),0)=1)").get(id)) {
           throw error('当前风格已有生成素材，请新建项目切换风格');
         }
         sql.prepare('UPDATE projects SET style=? WHERE id=?').run(style, id);
@@ -901,9 +981,13 @@ export function createStore(root, { presentTask } = {}) {
         if (!['role', 'frame', 'video'].includes(kind)) throw error('该步骤不支持选择版本', 422);
         const row = sql.prepare('SELECT * FROM tasks WHERE id=? AND project=? AND kind=? AND slot=?').get(taskId, id, kind, String(slot));
         if (!row || row.status !== 'completed') throw error('请选择已生成完成的版本');
+        if (kind === 'role') {
+          const asset = state.versions.role[slot]?.find(v => v.id === row.id);
+          if (!asset || asset.outdated) throw error('资产描述已更改或资产已删除，不能选用旧图');
+        }
         if (row.confirmed) return state;
         const lockedReason = kind === 'role'
-          ? roleUsedByFrames(id, String(slot)) && '该角色图已用于首帧，无法切换版本'
+          ? roleUsedByFrames(state, String(slot)) && '该资产图已用于首帧，无法切换版本'
           : kind === 'frame'
             ? (latest(id, 'video', slot) && latest(id, 'video', slot).status !== 'failed') && '该首帧已用于生成视频，无法切换版本'
             : (state.film && state.film.status !== 'failed') && '该分镜视频已用于合成成片，无法切换版本';
