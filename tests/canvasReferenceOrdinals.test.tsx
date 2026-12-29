@@ -193,10 +193,10 @@ it('keeps the cursor and placeholders aligned across saved two-digit slots and a
     reference_images:['bytes:/background.png','bytes:/actor.png']});
 });
 
-it('matches exact project titles after opt-in even when the visible slot is occupied, and submits by identity', async () => {
+it.each(['图片2','图片2.png'])('matches %s after opt-in even when the visible slot is occupied, and submits by identity', async title => {
   const prior = media('image','Existing','/prior.png');
   const wrong = media('image','Other','/wrong.png');
-  const actor = media('image','图片2','/charles.png');
+  const actor = media('image',title,'/charles.png');
   const board = openBoard(project([prior,wrong], {...videoDraft,prompt:'原图 @Image2。'},[actor]));
   const { input } = board;
   const value = input.value + '@图片2（C2_Charles_After）和＠图片2。';
@@ -405,20 +405,44 @@ it('explains a blocked descendant without preventing another valid local match',
   expect(screen.getByRole('alert').textContent).not.toContain('缺少素材');
 });
 
-it('does not treat a file stem as an exact numbered title and tracks an edit before it', async () => {
+it('uses a unique file stem, tracks an edit before it and submits by node identity', async () => {
   const sato = media('image','Sato.png','/sato.png');
   const number = media('image','图片1.jpg','/number.jpg');
   const board = openBoard(project([],videoDraft,[sato,number]));
   fireEvent.click(screen.getByRole('switch',{name:'智能引用'}));
   try {
     fireEvent.input(board.input,{inputType:'insertFromPaste',target:{value:'@Sato，@图片1 Charles。'}});
-    await waitFor(()=>expect(board.input.value).toBe('@Image1，@图片1 Charles。'));
-    expectNumbers([[sato,1]], [[sato,'@图片1']]);
-    expect(screen.getByRole('alert').textContent).toContain('@图片1');
-    expect(board.current().edges.map(e=>e.from)).toEqual([sato.id]);
+    await waitFor(()=>expect(board.input.value).toBe('@Image2，@图片1 Charles。'));
+    expectNumbers([[sato,2],[number,1]], [[sato,'@图片2'],[number,'@图片1']]);
+    expect(board.current().edges.map(e=>e.from)).toEqual([sato.id,number.id]);
+    expect(await submit('video')).toMatchObject({prompt:'@Image1，@Image2 Charles。',
+      reference_images:['bytes:/sato.png','bytes:/number.jpg']});
   } finally {
     localStorage.removeItem('lx.canvas.smart-reference.auto.user-1');
   }
+});
+
+it('prefers the full title over a connected filename without stealing the original manual binding', async () => {
+  enableSmart();
+  const file = media('image','图片2.png','/attached.png'), exact = media('image','图片2','/exact.png');
+  const board = openBoard(project([file],{...videoDraft,prompt:'原图 @Image1。'},[exact]));
+  const value = board.input.value + '@图片2，@图片2.png。';
+  fireEvent.input(board.input,{inputType:'insertFromPaste',target:{value}});
+  await waitFor(()=>expect(board.current().edges.map(e=>e.from)).toEqual([file.id,exact.id]));
+  expectNumbers([[file,1],[exact,2]],[[file,'@图片1'],[exact,'@图片2'],[file,'@图片1']]);
+  expect(await submit('video')).toMatchObject({prompt:'原图 @Image1。@Image2，@Image1。',
+    reference_images:['bytes:/attached.png','bytes:/exact.png']});
+});
+
+it('keeps two matching stems unresolved even when one is the second attachment', async () => {
+  enableSmart();
+  const prior = media('image','其他','/prior.png'), a = media('image','图片2.png','/a.png'), b = media('image','图片2.jpg','/b.jpg');
+  const board = openBoard(project([prior,a],videoDraft,[b]));
+  fireEvent.input(board.input,{inputType:'insertFromPaste',target:{value:'@图片2，@图片2.jpg。'}});
+  await waitFor(()=>expect(board.current().edges.map(e=>e.from)).toEqual([prior.id,a.id,b.id]));
+  expect(screen.getByRole('alert').textContent).toContain('多个同名素材「图片2」');
+  expect(board.current().drafts?.[board.current().edges[0].to].unboundReferences).toEqual([0]);
+  expect(screen.getByRole('button',{name:'生成视频'}).hasAttribute('disabled')).toBe(true);
 });
 
 it('shows numbered titles on manual picks and converts only the submitted copy to attachment order', async () => {

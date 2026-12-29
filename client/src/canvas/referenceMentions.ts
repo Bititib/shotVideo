@@ -1,6 +1,6 @@
 import type { CanvasDocument, CanvasNode, Edge, GenerationDraft } from './model';
 import { frameSelection } from './videoInputs';
-import { MEDIA_REFERENCE_LABELS, MEDIA_REFERENCE_NAMES, parseMediaReferences, type MediaReference } from '../../../shared/mediaReferences';
+import { MEDIA_REFERENCE_LABELS, MEDIA_REFERENCE_NAMES, mediaExtension, parseMediaReferences, type MediaReference } from '../../../shared/mediaReferences';
 
 export type ReferenceBindings = Record<string, string>;
 export const referenceKinds = MEDIA_REFERENCE_LABELS;
@@ -56,7 +56,7 @@ export function referenceLabel(bindings: ReferenceBindings, id: string) {
 type MediaTitle = { kind: CanvasNode['kind']; title: string };
 function titleNumber(source: MediaTitle) {
   if (source.kind === 'text') return;
-  const match = /^(图片|视频|音频|Image|Video|Audio)([1-9]\d{0,4})$/i.exec(source.title.trim());
+  const match = /^(图片|视频|音频|Image|Video|Audio)([1-9]\d{0,4})$/i.exec(source.title.trim().replace(mediaExtension, ''));
   if (match && (match[1] === referenceKinds[source.kind] || match[1].toLowerCase() === MEDIA_REFERENCE_NAMES[source.kind].toLowerCase()))
     return Number(match[2]);
 }
@@ -152,12 +152,15 @@ export function editorReferencePositions(nodes: CanvasNode[], mode?: ReferenceMo
   const reserved = { image: new Set<number>(), video: new Set<number>(), audio: new Set<number>() };
   const next = { image: 1, video: 1, audio: 1 };
   const preferred = new Map<string, number>();
-  for (const {node} of positions.values()) {
-    if (node.kind === 'text') continue;
-    const number = titleNumber(node);
-    if (!number || reserved[node.kind].has(number)) continue;
-    reserved[node.kind].add(number);
-    preferred.set(node.id, number);
+  // A linked 图片2.png must not take the display number of an exact 图片2.
+  for (const hasExtension of [false, true]) {
+    for (const {node} of positions.values()) {
+      if (node.kind === 'text' || mediaExtension.test(node.title.trim()) !== hasExtension) continue;
+      const number = titleNumber(node);
+      if (!number || reserved[node.kind].has(number)) continue;
+      reserved[node.kind].add(number);
+      preferred.set(node.id, number);
+    }
   }
   // Keep unaffected labels in place. Only a genuine collision needs a free
   // number, e.g. an ordinary second attachment alongside a node named 图片2.

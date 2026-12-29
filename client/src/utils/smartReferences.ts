@@ -94,6 +94,15 @@ function lookupExactTitle(root: Branch, folded: string): Map<Kind, SmartAsset[]>
   return cursor.assets;
 }
 
+// Canvas entries share an index by filename stem. Rank within the requested
+// kind, never by link order. An explicit extension must match the full file.
+function canvasTitleMatches(assets: SmartAsset[], title: string, suffix: string) {
+  const name = fold(title + suffix);
+  const exact = assets.filter(asset => fold(asset.title.trim()) === name);
+  if (exact.length || suffix) return exact;
+  return assets.filter(asset => fold(asset.title.trim().replace(mediaExtension, '')) === name);
+}
+
 // Index titles, never media bytes. Shared prefixes are traversed only as far
 // as the prompt matches. No regular expression is built from user filenames.
 export function matchAssets(prompt: string, current: SmartAsset[], library: SmartAsset[], limits: SmartLimits,
@@ -115,8 +124,8 @@ export function matchAssets(prompt: string, current: SmartAsset[], library: Smar
     const item = attached ? current[index] : library[index-current.length];
     if (!item.src) continue;
     if (canvasId && (item.projectId !== canvasId || item.canvasId !== canvasId)) continue;
-    const filename = fold(item.title.trim().replace(/^[@＠]/,''));
-    const title = clean(filename);
+    const filename = fold(canvasId ? item.title.trim() : item.title.trim().replace(/^[@＠]/,''));
+    const title = canvasId ? filename.replace(mediaExtension, '') : clean(filename);
     let original = item;
     if (item.canvasId && item.projectId && item.node) {
       const key = nodeKey(item.projectId, item.node.id);
@@ -155,7 +164,7 @@ export function matchAssets(prompt: string, current: SmartAsset[], library: Smar
       media.set(item.kind,list);
     };
     indexTitle(title);
-    const shortMatch = categoryPrefix.exec(title);
+    const shortMatch = canvasId ? null : categoryPrefix.exec(title);
     const shortAlias = shortMatch?.[1]?.trim().replace(/^[@＠]/, '');
     if (shortAlias && shortAlias !== title && !/^\d+$/.test(shortAlias)) {
       indexTitle(shortAlias);
@@ -199,13 +208,11 @@ export function matchAssets(prompt: string, current: SmartAsset[], library: Smar
     if (pending.has(ref.start)) {
       if (!canvasId || !ref.numbered || !startsMention(prompt, ref.start)) continue;
       const suffix = mediaFilenameSuffix(prompt, ref.start + ref.text.length);
-      const title = ref.text.slice(1) + suffix;
+      const base = ref.text.slice(1);
+      const title = base + suffix;
       const key = ref.kind + ':' + title;
-      // The title index also contains filename stems and category aliases.
-      // Neither those nor the second attachment can stand in for “图片2”.
-      const candidates = lookupExactTitle(root, fold(ref.text.slice(1)))?.get(ref.kind)
-        ?.filter(asset => asset.title.trim() === title);
-      if (!candidates?.length) { missing.set(key, title); continue; }
+      const candidates = canvasTitleMatches(lookupExactTitle(root, fold(base))?.get(ref.kind) ?? [], base, suffix);
+      if (!candidates.length) { missing.set(key, title); continue; }
       if (candidates.length !== 1) { ambiguous.add(title); continue; }
       if (!(Number(limits[ref.kind]) > 0)) { unsupported.add(ref.kind); continue; }
       const end = ref.start + ref.text.length + suffix.length;
@@ -299,8 +306,7 @@ export function matchAssets(prompt: string, current: SmartAsset[], library: Smar
     let available = false;
     for (const kind of wanted) {
       const all = media.get(kind)!;
-      const literal = canvasId ? all.filter(asset => asset.title.trim() === title + suffix) : [];
-      const candidates = literal.length || (canvasId && /\d$/.test(title)) ? literal
+      const candidates = canvasId ? canvasTitleMatches(all, title, suffix)
         : suffix && !exact ? all.filter(a=>!mediaExtension.test(a.title.trim())) : all;
       if (!candidates.length) continue;
       available = true;

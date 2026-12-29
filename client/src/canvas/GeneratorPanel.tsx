@@ -4,6 +4,7 @@ import { HussMidjourneySettings } from '../components/HussMidjourneySettings';
 import { HUSS_MJ_MODEL, HUSS_MJ_DEFAULT_QUALITY, hussMjOptions, type HussMjOptions } from '../../../shared/hussMidjourney';
 import { modelAvailabilityMessage } from '../../../shared/upstreamAvailability';
 import { publicCanvasJobMessage } from '../../../shared/generationMessages';
+import { mediaExtension } from '../../../shared/mediaReferences';
 import { useVideoQuote } from '../hooks/useVideoQuote';
 import { useDraftMatching } from '../hooks/useDraftMatching';
 import { useSmartReferenceAuto } from '../hooks/useSmartReferenceAuto';
@@ -197,6 +198,7 @@ export default function GeneratorPanel({ skipInitialMatch, onHighlightReference,
     const projectMedia = assets.filter(asset => {
       if (accept(asset)) return true;
       blockedTitles.add(asset.title.trim());
+      blockedTitles.add(asset.title.trim().replace(mediaExtension, ''));
       return false;
     });
     return {projectMedia,blockedTitles};

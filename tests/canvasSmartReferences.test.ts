@@ -226,6 +226,41 @@ describe('canvas smart reference planning', () => {
     expect(plan.missing).toEqual(['场景4']);
     expect(plan.ambiguous).toEqual(['音频4','医生']);
   });
+  it('ranks current-project filenames by full name then unique stem within the requested media type', () => {
+    const nodes = [
+      {...newNode('image',at),title:'图片2.PNG',src:'/actor.png'},
+      {...newNode('image',at),title:'图片20.png',src:'/wrong.png'},
+      {...newNode('video',at),title:'视频2.mp4',src:'/dance.mp4'},
+      {...newNode('audio',at),title:'音频4.wav',src:'/voice.wav'},
+      {...newNode('image',at),title:'场景4.webp',src:'/shop.webp'},
+      {...newNode('image',at),title:'张三.png',src:'/file.png'},
+      {...newNode('image',at),title:'张三',src:'/exact.png'},
+      {...newNode('video',at),title:'图片2',src:'/wrong-kind.mp4'},
+      {...newNode('image',at),title:'角色：图片2.jpg',src:'/alias.jpg'},
+      {...newNode('image',at),title:'图片2 · 副本.png',src:'/copy.png'},
+    ];
+    const local = {...newDocument(),nodes};
+    const remote = {...newDocument(),nodes:[{...newNode('image',at),title:'图片2',src:'/remote.png'}]};
+    const prompt = '图片2 张三.png，@图片2，＠视频2，@音频4，@场景4，@张三，@张三.png，@图片2.jpg。';
+    const plan = matchAssets(prompt,[],projectAssets([remote],local),{image:9,audio:2,video:2},{
+      canvasId:local.id,mentionsOnly:true,unboundReferences:['@图片2','＠视频2','@音频4','@图片2.jpg'].map(s=>prompt.indexOf(s)),
+    });
+    expect(plan.groups.map(g=>g.candidates.map(a=>a.src))).toEqual([
+      ['/actor.png'],['/dance.mp4'],['/voice.wav'],['/shop.webp'],['/exact.png'],['/file.png'],
+    ]);
+    expect(plan.missing).toEqual(['图片2.jpg']);
+    expect(plan.ambiguous).toEqual([]);
+  });
+  it('never fills missing names by position, alias, partial number, copy suffix or unknown extension', () => {
+    const nodes = ['图片20.png','任意图片','角色：图片2.png','图片2 · 副本','图片2.png · 引用','图片2.zip','图片2.jpg.png']
+      .map(title=>({...newNode('image',at),title,src:'/'+title}));
+    const local = {...newDocument(),nodes};
+    const plan = matchAssets('@图片2',currentAssets(nodes.slice(0,2),{},local.id),projectAssets([],local),{image:9},{
+      canvasId:local.id,mentionsOnly:true,unboundReferences:[0],
+    });
+    expect(plan.groups).toEqual([]);
+    expect(plan.missing).toEqual(['图片2']);
+  });
   it('does not turn literal text, legacy placeholders or unmarked canvas numbers into new edges', () => {
     const library = ['Fox', '考图片4', 'ref_0]', '小红'].map(title => ({...first, id:title, title, src:'/'+title}));
     const text = 'fox@Fox.com https://example.com/@Fox @@Fox ＠＠小红 @ 小红 [ref_0] 参考图片4';
