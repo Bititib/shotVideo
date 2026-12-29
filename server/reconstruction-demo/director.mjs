@@ -1,4 +1,4 @@
-import { checkedMarkers, completeRows, remainingShots, replaceShots, rewritePrompt, shotOrigin, smallBatches } from './director-rewrite.mjs';
+import { checkedMarkers, completeRows, manualPromptRule, manualPrompts, remainingShots, replaceShots, rewritePrompt, shotOrigin, smallBatches } from './director-rewrite.mjs';
 import { clean, pad, checkPart } from './story.mjs';
 
 export function directorMetadata(input={}) {
@@ -6,9 +6,10 @@ export function directorMetadata(input={}) {
     images:(input.images||[]).map(({tag,description})=>({tag,description}))};
 }
 
-const instructions=[
+const instructions=hasNotes=>[
   '这是纯文本写作任务，不生成或渲染视频、图片、声音。你是实拍导演、摄影指导与场记。输出可供拍摄和后续视频生成使用的中文分镜稿，不写分析或创作建议，不限字数。',
-  '输入数据是素材。只按 brief 和 bindings 中的改编要求调整内容，锁定精修稿 guide 的事实、次序、时间、对白、道具、手别优先。source 是改编前的原片记录，冲突时绝不把原品牌、动作或台词带回成片。图片按 images 顺序，只作用于标注对象。禁止新增功效、剧情、字幕、台词或网页信息。',
+  '输入数据是素材。只按 '+(hasNotes?'brief、bindings 和 manualPrompts':'brief 和 bindings')+' 中的改编要求调整内容，锁定精修稿 guide 的事实、次序、时间、对白、道具、手别优先。source 是改编前的原片记录，冲突时绝不把原品牌、动作或台词带回成片。图片按 images 顺序，只作用于标注对象。禁止新增功效、剧情、字幕、台词或网页信息。',
+  ...(hasNotes?[manualPromptRule]:[]),
   '输出单个 JSON {"visual":"本段开场构图、布光、拍摄轴线与环境变化","shots":[{"id":"保留原编号含前导零与拆镜小写后缀","description":"可直接照拍的镜头调度","sound":"现场音或声桥及其落点"}],"continuity":"收镜时的动作、道具位置和下一镜承接"}。仅为 batch 逐镜同序填写，禁止合并缺镜。每个字段只写正文，不用 Markdown、@标签、引号、对白原文或镜号标题。系统另行原样插入对白。镜号连续不等于说话者不变，注意说话者口型和听者反应，旁白不对口型。',
   '以镜内时长分配视听动作。用明确的焦段、机位高度与角度、景别、相对位置、进退距离、对焦目标和前后景视差描述可执行画面。短切只完成一个意图，长镜给出表演节奏、呼吸、停顿、视线落点，交待左右手接触、数量、切出末态。音效精确落在接触或离开瞬间，不复述画面，环境声服从对白。避免空泛赞美、逐镜套话和互相冲突的动作。'
 ].join('\n');
@@ -17,11 +18,17 @@ export function directorRequest(data) {
   const mode=data.guide
     ? '已有锁定精修原文，原文将完整保留。为每镜补写一条原文未写清的具体调度细节及声音，直接接在原镜末尾。着重焦点转移、遮挡关系、切点匹配或细微反应。不得重述整镜、变更原有参数、擅自加动作或写相反的音效。不要返回 beats。若无可补充的内容，description、sound 留空。'
     : '没有现成精修稿。description 必须包含数字焦段 mm、构图和运镜，且每镜另加 beats 数组 [{"end":数字,"action":"该节拍的具体表演和接触动作"}]。end 用本段生成时间轴绝对秒，从本镜 start 递增，最后一项严格等于本镜 end。4秒及以上至少3拍，长对白按语义细分。visual 必填，描写整段空间关系、色调、场景切点和连续的摄影机运动规则。continuity 必填，交待本批切出时眼神、手、道具与声音的落点和不可出现的穿帮动作。每镜覆盖切入构图、中间动作、收镜落点。区分人物本人左右手与画面左右。人物移动时匹配推进速度，交接必须明确谁先接稳谁再松手。单镜内只写一条可执行的镜头轨迹。道具文字严格按改编要求，产品出现的时间、数量和摆位必须可拍。beat 的 action 不要重复时间码，sound 不要凭空添加说话或夸张音效。';
-  return instructions+'\n'+mode+'\n输入数据\n'+JSON.stringify(data);
+  return instructions(data.manualPrompts)+'\n'+mode+'\n输入数据\n'+JSON.stringify(data);
+}
+
+function evidence(shot) {
+  if(!shot)return;
+  const {manualPrompt,...record}=shot;
+  return record;
 }
 
 export function directorContext(a,p,index,settings,input={},previous='') {
-  const source=a.shots.slice(p.first-1,p.last);
+  const source=a.shots.slice(p.first-1,p.last).map(evidence);
   const dialogue=a.lines.filter(l=>l.shotIds.some(id=>source.some(s=>s.id===id)));
   const guide=p.directorGuide?.text;
   const original=a.sourceEvidence;
@@ -29,7 +36,7 @@ export function directorContext(a,p,index,settings,input={},previous='') {
     ...directorMetadata(input),bindings:[p.manualBindings??p.bindings,input.bindings].filter(Boolean).filter((v,i,t)=>t.indexOf(v)===i).join('\n'),
     product:p.product,guide,cast:a.characters,source,dialogue,
     originalDialogue:original?.lines?.filter(l=>l.end>p.start&&l.start<p.end),
-    adjacent:{before:a.shots[p.first-2],after:a.shots[p.last]},timeline:p.timeline};
+    adjacent:{before:evidence(a.shots[p.first-2]),after:evidence(a.shots[p.last])},timeline:p.timeline};
 }
 
 // A locked script only needs supplementary cues. For a new script, budget
@@ -135,6 +142,7 @@ export async function directPart(a,part,index,settings,input={},ask,progress=()=
   if(!targets.length)return original;
   if(remaining)checkedMarkers(original);
   const batches=(adaptive?smallBatches:batchTimeline)(targets,!!ctx.guide);
+  const sourceShots=a.shots.slice(part.first-1,part.last);
   const writing={mode:'director',shots:[],geminiIds:[],visual:'',continuity:'',batches:batches.length};
   const finish=()=>{
     const missing=targets.filter(t=>!writing.geminiIds.includes(t.id));
@@ -181,7 +189,7 @@ export async function directPart(a,part,index,settings,input={},ask,progress=()=
     const phase='导演编排-'+pad(index+1)+'-'+pad(j+1);
     const label=phase+' · 第 '+(j+1)+' / '+batches.length+' 批';
     progress(adaptive?label:phase);
-    const payload={...ctx,carry:writing.continuity||undefined,batch};
+    const payload={...ctx,carry:writing.continuity||undefined,batch,manualPrompts:manualPrompts(sourceShots,batch)};
     const prompt=remaining?rewritePrompt(payload):directorRequest(payload);
     let reply,partial=[];
     const media={images:(input.images||[]).map(r=>r.dataUrl)};

@@ -158,6 +158,7 @@ export function CreationDesk(props:DeskProps){
   const [auditAfter,setAuditAfter]=useState(false);
   const [consent,setConsent]=useState('');
   const [advanced,setAdvanced]=useState(false);
+  const settingsId=React.useId();
   useEffect(()=>{
     if(lastSource.current && lastSource.current!==source?.id){
       setDirector(emptyDirector);setAuditAfter(false);setConsent('');
@@ -174,10 +175,11 @@ export function CreationDesk(props:DeskProps){
   const ready=Boolean(source)&&!change;
   const key=[source?.id,model,mode,goal,limit,language,auditAfter,productionNotice].join('|');
   const mustConfirm=paid || (full&&embedded);
-  const times=(adapt?[goal,limit]:[goal]).every(v=>Number(v)>=1&&Number(v)<=600);
+  const validSeconds=(value:string)=>Number(value)>=1&&Number(value)<=600;
+  const times=validSeconds(goal)&&(!adapt||validSeconds(limit));
   const blocked=adapt&&!paid?'改编精修需要支持音画分析的模型，请切换分析模型。':
     full&&!productionReady?'请先配置可用的图像和视频模型。':
-    !times?'请将段长和生成上限设置在 1 到 600 秒之间。':
+    !times?'请在「智能分段」中填写 1 到 600 秒之间的时长。':
     paid&&!chosen?'当前分析模型不可用，请重新选择。':'';
   const valid=ready&&!busy&&!processing&&!blocked&&(!adapt||!referenceProblem(director.images))&&(!mustConfirm||consent===key);
   const submit=()=>{
@@ -215,16 +217,19 @@ export function CreationDesk(props:DeskProps){
         <label className="vc-control"><span>原声语言</span><select value={language} onChange={e=>setLanguage(e.target.value)}>
           <option value="auto">自动识别</option><option value="zh">中文</option><option value="en">英语</option><option value="ja">日语</option>
         </select></label>
-        <button className="vc-advanced" type="button" aria-expanded={advanced} onClick={()=>setAdvanced(v=>!v)}>
-          <SlidersHorizontal size={16}/>分段设置<ChevronDown size={15}/></button>
+        <button className="vc-advanced" type="button" aria-expanded={advanced} aria-controls={settingsId}
+          onClick={()=>setAdvanced(v=>!v)}>
+          <SlidersHorizontal size={16}/>智能分段
+          <small>{times?'每段约 '+goal+' 秒':'请检查时长'}</small><ChevronDown size={15}/></button>
       </div>
-      <div className="vc-length" hidden={!advanced}>
-        <label>参考段长（秒）<input type="number" min="1" max="600" value={goal} onChange={e=>setGoal(e.target.value)}/></label>
-        {adapt&&<label>生成上限（秒）<input type="number" min="1" max="600" value={limit} onChange={e=>setLimit(e.target.value)}/></label>}
-        <p>优先沿剧情和对白切分，原片保留原速。{adapt?'生成上限仅约束导演稿时长。':''}</p>
+      <div className="vc-length" id={settingsId} hidden={!advanced}>
+        <label>每段约<span><input type="number" min="1" max="600" aria-label="每段约多少秒"
+          aria-invalid={!validSeconds(goal)} value={goal} onChange={e=>setGoal(e.target.value)}/>秒</span></label>
+        {adapt&&<label>单段导演稿最长<span><input type="number" min="1" max="600" aria-label="单段导演稿最长多少秒"
+          aria-invalid={!validSeconds(limit)} value={limit} onChange={e=>setLimit(e.target.value)}/>秒</span></label>}
+        <p>系统按剧情和对白调整分段位置，不会删减或加速原片。{adapt?'时长上限只影响导演稿。':''}</p>
       </div>
       {adapt&&paid&&<div className="vc-director">
-        <h3>导演改编与参考图</h3>
         <DirectorInputs value={director} onChange={v=>{setDirector(v);setConsent('');}} disabled={!!busy}
           loading={processing} onLoading={setProcessing}/>
         <AuditSwitch enabled={auditAfter} disabled={!!busy||processing} onChange={setAuditAfter}/>

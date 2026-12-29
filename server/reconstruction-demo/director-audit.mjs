@@ -1,5 +1,5 @@
 import { checkPart, pad } from './story.mjs';
-import { checkedMarkers } from './director-rewrite.mjs';
+import { checkedMarkers, manualPromptRule, manualPrompts } from './director-rewrite.mjs';
 
 const categories=['人物','动作','道具','运镜','改编'];
 const instructions=[
@@ -54,15 +54,18 @@ export function reviewWindows(doc,part,index,input={}) {
     cast:doc.characters?.map(({name})=>name),story:doc.parts?.map(p=>p.title),
     previous:adjacent(doc.parts?.[index-1],true),next:adjacent(doc.parts?.[index+1],false)
   };
+  const source=doc.shots.slice(part.first-1,part.last);
   return groups.map((group,k)=>{
     const start=shots.indexOf(group[0]);
     const ids=group.map(row=>row.id);
     const visible=shots.slice(Math.max(start-1,0),start+group.length+1);
     const sourceIds=new Set(visible.map(s=>s.id.replace(/[a-z]$/,'')));
-    const data={ids,...context,source:doc.shots.slice(part.first-1,part.last).filter(s=>sourceIds.has(s.id))
+    const notes=manualPrompts(source,part.timeline.filter(t=>ids.includes(t.id)));
+    const data={ids,...context,manualPrompts:notes,source:source.filter(s=>sourceIds.has(s.id))
       .map(({id,action,scene})=>({id,action,scene})),
       shots:visible.map(({id,start,end,body})=>({id,start,end,body}))};
-    return {ids,phase:'导演审校-'+pad(index+1)+'-'+pad(k+1),prompt:instructions+'\n输入数据\n'+JSON.stringify(data)};
+    const rules=notes?instructions+'\n'+manualPromptRule:instructions;
+    return {ids,phase:'导演审校-'+pad(index+1)+'-'+pad(k+1),prompt:rules+'\n输入数据\n'+JSON.stringify(data)};
   });
 }
 
@@ -271,8 +274,11 @@ export function reviewCandidates(window,reply,extra) {
   const {shots,opening,closing,brief,bindings,product,referenceNotes,images,previous,next}=evidence;
   const context=shots.filter((_,i)=>shots.slice(Math.max(0,i-1),i+2).some(t=>ids.includes(t.id)));
   const candidates=proposals.map(p=>({id:idOf(p.id),reason:p.reason.slice(0,550)}));
-  const prompt=verifyInstructions+'\n输入数据\n'+JSON.stringify({ids,candidates,brief,bindings,product,referenceNotes,
-    images,opening,closing,previous,next,shots:context});
+  const notes=evidence.manualPrompts?.map(note=>({...note,ids:note.ids.filter(id=>ids.includes(id))}))
+    .filter(note=>note.ids.length);
+  const rules=notes?.length?verifyInstructions+'\n'+manualPromptRule:verifyInstructions;
+  const prompt=rules+'\n输入数据\n'+JSON.stringify({ids,candidates,brief,bindings,product,referenceNotes,
+    images,opening,closing,previous,next,shots:context,manualPrompts:notes?.length?notes:undefined});
   return {ids,phase:window.phase+'-复核',prompt};
 }
 

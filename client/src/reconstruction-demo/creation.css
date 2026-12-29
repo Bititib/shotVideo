@@ -79,13 +79,20 @@
 .vc-options {min-height:80px;gap:26px;flex-wrap:wrap;padding:15px 0}
 .vc-control>span {color:var(--vc-ink);font-size:13px;white-space:nowrap}
 .vc-control select {max-width:clamp(160px,25vw,330px);font-size:13px;height:39px;padding:0 12px}
-.vc-workspace .vc-advanced {margin-left:auto;font-weight:500;height:39px;color:var(--vc-ink);font-size:13px}
-.vc-workspace .vc-advanced:is(:hover,[aria-expanded=true]) {color:var(--vc-blue)}
+.vc-workspace .vc-advanced {
+  margin-left:auto;font-weight:600;min-height:39px;padding:0 10px;border-radius:8px;
+  color:var(--text);font-size:13px;background:var(--canvas);gap:7px
+}
+.vc-advanced small {font-weight:400;font-variant-numeric:tabular-nums}
+.vc-workspace .vc-advanced:is(:hover,[aria-expanded=true]) {color:var(--vc-blue);background:var(--vc-soft)}
 .vc-advanced[aria-expanded=true] svg:last-child {transform:rotate(180deg)}
 .vc-length,.vc-generation {display:flex;gap:18px;align-items:center;flex-wrap:wrap}
-.vc-length {padding:14px 16px;background:var(--canvas);border-radius:10px;margin-bottom:16px}
+.vc-length {padding:14px 16px;background:var(--canvas);border-radius:10px;margin-bottom:16px;gap:9px 25px}
 .vc-length label,.vc-generation label {display:flex;align-items:center;gap:8px;font-size:13px}
-.vc-length input {width:82px}
+.vc-length label span {display:flex;align-items:center;gap:7px;color:var(--vc-ink)}
+.vc-length input {width:76px;height:38px;text-align:center;font-weight:600;color:var(--text)}
+.vc-length input[aria-invalid=true] {border-color:var(--danger,#b43d27)}
+.vc-length p {flex:1 1 320px;line-height:1.65}
 .vc-production,.vc-director {padding:18px 0;border-top:1px solid var(--border)}
 .vc-workspace h3 {font-weight:620;font-size:16px;margin:0 0 14px}
 .vc-generation {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr))}
@@ -166,11 +173,65 @@
 .vc-workspace .vc-retry {display:flex;align-items:center;gap:12px;justify-content:space-between;margin-top:8px}
 .vc-retry span {white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 .vc-retry button {color:var(--vc-blue);flex-shrink:0}
-.vc-director .ad-auto-audit {margin-top:14px}
+/* The same optional brief and image list are used for a first draft and a later revision. */
+.recon-studio-shell .vc-brief {
+  --brief-muted:color-mix(in srgb,var(--text) 65%,var(--surface));
+  --brief-ink:color-mix(in srgb,var(--primary) 76%,var(--text));
+  display:grid;grid-template-columns:minmax(0,1fr);gap:10px;container:brief / inline-size
+}
+.vc-brief-main {display:grid;grid-template-columns:minmax(0,1fr) minmax(190px,21%);gap:14px;align-items:end}
+.vc-brief-main label span {font-weight:630;font-size:15px}
+.recon-studio-shell .vc-brief :is(label span,summary) small {font-weight:400;padding-left:5px}
+.recon-studio-shell .ad-direction.vc-brief small {line-height:1.6;color:var(--brief-muted)}
+.recon-studio-shell .ad-direction.vc-brief textarea {
+  width:100%;font-size:14px;line-height:1.6;min-height:72px;padding:11px 12px;border-radius:10px;background:var(--surface)
+}
+.recon-studio-shell .vc-brief :is(textarea,input)::placeholder {color:var(--brief-muted);opacity:1}
+.recon-studio-shell .vc-brief button.vc-add-image {
+  height:auto;min-height:72px;flex-direction:column;gap:3px;padding:7px;
+  border-radius:10px;border:1px dashed color-mix(in srgb,var(--primary) 55%,var(--surface));
+  background:color-mix(in srgb,var(--primary) 4%,var(--surface));color:var(--brief-ink)
+}
+.recon-studio-shell .vc-brief button.vc-add-image:enabled:hover {background:color-mix(in srgb,var(--primary) 10%,var(--surface))}
+.vc-add-image span {display:inline-flex;align-items:center;gap:7px;font-size:14px;font-weight:600}
+.vc-reference-list {display:grid;gap:8px;min-width:0}
+.vc-reference-list .vc-reference {
+  display:grid;grid-template-columns:65px minmax(90px,16%) minmax(0,1fr) 36px;
+  gap:8px 12px;align-items:center;min-width:0;padding:10px;border:1px solid var(--border);border-radius:10px
+}
+.vc-reference img {display:block;width:65px;height:65px;object-fit:contain;border-radius:7px;background:var(--canvas)}
+.recon-studio-shell .vc-reference label {color:var(--brief-muted);font-size:12px}
+.recon-studio-shell .vc-reference input {height:38px}
+.recon-studio-shell .vc-reference button {width:36px;height:36px;padding:0;color:var(--brief-muted);border:0}
+.recon-studio-shell .vc-reference button:hover {color:var(--danger,#ba3020);background:var(--canvas)}
+.recon-studio-shell .vc-brief details.vc-manual-tags {border:none;padding:0}
+.vc-brief .vc-manual-tags summary {color:var(--brief-muted);font-size:13px;cursor:pointer;line-height:30px}
+.vc-brief .vc-manual-tags summary:hover {color:var(--brief-ink)}
+.vc-brief .vc-manual-tags label {margin:6px 0}
+.vc-brief .vc-manual-tags[open] {margin-bottom:6px}
+.vc-director .vc-check-script {margin-top:10px}
+.recon-studio-shell .vc-check-script.ad-auto-audit {background:var(--canvas);border:none;gap:3px;padding:12px 14px}
+.recon-studio-shell .vc-check-script.ad-auto-audit small {color:color-mix(in srgb,var(--text) 68%,var(--surface))}
+.vc-director .vc-check-script.ad-auto-audit input[role=switch] {width:36px;height:21px}
+@container brief (max-width:560px) {
+  .vc-brief-main {grid-template-columns:minmax(0,1fr);gap:8px}
+  .recon-studio-shell .vc-brief button.vc-add-image {flex-flow:row wrap;gap:3px 10px;min-height:50px}
+  .vc-reference-list .vc-reference {grid-template-columns:58px minmax(0,1fr) 36px;gap:8px}
+  .vc-reference img {height:58px;width:58px}
+  .vc-reference label:nth-of-type(2) {grid-column:1/-1}
+  .vc-reference button {grid-area:1/3}
+}
 @media (max-width:600px){
   .vc-script .direct-script-actions-mini {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
   .vc-script .direct-script-actions-mini select {grid-column:1/-1;width:100%}
   .vc-script .direct-script-actions-mini button {padding:4px;height:auto;min-height:44px!important}
   .vc-script .direct-script-top :is(input,select),.vc-workspace textarea {font-size:16px}
   .vc-link input {font-size:12.5px}
+  .vc-workspace .vc-advanced {margin:0;min-height:42px}
+  .vc-workspace .vc-length {padding:12px}
+  .vc-workspace .vc-length label {flex-wrap:wrap}
+  .vc-workspace .vc-length input,.recon-studio-shell .ad-direction.vc-brief :is(input,textarea) {font-size:16px}
+  .vc-workspace .vc-length input,.recon-studio-shell .vc-reference-list .vc-reference input {height:44px}
+  .recon-studio-shell .vc-brief button.vc-add-image {min-height:56px}
+  .recon-studio-shell .vc-brief .vc-manual-tags summary {line-height:40px}
 }

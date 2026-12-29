@@ -82,7 +82,7 @@ describe('视频创作工作台完整入口',()=>{
     const {writes}=await staged();
     const player=screen.getByLabelText('原片预览');
     choose('拉片改编精修');
-    fireEvent.change(screen.getByLabelText('导演改编要求'),{target:{value:'保留窗边光影'}});
+    fireEvent.change(screen.getByLabelText('改编要求'),{target:{value:'保留窗边光影'}});
     fireEvent.click(screen.getByRole('switch'));
     fireEvent.click(button('剧本直导'));
     expect(screen.getByText('导入剧本')).toBeTruthy();

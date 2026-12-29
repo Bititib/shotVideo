@@ -3,6 +3,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
+import { PassThrough } from 'node:stream';
+import JSZip from 'jszip';
 import { autoEnqueue, installDelivery, uploadOnce } from '../server/reconstruction-demo/delivery-api.mjs';
 import { createStore, directorSettings } from '../server/reconstruction-demo/store.mjs';
 import { createWorker } from '../server/reconstruction-demo/worker.mjs';
@@ -38,6 +40,72 @@ beforeEach(async () => {
 afterEach(async()=>{
   db.sql.close();
   await fs.rm(dir,{recursive:true,force:true});
+});
+
+describe('per-source-shot prompt revisions',()=>{
+  function routes(){
+    const handlers=new Map<string,Function>();
+    const router={get:(url:string,fn:Function)=>handlers.set('GET '+url,fn),
+      post:(url:string,fn:Function)=>handlers.set('POST '+url,fn)};
+    const worker={tick:vi.fn()};
+    installDelivery(router,'',db,(fn:Function)=>fn,noop,{worker,authorizeModel:noop});
+    const base='/projects/:id/delivery';
+    const post=async (body:any)=>{
+      const res={json:vi.fn()};
+      await handlers.get('POST '+base)!({params:{id},body},res);
+      return res.json.mock.calls[0][0];
+    };
+    const archive=async(version:number)=>{
+      const output=Object.assign(new PassThrough(),{attachment:noop});
+      const chunks:Buffer[]=[];
+      output.on('data',b=>chunks.push(b));
+      await handlers.get('GET '+base+'/archive')!({params:{id},query:{version}},output);
+      return JSZip.loadAsync(Buffer.concat(chunks));
+    };
+    return {post,archive,worker};
+  }
+  const edit={version:1,action:'shotPrompt',index:0,id:'01',text:' 50mm 中景。\n转身时跟焦。  '};
+  it('versions only the selected source shot, clears and restores its prompt, and exports a separate text file',async()=>{
+    const {post,archive,worker}=routes();
+    doc.audit={review:1,clips:2};
+    doc.parts[0].directorReview={changes:[],flags:[{id:'01',reason:'光位待核'}]};
+    doc.sourceEvidence={shots:structuredClone(doc.shots)};
+    const original=JSON.parse(JSON.stringify(doc));
+    db.sql.prepare('UPDATE delivery_versions SET body=? WHERE project=?').run(JSON.stringify(original),id);
+    // Neither the source video nor the media checkpoint exists in this fixture.
+    const saved=await post(edit);
+    const shots=structuredClone(original.shots);
+    shots[0].manualPrompt=edit.text.trim();
+    expect(saved).toEqual({...original,version:2,shots});
+    const cleared=await post({...edit,version:2,text:' \n '});
+    expect(cleared).toEqual({...original,version:3});
+    expect(await post({action:'restore',version:3,restoreVersion:2})).toEqual({...saved,version:4});
+    expect(await post({action:'restore',version:4,restoreVersion:1})).toEqual({...original,version:5});
+    expect(worker.tick).not.toHaveBeenCalled();
+    expect(db.project(id).taskCount).toBe(0);
+    const folder=path.join(dir,id,'delivery');
+    await fs.mkdir(folder);
+    for(const part of doc.parts)await fs.writeFile(path.join(folder,'clip-'+part.firstFrame+'-'+part.endFrame+'.mp4'),'clip');
+    const zip=await archive(2);
+    expect((await zip.file('manual-prompts/S01.txt')!.async('string')).trim()).toBe(edit.text.trim());
+    expect(zip.file('manual-prompts/S02.txt')).toBeNull();
+    expect((await zip.file('Part01.txt')!.async('string')).trim()).toBe(original.parts[0].text);
+    expect(JSON.parse(await zip.file('shots.json')!.async('string'))).toEqual(shots);
+    expect((await archive(3)).file('manual-prompts/S01.txt')).toBeNull();
+  });
+  it('rejects wrong segments, locked or unknown shots, invalid text and stale or concurrent edits',async()=>{
+    const {post}=routes();
+    for(const fields of [{index:1,id:'02'},{id:'02'},{id:'01a'},{id:1},{index:-1},
+        {text:42},{text:null},{text:'字'.repeat(20001)}]){
+      await expect(post({...edit,...fields})).rejects.toMatchObject({status:422});
+    }
+    const first=post({...edit,text:'字'.repeat(20000)});
+    const duplicate=post(edit);
+    await expect(duplicate).rejects.toMatchObject({status:409});
+    expect((await first).shots[0].manualPrompt).toHaveLength(20000);
+    await expect(post(edit)).rejects.toMatchObject({status:409});
+    expect(db.sql.prepare('SELECT COUNT(*) AS n FROM delivery_versions WHERE project=?').get(id).n).toBe(2);
+  });
 });
 
 describe('director task queue',()=>{

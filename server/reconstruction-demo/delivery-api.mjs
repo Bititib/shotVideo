@@ -80,6 +80,17 @@ function editable(value,limit) {
 async function revise(doc, change, file, dir) {
   const i=change.index, p=doc.parts[i];
   if (!Number.isInteger(i) || !p) throw bad('片段不存在');
+  if (change.action==='shotPrompt') {
+    if (p.locked) throw bad('第 '+(i+1)+' 段已锁定，请先解锁');
+    // One prompt belongs to the source shot, even if its director timeline
+    // has several generated takes. Do not rebuild the part or its media.
+    const shot=doc.shots.slice(p.first-1,p.last).find(s=>s.id===change.id);
+    if (!shot) throw bad('当前段没有这条原片镜头');
+    const text=editable(change.text,20000);
+    if (text) shot.manualPrompt=text;
+    else delete shot.manualPrompt;
+    return;
+  }
   if (change.action==='text') {
     const text=editable(change.text,100000);
     if (!text) throw bad('请保留本段正文');
@@ -190,7 +201,7 @@ export function installDelivery(router, prefix, store, wrap, authorize, {worker,
       const doc=req.body.action==='restore' ? current(store,id,Number(req.body.restoreVersion)) : before;
       if (req.body.action!=='restore') await revise(doc,req.body,file,dir);
       doc.version=originalVersion+1;
-      if (doc.audit) {
+      if (doc.audit && req.body.action!=='shotPrompt' && req.body.action!=='restore') {
         doc.audit.clips=doc.parts.filter(p=>p.check).length;
         doc.audit.review=doc.parts.filter(p=>p.risks.length||p.errors.length).length;
       }
@@ -231,6 +242,11 @@ export function installDelivery(router, prefix, store, wrap, authorize, {worker,
       const name=index[i].name;
       zip.file(name+'.mp4',createReadStream(path.join(dir,clipName(p))));
       zip.file(name+'.txt','\uFEFF'+p.text);
+    }
+    for (const [i,shot] of doc.shots.entries()) {
+      if (!shot.manualPrompt) continue;
+      const id=/^\d+[a-z]?$/.test(shot.id) ? shot.id : pad(i+1);
+      zip.file('manual-prompts/S'+id+'.txt','\uFEFF'+shot.manualPrompt);
     }
     for (const [name,data] of Object.entries({index,shots:doc.shots,dialogue:doc.lines,segments:{format:'automatic-delivery-v1',project:id,...doc}})) {
       zip.file(name+'.json',JSON.stringify(data,null,2));

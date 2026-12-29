@@ -8,6 +8,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Check,
+  ChevronDown,
   Clapperboard,
   Download,
   Edit3,
@@ -33,6 +34,7 @@ import './style.css';
 import { Delivery } from './Delivery';
 import { AutoDelivery } from './AutoDelivery';
 import { CreationDesk, type Launch, type Staging } from './CreationDesk';
+import './review.css';
 
 type AnalysisConfiguration = { selected: { mode: string; channelId?: number; model?: string }; notice?: string };
 type Asset = { id: string; status: string; confirmed: boolean; file: string | null; error?: string; input: Record<string, any>; created?: string };
@@ -1248,25 +1250,8 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
     },
   ];
 
-  return (
-    <div className={'studio-shell recon-studio-shell'+(creating?' vc-home':'')+(hasAuto && showScript && scriptViewMode==='delivery' && !manualDelivery?' ad-review':'')}>
-      {/* Minimal Modern Top Navigation */}
-      <header className="studio-topbar">
-        <div className="topbar-left">
-          <Link to={embedded ? (phone ? '/' : '/app') : root} className="brand-link">
-            <img src="/brand/lingxu-mascot.webp?v=4" alt="" />
-            <strong>灵序 AI</strong>
-          </Link>
-          <span className="brand-divider" style={{ margin: '0 6px' }}>/</span>
-          <Link to={root} className="brand-feature"><Clapperboard size={15} /> 视频创作</Link>
-        </div>
-
-        <div className="topbar-right">
-          {embedded && (
-            <Link to={phone?'/':'/app'} className="ghost-btn">
-              {phone?'返回首页':'返回工作台'}
-            </Link>
-          )}
+  const reviewing = hasAuto && currentStepSlug==='script' && scriptViewMode==='delivery' && !manualDelivery;
+  const productionActions = <>
           {id && plan && !filmReady && (
             <button
               type="button"
@@ -1290,6 +1275,47 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
               {filmReady ? '重新合成' : '合成成片'}
             </button>
           )}
+  </>;
+  return (
+    <div className={'studio-shell recon-studio-shell'+(creating?' vc-home':'')+(reviewing?' ad-review':'')}>
+      {/* Minimal Modern Top Navigation */}
+      <header className="studio-topbar">
+        <div className="topbar-left">
+          <Link to={embedded ? (phone ? '/' : '/app') : root} className="brand-link">
+            <img src="/brand/lingxu-mascot.webp?v=4" alt="" />
+            <strong>灵序 AI</strong>
+          </Link>
+          <span className="brand-divider" style={{ margin: '0 6px' }}>/</span>
+          <Link to={root} className="brand-feature"><Clapperboard size={15} /> 视频创作</Link>
+        </div>
+
+        <div className="topbar-right">
+          {embedded && (
+            <Link to={phone?'/':'/app'} className="ghost-btn">
+              {phone?'返回首页':'返回工作台'}
+            </Link>
+          )}
+          {reviewing && id ? (
+            <details className="review-tools"
+              onKeyDown={e=>{if(e.key==='Escape'){e.currentTarget.open=false;e.currentTarget.querySelector('summary')?.focus();}}}
+              onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))e.currentTarget.open=false;}}>
+              <summary className="ghost-btn"><Layers/>创作工具<ChevronDown/></summary>
+              <div onClick={e=>{if((e.target as HTMLElement).closest('button'))e.currentTarget.closest('details')!.open=false;}}>
+                <strong>剧本与分段</strong>
+                <button onClick={()=>setScriptViewMode('screenplay')}>纯文本剧本</button>
+                <button onClick={()=>setScriptViewMode('table')}>分镜脚本表</button>
+                <button onClick={()=>setManualDelivery(true)}>手动分段与旧进度</button>
+                <button onClick={()=>{setScriptViewMode('screenplay');setRewritePanelOpen(true);}}>剧情与卖点二创</button>
+                <strong>继续制作</strong>
+                {navSteps.slice(2).map(step=><button key={step.num} disabled={!step.enabled}
+                  onClick={()=>step.num===3 && scriptDirty?void handleSaveScript(true):jumpToStep(step.num)}>
+                  {step.num===3 && scriptDirty?'保存剧本并进入画风与主体':step.title}
+                </button>)}
+                <button onClick={()=>navigate(projectUrl(id,'overview'))}>单页全览</button>
+                {productionActions}
+              </div>
+            </details>
+          ) : productionActions}
           {id && !creating && (
             <Link to={root} className="ghost-btn">
               <ArrowLeft size={13} /> 新建
@@ -1309,7 +1335,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
       </header>
 
       {/* 6-Step Commercial Workflow Navigation */}
-      {!creating && <nav className="workflow-stepper" aria-label="创作步骤导航">
+      {!creating && !reviewing && project?.id===id && <nav className="workflow-stepper" aria-label="创作步骤导航">
         <div className="workflow-stepper-inner">
           {navSteps.map((step, idx) => {
             const slugByStep: Record<number, StepSlug> = { 2: 'script', 3: 'characters', 4: 'frames', 5: 'videos', 6: 'film' };
@@ -1534,7 +1560,9 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
         {/* ================================================================ */}
         {id && !creating && !plan && (
           <section className="bento-card loading-state-card">
-            {project?.analysis && ['needs_review','result_error'].includes(project.analysis.status) ? (
+            {project?.id!==id ? (
+              <div role="status"><Loader2 className="spin"/> 正在读取项目…</div>
+            ) : project.analysis && ['needs_review','result_error'].includes(project.analysis.status) ? (
               <div><h2>{project.analysis.status==='result_error'?'分镜结果未通过校验':'原任务待核实'}</h2><p>{project.analysis.error}</p><p>保留原有任务和已完成步骤，未重新提交。</p></div>
             ) : project?.analysis?.status === 'failed' && project.analysis.input.automatic ? (
               <div><h2>自动拉片中断</h2><p>{project.analysis.error}</p>
@@ -1796,13 +1824,13 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                     <Sparkles size={12} /> {rewritePanelOpen ? '收起二创面板' : '按产品卖点 & 剧情走线二创'}
                   </button>
                   <button type="button" className="btn-mini" onClick={() => jumpToStep(3)}>
-                    锁定 {plan.characters.length} 个主体 <ArrowRight size={12} />
+                    {plan.characters.length?`锁定 ${plan.characters.length} 个主体`:'设置画风与主体'} <ArrowRight size={12} />
                   </button>
                 </div>
               </div>
 
               {/* Structured Product Selling Points & Storyline Rewrite Workbench (Collapsible) */}
-              {rewritePanelOpen && (
+              {rewritePanelOpen && !reviewing && (
               <div className="script-rewrite-card">
                 <div className="script-rewrite-card-head">
                   <div className="script-rewrite-card-title">
@@ -1945,7 +1973,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
 
               {/* Unified Document Card (Toolbar + Plain Text or Table) */}
               <div className="plain-script-doc">
-                <div className="plain-script-toolbar">
+                {!reviewing && <div className="plain-script-toolbar">
                   <div className="plain-script-toolbar-left">
                     <div className="gen-seg-control" aria-label="剧本视图切换">
                       <button
@@ -1970,7 +1998,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                         aria-pressed={scriptViewMode === 'delivery'}
                         onClick={() => setScriptViewMode('delivery')}
                       >
-                        分段交付
+                        {hasAuto?(manualDelivery?'手动分段':'分镜工作台'):'分段交付'}
                       </button>
                     </div>
                     <span className="plain-script-meta">
@@ -1982,7 +2010,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                     {!scriptDirty && scriptSavedNotice && <span className="script-status-tag is-saved"><Check size={11} /> 已保存</span>}
                   </div>
                   {scriptViewMode === 'delivery' && hasAuto && <button type="button" className="btn-mini"
-                    onClick={()=>setManualDelivery(v=>!v)}>{manualDelivery?'返回自动交付':'手动分段与旧进度'}</button>}
+                    onClick={()=>setManualDelivery(v=>!v)}>{manualDelivery?'返回分镜工作台':'手动分段与旧进度'}</button>}
                   {scriptViewMode !== 'delivery' && <div className="plain-script-actions">
                     <button
                       type="button"
@@ -2032,7 +2060,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                       <Save size={12} /> 保存剧本
                     </button>
                   </div>}
-                </div>
+                </div>}
 
                 {scriptViewMode === 'delivery' ? (
                   hasAuto && !manualDelivery ? <React.Fragment key={project.id}>
@@ -2203,7 +2231,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                 )}
               </div>
 
-              {!isOverview && (
+              {!isOverview && !reviewing && (
                 <div className="step-footer-bar">
                   <button type="button" className="btn-secondary" onClick={() => jumpToStep(1)}>
                     <ArrowLeft size={14} /> 返回导入原片

@@ -56,7 +56,7 @@ describe('视频创作工作台',()=>{
     expect(button('开始拉片分析').disabled).toBe(false);
     choose('拉片改编精修');
     expect(button('开始改编精修').disabled).toBe(true);
-    fireEvent.change(screen.getByLabelText('导演改编要求'),{target:{value:'保留中文对白'}});
+    fireEvent.change(screen.getByLabelText('改编要求'),{target:{value:'保留中文对白'}});
     rerender(panel(true,true));
     expect(screen.queryByRole('radiogroup',{name:'创作方式'})).toBeNull();
     rerender(panel(true));
@@ -66,7 +66,7 @@ describe('视频创作工作台',()=>{
     fireEvent.click(screen.getByRole('checkbox'));
     choose('全自动复刻');
     expect(button('开始全自动复刻').disabled).toBe(true);
-    expect(screen.queryByLabelText('导演改编要求')).toBeNull();
+    expect(screen.queryByLabelText('改编要求')).toBeNull();
     choose('仅拉片分析');
     expect(desk.stage).toHaveBeenCalledTimes(1);
     expect(desk.launch).not.toHaveBeenCalled();
@@ -81,7 +81,7 @@ describe('视频创作工作台',()=>{
     const desk={...props(),embedded:true,source};
     const {rerender}=render(<CreationDesk {...desk} productionReady={false}/>);
     choose('拉片改编精修');
-    fireEvent.change(screen.getByLabelText('导演改编要求'),{target:{value:'保留中文对白'}});
+    fireEvent.change(screen.getByLabelText('改编要求'),{target:{value:'保留中文对白'}});
     fireEvent.click(screen.getByRole('switch'));
     choose('全自动复刻');
     expect(button('开始全自动复刻').disabled).toBe(true);
@@ -99,15 +99,21 @@ describe('视频创作工作台',()=>{
   it('原声语言和参考段长跨流程共用，导演稿上限仅用于改编，更换原片前不能沿用旧确认',()=>{
     const desk=props();
     const {rerender}=render(<CreationDesk {...desk} source={source} initialMode="adapt"/>);
-    fireEvent.click(button('分段设置'));
+    const control=screen.getByRole('button',{name:/智能分段.*每段约 30 秒/});
+    expect(control.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('spinbutton')).toBeNull();
+    fireEvent.click(control);
+    expect(screen.getByText(/不会删减或加速原片。时长上限只影响导演稿/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText('原声语言'),{target:{value:'en'}});
-    fireEvent.change(screen.getByLabelText('参考段长（秒）'),{target:{value:'23'}});
-    fireEvent.change(screen.getByLabelText('生成上限（秒）'),{target:{value:'15'}});
+    fireEvent.change(screen.getByLabelText('每段约多少秒'),{target:{value:'23'}});
+    fireEvent.change(screen.getByLabelText('单段导演稿最长多少秒'),{target:{value:'15'}});
+    fireEvent.click(control);
+    expect(screen.getByText('每段约 23 秒')).toBeTruthy();
     fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.click(button('开始改编精修'));
     expect(desk.launch.mock.calls[0][0]).toMatchObject({workflow:'adapt',language:'en',goal:23,limit:15});
     choose('仅拉片分析');
-    expect(screen.queryByLabelText('生成上限（秒）')).toBeNull();
+    expect(screen.queryByLabelText('单段导演稿最长多少秒')).toBeNull();
     fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.click(button('更换原片'));
     expect(button('开始拉片分析').disabled).toBe(true);

@@ -1,5 +1,6 @@
 import { describe,expect,it,vi } from 'vitest';
 import { applyRewrites, directPart, batchTimeline } from '../server/reconstruction-demo/director.mjs';
+import { auditPart } from '../server/reconstruction-demo/director-audit.mjs';
 import { completeRows, remainingShots } from '../server/reconstruction-demo/director-rewrite.mjs';
 import { checkPart } from '../server/reconstruction-demo/story.mjs';
 
@@ -35,6 +36,76 @@ function mixedScript() {
 const newRows=(batch:any[])=>reply(batch).shots.map(row=>row.id==='04'?{...row,beats:[
   {end:10,action:'抬头'},{end:11.5,action:'跨过台阶'},{end:13,action:'脚跟站稳'},
 ]}:row);
+
+describe('manual per-source shot direction',()=>{
+  it('scopes the user note to the requested takes, preserves evidence and bounds long notes without new requests',async()=>{
+    const {a,part}=mixedScript();
+    Object.assign(a.shots[0],{manualPrompt:'  将车门换成木门  '});
+    Object.assign(a.shots[1],{manualPrompt:'  '});
+    Object.assign(a.shots[3],{manualPrompt:'远'.repeat(1999)+'🎬'+'景'.repeat(17999)});
+    const adjacent={...a.shots[2],manualPrompt:'邻段专属指令'};
+    a.shots.unshift({...adjacent,id:'00'});
+    a.shots.push({...adjacent,id:'05'});
+    part.first++;part.last++;
+    const before=structuredClone(a);
+    const ask=vi.fn(async(_phase:string,prompt:string)=>{
+      const data=JSON.parse(prompt.split('\n输入数据\n').at(-1)!);
+      expect(prompt).not.toContain('邻段专属指令');
+      expect(data.source.map((s:any)=>s.action)).toEqual(a.shots.slice(1,-1).map(s=>s.action));
+      expect(data.source.every((s:any)=>!('manualPrompt' in s))).toBe(true);
+      expect(data.dialogue).toEqual(a.lines);
+      expect(data.brief).toBe('保留门框');
+      if(data.batch[0].id==='01a'){
+        expect(data.manualPrompts).toEqual([{sourceId:'01',ids:['01a','01b'],text:'将车门换成木门'}]);
+        expect(prompt.match(/将车门换成木门/g)).toHaveLength(1);
+        expect(prompt).not.toContain('远远远');
+      }else{
+        expect(data.manualPrompts).toEqual([{sourceId:'04',ids:['04'],text:'远'.repeat(1999),truncated:true}]);
+        expect(prompt).not.toContain('将车门换成木门');
+      }
+      return {...reply(data.batch),shots:newRows(data.batch)};
+    });
+    const result=await directPart(a,part,1,settings,{strategy:'compose',brief:'保留门框'},ask,undefined,'',2);
+    expect(ask).toHaveBeenCalledTimes(2);
+    expect(a).toEqual(before);
+    expect(result.errors).toEqual([]);
+    expect(result.text).not.toContain('将车门换成木门');
+  });
+
+  it('does not send manual notes for completed takes when finishing a partial draft',async()=>{
+    const {a,part}=mixedScript();
+    Object.assign(a.shots[0],{manualPrompt:'加上门把手特写'});
+    Object.assign(a.shots[2],{manualPrompt:'已完成镜头的要求'});
+    const ask=vi.fn(async(_phase:string,prompt:string)=>{
+      const data=JSON.parse(prompt.split('\n输入数据\n').at(-1)!);
+      expect(prompt).not.toContain('已完成镜头的要求');
+      expect(data.manualPrompts).toEqual([{sourceId:'01',ids:['01b'],text:'加上门把手特写'}]);
+      return {shots:newRows(data.batch)};
+    });
+    const result=await directPart(a,part,0,settings,{strategy:'remaining'},ask);
+    expect(result.errors).toEqual([]);
+    expect(ask).toHaveBeenCalledTimes(1);
+  });
+
+  it('limits second-pass verification to the flagged take, even when other takes share the source or appear as context',async()=>{
+    const {a,part}=mixedScript();
+    Object.assign(a.shots[0],{manualPrompt:'突出门框反光'});
+    Object.assign(a.shots[1],{manualPrompt:'只给下一镜的要求'});
+    const ask=vi.fn(async(phase:string,prompt:string)=>{
+      const data=JSON.parse(prompt.split('\n输入数据\n').at(-1)!);
+      if(phase.endsWith('复核')){
+        expect(data.manualPrompts).toEqual([{sourceId:'01',ids:['01b'],text:'突出门框反光'}]);
+        expect(prompt).not.toContain('只给下一镜的要求');
+        return {checked:data.ids,issues:[]};
+      }
+      expect(data.manualPrompts).toHaveLength(2);
+      return {checked:data.ids,issues:[{id:'01b',reason:'核对门框的反光方向'}]};
+    });
+    const result=await auditPart({...a,parts:[part]},part,0,{},ask);
+    expect(ask).toHaveBeenCalledTimes(2);
+    expect(result.text).toBe(part.text);
+  });
+});
 
 describe('compose only remaining director shots',()=>{
   it('rewrites only local, pending and original takes and keeps the other blocks byte-for-byte',async()=>{
@@ -228,12 +299,22 @@ describe('director screenplay',()=>{
   it('lets a user keep a saved draft or explicitly compose a fresh script',async()=>{
     const {a,p}=script();
     const text='@图1 乘客\n0-3 | S01 车门背面\n甲 “The last stop.”\n3-6 | S02 站台';
-    const ask=vi.fn(async()=>({shots:[{id:'01',sound:'车门撞击声'},{id:'02',description:'焦点沿栏杆后移'}]}));
+    Object.assign(a.shots[0],{manualPrompt:'留意车门声音'});
+    const ask=vi.fn(async(_phase:string,prompt:string)=>{
+      const data=JSON.parse(prompt.split('\n输入数据\n').at(-1)!);
+      expect(data.guide).toBe(text);
+      expect(data.manualPrompts).toEqual([{sourceId:'01',ids:['01'],text:'留意车门声音'}]);
+      return {shots:[{id:'01',sound:'车门撞击声'},{id:'02',description:'焦点沿栏杆后移'}]};
+    });
     const saved=await directPart(a,{...p,text},0,settings,{strategy:'supplement'},ask);
     expect(saved.directorGuide.text).toBe(text);
     expect(saved.text).toContain('车门撞击声');
     expect(saved.text).toContain('车门背面');
-    const fresh=await directPart(a,saved,0,settings,{strategy:'compose'},async()=>reply(p.timeline));
+    Object.assign(a.shots[0],{manualPrompt:''});
+    const fresh=await directPart(a,saved,0,settings,{strategy:'compose'},async(_phase:string,prompt:string)=>{
+      expect(prompt).not.toMatch(/manualPrompt|留意车门声音/);
+      return reply(p.timeline);
+    });
     expect(fresh.directorGuide).toBeUndefined();
     expect(fresh.text).not.toContain('车门背面');
     expect(fresh.text).toContain(camera);

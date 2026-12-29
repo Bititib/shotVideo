@@ -33,6 +33,155 @@ afterEach(()=>{
 });
 
 describe('仅拉片分析的交付视图',()=>{
+  it('逐镜输入、切换、保留未保存内容和单镜保存，刷新后沿用项目版本，清除后恢复分析原文',async()=>{
+    const data=sample();
+    Object.assign(data.shots[0],{videoPrompt:'原始车门动作'});
+    let current=data;
+    const changes:any[]=[];
+    const api=vi.fn(async(url:string,body?:any)=>{
+      if(url!==endpoint)return {status:'idle'};
+      if(body){
+        changes.push(body);
+        current={...current,version:current.version+1,shots:current.shots.map(s=>
+          s.id===body.id?{...s,manualPrompt:body.text||undefined}:s)};
+      }
+      return current;
+    });
+    const mount=()=>render(<AutoDelivery id="solo" api={api as any} models={models}/>);
+    const view=mount();
+    const editor=(id:string)=>screen.getByLabelText('S'+id+' 镜头提示词') as HTMLTextAreaElement;
+    const original=await screen.findByLabelText('S01 镜头提示词');
+    expect(editor('01').value).toBe('原始车门动作');
+    fireEvent.change(original,{target:{value:'先开门，再下车'}});
+    fireEvent.click(button('选择镜头 S02'));
+    expect(editor('02').value).toContain('远景');
+    fireEvent.change(editor('02'),{target:{value:'街角全景'}});
+    expect(button('继续改编精修').disabled).toBe(true);
+    expect(button('导出本镜提示词').disabled).toBe(false);
+    fireEvent.keyDown(editor('02'),{key:'s',ctrlKey:true});
+    await screen.findByText(/S02 已保存/);
+    expect(editor('02').value).toBe('街角全景');
+    expect(changes).toEqual([{action:'shotPrompt',index:0,version:1,id:'02',text:'街角全景'}]);
+    view.unmount();mount();
+    await screen.findByLabelText('S01 镜头提示词');
+    expect(editor('01').value).toBe('先开门，再下车');
+    fireEvent.click(button('保存本镜'));
+    await screen.findByText(/S01 已保存/);
+    expect(button('继续改编精修').disabled).toBe(false);
+    fireEvent.click(button('恢复原文'));
+    expect(editor('01').value).toBe('原始车门动作');
+    fireEvent.click(button('保存本镜'));
+    await screen.findByText(/S01 已恢复/);
+    expect(changes[2]).toEqual({action:'shotPrompt',index:0,version:3,id:'01',text:''});
+    fireEvent.click(button('选择镜头 S02'));
+    expect(editor('02').value).toBe('街角全景');
+    expect(api.mock.calls.filter(([url,body])=>url!==endpoint&&body)).toHaveLength(0);
+  });
+
+  it('直达分镜使用同一原镜的最新拆镜正文，保存失败保留手改稿，可撤销',async()=>{
+    const data=sample(2,'adapt');
+    Object.assign(data.parts[0],{
+      timeline:[{id:'01'},{id:'02a',sourceId:'02'},{id:'02b',sourceId:'02'}],
+      text:'0–4｜S01 开车门\n4–5｜S02a 最新正文甲\n5–6｜S02b 最新正文乙',
+      writing:{shots:[{id:'02a',description:'旧版'}]},
+    });
+    window.history.replaceState(null,'','/script?view=delivery&part=1&tab=shots&shot=02');
+    const api=vi.fn(async(url:string,body?:any)=>{
+      if(body)throw new Error('进度已更新');
+      return url===endpoint?data:{status:'idle'};
+    });
+    render(<AutoDelivery id="solo" api={api as any} models={models}/>);
+    const editor=await screen.findByLabelText('S02 镜头提示词') as HTMLTextAreaElement;
+    expect(editor.value).toContain('最新正文甲');
+    expect(editor.value).toContain('最新正文乙');
+    expect(editor.value).not.toMatch(/开车门|旧版/);
+    fireEvent.change(editor,{target:{value:'手改稿'}});
+    fireEvent.click(button('保存本镜'));
+    await screen.findByText('进度已更新');
+    expect(editor.value).toBe('手改稿');
+    fireEvent.click(button('撤销修改'));
+    expect(editor.value).toContain('最新正文甲');
+    expect(button('保存本镜').disabled).toBe(true);
+  });
+
+  it('本机单段仅展示实有信息，卡片、播放器和时间轴同步定位并循环当前镜头',async()=>{
+    const data=sample();
+    data.mode='local';
+    data.characters=[]; data.lines=[]; data.summary='';
+    data.shots=data.shots.map(({id,start,end})=>({
+      id,start,end,title:'镜头 S'+id,characters:[],camera:'auto',
+      action:'按原片 '+start+'–'+end+' 秒的构图与动作复现，具体动作待核。',
+    }));
+    data.parts=[{...data.parts[0],title:'镜头 S01',last:3,end:12}];
+    const api=vi.fn(async(url:string)=>url===endpoint?data:{status:'idle'});
+    vi.spyOn(HTMLMediaElement.prototype,'play').mockResolvedValue(undefined);
+    render(<AutoDelivery id="solo" api={api as any} models={models}/>);
+    await screen.findByText(/本机仅检测到镜头切换/);
+    expect(screen.queryByRole('navigation',{name:'剧情段'})).toBeNull();
+    expect(screen.queryByText(/具体动作待核/)).toBeNull();
+    expect(screen.queryByRole('button',{name:'人物'})).toBeNull();
+    expect(screen.queryByRole('button',{name:'逐句对白'})).toBeNull();
+    expect(within(screen.getByRole('complementary',{name:'分镜列表'})).getAllByRole('button',{name:/选择镜头/})).toHaveLength(3);
+    expect((screen.getByLabelText('S01 镜头提示词') as HTMLTextAreaElement).value).toBe('');
+    const player=screen.getByLabelText('已生成的原速片段') as HTMLVideoElement;
+    Object.defineProperty(player,'paused',{value:false});
+    expect(button('上一镜').disabled).toBe(true);
+    fireEvent.click(button('下一镜'));
+    expect(player.currentTime).toBe(4);
+    expect(button('定位 S02').getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(button('单镜循环'));
+    player.currentTime=6.03;
+    fireEvent.timeUpdate(player);
+    expect(player.currentTime).toBe(4);
+    fireEvent.click(button('单镜循环'));
+    player.currentTime=6.01;
+    fireEvent.timeUpdate(player);
+    expect(button('播放 S03 对应原片').getAttribute('aria-pressed')).toBe('true');
+    expect(button('下一镜').disabled).toBe(true);
+    fireEvent.click(button('定位 S01'));
+    expect(player.currentTime).toBe(0);
+    fireEvent.click(button('继续改编精修'));
+    expect(screen.getByText(/不会重新识别原片画面/)).toBeTruthy();
+    expect(api.mock.calls.filter(c=>c.length>1)).toHaveLength(0);
+  });
+
+  it('审校对照自动定位到拆分镜的原始画面，保持暂停',async()=>{
+    const data=sample(3,'adapt');
+    Object.assign(data.parts[0],{
+      timeline:[{id:'01'},{id:'02a',sourceId:'02'}],
+      directorReview:{baseVersion:2,checkedIds:['01','02a'],unreviewedIds:[],flags:[],
+        changes:[{id:'02a',category:'光影',reason:'方向',before:'逆光',after:'侧光'}]},
+    });
+    window.history.replaceState(null,'','/script?view=delivery&tab=audit');
+    const play=vi.spyOn(HTMLMediaElement.prototype,'play').mockResolvedValue(undefined);
+    const api=vi.fn(async(url:string)=>url===endpoint?data:{status:'idle'});
+    render(<AutoDelivery id="solo" api={api as any} models={models}/>);
+    await screen.findByRole('article',{name:'S02a 审校记录'});
+    expect((screen.getByLabelText('已生成的原速片段') as HTMLVideoElement).currentTime).toBe(4);
+    expect(play).not.toHaveBeenCalled();
+    expect(api.mock.calls.filter(c=>c.length>1)).toHaveLength(0);
+  });
+
+  it('导演稿可直接打开原片分镜，跨段仍能看原片并按片段起点播放',async()=>{
+    window.history.replaceState(null,'','/script?view=delivery&part=1&tab=shots');
+    const api=vi.fn(async(url:string)=>url===endpoint?sample(2,'adapt'):{status:'idle'});
+    vi.spyOn(HTMLMediaElement.prototype,'play').mockResolvedValue(undefined);
+    render(<AutoDelivery id="solo" api={api as any} models={models}/>);
+    await screen.findByRole('article',{name:'S01 分镜记录'});
+    fireEvent.click(button('单镜循环'));
+    fireEvent.click(button('下一段'));
+    expect(button('单镜循环').getAttribute('aria-pressed')).toBe('false');
+    expect(button('分镜速览').getAttribute('aria-pressed')).toBe('true');
+    expect(window.location.search).toContain('part=2');
+    expect(window.location.search).toContain('tab=shots');
+    fireEvent.click(button('播放 S03 对应原片'));
+    expect((screen.getByLabelText('已生成的原速片段') as HTMLVideoElement).currentTime).toBe(0);
+    fireEvent.click(button('提示词'));
+    expect(window.location.search).not.toContain('tab=shots');
+    expect(screen.getByDisplayValue('新导演稿')).toBeTruthy();
+    expect(api.mock.calls.filter(c=>c.length>1)).toHaveLength(0);
+  });
+
   it('直接展示分镜、人物和原片对白，跨镜对白不重列，切到下一段能查看续句并按原片时间定位',async()=>{
     window.history.replaceState(null,'','/script?view=delivery&tab=audit');
     const play=vi.spyOn(HTMLMediaElement.prototype,'play').mockResolvedValue(undefined);

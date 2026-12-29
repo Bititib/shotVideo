@@ -44,7 +44,7 @@ describe('导演稿输入和交付',()=>{
     fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.click(toggle);
     expect(button('开始改编精修').disabled).toBe(true);
-    expect(screen.getByText(/仅当该批发现具体问题时，再调用一次模型复核冲突/)).toBeTruthy();
+    expect(screen.getByText(/每批审校调用 1 次模型，发现问题时再复核 1 次，按次计费/)).toBeTruthy();
     fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.click(button('开始改编精修'));
     expect(submit.mock.calls[0][0].workflow).toBe('adapt');
@@ -68,7 +68,7 @@ describe('导演稿输入和交付',()=>{
     fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.change(screen.getByLabelText('编写方式'),{target:{value:'audit'}});
     expect(screen.queryByRole('switch')).toBeNull();
-    expect(screen.getByText(/仅当该批发现具体问题时，再调用一次模型复核冲突/)).toBeTruthy();
+    expect(screen.getByText(/每批审校调用 1 次模型，发现问题时再复核 1 次，按次计费/)).toBeTruthy();
     expect(button('审校本段').disabled).toBe(true);
     fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.click(button('审校本段'));
@@ -247,16 +247,34 @@ describe('导演稿输入和交付',()=>{
     expect(api.mock.calls.filter(call=>call.length>1)).toHaveLength(0);
   });
 
+  it('只填文字标签也能改编，重新收起说明不会清空已填内容',()=>{
+    const submit=vi.fn();
+    adapt(submit);
+    const toggle=screen.getByText('手动补充素材标签');
+    expect(toggle.closest('details')?.open).toBe(false);
+    expect(button('添加参考图')).toBeTruthy();
+    fireEvent.click(toggle);
+    fireEvent.change(screen.getByLabelText('素材绑定说明'),{target:{value:'@主角 红色外套'}});
+    fireEvent.click(toggle);
+    expect(toggle.closest('details')?.open).toBe(false);
+    expect(toggle.textContent).toContain('已填写');
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(button('开始改编精修'));
+    expect(JSON.parse(submit.mock.calls[0][0].director)).toEqual({brief:'',bindings:'@主角 红色外套',images:[]});
+  });
+
   it('压缩多张参考图并校验标签，在确认前不上传，大字段分块',async()=>{
     vi.mocked(normalizeImageFile).mockResolvedValue({dataUrl} as any);
     const submit=vi.fn();
     adapt(submit);
     fireEvent.click(screen.getByRole('checkbox'));
-    fireEvent.click(screen.getByText('导演改编与参考图'));
-    fireEvent.change(screen.getByLabelText('导演改编要求'),{target:{value:'同步脚步'}});
+    fireEvent.click(screen.getByText('手动补充素材标签'));
+    fireEvent.change(screen.getByLabelText('改编要求'),{target:{value:'同步脚步'}});
     fireEvent.change(screen.getByLabelText('素材绑定说明'),{target:{value:'@图1 服装'}});
     fireEvent.change(screen.getByLabelText('选择参考图'),{target:{files:[image,image]}});
     const tag=await screen.findByLabelText('参考图 2 标签');
+    expect((tag as HTMLInputElement).value).toBe('@图2');
+    expect(screen.getByText('请逐张填写参考图的用途')).toBeTruthy();
     expect(normalizeImageFile).toHaveBeenCalledWith(image,expect.objectContaining({browserOnly:true,outputType:'image/jpeg'}));
     fireEvent.change(tag,{target:{value:'@图1'}});
     expect(screen.getByText(/每张参考图需要不同/)).toBeTruthy();
@@ -291,8 +309,8 @@ describe('导演稿输入和交付',()=>{
     await screen.findByText('AI 已精修 1 / 2 镜');
     fireEvent.click(button('精修导演稿'));
     expect(screen.getByText(/跳过 1 个锁定段/)).toBeTruthy();
-    expect(screen.getByText(/未添加参考图/)).toBeTruthy();
-    expect((screen.getByLabelText('导演改编要求') as HTMLTextAreaElement).value).toBe('保留对白');
+    expect(button('添加参考图')).toBeTruthy();
+    expect((screen.getByLabelText('改编要求') as HTMLTextAreaElement).value).toBe('保留对白');
     expect(button('生成全片导演稿').disabled).toBe(true);
     fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.click(button('生成全片导演稿'));
