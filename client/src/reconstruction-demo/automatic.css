@@ -162,3 +162,7 @@ html[data-theme="dark"] .ad-work .ad-tabs button[aria-pressed=true] { color:var(
 }
 .ad-work .ad-gaps {padding:6px 16px;background:color-mix(in srgb,#e8a843 10%,var(--surface));}
 .ad-work .ad-gaps summary {color:var(--text);}
+.ad-work .ad-summary {padding: 8px 16px; background:color-mix(in srgb,#6465e8 7%,var(--surface));color:var(--text); font-size: 13px; line-height: 1.65}
+.ad-work .ad-summary summary {cursor: pointer; font-weight: 600}
+.ad-work .ad-summary span {display:inline-block; margin-left:14px; color:var(--dl-dim); font-weight:400; font-size:12px}
+.ad-work .ad-summary p {margin: 6px 0 2px; max-width: 90ch; overflow-wrap: anywhere}

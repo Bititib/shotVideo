@@ -1,3 +1,4 @@
+import { editorialPhase, readGeminiStream } from './gemini-stream.mjs';
 import fs from 'node:fs/promises';
 
 // Local Gemini2API preview only. Production always uses the site's channel and ledger.
@@ -14,13 +15,15 @@ export function previewGemini({ baseUrl, key, model='gemini-auto', allowHttp=fal
       const parts=[{text:request.prompt}];
       for(const image of request.images || []) parts.push({inlineData:{mimeType:'image/jpeg',data:image.split(',')[1]}});
       if(request.video) parts.push({inlineData:{mimeType:'video/mp4',data:(await fs.readFile(request.video)).toString('base64')}});
+      const stream=editorialPhase(request.phase) && !request.video && !request.images?.length;
       const body=JSON.stringify({contents:[{role:'user',parts}],generationConfig:{
-        temperature:0.15,responseMimeType:'application/json',maxOutputTokens:32768,
+        temperature:0.15,responseMimeType:'application/json',maxOutputTokens:stream ? 8192 : 32768,
       }});
+      const url=stream ? new URL(endpoint.href.replace(/:generateContent$/,':streamGenerateContent?alt=sse')) : endpoint;
       mark();
-      const response=await fetchFn(endpoint,{method:'POST',body,redirect:'error',signal:AbortSignal.timeout(240000),
+      const response=await fetchFn(url,{method:'POST',body,redirect:'error',signal:AbortSignal.timeout(240000),
         headers:{'Content-Type':'application/json',Authorization:'Bearer '+key.trim()}});
-      const data=await response.json().catch(()=>null);
+      const data=response.ok && stream ? await readGeminiStream(response) : await response.json().catch(()=>null);
       if (!response.ok || data?.error) {
         const detail=data?.detail?.error || data?.error;
         const confirmedRejection=response.status===401 && detail?.type==='auth_error' &&

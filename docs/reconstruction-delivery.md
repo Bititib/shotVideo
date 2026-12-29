@@ -8,9 +8,15 @@
 - 新的站内自动任务按原片时间戳处理，每批主体区间最长约 30 秒，至多跨 12 个候选切点。相邻区间各带约 1.5 秒上下文。片段保留原速和原声音轨，分镜必须引用完整有序的原片镜号或通过时间校验。
 - 每批保存回执，格式异常或画面为空时最多进行一次单独的帧图复核。超时、提交状态未知或结算待核时停止后续付费请求，不自动重发。原片、任务记录和已接收结果保留在服务器。旧任务保留原切片规则，避免错用回执。
 - 对齐原片时间后合并跨批连续镜头，重叠对白只保留一次。模型漏掉的对白会标注 Whisper 来源，镜头缺失区间在分析记录中单列。全片模型根据人物、事件和对白建议合并别名和剧情切点。同框人物不自动合并，漏镜或重叠的分段建议改用本地估算并提示复核。
-- 导演稿根据合并后的分镜、对白和衔接精修。画面缺失时可附帧图作为参考。逐句对白按原镜号锁定，原速片段独立核对帧数及音画时长。整包 ZIP 包含 MP4、TXT、分镜、对白和版本记录。
+- 新任务在音画阶段结束后只发送文本，导演稿按剧情段精修，每次最多处理 16 镜。逐句对白按原镜号锁定，原速片段独立核对帧数及音画时长。整包 ZIP 包含 MP4、TXT、分镜、对白和版本记录。
 
-全片汇总只发送精简镜头表、人物表、对白和停顿。分批音画已完成后，若剧情汇总或某段导演稿请求状态不明，后台暂停后续模型调用，并继续生成本地草稿、定位图和原速切片。项目保留待核实状态，打开交付页可查看已有结果。不要重新提交状态不明的请求。
+## 全片汇总与恢复
+
+新任务使用第三版流程，已经提交的旧任务沿用原有阶段名和处理逻辑。先按角色的外形、出镜位置和台词样本归并身份。全片不超过 160 镜且有画面标题时，使用事件索引做剪辑决策，独立核对未确定的说话人。更长的影片按最多 42 镜的窗口分析，最后一个未闭合事件留给下个窗口。合并结果须按原序连续覆盖全部镜头，校对阶段只允许修改标题、理由、梗概或旁白归类。没有有效剧情边界时显示本地估算标识。
+
+分批音画已完成后，若剧情汇总或某段导演稿请求状态不明，后台暂停后续模型调用，并继续生成本地草稿、定位图和原速切片。项目保留待核实状态，打开交付页可查看已有结果。不要重新提交状态不明的请求。
+
+本机 Gemini2API 预览的文本阶段使用 streamGenerateContent。站内 Gemini 渠道如已确认支持此协议，可在服务器环境变量 RECON_GEMINI_STREAM_ORIGINS 中列出支持流式响应的来源，多个来源用逗号分隔，格式为 https://域名[:端口]。未配置的站内渠道继续使用原传输协议。文本回执兼容逐行 JSON、SSE 和 JSON 数组，忽略保活空行与思考内容。没有结束标记时进入待核实状态，禁止自动改用另一种协议重发。
 
 ## 手动分段与旧进度
 
@@ -30,4 +36,4 @@
 
 ## 验证
 
-运行 `npm run lint`、`npm run build` 和 `npm test -- tests/automaticDelivery.test.ts tests/reconstructionBatches.test.ts tests/reconstructionDelivery.test.tsx tests/reconstructionRepair.test.ts tests/reconstructionTextAnalysis.test.ts tests/videoReconstructionMainIntegration.test.ts`。
+运行 `npm run lint`、`npm run build` 和 `npm test -- tests/automaticDelivery.test.ts tests/reconstructionEditorial.test.ts tests/reconstructionBatches.test.ts tests/reconstructionDelivery.test.tsx tests/reconstructionRepair.test.ts tests/reconstructionTextAnalysis.test.ts tests/videoReconstructionMainIntegration.test.ts`。

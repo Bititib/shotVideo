@@ -1,3 +1,4 @@
+import { editorialPhase, readGeminiStream } from '../reconstruction-demo/gemini-stream.mjs';
 import fs from 'node:fs/promises';
 import { withGeminiKeyFailover } from './aiService.js';
 import { textSubmissionError } from './reconstructionTextResponse.js';
@@ -33,16 +34,19 @@ export async function requestPrecisionAnalysis(
     parts.push({text:request.prompt});
     return withGeminiKeyFailover({modelId:upstreamModel,apiKey:channel.apiKey}, async ({baseUrl,apiKey}) => {
       const base = (baseUrl || channel.baseUrl).replace(/\/+$/, '').replace(/\/v1beta$/i,'');
-      const url = base+'/v1beta/models/'+encodeURIComponent(upstreamModel)+':generateContent';
+      // Only use streaming on explicitly configured, compatible Gemini origins.
+      const stream=editorialPhase(request.phase) && !request.video && !images.length &&
+        (process.env.RECON_GEMINI_STREAM_ORIGINS || '').split(',').map(s=>s.trim()).includes(new URL(base).origin);
+      const url = base+'/v1beta/models/'+encodeURIComponent(upstreamModel)+(stream?':streamGenerateContent?alt=sse':':generateContent');
       const body = JSON.stringify({contents:[{role:'user',parts}],generationConfig:{
-        temperature:0.15,responseMimeType:'application/json',maxOutputTokens:32768,
+        temperature:0.15,responseMimeType:'application/json',maxOutputTokens:editorialPhase(request.phase) ? 8192 : 32768,
       }});
       markSending();
       const res = await fetch(url,{method:'POST',redirect:'error',body,headers:{
         'Content-Type':'application/json','x-goog-api-key':apiKey,
       },signal:AbortSignal.timeout(BATCH_TIMEOUT_MS)});
       if (!res.ok) throw await textSubmissionError(res,'Gemini',apiKey);
-      const json:any = await res.json();
+      const json:any = stream ? await readGeminiStream(res) : await res.json();
       const text = json.candidates?.[0]?.content?.parts?.filter((p:any)=>!p.thought).map((p:any)=>p.text||'').join('');
       if (!text) throw new Error('Gemini 未返回可核对的内容');
       const u=json.usageMetadata;

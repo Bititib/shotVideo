@@ -80,10 +80,10 @@ type Line = {id:string;start:number;end:number;text:string;original:string;kind:
 type Shot = {id:string;title:string;characters:string[];action?:string;audio?:string;start:number;end:number;evidence:string;stateIn:string;stateOut:string};
 type Part = {title:string;first:number;last:number;start:number;end:number;firstFrame:number;endFrame:number;target:number;
   method:string;reason:string;previous?:string;next?:string;errors:string[];risks:string[];text:string;bindings?:string;
-  product?:string;locked?:boolean;check:{frames:number};conflict?:string};
-type Doc = { characters:{id:string;name:string;appearance:string;aliases?:string[]}[];version:number;mode:string;parts:Part[];lines:Line[];shots:Shot[];settings:{limit:number};media:{duration:number;vfr:boolean;count:number};
+  writing?:{shots?:{id:string;description:string}[]};product?:string;locked?:boolean;check:{frames:number};conflict?:string};
+type Doc = { characters:{id:string;name:string;appearance:string;aliases?:string[];identityEvidence?:string}[];version:number;mode:string;parts:Part[];lines:Line[];shots:Shot[];settings:{limit:number};media:{duration:number;vfr:boolean;count:number};
   coverage:{start:number;end:number;source:string;reason:string;speech:string;shots:number;lines:number}[];
-  screenText:{start:number;text:string}[];stages:{phase:string;status:string}[] };
+  summary?:string;screenText:{start:number;text:string}[];stages:{phase:string;status:string}[] };
 type Action = Record<string,unknown>;
 const sec=(v:number)=>Number(v.toFixed(3))+'s';
 const num=(i:number)=>String(i).padStart(2,'0');
@@ -153,6 +153,9 @@ export function AutoDelivery({id,api}:{id:string;api:<T>(endpoint:string,body?:o
   const failed=doc.parts.some(x=>x.errors.length);
   const archive='/demo'+endpoint+'/archive?version='+doc.version;
   const gaps=doc.coverage.filter(b=>b.reason && doc.mode!=='local');
+  const refined=doc.stages.some(s=>s.phase.startsWith('导演精修-')) ?
+    doc.parts.reduce((n,part)=>n+(part.writing?.shots?.filter(s=>s.description && part.text.includes(s.description)).length||0),0) : 0;
+  const unknownVoices=doc.lines.filter(line=>line.speaker==='待辨认').length;
   const count=doc.parts.filter(x=>x.risks.length || x.errors.length).length;
   return <div className="delivery ad-work">
     <div className="dl-row dl-head">
@@ -186,6 +189,13 @@ export function AutoDelivery({id,api}:{id:string;api:<T>(endpoint:string,body?:o
     </div>}
     {gaps.length>0 && <details className="ad-gaps"><summary>有 {gaps.length} 批缺少模型画面分析，已保留本机切点和原声</summary>
       {gaps.map(b=><p key={b.start}>{stamp(b.start)} – {stamp(b.end)}　{b.reason}</p>)}</details>}
+    {doc.summary && <details className="ad-summary">
+      <summary>全片剧情梗概
+        {refined>0 && <span>已精修 {refined} / {doc.shots.length} 镜</span>}
+        {unknownVoices>0 && <span>{unknownVoices} 条说话人待辨认</span>}
+      </summary>
+      <p>{doc.summary}</p>
+    </details>}
     <div className="ad-timeline" aria-label="全片剧情时间轴">
       <span>00:00</span>
       <div>{doc.parts.map((s,n)=><button type="button" key={n} style={{flexGrow:s.end-s.start}}
@@ -228,6 +238,7 @@ export function AutoDelivery({id,api}:{id:string;api:<T>(endpoint:string,body?:o
               return <div className="ad-line" key={r.id}><strong>{r.name} · 本段 {current.length} 镜 / 全片 {hits.length} 镜</strong>
                 {r.aliases?.length ? <small>同一主体　{r.aliases.join('、')}</small> : null}
                 <p>{r.appearance}</p>
+                {r.identityEvidence && <details><summary>查看人物识别依据</summary><p>{r.identityEvidence}</p></details>}
                 <div className="dl-row">{current.map(s=><button type="button" key={s.id} onClick={()=>seek(s.start)}>S{s.id}</button>)}</div>
               </div>;
             })}

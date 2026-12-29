@@ -101,12 +101,21 @@ describe('single source video pipeline',()=>{
         expect(r.images).toBeUndefined();
         if(outcome==='invalid')return '{"shots":[{"n":1}';
         if(outcome==='unknown')throw Error('timeout');
-        return JSON.stringify({shots:data.grid.map((s:any)=>({n:s.n,title:'测试',action:'走动'})),speechStatus:'no_speech'});
+        return JSON.stringify({characters:[{id:'A',name:'路人',kind:'person'}],
+          shots:data.grid.map((s:any)=>({n:s.n,title:'测试',action:'走动',characters:['A']})),speechStatus:'no_speech'});
       }
-      if(r.phase==='全片剧情' && outcome==='story-timeout')throw Error('timeout');
-      if(r.phase.startsWith('导演稿') && outcome==='director-timeout')throw Error('timeout');
-      if(r.phase==='全片剧情')return JSON.stringify({parts:[{firstShot:1,lastShot:data.shots.length,title:'动作',cutReason:'结束'}]});
-      return JSON.stringify({shots:data.shots.map((s:any)=>({id:s.id,description:'原地走动'}))});
+      expect(r.images).toBeUndefined();
+      if(r.phase==='人物归一-01'){
+        expect(data.rows[0][1]).toBe('路人');
+        return JSON.stringify({identities:[{ids:['role_1'],name:'行人',evidence:'两镜同装束'}]});
+      }
+      if(r.phase.startsWith('段落衔接') && outcome==='story-timeout')throw Error('timeout');
+      if(r.phase.startsWith('导演精修') && outcome==='director-timeout')throw Error('timeout');
+      if(r.phase.startsWith('段落衔接')){
+        expect(data.events.length).toBeGreaterThan(1);
+        return JSON.stringify({summary:'人物走动',parts:[{through:data.events.length,title:'动作',cutReason:'结束'}]});
+      }
+      return JSON.stringify({shots:data.shots.map((s:any)=>({id:s[0],description:'原地走动'}))});
     });
     const worker=createWorker(db,{requestModel:send});
     try {
@@ -124,11 +133,16 @@ describe('single source video pipeline',()=>{
       expect(project.analysis.status).toBe(outcome==='ok'?'completed':outcome==='invalid'?'result_error':'needs_review');
       if(outcome==='ok'){
         expect(send.mock.calls.filter(c=>c[1].video)).toHaveLength(2);
-        expect(send.mock.calls).toHaveLength(4);
+        expect(send.mock.calls).toHaveLength(5);
+        expect(project.plan.characters[0].name).toBe('行人');
+        expect(project.plan.continuity).toBe('人物走动');
+        const delivered=JSON.parse(db.sql.prepare('SELECT body FROM delivery_versions WHERE project=?').get(a.id).body);
+        expect(delivered.parts[0].text).toContain('原地走动');
+        expect(delivered.parts[0].method).toBe('剧情模型');
         expect(project.plan.shots.at(-1).end).toBe(33);
         expect(project.plan.delivery).toBe(true);
       }else if(outcome.endsWith('-timeout')){
-        expect(send.mock.calls).toHaveLength(outcome==='story-timeout'?3:4);
+        expect(send.mock.calls).toHaveLength(outcome==='story-timeout'?4:5);
         expect(project.analysis.input.progressPercent).toBeNull();
         expect(project.plan.delivery).toBe(true);
         const result=JSON.parse(db.sql.prepare('SELECT body FROM delivery_versions WHERE project=?').get(a.id).body);

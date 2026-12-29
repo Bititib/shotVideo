@@ -235,7 +235,7 @@ export function createStore(root, { presentTask } = {}) {
         const matched = textCatalog.find(item => item.id === requestedModel && item.real);
         if (!matched) throw error(`所选文本模型「${requestedModel}」不可用，请刷新后重新选择`, 422);
         return {
-          ...delivery, ...(automatic ? {pipeline:2} : {}), mode: 'website-text',
+          ...delivery, ...(automatic ? {pipeline:3} : {}), mode: 'website-text',
           modelId: matched.id,
           model: matched.name || matched.id,
           real: true,
