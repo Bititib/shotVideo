@@ -6,6 +6,7 @@ import { pipeline } from 'node:stream/promises';
 import { createWriteStream } from 'node:fs';
 import express, { Router, Request, Response, NextFunction } from 'express';
 import multer from 'multer';
+import { sendPart } from '../reconstruction-demo/clip.mjs';
 import fs from 'node:fs/promises';
 import { existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
@@ -761,6 +762,14 @@ router.get('/projects/:id/source', wrap((req, res) => {
   const file = path.join(store.root, state.id, 'source.mp4');
   if (!existsSync(file)) throw store.error('纯剧本模式无原片视频', 404);
   res.type('video/mp4').sendFile(file);
+}));
+
+router.get('/projects/:id/reference-part', wrap(async (req, res) => {
+  const state = store.project(req.params.id);
+  assertProjectAccess(state, req);
+  const file = path.join(store.root, state.id, 'source.mp4');
+  if (!existsSync(file)) throw store.error('纯剧本模式无原片视频', 404);
+  await sendPart(file, req.query, res);
 }));
 
 router.get('/projects/:id/original/:shot', wrap((req, res) => {

@@ -58,6 +58,36 @@ beforeEach(()=>{
 const wallet = () => (sqlite.prepare('SELECT balance FROM users WHERE id=1').get() as any).balance;
 const receipt = () => sqlite.prepare('SELECT amount,actual,state FROM billing_reservations').get();
 describe('reconstruction isolation and real ledger',()=>{
+  it('checks ownership before exporting an original-speed clip on either mount', async () => {
+    const id = mocks.store.create('private clip', '', { userId: 1 });
+    const video = path.join(mocks.store.root, id, 'source.mp4');
+    const endpoint = '/projects/' + id + '/reference-part';
+    const owner = { headers: auth(1) };
+    const query = '?start=0.25&end=1.5';
+    expect((await fetch(origin + '/demo' + endpoint + query, owner)).status).toBe(404);
+    execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'color=black:size=128x128:duration=2',
+      '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-t', '2', '-c:a', 'aac', video]);
+    const before = fs.readFileSync(video);
+    for (const mount of ['/demo', '/api/video-reconstruction']) {
+      const url = origin + mount + endpoint;
+      expect((await fetch(url + query)).status).toBe(401);
+      expect((await fetch(url + query, { headers: auth(2) })).status).toBe(403);
+      for (const range of ['start=&end=1', 'start=2&end=1', 'start=0&end=601', 'start=1&end=3']) {
+        expect((await fetch(url + '?' + range, owner)).status).toBe(400);
+      }
+      const res = await fetch(url + query, owner);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-type')).toContain('video/mp4');
+      expect(res.headers.get('cache-control')).toContain('no-store');
+      const dest = path.join(mocks.store.root, 'export.mp4');
+      fs.writeFileSync(dest, Buffer.from(await res.arrayBuffer()));
+      const info = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', dest], { encoding: 'utf8' }));
+      expect(info.streams.map((s: any) => s.codec_type)).toEqual(['video', 'audio']);
+      expect(Math.abs(Number(info.streams[0].duration) - 1.25)).toBeLessThan(0.05);
+    }
+    expect(fs.readFileSync(video)).toEqual(before);
+    expect(wallet()).toBe(10);
+  });
   it('uses the displayed custom price and never charges the default price',async()=>{
     expect(PricingService.getPublicPricingForModels(['sample-text'],1)[0].unit_price).toBe(.3);
     await runWithTextModelBilling(1,'sample-text','analysis',20,10,async send=>{send();return {result:true}});

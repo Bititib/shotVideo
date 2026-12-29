@@ -1,5 +1,6 @@
 import express from 'express';
 import multer from 'multer';
+import { sendPart } from './clip.mjs';
 import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
@@ -85,6 +86,13 @@ export async function createDemo({ directory, port, frontend = true, analysisTra
     if (!existsSync(file)) throw store.error('纯剧本模式无原片视频', 404);
     res.type('video/mp4').sendFile(file);
   }));
+
+  app.get('/demo/projects/:id/reference-part', wrap(async (req, res) => {
+    const state = store.project(req.params.id);
+    const file = path.join(directory, state.id, 'source.mp4');
+    if (!existsSync(file)) throw store.error('纯剧本模式无原片视频', 404);
+    await sendPart(file, req.query, res);
+  }));
   app.get('/demo/projects/:id/original/:shot', wrap((req, res) => {
     const state = store.project(req.params.id);
     if (!state.plan?.shots.some(shot => shot.id === req.params.shot)) throw store.error('原片首帧不存在', 404);
@@ -154,8 +162,8 @@ export async function createDemo({ directory, port, frontend = true, analysisTra
     const react = (await import('@vitejs/plugin-react')).default;
     const root = path.resolve('client');
     vite = await createServer({ configFile: false, root, plugins: [react()], appType: 'custom', server: {
-      middlewareMode: true, hmr: false, allowedHosts: ['127.0.0.1', 'localhost'], fs: { allow: [path.resolve('.'), path.resolve('../..')],
-        deny: ['**/.env*', '**/*.db', '**/*.db-*', '**/*.sqlite*', '**/*.receipt.json', '**/data/**', '**/.git/**', '**/*.{crt,pem}', '**/secrets/**'] },
+      middlewareMode: true, hmr: false, allowedHosts: ['127.0.0.1', 'localhost'], fs: { allow: [path.resolve('.')],
+        deny: ['**/.runtime/**', '**/.env*', '**/*.db', '**/*.db-*', '**/*.sqlite*', '**/*.receipt.json', '**/data/**', '**/.git/**', '**/*.{crt,pem}', '**/secrets/**'] },
     } });
     app.use(vite.middlewares);
     app.get(['/app/video-reconstruction*', '/'], wrap(async (req, res) => {

@@ -31,6 +31,7 @@ import {
   Zap,
 } from 'lucide-react';
 import './style.css';
+import { Delivery } from './Delivery';
 
 type AnalysisConfiguration = { selected: { mode: string; channelId?: number; model?: string }; notice?: string };
 type Asset = { id: string; status: string; confirmed: boolean; file: string | null; error?: string; input: Record<string, any>; created?: string };
@@ -207,7 +208,9 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
     scriptText: string;
     shots: Record<string, { title: string; scene: string; action: string; speaker: string; caption: string; audio: string }>;
   } | null>(null);
-  const [scriptViewMode, setScriptViewMode] = useState<'screenplay' | 'table'>('screenplay');
+  const [scriptViewMode, setScriptViewMode] = useState<'screenplay' | 'table' | 'delivery'>(() =>
+    new URLSearchParams(window.location.search).get('view') === 'delivery' ? 'delivery' : 'screenplay',
+  );
   const [rewriteTheme, setRewriteTheme] = useState('');
   const [rewriteProductName, setRewriteProductName] = useState('');
   const [rewriteSellingPoints, setRewriteSellingPoints] = useState('');
@@ -312,8 +315,9 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
 
   useEffect(() => {
     if (!project?.plan) return;
+    const changedProject = shotCameraProjectRef.current !== project.id;
     setPrompts(prev => {
-      const next = { ...prev };
+      const next: Record<string, string> = changedProject ? {} : { ...prev };
       for (const r of project.plan!.characters) {
         if (next[`role:${r.id}`] === undefined) next[`role:${r.id}`] = r.appearance;
       }
@@ -323,7 +327,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
       }
       return next;
     });
-    if (shotCameraProjectRef.current !== project.id) {
+    if (changedProject) {
       shotCameraProjectRef.current = project.id;
       const initialCameras: Record<string, string> = {};
       for (const s of project.plan!.shots) {
@@ -1960,6 +1964,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                       <button
                         type="button"
                         className={`gen-seg-btn ${scriptViewMode === 'screenplay' ? 'is-active' : ''}`}
+                        aria-pressed={scriptViewMode === 'screenplay'}
                         onClick={() => setScriptViewMode('screenplay')}
                       >
                         纯文本剧本
@@ -1967,18 +1972,29 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                       <button
                         type="button"
                         className={`gen-seg-btn ${scriptViewMode === 'table' ? 'is-active' : ''}`}
+                        aria-pressed={scriptViewMode === 'table'}
                         onClick={() => setScriptViewMode('table')}
                       >
                         分镜脚本表
                       </button>
+                      <button
+                        type="button"
+                        className={`gen-seg-btn ${scriptViewMode === 'delivery' ? 'is-active' : ''}`}
+                        aria-pressed={scriptViewMode === 'delivery'}
+                        onClick={() => setScriptViewMode('delivery')}
+                      >
+                        分段交付
+                      </button>
                     </div>
                     <span className="plain-script-meta">
-                      共 {plan.shots.length} 场 · {plan.duration.toFixed(1)} 秒 · {scriptDraft.scriptText.length} 字
+                      {scriptViewMode === 'delivery'
+                        ? `来自分镜脚本表 · ${plan.shots.length} 镜 · ${plan.duration.toFixed(1)} 秒`
+                        : `共 ${plan.shots.length} 场 · ${plan.duration.toFixed(1)} 秒 · ${scriptDraft.scriptText.length} 字`}
                     </span>
                     {scriptDirty && <span className="script-status-tag is-dirty">未保存</span>}
                     {!scriptDirty && scriptSavedNotice && <span className="script-status-tag is-saved"><Check size={11} /> 已保存</span>}
                   </div>
-                  <div className="plain-script-actions">
+                  {scriptViewMode !== 'delivery' && <div className="plain-script-actions">
                     <button
                       type="button"
                       className="btn-mini"
@@ -2026,10 +2042,30 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                     >
                       <Save size={12} /> 保存剧本
                     </button>
-                  </div>
+                  </div>}
                 </div>
 
-                {scriptViewMode === 'screenplay' ? (
+                {scriptViewMode === 'delivery' ? (
+                  scriptDraft.projectId === project.id && <React.Fragment key={project.id}>
+                    <Delivery
+                      projectId={project.id}
+                      source={project.hasSource === false ? '' : project.source}
+                      duration={plan.duration}
+                      input={{
+                        aspectRatio: project.aspectRatio,
+                        style: styles.find(style => style.id === project.style)?.name,
+                        continuity: scriptDraft.continuity,
+                        characters: plan.characters,
+                        shots: plan.shots.map(shot => ({
+                          ...shot, ...scriptDraft.shots[shot.id],
+                          camera: shotCameras[shot.id] ?? shot.camera,
+                          framePrompt: prompts['frame:' + shot.id] ?? shot.framePrompt,
+                          videoPrompt: prompts['video:' + shot.id] ?? shot.videoPrompt,
+                        })),
+                      }}
+                    />
+                  </React.Fragment>
+                ) : scriptViewMode === 'screenplay' ? (
                   <textarea
                     aria-label="纯文本剧本正文"
                     className="plain-script-editor"

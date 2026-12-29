@@ -1,0 +1,118 @@
+.recon-studio-shell .plain-script-actions { flex-wrap: wrap; }
+.recon-studio-shell .plain-script-toolbar-left { min-width: 0; }
+.plain-script-toolbar .gen-seg-btn { height: 32px; font-size: 13px; }
+.plain-script-toolbar .gen-seg-btn.is-active { color: #fff; }
+.recon-studio-shell .delivery {
+  --dl-accent: color-mix(in srgb, var(--primary) 86%, #111);
+  --dl-soft: color-mix(in srgb, var(--primary) 8%, var(--surface));
+  --dl-dim: color-mix(in srgb, var(--text-secondary) 75%, var(--text));
+  container: delivery / inline-size;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.55;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.delivery .dl-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.delivery .dl-head, .delivery .dl-settings, .delivery > .dl-warn {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.delivery .dl-grow { flex: 1 1 auto; }
+.delivery strong { font-size: 15px; font-weight: 650; }
+.delivery .dl-meta { margin-left: 12px; color: var(--dl-dim); }
+.delivery .dl-settings { background: var(--canvas); }
+.delivery .dl-settings p, .delivery details p { color: var(--dl-dim); margin: 8px 0; white-space: pre-line; }
+.delivery button, .delivery input {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  border-radius: var(--radius-md);
+  padding: 0 11px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  transition: background-color 150ms, border-color 150ms;
+  font-size: 13px;
+}
+.delivery input[hidden] { display: none; }
+.delivery label { display: inline-flex; gap: 8px; align-items: center; }
+.delivery input[type=number] { width: 86px; font-variant-numeric: tabular-nums; padding-right: 2px; }
+.delivery input[type=text] { width: 145px; }
+.delivery button:not(:disabled):hover { background: var(--dl-soft); border-color: var(--primary); }
+.delivery button.dl-primary { color: #fff; background: var(--dl-accent); border-color: var(--dl-accent); }
+.delivery button.dl-primary:hover:not(:disabled) { background: var(--primary-hover); }
+.delivery svg { width: 15px; height: 15px; flex: none; }
+.delivery :is(button, input, summary, textarea):focus-visible, .plain-script-toolbar button:focus-visible {
+  outline: 2px solid var(--primary); outline-offset: 2px;
+}
+.delivery .dl-grid {
+  display: grid;
+  grid-template-columns: minmax(170px, 18%) minmax(220px, 24%) minmax(0, 1fr);
+  align-items: start;
+}
+.delivery .dl-text-only { grid-template-columns: minmax(180px, 22%) minmax(0, 1fr); }
+.delivery nav {
+  display: flex; flex-direction: column; gap: 4px; align-self: stretch; padding: 10px;
+  max-height: 650px; overflow: auto; background: var(--canvas); border-right: 1px solid var(--border);
+}
+.delivery nav button {
+  flex: none; padding: 10px 8px; height: auto; text-align: left; justify-content: flex-start;
+  gap: 9px; background: transparent; border-color: transparent;
+}
+.delivery nav button[aria-current] { background: var(--dl-soft); border-color: var(--primary); }
+.delivery .dl-number {
+  display: grid; place-items: center; flex: 0 0 30px; height: 30px; border-radius: 6px; font-weight: 600;
+  font-variant-numeric: tabular-nums; background: var(--surface); color: var(--dl-dim);
+}
+.delivery [aria-current] .dl-number { background: var(--dl-accent); color: #fff; }
+.delivery .dl-item { min-width: 0; flex: 1; }
+.delivery .dl-item b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.delivery small { font-size: 12px; color: var(--dl-dim); }
+.delivery .dl-source, .delivery .dl-editor {
+  padding: 16px; min-width: 0; display: flex; flex-direction: column; gap: 12px;
+}
+.delivery .dl-source { text-align: center; font-variant-numeric: tabular-nums; padding-right: 0; }
+.delivery .dl-source b { line-height: 34px; text-align: left; }
+.delivery .dl-source video {
+  display: block; width: 100%; height: clamp(320px, 43vh, 500px);
+  border-radius: var(--radius-md); background: #121417; object-fit: contain;
+}
+.delivery .dl-editor textarea {
+  padding: 14px 16px; width: 100%; height: clamp(320px, 43vh, 500px); resize: vertical;
+  border-radius: var(--radius-md); border: 1px solid var(--border-strong);
+  background: var(--surface); color: var(--text); font: inherit; line-height: 1.8; font-size: 14px;
+}
+.delivery details { border-block: 1px solid var(--border); padding: 10px 0; }
+.delivery summary { cursor: pointer; color: var(--dl-dim); }
+.delivery .dl-ok, .delivery .dl-warn { display: inline-flex; align-items: center; gap: 6px; }
+.delivery .dl-ok { color: color-mix(in srgb, var(--success) 72%, var(--text)); }
+.delivery .dl-warn, .delivery nav svg { color: #ad5205; }
+.delivery [role=alert] { color: #b42318; padding: 6px; }
+@container delivery (max-width: 990px) {
+  .delivery .dl-grid { grid-template-columns: 32% minmax(0, 1fr); }
+  .delivery .dl-text-only { grid-template-columns: minmax(0, 1fr); }
+  .delivery nav { grid-column: 1 / -1; flex-direction: row; border: 0; border-bottom: 1px solid var(--border); }
+  .delivery nav button { width: 185px; }
+}
+@container delivery (max-width: 680px) {
+  .delivery .dl-grid { display: block; }
+  .delivery .dl-source, .delivery .dl-editor, .delivery .dl-head { padding: 12px; }
+  .delivery .dl-source { display: grid; grid-template-columns: minmax(100px, 42%) minmax(0, 1fr); text-align: left; }
+  .delivery .dl-source video { grid-row: 1 / 4; grid-column: 1; height: 180px; }
+  .delivery .dl-grow { flex-basis: 100%; }
+  .delivery button, .delivery input { height: 44px; padding-inline: 8px; }
+  .delivery .dl-head button { flex: 1 1 42%; }
+  .delivery nav button { height: auto; }
+  .delivery .dl-meta { display: block; margin-left: 0; }
+  .delivery .dl-editor textarea { padding: 10px; font-size: 16px; }
+}
+@media (max-width: 600px) {
+  .plain-script-toolbar { padding: 8px; }
+  .plain-script-toolbar .gen-seg-control { width: 100%; flex-wrap: wrap; }
+  .plain-script-toolbar .gen-seg-btn { flex: 1; height: 44px; padding: 0 5px; font-size: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .delivery button, .delivery input { transition: none; }
+}
