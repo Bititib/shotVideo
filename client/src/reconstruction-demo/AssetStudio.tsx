@@ -35,7 +35,7 @@ export type AssetStudioProps = {
   onChange: (project: any) => void;
   api: <T>(endpoint: string, body?: object | FormData, methodOverride?: string) => Promise<T>;
   onNext: () => void;
-  onVideos?: () => void; reusable?:number; onDirtyChange?: (dirty: boolean) => void;
+  onVideos?: () => void; reusable?:number; segmentCount?:number; onDirtyChange?: (dirty: boolean) => void;
 };
 type Draft = { id?: string; name: string; kind: Kind; appearance: string; shotIds: string[]; referenceShotId?: string };
 const working = (asset: ImageTask) => ['queued', 'running'].includes(asset.status);
@@ -63,7 +63,7 @@ function Dialog({ title, close, children }: { title: string; close: () => void; 
   </dialog>;
 }
 
-function Studio({ project, busy, embedded, settings, onChange, api, onGenerate, onGenerateAll, onNext, onVideos, reusable=0, onDirtyChange }: AssetStudioProps) {
+function Studio({ project, busy, embedded, settings, onChange, api, onGenerate, onGenerateAll, onNext, onVideos, reusable=0, segmentCount=0, onDirtyChange }: AssetStudioProps) {
   const { characters, shots } = project.plan;
   const base = '/projects/' + encodeURIComponent(project.id);
   const characterUrl = (id: string) => base + '/characters/' + encodeURIComponent(id);
@@ -202,9 +202,9 @@ function Studio({ project, busy, embedded, settings, onChange, api, onGenerate, 
   const message = error && <p className="as-error" role="alert">{error}</p>;
   return <section className="asset-studio" aria-label="资产制作">
     {onVideos && <div className="reuse-callout">
-      <div><strong>{reusable ? reusable + ' 镜可直接制作视频' : '已有画面可跨镜复用'}</strong>
-        <p>同一资产只需准备一次。优先用本镜首帧或商品图，其余镜头可沿用原片。仅在需要改画面时补图。</p></div>
-      <button type="button" className="as-btn as-primary" disabled={pending} onClick={onVideos}>直接制作视频<ArrowRight/></button>
+      <div><strong>{segmentCount ? segmentCount+' 段剧情已关联资产' : reusable ? reusable + ' 镜可直接制作视频' : '已有画面可跨镜复用'}</strong>
+        <p>{segmentCount ? '每段使用整段导演稿和多张参考图。优先采用已确认的资产图，缺图时沿用关联原片帧。' : '同一资产只需准备一次。优先用本镜首帧或商品图，其余镜头可沿用原片。仅在需要改画面时补图。'}</p></div>
+      <button type="button" className="as-btn as-primary" disabled={pending} onClick={onVideos}>{segmentCount ? '制作分段视频' : '直接制作视频'}<ArrowRight/></button>
     </div>}
     <div className="as-head">
       <div className="as-name"><h2>资产制作</h2><span>{onVideos ? readyCount+' 项已有图片' : readyCount+' / '+rows.length+' 已就绪'}</span></div>
@@ -306,10 +306,10 @@ function Studio({ project, busy, embedded, settings, onChange, api, onGenerate, 
         <Plus/>{filter === 'all' ? '添加第一项资产' : '添加' + kinds[filter].name}</button>
     </div>}
     <div className="as-footer">
-      <p>{onVideos ? '未配图的资产会沿用文字设定。视频参考画面可以逐镜指定。' : remaining ? '还有 ' + remaining + ' 个资产待制作，可上传参考图或生成图片。' :
+      <p>{segmentCount ? '替换已采用的图片或修改设定后，只需重新制作受影响的剧情段。' : onVideos ? '未配图的资产会沿用文字设定。视频参考画面可以逐镜指定。' : remaining ? '还有 ' + remaining + ' 个资产待制作，可上传参考图或生成图片。' :
         rows.length ? '资产已就绪，关联镜头将使用已采用的图片。' : '无需固定资产时，可直接制作分镜首帧。'}</p>
       <button type="button" className="as-btn as-primary" disabled={pending || (!onVideos && (blocked || !!remaining))} onClick={onVideos || onNext}>
-        {onVideos ? "前往分镜视频" : "下一步 · 分镜首帧"}<ArrowRight/></button>
+        {segmentCount ? '前往分段视频' : onVideos ? "前往分镜视频" : "下一步 · 分镜首帧"}<ArrowRight/></button>
     </div>
     {preview && <Dialog title={preview.title} close={() => setPreview(undefined)}>
       <img className="as-lightbox" src={preview.src} alt={preview.title}/>

@@ -20,6 +20,9 @@ import { getModelSpecification } from '../services/modelRoutingService.js';
 import { filterUserModels, assertUserModelAccess } from '../services/userModelAccessService.js';
 import { PricingService } from '../services/pricingService.js';
 import { mediaUser } from './media.js';
+import { videoCapabilities } from '../services/videoCapabilities.js';
+import { segmentReferenceFiles } from '../reconstruction-demo/segment-media.mjs';
+import { buildSegmentVideoPayload } from '../../shared/segmentGeneration.mjs';
 import { quoteVideoRequest } from '../services/videoQuoteService.js';
 import { requestPrecisionAnalysis } from '../services/precisionAnalysis.js';
 import { runWithTextModelBilling } from '../services/reconstructionBilling.js';
@@ -156,6 +159,14 @@ function buildDynamicCatalog(userId?: number | null) {
     text: [...realTexts, mockText],
     image: [...realImages, ...mockImages],
     video: [...realVideos, ...mockVideos],
+    segments: [...realVideos.map(model => {
+      const caps = videoCapabilities(model.id);
+      const limits = caps.routingLimits;
+      const omniReference = caps.parameterSchema.properties.function_mode?.enum?.includes('omni_reference');
+      return { ...model, counts: [1], omniReference,
+        resolutions: limits?.resolutions.length ? limits.resolutions : model.resolutions,
+        segmentLimits: limits && { ...limits, promptMax: caps.promptMax } };
+    }), ...generationModels.segments],
     cameraMovements,
     aspectRatios,
     audioModes,
@@ -582,31 +593,38 @@ const worker = createWorker(store, {
     }
 
     if (task.kind === 'video') {
-      const frameFile = videoFrameFile(store, task, input);
-      const frameDataUrl = await fileToDataUrl(frameFile);
-      const shotObj = (state.plan?.shots || []).find((s: any) => s.id === String(task.slot));
-      const charMap = new Map<string, any>((state.plan?.characters || []).map((c: any) => [c.id, c]));
-      const linkedAssets: LinkedAsset[] = input.linkedAssets || (shotObj?.characters || []).map((id: string) => charMap.get(id)).filter(Boolean);
-      const characterNames = linkedAssets.filter(a => a.kind !== 'scene').map(a => a.name);
-      const sceneName = linkedAssets.find(a => a.kind === 'scene')?.name ||
-        (typeof shotObj?.scene === 'string' ? shotObj.scene.split(/[·，,]/)[0]?.trim() : '');
-      const videoPayload = buildReconstructionVideoPayload({
-        modelId: input.modelId,
-        prompt: input.prompt,
-        aspectRatio: state.aspectRatio || '9:16',
-        resolution: input.resolution || '720p',
-        duration: input.duration,
-        frameDataUrl,
-        sourceAssetName: input.frameSource === 'asset' ? charMap.get(input.assetId)?.name : undefined,
-        cameraName: input.cameraName,
-        style: input.style,
-        styleName: input.styleName,
-        linkedAssets,
-        characterNames,
-        sceneName,
-        caption: shotObj?.caption,
-        audio: shotObj?.audio,
-      });
+      let videoPayload;
+      if (input.segment) {
+        const files = await segmentReferenceFiles(store, task, input);
+        const references = await Promise.all(files.map((file: string) => fileToDataUrl(file)));
+        videoPayload = buildSegmentVideoPayload(input, references);
+      } else {
+        const frameFile = videoFrameFile(store, task, input);
+        const frameDataUrl = await fileToDataUrl(frameFile);
+        const shotObj = (state.plan?.shots || []).find((s: any) => s.id === String(task.slot));
+        const charMap = new Map<string, any>((state.plan?.characters || []).map((c: any) => [c.id, c]));
+        const linkedAssets: LinkedAsset[] = input.linkedAssets || (shotObj?.characters || []).map((id: string) => charMap.get(id)).filter(Boolean);
+        const characterNames = linkedAssets.filter(a => a.kind !== 'scene').map(a => a.name);
+        const sceneName = linkedAssets.find(a => a.kind === 'scene')?.name ||
+          (typeof shotObj?.scene === 'string' ? shotObj.scene.split(/[·，,]/)[0]?.trim() : '');
+        videoPayload = buildReconstructionVideoPayload({
+          modelId: input.modelId,
+          prompt: input.prompt,
+          aspectRatio: state.aspectRatio || '9:16',
+          resolution: input.resolution || '720p',
+          duration: input.duration,
+          frameDataUrl,
+          sourceAssetName: input.frameSource === 'asset' ? charMap.get(input.assetId)?.name : undefined,
+          cameraName: input.cameraName,
+          style: input.style,
+          styleName: input.styleName,
+          linkedAssets,
+          characterNames,
+          sceneName,
+          caption: shotObj?.caption,
+          audio: shotObj?.audio,
+        });
+      }
       markDispatch();
       const resultUrl = await consumeInternalSse(
         '/api/video/generate',
@@ -1077,6 +1095,10 @@ router.post('/projects/:id/:kind/:slot/generate', wrap((req, res) => {
   }
   if (req.params.kind === 'analysis' && !String(req.body?.analysisModel || '').trim() && settings.get().selected.mode === 'real') {
     throw store.error('请明确选择当前账号可用的分析模型', 422);
+  }
+  if (req.params.kind === 'video' && req.body?.segment === true) {
+    const input = store.prepare(req.params.id, 'video', req.params.slot, req.body);
+    if (input.real) assertUserModelAccess(req.userId, input.modelId);
   }
   const taskIds = store.enqueueBatch(req.params.id, req.params.kind, req.params.slot, req.body);
   res.json({ ...store.project(req.params.id), taskId: taskIds[0], taskIds });

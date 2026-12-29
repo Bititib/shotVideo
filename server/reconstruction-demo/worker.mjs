@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import { assetFrame, matchingSources } from './asset-frame.mjs';
 import { videoFrameFile } from './video-frame.mjs';
+import { previewSegment, segmentFilm, segmentReferenceFiles } from './segment-media.mjs';
 import { runAutomatic, runDirectorRewrite } from './automatic.mjs';
 import { styles, mockAnalysis } from './fixtures.mjs';
 import { animateFrame, assemble, ffmpeg, fixtureFrame } from './media.mjs';
@@ -91,14 +92,23 @@ export function createWorker(store, { settings, analysisTransport, externalExecu
           : path.join(fixtureRoot, styles.find(style => style.id === input.style).image + '.webp');
         const crop = input.allowPartialAssets ? null : roleTask ? input.roleCrop : input.crop;
         await fixtureFrame(file, temp, crop ? await variantCrop(file, crop, input.variant) : crop, state.aspectRatio);
+      } else if (task.kind === 'video' && input.segment === true) {
+        if (input.real) throw store.error('当前未接入该剧情段的真实视频生成服务');
+        await segmentReferenceFiles(store, task, input);
+        await previewSegment(path.join(directory, 'source.mp4'), temp, input);
       } else if (task.kind === 'video') {
         const file = videoFrameFile(store, task, input);
         await animateFrame(file, temp, input.duration, input.variant, input.camera, state.aspectRatio);
       } else if (task.kind === 'film') {
-        const files = input.clips.map(id => taskFile(store, store.sql.prepare('SELECT * FROM tasks WHERE id=?').get(id)));
-        await assemble(files, temp, state.plan, {
+        const segment = input.segment === true;
+        const { files, plan } = segment ? segmentFilm(store, task, input, state.plan?.shots) : {
+          files: input.clips.map(id => taskFile(store, store.sql.prepare('SELECT * FROM tasks WHERE id=?').get(id))),
+          plan: state.plan,
+        };
+        await assemble(files, temp, plan, {
           audioMode: input.audioMode || state.audioMode,
           sourceFile: path.join(directory, 'source.mp4'),
+          timeline: segment ? input.timeline : undefined,
         });
       }
       if (!['analysis','director'].includes(task.kind)) await fs.rename(temp, output);

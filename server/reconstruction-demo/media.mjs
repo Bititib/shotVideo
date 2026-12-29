@@ -73,16 +73,27 @@ export async function animateFrame(input, output, seconds, variant = 0, camera =
 
 export function captions(plan, vtt = false) {
   const stamp = seconds => new Date(seconds * 1000).toISOString().slice(11, 23).replace('.', vtt ? '.' : ',');
-  return (vtt ? 'WEBVTT\n\n' : '') + plan.shots.filter(shot => shot.caption?.trim()).map((shot, i) =>
+  return (vtt ? 'WEBVTT\n\n' : '') + (plan.captionShots ?? plan.shots).filter(shot => shot.caption?.trim()).map((shot, i) =>
     `${i + 1}\n${stamp(shot.start)} --> ${stamp(shot.captionEnd ?? shot.end)}\n${shot.caption.replace(/[<>\r\n]/g, ' ')}\n`).join('\n');
 }
 
 const silence = ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo'];
 const hasAudio = info => info.streams.some(stream => stream.codec_type === 'audio');
 
+export function retimedAudio({ start, end, target }) {
+  let speed = (end - start) / target;
+  if (!Number.isFinite(speed) || !(speed > 0)) throw new Error('剧情段音轨变速比例无效');
+  const filters = ['asetpts=PTS-STARTPTS'];
+  // Chaining atempo preserves pitch and avoids skipping samples above 2x.
+  while (speed > 2) { filters.push('atempo=2'); speed /= 2; }
+  while (speed < 0.5) { filters.push('atempo=0.5'); speed *= 2; }
+  if (Math.abs(speed - 1) > 1e-6) filters.push('atempo=' + speed);
+  return [...filters, 'apad'].join(',');
+}
+
 // Round absolute cut points rather than each span independently. Copying -t
 // slices of H.264 keeps extra B-frames at every cut and displaces later shots.
-async function normalizeClip(input, destination, shot, info, rate, keepSound) {
+async function normalizeClip(input, destination, shot, info, rate, keepSound, sourceAudio) {
   const video = info.streams.find(s => s.codec_type === 'video');
   const [num, den] = rate.split('/').map(Number);
   const frames = Math.round(shot.end * num / den) - Math.round(shot.start * num / den);
@@ -94,9 +105,12 @@ async function normalizeClip(input, destination, shot, info, rate, keepSound) {
   }
   const exact = video.codec_name === 'h264' && video.avg_frame_rate === rate &&
     Number(video.nb_frames) === frames && Math.abs(Number(video.duration) - span) < 0.001;
-  const useSound = keepSound && hasAudio(info);
+  const useSound = keepSound && !sourceAudio && hasAudio(info);
+  const audioInput = sourceAudio
+    ? ['-ss', String(sourceAudio.start), '-t', String(sourceAudio.end - sourceAudio.start), '-i', sourceAudio.file]
+    : keepSound && !useSound ? silence : [];
   await ffmpeg([
-    '-i', input, ...(keepSound && !useSound ? silence : []),
+    '-i', input, ...audioInput,
     '-t', String(span), '-map', '0:v:0',
     ...(exact ? ['-c:v','copy'] : [
       '-vf', 'setpts=PTS-STARTPTS,fps=' + rate + ',tpad=stop_mode=clone:stop=1',
@@ -104,7 +118,8 @@ async function normalizeClip(input, destination, shot, info, rate, keepSound) {
     ]),
     '-video_track_timescale', String(num),
     // PCM avoids inserting one AAC encoder delay at every join.
-    ...(keepSound ? ['-map', useSound ? '0:a:0' : '1:a:0', '-af', 'apad', '-ar','48000','-ac','2','-c:a','pcm_s16le'] : ['-an']),
+    ...(keepSound ? ['-map', useSound ? '0:a:0' : '1:a:0', '-af', sourceAudio ? retimedAudio(sourceAudio) : 'apad',
+      '-ar','48000','-ac','2','-c:a','pcm_s16le'] : ['-an']),
     destination,
   ]);
 }
@@ -117,7 +132,10 @@ export async function assemble(files, output, plan, options = {}) {
   try {
     const sourceFile = options.sourceFile || path.join(folder, 'source.mp4');
     const mute = options.audioMode === 'mute';
-    const original = !mute && existsSync(sourceFile) && hasAudio(await probe(sourceFile));
+    const sourceHasAudio = !mute && existsSync(sourceFile) && hasAudio(await probe(sourceFile));
+    // Shot-based films keep the original full track. A segment film may
+    // change length at each cut, so sync the corresponding source audio per cut.
+    const original = sourceHasAudio && !options.timeline;
     const keepSound = !mute && !original;
     let rate;
     for (let i = 0; i < files.length; i++) {
@@ -129,7 +147,8 @@ export async function assemble(files, output, plan, options = {}) {
       }
       const destination = path.join(folder, 'assemble-' + i + '.mov');
       normalized.push(destination);
-      await normalizeClip(files[i], destination, plan.shots[i], info, rate, keepSound);
+      const sourceAudio = sourceHasAudio && options.timeline ? { ...options.timeline[i], file: sourceFile } : null;
+      await normalizeClip(files[i], destination, plan.shots[i], info, rate, keepSound, sourceAudio);
     }
     await fs.writeFile(concatFile, normalized.map(file => "file '" + path.basename(file) + "'").join('\n'));
     const srt = captions(plan);

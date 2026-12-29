@@ -12,7 +12,7 @@ import './creation.css';
 const choices = [
   { id:'analysis', title:'仅拉片分析', icon:ScanLine, detail:'拆解分镜、识别人物和对白，按剧情分段', action:'开始拉片分析' },
   { id:'adapt', title:'拉片改编精修', icon:WandSparkles, detail:'结合改编要求和参考图，生成导演级提示词', action:'开始改编精修' },
-  { id:'replicate', title:'全自动复刻', icon:Clapperboard, detail:'复用画面或重绘首帧，自动生成视频并合成', action:'开始全自动复刻' },
+  { id:'replicate', title:'全自动复刻', icon:Clapperboard, detail:'按剧情段关联多张资产图，生成视频并合成', action:'开始全自动复刻' },
 ] as const;
 export type Workflow = typeof choices[number]['id'];
 export type Launch = {
@@ -34,6 +34,7 @@ type DeskProps = {
   production?:React.ReactNode;
   productionReady:boolean;
   reuseFrames?:boolean;
+  segmented?:boolean;
   error?:string;
   productionNotice?:string;
   initialMode?:Workflow;
@@ -236,7 +237,7 @@ export function CreationDesk(props:DeskProps){
         <AuditSwitch enabled={auditAfter} disabled={!!busy||processing} onChange={setAuditAfter}/>
       </div>}
       {full&&<div className="vc-production"><h3>成片设置</h3>{production}
-        <p>{props.reuseFrames
+        <p>{props.segmented ? '每段用完整导演稿和资产参考图生成一条视频。超出模型时长或图片上限时会暂停，计费前可核对总价。' : props.reuseFrames
           ? '直接用原片画面和导演稿生成视频，跳过资产生图和逐镜首帧。'+(embedded?'分镜视频按实际调用计费。':'本地使用模拟视频。')
           : embedded?'按所选模型的支持时长向上匹配，超长镜头分次生成，合成时对齐原片。资产、首帧和各段视频按实际调用计费。':'本地预览中，资产、首帧和视频使用模拟素材。'}请保持页面打开，方便自动衔接后续步骤。</p>
       </div>}

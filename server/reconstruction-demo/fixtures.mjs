@@ -10,6 +10,8 @@ export const styles = [
 // Local simulation catalog for the picker UI. Every entry renders a local fixture and costs nothing.
 // When ported to the main site this list must come from the site's enabled image/video channel models.
 export const generationModels = {
+  segments: [{ id: 'local-segment-preview', name: '本地分段预演', tag: '免费', description: '按导演稿时长预演原片节奏',
+    counts: [1], defaultCount: 1, resolutions: ['原片'], real: false, rate: 0 }],
   image: [
     { id: 'jimeng-image-3', name: '即梦 图片 3.0', tag: '推荐', description: '中文语义理解强，人像质感细腻', counts: [1, 2, 4], defaultCount: 4 },
     { id: 'nano-banana', name: 'Nano Banana', tag: '角色一致', description: '多参考图融合，跨镜头人物不走样', counts: [1, 2, 4], defaultCount: 4 },

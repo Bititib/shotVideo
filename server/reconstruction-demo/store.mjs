@@ -1,3 +1,5 @@
+import { buildSegmentPlan } from './segment-plan.mjs';
+import { segmentProblem, segmentSeconds } from '../../shared/segmentGeneration.mjs';
 import { productionReader } from './production.mjs';
 import { videoFrameFile } from './video-frame.mjs';
 import { remainingShots } from './director-rewrite.mjs';
@@ -209,6 +211,21 @@ export function createStore(root, { presentTask } = {}) {
   const error = (message, status = 409) => Object.assign(new Error(message), { status });
   const latest = (id, kind, slot) => sql.prepare('SELECT * FROM tasks WHERE project=? AND kind=? AND slot=? ORDER BY rowid DESC LIMIT 1').get(id, kind, String(slot));
   const readPlan = productionReader(sql);
+  const deliveryBody = sql.prepare('SELECT body FROM delivery_versions WHERE project=? AND version=?');
+  let segmentCache;
+  function readSegments(row, plan, assets, hasSource) {
+    if (!plan?.delivery || !plan.deliveryVersion) return [];
+    const key = JSON.stringify([row.id, plan.deliveryVersion, hasSource, row.style,
+      Object.values(assets.role).filter(a => a.confirmed).map(a => a.id)]);
+    if (segmentCache?.key === key && segmentCache.raw === row.plan) return JSON.parse(segmentCache.data);
+    const delivery = deliveryBody.get(row.id, plan.deliveryVersion);
+    if (!delivery) return [];
+    const parts = buildSegmentPlan(plan, JSON.parse(delivery.body), assets, {
+      hasSource, styleName: row.style === 'original' ? undefined : styles.find(style => style.id === row.style)?.name,
+    });
+    segmentCache = { key, raw: row.plan, data: JSON.stringify(parts) };
+    return parts;
+  }
   function project(id) {
     const row = sql.prepare('SELECT * FROM projects WHERE id=?').get(id);
     if (!row) throw error('项目不存在', 404);
@@ -249,7 +266,27 @@ export function createStore(root, { presentTask } = {}) {
       }
     }
     const hasSource = fs.existsSync(path.join(root, id, 'source.mp4'));
-    return { id, title: plan?.title || row.name, plan, style: row.style, preset: row.preset || '',
+    const segments = readSegments(row, plan, assets, hasSource);
+    const signatures = new Map(segments.map(part => [part.id, part.signature]));
+    for (const [slot, list] of Object.entries(versions.video)) {
+      for (const item of list) {
+        if (item.input.segment && signatures.get(slot) !== item.input.signature) {
+          item.confirmed = false;
+          item.outdated = true;
+        }
+      }
+      if (signatures.has(slot)) {
+        const valid = list.filter(item => !item.outdated);
+        assets.video[slot] = valid.find(item => item.confirmed) || valid.at(-1) || list.at(-1);
+      }
+    }
+    if (film?.input.segment) {
+      film.outdated = film.input.clips.length !== segments.length || segments.some((part, i) => {
+        const clip = assets.video[part.id];
+        return !clip?.confirmed || clip.id !== film.input.clips[i];
+      });
+    }
+    return { id, segments, title: plan?.title || row.name, plan, style: row.style, preset: row.preset || '',
       aspectRatio: row.aspect_ratio || '9:16', audioMode: row.audio_mode || 'original',
       userId: row.user_id || 0, orgId: row.org_id || null,
       hasSource,
@@ -280,7 +317,14 @@ export function createStore(root, { presentTask } = {}) {
       v.status !== 'failed' && (v.input.frameSource ?? 'generated') === 'generated' &&
       (v.input.frameShotId || target) === shotId));
   }
+  const unresolved = v => ['queued', 'running', 'needs_review', 'result_error'].includes(v?.status);
+  function checkSegmentUse(state, roleId) {
+    if (Object.values(state.versions.video).some(list => list.some(v => v.input.segment && unresolved(v) &&
+        v.input.references.some(r => r.id === roleId)))) throw error('该资产关联的剧情段正在生成或待核实，请稍后修改');
+    if (state.film?.input.segment && unresolved(state.film)) throw error('正在合成分段视频，请稍后修改资产');
+  }
   function editableRole(state, roleId) {
+    checkSegmentUse(state, roleId);
     const role = state.plan?.characters.find(c => c.id === roleId);
     if (!role) throw error('资产不存在', 404);
     if (state.versions.role[roleId]?.some(v => ['queued', 'running', 'needs_review', 'result_error'].includes(v.status))) {
@@ -360,8 +404,11 @@ export function createStore(root, { presentTask } = {}) {
       .run(taskId, state.id, 'role', roleId, 'completed', 'upload-' + taskId, JSON.stringify(taskInput));
     return { taskId, roleId, project: project(state.id) };
   }
-  function pickModel(kind, body) {
-    const list = activeCatalog()[kind === 'video' ? 'video' : 'image'];
+  function generationList(kind, body) {
+    const catalog = activeCatalog();
+    return kind !== 'video' ? catalog.image : body.segment === true ? catalog.segments || [] : catalog.video;
+  }
+  function pickModel(kind, body, list = generationList(kind, body)) {
     const chosen = body.model === undefined ? list[0] : list.find(item => item.id === body.model);
     if (!chosen) throw error('所选模型不可用，请刷新后重新选择', 422);
     let resolution = null;
@@ -431,10 +478,11 @@ export function createStore(root, { presentTask } = {}) {
       }
       if (delivery.workflow==='replicate' && body.production) {
         // Use only model capabilities from the server's catalog, not client limits.
-        const image=body.production.reuseFrames===true ? null : pickModel('role',{model:body.production.image});
-        const video=pickModel('video',{model:body.production.video,resolution:body.production.resolution});
+        const segment=body.production.segment===true;
+        const image=segment || body.production.reuseFrames===true ? null : pickModel('role',{model:body.production.image});
+        const video=pickModel('video',{segment,model:body.production.video,resolution:body.production.resolution});
         delivery.production={...(image ? {image:image.modelId} : {reuseFrames:true}),video:video.modelId,resolution:video.resolution,
-          allowedSeconds:video.real ? video.allowedSeconds : []};
+          ...(segment ? {segment:true} : {}), allowedSeconds:!segment && video.real ? video.allowedSeconds : []};
       }
       if (automatic && !state.hasSource) throw error('自动拉片需要原片', 422);
       if (automatic && !body.analysisModel?.trim?.()) throw error('请选择分析模式',422);
@@ -475,6 +523,19 @@ export function createStore(root, { presentTask } = {}) {
       return { ...selected, source: state.source };
     }
     if (!state.plan) throw error('请先完成拉片分析');
+    if (kind === 'film' && body.segment === true) {
+      if (!state.segments.length) throw error('请先完成剧情分段');
+      const clips = state.segments.map(part => {
+        if (state.versions.video[part.id]?.some(unresolved)) throw error('请先处理待核实或生成中的剧情段');
+        const video = requireConfirmed(state.assets.video[part.id], '请先确认全部分段视频');
+        if (!video.input.segment || video.input.signature !== part.signature) throw error('剧情段已更新，请重新生成');
+        return video.id;
+      });
+      const timeline = state.segments.map(({id, start, end, target}) => ({id, start, end, target}));
+      const audioMode = audioModes.some(m => m.id === body.audioMode) ? body.audioMode : state.audioMode;
+      return { segment:true, clips, timeline, audioMode, duration:Number(timeline.reduce((sum, p) => sum + p.target, 0).toFixed(3)),
+        style:state.style, aspectRatio:state.aspectRatio, model:'本地 FFmpeg 合成' };
+    }
     if (kind === 'film') {
       const clips = state.plan.shots.map(shot => requireConfirmed(state.assets.video[shot.id], '请先确认全部分镜视频'));
       const audioMode = body?.audioMode && audioModes.some(m => m.id === body.audioMode) ? body.audioMode : state.audioMode;
@@ -485,6 +546,22 @@ export function createStore(root, { presentTask } = {}) {
     if (current && ['queued', 'running'].includes(current.status)) throw error('该素材的任务正在处理');
     if (slotInFlight(id, kind, slot).length) throw error('该素材还有候选正在生成，请等待完成后再抽卡');
     const style = styles.find(item => item.id === state.style);
+    if (kind === 'video' && body.segment === true) {
+      const part = state.segments.find(p => p.id === slot);
+      if (!part || part.signature !== body.signature) throw error('分段导演稿或资产已更新，请刷新核对', 409);
+      if ((body.count ?? 1) !== 1) throw error('每段仅提交一条视频', 422);
+      if (state.versions.video[slot]?.some(unresolved) || unresolved(state.film)) throw error('该段视频或成片仍在处理，请先核实');
+      if (slotInFlight(id, 'director', 'main').length) throw error('导演稿正在更新，请稍后生成');
+      const list = generationList(kind, body);
+      if (!body.model) throw error('请选择分段视频模型', 422);
+      const picked = pickModel(kind, body, list);
+      const model = list.find(m => m.id === picked.modelId);
+      const problem = segmentProblem(part, model, state.aspectRatio, picked.resolution);
+      if (problem) throw error(problem, 422);
+      if (!picked.real && !state.hasSource) throw error('本地预演需要原片', 422);
+      return { ...part, ...picked, segment:true, aspectRatio:state.aspectRatio, duration:segmentSeconds(part, model),
+        omniReference:Boolean(model.omniReference) };
+    }
     let prompt = body.prompt;
     const maxPrompt = kind === 'role' ? 4800 : 24000;
     if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > maxPrompt) throw error('请填写 ' + maxPrompt + ' 字以内的提示词', 422);
@@ -582,11 +659,12 @@ export function createStore(root, { presentTask } = {}) {
       if (kind === 'analysis' && previous?.status === 'completed') return [previous.id];
       if (kind === 'film' && previous?.status === 'completed' && !body?.force) {
         const prevInput = JSON.parse(previous.input || '{}');
-        const nextAudioMode = body?.audioMode || project(id).audioMode;
-        if (!body?.audioMode || prevInput.audioMode === nextAudioMode) return [previous.id];
+        const state = project(id);
+        if (!!prevInput.segment === (body?.segment === true) && !state.film?.outdated &&
+          (!body?.audioMode || prevInput.audioMode === body.audioMode)) return [previous.id];
       }
       const generation = ['role', 'frame', 'video'].includes(kind);
-      const list = generation ? activeCatalog()[kind === 'video' ? 'video' : 'image'] : [];
+      const list = generation ? generationList(kind, body) : [];
       const allowed = generation ? list.find(item => item.id === (body.model ?? list[0]?.id))?.counts || [1] : [1];
       const count = body.count === undefined ? 1 : body.count;
       if (!Number.isInteger(count) || !allowed.includes(count)) throw error('生成数量不受所选模型支持', 422);
@@ -1041,12 +1119,15 @@ export function createStore(root, { presentTask } = {}) {
           const asset = state.versions.role[slot]?.find(v => v.id === row.id);
           if (!asset || asset.outdated) throw error('资产描述已更改或资产已删除，不能选用旧图');
         }
+        const segment = kind === 'video' && JSON.parse(row.input).segment;
+        if (segment && state.versions.video[slot]?.find(v => v.id === row.id)?.outdated) throw error('导演稿或资产已更新，不能选用旧视频');
         if (row.confirmed) return state;
+        if (kind === 'role') checkSegmentUse(state, String(slot));
         const lockedReason = kind === 'role'
           ? roleUsedByFrames(state, String(slot)) && '该资产图已用于首帧，无法切换版本'
           : kind === 'frame'
             ? frameUsedByVideo(state, String(slot)) && '该首帧已用于生成视频，无法切换版本'
-            : (state.film && state.film.status !== 'failed') && '该分镜视频已用于合成成片，无法切换版本';
+            : (segment ? unresolved(state.film) : (state.film && state.film.status !== 'failed')) && '该分镜视频已用于合成成片，无法切换版本';
         if (lockedReason) throw error(lockedReason);
         sql.prepare('UPDATE tasks SET confirmed=0 WHERE project=? AND kind=? AND slot=?').run(id, kind, String(slot));
         sql.prepare('UPDATE tasks SET confirmed=1 WHERE id=?').run(row.id);
