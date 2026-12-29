@@ -35,13 +35,14 @@ export type GenerateOptions = GenerationDraft & { inputPrompt?: string; expected
 const EMPTY_MODELS: CanvasModel[] = [];
 type Props = { onPreviewReference?: (node: CanvasNode) => void; document?: CanvasDocument; projects?: CanvasDocument[]; onMentionReference?: (node: CanvasNode, draft: GenerationDraft, start: number, end: number) => {prompt: string; caret: number; bindings: ReferenceBindings; picked: CanvasNode; unboundReferences?: number[]} | {error: string} | undefined; onPickReferences?: (kind: GenerationDraft['kind']) => void; onFocus?: () => void; onReorderReference?: (id: string, direction: number) => void; onUploadReferences?: (kind: GenerationDraft['kind']) => void; onDropReferences?: (kind: GenerationDraft['kind'], files: File[]) => void; importing?: boolean; key?: string; draft?: GenerationDraft; onDraft?: (draft: GenerationDraft) => void; references: CanvasNode[]; selected?: CanvasNode; busy: boolean; onClose: () => void; onGenerate: (options: GenerateOptions) => void; onConnect: () => void; onRemoveReference?: (id: string) => void };
 type SmartProps = {
+  onWaitingForUpload?: (draft: GenerationDraft, limits?: CanvasSmartLimits) => void;
   skipInitialMatch?: boolean;
   onHighlightReference?: (id: string | null) => void;
   onLocateReference?: (id: string) => void;
   onSmartReferences?: (draft: GenerationDraft, result: SmartReferenceResult, limits: CanvasSmartLimits) => GenerationDraft;
   takeManualLinks?: (target: string) => Set<string> | undefined;
 };
-export default function GeneratorPanel({ skipInitialMatch, onHighlightReference, onLocateReference, onSmartReferences, takeManualLinks, onPreviewReference, document: canvasDocument, projects, onMentionReference, onPickReferences, onFocus, onReorderReference, draft, onDraft, references, selected, busy, onClose, onGenerate, onRemoveReference, onUploadReferences, onDropReferences, importing }: Props & SmartProps) {
+export default function GeneratorPanel({ skipInitialMatch, onWaitingForUpload, onHighlightReference, onLocateReference, onSmartReferences, takeManualLinks, onPreviewReference, document: canvasDocument, projects, onMentionReference, onPickReferences, onFocus, onReorderReference, draft, onDraft, references, selected, busy, onClose, onGenerate, onRemoveReference, onUploadReferences, onDropReferences, importing }: Props & SmartProps) {
   const [menu, setMenu] = useState<'models' | 'params' | null>(null);
   const [search, setSearch] = useState('');
   const modelTrigger = useRef<HTMLButtonElement>(null);
@@ -223,6 +224,13 @@ export default function GeneratorPanel({ skipInitialMatch, onHighlightReference,
   const missingNames = canvasPlan?.missing.filter(name => !blockedTitles.has(name)).join('、');
   const blockedNames = canvasPlan?.missing.filter(name => blockedTitles.has(name)).join('、');
   const duplicateNames = canvasPlan?.ambiguous.join('、');
+  // Remember only a draft that actually requested a missing asset in this
+  // session. Closing its panel should not require replaying the user's paste.
+  useLayoutEffect(() => {
+    if (!draft || draft.prompt !== prompt || draft.model !== model) return;
+    onWaitingForUpload?.(draft, missingNames && !busy && !loading && activeModel?.available !== false && activeModel
+      ? limits : undefined);
+  }, [draft, prompt, model, missingNames, busy, loading, activeModel, limits, onWaitingForUpload]);
   const nameError = [missingNames && '本项目缺少素材「' + missingNames + '」。',
     blockedNames && '本项目的「' + blockedNames + '」会形成循环连线或格式不受支持，无法引用。',
     duplicateNames && '本项目有多个同名素材「' + duplicateNames + '」，请手动选择。'].filter(Boolean).join('');

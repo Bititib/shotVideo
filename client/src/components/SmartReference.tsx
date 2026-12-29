@@ -10,6 +10,7 @@ import type { SmartLibrary } from '../utils/smartAssetLibrary';
 import {
   matchAssets,
   prepareSelection,
+  resolveSilentChoices,
   selectionError,
   type SmartAsset,
   type SmartLimits,
@@ -108,65 +109,6 @@ function sameDraft(a: Props, b: Props) {
     })
     && (['image', 'video', 'audio', 'total'] as const).every(key => a.limits[key] === b.limits[key])
   );
-}
-
-/**
- * Jimeng / LibTV style zero-popup silent resolution:
- * 1. Canvas matches require one eligible node in the current project;
- * 2. Standalone editors prefer an already attached asset;
- * 3. Only standalone editors may fall back to a library match;
- * 4. Automatically cap additions to fit within the active model's reference limits.
- */
-function resolveSilentChoices(
-  plan: SmartPlan,
-  limits: SmartLimits,
-  modelId?: string,
-  currentBoardId?: string,
-  attachedOnly = false,
-): { choices: (SmartAsset | null)[]; capped: boolean } {
-  const isKlingO3 = /^(?:funai-)?kling-o3$/i.test(modelId || '');
-  const counts = {
-    image: plan.current.filter(a => a.kind === 'image').length,
-    video: plan.current.filter(a => a.kind === 'video').length,
-    audio: plan.current.filter(a => a.kind === 'audio').length,
-    total: plan.current.length,
-  };
-  const added = new Set<SmartAsset>();
-  let capped = false;
-
-  const choices = plan.groups.map(group => {
-    if (currentBoardId && (group.candidates.length !== 1 || group.candidates[0].projectId !== currentBoardId)) return null;
-    const best = group.candidates.find(c => plan.current.includes(c)) ?? group.candidates[0];
-    if (!best || (attachedOnly && !plan.current.includes(best))) return null;
-
-    if (plan.current.includes(best) || added.has(best)) {
-      if (isKlingO3 && best.kind === 'image') {
-        const currentImages = [...plan.current, ...added].filter(a => a.kind === 'image');
-        if (currentImages.indexOf(best) >= 3) {
-          capped = true;
-          return null;
-        }
-      }
-      return best;
-    }
-
-    const kindLimit = isKlingO3 && best.kind === 'image' ? Math.min(3, limits.image ?? 0) : (limits[best.kind] ?? 0);
-    if (counts[best.kind] + 1 > kindLimit) {
-      capped = true;
-      return null;
-    }
-    if (limits.total != null && counts.total + 1 > limits.total) {
-      capped = true;
-      return null;
-    }
-
-    added.add(best);
-    counts[best.kind] += 1;
-    counts.total += 1;
-    return best;
-  });
-
-  return { choices, capped };
 }
 
 export default function SmartReference(props: Props) {

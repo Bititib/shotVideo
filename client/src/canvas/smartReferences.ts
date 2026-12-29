@@ -1,9 +1,9 @@
-import type { SmartAsset, SmartReferenceResult } from '../components/SmartReference';
+import { matchAssets, prepareSelection, projectAssets, resolveSilentChoices, selectionError, type SmartAsset, type SmartReferenceResult } from '../utils/smartReferences';
 import { canvasVideoReferenceLimits } from '../../../shared/canvasVideoReferences';
 import { imageReferenceLimit } from '../api/imageGen';
 import { newNode, uid, possibleWav, type CanvasDocument, type CanvasNode, type GenerationDraft, type Point } from './model';
-import { bindAdditionalReferences, cyclicReferenceIds, draftMarker, referenceLabel, type ReferenceBindings } from './referenceMentions';
-import { connectionError, frameSelection } from './videoInputs';
+import { bindAdditionalReferences, bindReferences, cyclicReferenceIds, draftMarker, referenceLabel, type ReferenceBindings } from './referenceMentions';
+import { connectionError, frameReferences, frameSelection } from './videoInputs';
 import type { CanvasModel } from './useCanvasModels';
 
 export type CanvasSmartLimits = {
@@ -50,6 +50,31 @@ export function candidateFilter(projectId: string | undefined, edges: CanvasDocu
     blocked ??= cyclicReferenceIds(edges, targetId);
     return !blocked.has(asset.node?.id ?? asset.id);
   };
+}
+
+// Check the whole project for exact titles and duplicates, but only allow
+// the newly uploaded nodes to satisfy missing references in a closed draft.
+export function matchClosedDraftUpload(doc: CanvasDocument, target: CanvasNode, draft: GenerationDraft,
+  limits: CanvasSmartLimits, uploaded: Set<string>) {
+  if (target.job?.status === 'running' || target.kind !== draft.kind || (target.src && !target.generator)) return;
+  const byId = new Map(doc.nodes.map(node => [node.id, node]));
+  const references = doc.edges.filter(edge => edge.to === target.id)
+    .map(edge => byId.get(edge.from)).filter((node): node is CanvasNode => !!node);
+  const bindings = bindReferences(draft.referenceBindings, references);
+  const current = currentAssets(frameReferences(draft, references), bindings, doc.id);
+  const accept = candidateFilter(doc.id, doc.edges, target.id, limits.wavOnly);
+  const assets = projectAssets([], doc, target.id).filter(accept);
+  const plan = matchAssets(draft.prompt, current, assets, limits, {
+    canvasId:doc.id, mentionsOnly:true, unboundReferences:draft.unboundReferences,
+  });
+  plan.groups = plan.groups.filter(group => group.candidates.length === 1 && uploaded.has(group.candidates[0].id));
+  if (!plan.groups.length) return;
+  const { choices } = resolveSilentChoices(plan, limits, draft.model, doc.id);
+  const result = prepareSelection(plan, choices);
+  if (!result.matched.length) return;
+  const error = selectionError(current, result.additions, limits, draft.model, result.matched);
+  if (error) throw new Error(error);
+  return planSmartReferences(doc, target, references, {...draft,referenceBindings:bindings}, result, limits, target);
 }
 
 /** Plan and validate every edge and every token before publishing a single canvas change. */

@@ -6,7 +6,9 @@ import { isZhiyingVideoModel, zhiyingVideoDisplayName } from '../../../shared/zh
 import { HUSS_MJ_MODEL } from '../../../shared/hussMidjourney';
 import { publicGenerationError } from '../../../shared/generationMessages';
 import { bindAdditionalReferences, bindReferences, cyclicReferenceIds, detachedDrafts, referenceLabel, editorReferencePositions, insertReference, type DetachedDraft } from './referenceMentions';
-import { planSmartReferences } from './smartReferences';
+import { matchClosedDraftUpload, planSmartReferences, type CanvasSmartLimits } from './smartReferences';
+import { useSmartReferenceAuto } from '../hooks/useSmartReferenceAuto';
+import { useAuthStore } from '../stores/authStore';
 import CanvasWelcome from './CanvasWelcome';
 import CanvasEditMenu from './CanvasEditMenu';
 import StudioControls, { CanvasShortcutHelp, SelectionMore, useCanvasContextDismiss, type StudioTool } from './StudioControls';
@@ -207,7 +209,14 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
   const composerKey = promoted && active?.id === promoted.id
     ? promoted.previousKey : JSON.stringify([promoted?.id, active?.id]);
   const running = useMemo(() => doc.nodes.some(n => n.job?.status === 'running'), [doc.nodes]);
-  const smartEdits = useRef(new WeakMap<Snapshot, { id: string; before?: GenerationDraft; prompt: string }>());
+  type SmartEdit = { id: string; before?: GenerationDraft; prompt: string };
+  const smartEdits = useRef(new WeakMap<Snapshot, SmartEdit[]>());
+  const owner = useAuthStore(state => state.user?.id);
+  const [autoMatch] = useSmartReferenceAuto(owner, 'canvas');
+  const waitingForUpload = useMemo(() => new WeakMap<GenerationDraft, CanvasSmartLimits>(), [owner, doc.id, autoMatch]);
+  const uploadState = {autoMatch, waitingForUpload, openKey:panel ? active?.id ?? 'general' : undefined};
+  const uploadContext = useRef(uploadState);
+  uploadContext.current = uploadState;
   const undoneMatches = useRef(new WeakSet<GenerationDraft>());
   const detachEdits = useRef(new WeakMap<Snapshot, DetachedDraft[]>());
   // A new connection may target a closed panel. Remember only explicit user
@@ -434,15 +443,18 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
       restored.drafts = { ...restored.drafts };
       for (const id of removedDrafts) delete restored.drafts[id];
     }
-    const smart = smartEdits.current.get(result.snapshot);
-    if (smart && direction === 'undo') {
-      const draft = smart.before ?? restored.drafts?.general;
-      if (draft) undoneMatches.current.add(draft);
-    }
-    if (smart && restored.drafts?.[smart.id]?.prompt === smart.prompt) {
+    const edits = smartEdits.current.get(result.snapshot);
+    if (edits) {
       restored.drafts = { ...restored.drafts };
-      if (smart.before) restored.drafts[smart.id] = smart.before;
-      else delete restored.drafts[smart.id];
+      for (const smart of edits) {
+        if (direction === 'undo') {
+          const draft = smart.before ?? restored.drafts.general;
+          if (draft) undoneMatches.current.add(draft);
+        }
+        if (restored.drafts[smart.id]?.prompt !== smart.prompt) continue;
+        if (smart.before) restored.drafts[smart.id] = smart.before;
+        else delete restored.drafts[smart.id];
+      }
     }
     // Dropping the selection must not reopen the general composer or write
     // an empty general draft when undo removes the new video target.
@@ -1016,14 +1028,44 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
     }
     if (folder) imported.forEach(n=>{n.assetFolder=folder;});
     const keepFocus = selectedRef.current.join(',') === selectionAtStart;
+    const matchErrors: string[] = [];
     if (imported.length && intent) {
       applyAssets(intent.mode === 'fill' ? imported.slice(0, 1) : imported, intent, keepFocus);
     } else if (imported.length) {
-      commit(d => ({ ...d, nodes: [...d.nodes, ...imported] }));
-      if (keepFocus) setSelected(imported.map(n => n.id));
+      const {autoMatch, openKey, waitingForUpload} = uploadContext.current;
+      const current = docRef.current;
+      const openDraft = openKey && current.drafts?.[openKey];
+      const keepComposer = autoMatch && openDraft && /[@＠]/.test(openDraft.prompt);
+      const entry = record();
+      let next = {...current, nodes:[...current.nodes, ...imported]};
+      if (autoMatch) {
+        const uploaded = new Set(imported.map(node => node.id));
+        const edits: SmartEdit[] = [];
+        for (const node of current.nodes) {
+          // The live editor already rematches on a project change, including
+          // caret protection, manual picks and any edits made during upload.
+          if (node.id === openKey) continue;
+          const draft = current.drafts?.[node.id];
+          const limits = draft && waitingForUpload.get(draft);
+          if (!draft || !limits || undoneMatches.current.has(draft)) continue;
+          try {
+            const match = matchClosedDraftUpload(next, node, draft, limits, uploaded);
+            if (!match) continue;
+            next = match.next;
+            edits.push({id:node.id,before:draft,prompt:match.draft.prompt});
+            waitingForUpload.set(match.draft, limits);
+          } catch (error) {
+            matchErrors.push(node.title + '（' + (error instanceof Error ? error.message : '引用未更新') + '）');
+          }
+        }
+        if (edits.length) smartEdits.current.set(entry, edits);
+      }
+      update(next);
+      if (keepFocus && !keepComposer) setSelected(imported.map(n => n.id));
     }
     if (!intent || !imported.length) setNotice(`已导入 ${imported.length} 个素材`);
     if (failures.length) setNotice(message => `${message}，${failures.length} 个文件未能导入，${failures.join('、')}`);
+    if (matchErrors.length) setNotice(message => message + '。未能自动引用：' + matchErrors.join('、'));
   };
   const applyAssets = (assets: CanvasNode[], intent = assetIntent, focus = true) => {
     if (!intent) { addAssets(assets); return; }
@@ -2387,12 +2429,16 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
           if (target) focusNode(target);
         }} document={doc} projects={projects}
       takeManualLinks={takeManualLinks}
+      onWaitingForUpload={(draft, limits) => {
+        if (limits) waitingForUpload.set(draft, limits);
+        else waitingForUpload.delete(draft);
+      }}
       skipInitialMatch={undoneMatches.current.has(doc.drafts?.[active?.id || 'general']!)}
       onSmartReferences={(draft, result, limits) => {
         const current = docRef.current;
         const plan = planSmartReferences(current, active, references, draft, result, limits, center());
         const entry = record();
-        smartEdits.current.set(entry, { id: plan.target.id, before: active?.id === plan.target.id ? draft : undefined, prompt: plan.draft.prompt });
+        smartEdits.current.set(entry, [{ id: plan.target.id, before: active?.id === plan.target.id ? draft : undefined, prompt: plan.draft.prompt }]);
         update(plan.next);
         if (active?.id !== plan.target.id) {
           setPromoted({id:plan.target.id,previousKey:composerKey});

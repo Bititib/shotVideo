@@ -9,6 +9,7 @@ import { newDocument, newNode, parseDocument, type CanvasDocument, type CanvasNo
 import { useAuthStore } from '../client/src/stores/authStore';
 import { captureNodes, pasteNodes } from '../client/src/canvas/nodeClipboard';
 import { storyboardContext } from '../client/src/canvas/storyboardPlan';
+import * as normalization from '../client/src/utils/imageNormalization';
 
 vi.mock('../client/src/canvas/useCanvasModels', () => {
   const image = [{ id: 'test-image', name: 'Image', available: true, maxReferenceImages: 5 }];
@@ -255,6 +256,95 @@ it('keeps a missing name pending even when an unrelated link fills its number an
 
 const enableSmart = () => localStorage.setItem('lx.canvas.smart-reference.auto.user-1','true');
 const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve,480)); });
+
+async function uploadToProject(names: string[], library = false) {
+  const normalize = vi.spyOn(normalization,'normalizeImageFile').mockResolvedValue({
+    dataUrl:'data:image/png;base64,YQ==',
+  } as normalization.NormalizedImage);
+  try {
+    fireEvent.click(screen.getByRole('button',{name:library ? '素材列表' : '导入素材'}));
+    const picker = library ? screen.getByLabelText('上传到素材文件夹')
+      : document.querySelector('input[type=file][accept^="image/png"]')!;
+    const files = names.map(name=>new File(['x'],name,{type:'image/png'}));
+    fireEvent.change(picker,{target:{files}});
+    await waitFor(()=>expect(normalize).toHaveBeenCalledTimes(files.length));
+    await settle();
+  } finally { normalize.mockRestore(); }
+}
+
+it.each([false,true])('fills both pending occurrences after a project upload without leaving the editor (library=%s)', async library => {
+  enableSmart();
+  const board = openBoard(project([],videoDraft));
+  const original = '开场 @图片2，接着 @图片2。';
+  fireEvent.input(board.input,{inputType:'insertFromPaste',target:{value:original}});
+  await settle();
+  expect(screen.getByRole('alert').textContent).toContain('本项目缺少素材「图片2」');
+  await uploadToProject(['其他.png','图片2.png'],library);
+  const actor = board.current().nodes.find(n=>n.title==='图片2.png')!;
+  expect(board.current().edges.map(e=>e.from)).toEqual([actor.id]);
+  expect(screen.getByLabelText('你想创作什么？')).toBe(board.input);
+  expect(board.input.value).toBe(original);
+  expectNumbers([[actor,2]],[[actor,'@图片2'],[actor,'@图片2']]);
+  expect(streamGeneration).not.toHaveBeenCalled();
+  expect(await submit('video')).toMatchObject({prompt:'开场 @Image1，接着 @Image1。',reference_images:['bytes:data:image/png;base64,YQ==']});
+});
+
+it.each(['unique','duplicate','off','unrelated'])('handles project uploads after collapsing a waiting generator: %s', async scenario => {
+  enableSmart();
+  const doc = project([],videoDraft);
+  const target = doc.nodes.at(-1)!;
+  const board = openBoard(doc);
+  fireEvent.input(board.input,{inputType:'insertFromPaste',target:{value:'@图片2，@图片2。'}});
+  await settle();
+  expect(screen.getByRole('alert').textContent).toContain('本项目缺少素材「图片2」');
+  if (scenario === 'off') fireEvent.click(screen.getByRole('switch',{name:'智能引用'}));
+  fireEvent.click(screen.getByRole('button',{name:'收起创作面板'}));
+  await uploadToProject(scenario === 'duplicate' ? ['图片2.png','图片2.jpg'] : scenario === 'unrelated' ? ['图片20.png','其他.png'] : ['图片2.png']);
+  expect(screen.queryByLabelText('你想创作什么？')).toBeNull();
+  const draft = () => board.current().drafts?.[target.id];
+  expect(streamGeneration).not.toHaveBeenCalled();
+  if (scenario === 'unique') {
+    const actor = board.current().nodes.find(n=>n.title==='图片2.png')!;
+    expect(board.current().edges).toMatchObject([{from:actor.id,to:target.id}]);
+    expect(draft()?.referenceBindings).toEqual({图片1:actor.id});
+    expect(draft()?.unboundReferences).toBeUndefined();
+    fireEvent.click(screen.getByRole('button',{name:'撤销',exact:true}));
+    expect(board.current().nodes).toHaveLength(1);
+    expect(board.current().edges).toHaveLength(0);
+    expect(draft()?.unboundReferences).toEqual([0,5]);
+    fireEvent.click(screen.getByRole('button',{name:'重做',exact:true}));
+    expect(board.current().edges).toMatchObject([{from:actor.id,to:target.id}]);
+    expect(draft()?.unboundReferences).toBeUndefined();
+  } else {
+    expect(board.current().edges).toHaveLength(0);
+    expect(draft()?.unboundReferences).toEqual([0,5]);
+  }
+});
+
+it('keeps manual bindings across separate project uploads to a collapsed panel and leaves unopened drafts alone', async () => {
+  enableSmart();
+  const existing = media('image','原图','/manual.png');
+  const doc = project([existing],{...videoDraft,prompt:'手选 @Image1。'});
+  const target = doc.nodes.at(-1)!;
+  const idle = {...target,id:'idle',title:'旧草稿'};
+  doc.nodes.push(idle);
+  doc.drafts![idle.id] = {...videoDraft,prompt:'@图片2',unboundReferences:[0]};
+  const board = openBoard(doc);
+  fireEvent.input(board.input,{inputType:'insertFromPaste',target:{value:board.input.value+'@图片2，@图片1。'}});
+  await settle();
+  fireEvent.click(screen.getByRole('button',{name:'收起创作面板'}));
+  await uploadToProject(['图片2.png']);
+  const draft = () => board.current().drafts![target.id];
+  expect(draft().unboundReferences).toHaveLength(1);
+  await uploadToProject(['图片1.jpg']);
+  const [two,one] = board.current().nodes.slice(-2);
+  expect(board.current().edges.map(e=>[e.from,e.to])).toEqual([[existing.id,target.id],[two.id,target.id],[one.id,target.id]]);
+  expect(draft().referenceBindings).toEqual({图片1:existing.id,图片2:two.id,图片3:one.id});
+  expect(draft().unboundReferences).toBeUndefined();
+  expect(board.current().drafts![idle.id].unboundReferences).toEqual([0]);
+  expect(screen.queryByLabelText('你想创作什么？')).toBeNull();
+  expect(streamGeneration).not.toHaveBeenCalled();
+});
 
 it('keeps numbered headings separate from an explicit project reference in the same prompt', async () => {
   enableSmart();
