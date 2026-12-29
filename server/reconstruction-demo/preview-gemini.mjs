@@ -69,6 +69,13 @@ export function previewGemini({ baseUrl, key, model='gemini-auto', allowHttp=fal
           request.onDeferred(hold);
           continue;
         }
+        // Only the local director queue provides this callback. Exhaustion
+        // saves the fingerprint but does not schedule more automatic work.
+        if(adaptive && input.director.integrityRevision>=4 && (unavailable||rejected) && attempt>=backoff.length &&
+           request.onExhausted && !response.headers.get('retry-after')){
+          request.onExhausted({attempt,resumeAt:0,reason:'HTTP 503 · '+reason,rejected});
+          throw Object.assign(Error('模型服务暂不可用，已达到自动重试上限。服务恢复后可继续上次任务。'),{taskStatus:'failed'});
+        }
         const isolated=quality && response.status===504 && !request.images?.length && gatewayTimeout(reason) &&
           Object.keys(data||{}).every(k=>k==='detail'||k==='error') && !(data.detail&&data.error) &&
           (!data.detail||Object.keys(data.detail).every(k=>k==='error')) &&

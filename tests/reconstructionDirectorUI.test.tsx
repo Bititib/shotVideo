@@ -391,6 +391,15 @@ describe('导演稿输入和交付',()=>{
     expect(api.mock.calls.filter(([,body])=>body)).toEqual([[endpoint+'/director',expect.objectContaining({index:1,version:1})]]);
   });
 
+  it('仅首次明确拒绝可以重新打开精修，不自动重发，也不误报待核实',async()=>{
+    const api=vi.fn(async(url:string)=>url===endpoint?d():{status:'result_error',initialRefusal:true,error:'503'});
+    init(api);
+    await screen.findByText(/模型服务暂不可用/);
+    expect(screen.queryByText(/任务结果待核实/)).toBeNull();
+    expect(button('精修导演稿').disabled).toBe(false);
+    expect(api.mock.calls.every(c=>c.length===1)).toBe(true);
+  });
+
   it('失败后确认沿用原任务，只提交恢复编号',async()=>{
     let resumed=false;
     const api=vi.fn(async(url:string,body?:any)=>{

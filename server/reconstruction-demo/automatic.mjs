@@ -126,6 +126,10 @@ function openSession(ctx,requestModel) {
           stages.push({phase,status:message+' · '+hold.reason});
           sql.prepare("UPDATE tasks SET input=json_set(input,'$.progressMessage',?) WHERE id=?").run(message,task.id);
         };
+        if(localText)request.onExhausted=hold=>{
+          if(!defer.run(JSON.stringify({...hold,fingerprint}),task.id,phase).changes)
+            throw Error('原请求状态已变更，停止自动恢复 '+phase);
+        };
       }else if(resume)throw Error('原渠道尚未连接，暂停自动恢复 '+phase);
       if(input.directorRevision===2 && media.onPartial && directorPhase(phase)){
         request.onPartial=text=>{
@@ -571,6 +575,9 @@ export async function runDirectorRewrite(ctx,requestModel) {
       }
     }
     paused=await qualityDelivery(doc,targets,input,session);
+    // All finished steps are already durable. Keep the version unchanged
+    // so a later confirmed resume can reuse them without replaying them.
+    if(paused?.taskStatus==='failed')throw paused;
   } else if(!auditOnly)for(const [j,i] of targets.entries()) {
     // Only an explicit upgrade may retime the raw shot table for generation.
     const old=doc.parts[i];

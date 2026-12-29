@@ -73,12 +73,31 @@ export function isolatePausedDialogue(sql,requestModel){
 
 // The gateway explicitly had no account to dispatch to. Reject unknown
 // shapes, receipts and generic 503/504 responses. No switch to another key.
+const noAccount='No healthy account (session expired, cookie refresh required)';
+const textRefusal='HTTP 503: Gemini rejected the request inside a 200 body (BardErrorInfo codes [8, 1095], category=unknown); usual causes: session expired, rate limit, context too long, or CAPTCHA';
+
+// An older local runner saved a result_error version even when the very
+// first request was explicitly rejected. Allow a NEW confirmed order only
+// if there is no other work. Never rewrite that task or its receipt.
+export function rejectedBeforePlanning(sql,id,models){
+  const task=sql.prepare("SELECT project,input,error FROM tasks WHERE id=? AND kind='director' AND status='result_error'").get(id);
+  if(!task)return false;
+  const input=JSON.parse(task.input);
+  if(!input.automatic || input.mode!=='website-text'||!input.director?.quality||input.director.integrityRevision!==4||
+    input.director.images?.length||input.dispatchStarted||input.contentId||input.recoveryVersion||
+    !models?.some(m=>m.id===input.modelId&&m.name===input.model&&m.real&&m.billingType==='local-provider'))return false;
+  if(sql.prepare('SELECT 1 FROM analysis_attempts WHERE task_id=?').get(id))return false;
+  const rows=sql.prepare("SELECT phase,status,result FROM precision_steps WHERE task=? LIMIT 2").all(id);
+  return rows.length===1&&rows[0].phase==='全片统筹-01'&&rows[0].status==='rejected'&&rows[0].result===task.error&&
+    [noAccount,textRefusal].some(reason=>task.error==='模型明确拒绝 全片统筹-01 HTTP 503 · Gemini2API HTTP 503 · '+reason);
+}
+
 export function unavailableAccount(status, data) {
   if(status!==503 || !data || typeof data!=='object')return false;
   const wrapper=data.detail??data, error=wrapper?.error;
   return (wrapper===data || Object.keys(data).every(k=>k==='detail')) &&
     Object.keys(wrapper||{}).every(k=>k==='error') &&
-    error?.message==='No healthy account (session expired, cookie refresh required)' &&
+    error?.message===noAccount &&
     (error.status==null || ['503','UNAVAILABLE','SERVICE_UNAVAILABLE'].includes(String(error.status))) &&
     error.param==null &&
     Object.keys(error).every(k=>['message','type','code','param','status'].includes(k) &&
@@ -90,7 +109,7 @@ export function unavailableAccount(status, data) {
 export function rejectedTextRequest(status, data) {
   const error=data?.error;
   return status===503 && Object.keys(data||{}).length===1 &&
-    error?.message==='HTTP 503: Gemini rejected the request inside a 200 body (BardErrorInfo codes [8, 1095], category=unknown); usual causes: session expired, rate limit, context too long, or CAPTCHA' &&
+    error?.message===textRefusal &&
     typeof error.type==='string' && /^[a-z][a-z0-9_]*_error$/.test(error.type) &&
     Object.keys(error).length===2;
 }

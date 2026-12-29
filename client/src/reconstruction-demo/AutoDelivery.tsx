@@ -427,7 +427,7 @@ function saveText(text:string,name:string){
 
 type DirectorJob = {
   status:'idle'|'queued'|'running'|'completed'|'needs_review'|'result_error'|'failed';
-  strategy?:string;auditAfter?:boolean;quality?:boolean;
+  strategy?:string;auditAfter?:boolean;quality?:boolean;initialRefusal?:boolean;
   id?:string;modelId?:string;version?:number;index?:number;progressMessage?:string;progressPercent?:number;error?:string;
 };
 function running(job?:DirectorJob){return job?.status==='queued' || job?.status==='running';}
@@ -546,7 +546,8 @@ export function AutoDelivery({id,api,models=[],onDirtyChange,onVersionChange}:{
   const [statusError,setStatusError]=useState('');
   const [postError,setPostError]=useState('');
   const [refresh,setRefresh]=useState(0);
-  const review=job?.status==='needs_review' || job?.status==='result_error';
+  const refused=job?.status==='result_error' && job.initialRefusal;
+  const review=job?.status==='needs_review' || (job?.status==='result_error'&&!refused);
   const waiting=saving || submitting || !job || running(job) || !!statusError;
   const busy=waiting || open;
   const directorUrl=endpoint+'/director';
@@ -918,6 +919,10 @@ export function AutoDelivery({id,api,models=[],onDirtyChange,onVersionChange}:{
       <Loader2 className="spin"/><span className="dl-grow">{submitting?'正在提交任务…':job?.progressMessage || (job?job.strategy==='audit'?'等待二次审校…':'等待导演精修…':'正在核对任务状态…')}</span>
       {job?.quality&&!submitting&&<small>{job.modelId} · 后台分批保存，刷新后将自动读取进度</small>}
       {job && !submitting && <><progress aria-label="导演稿生成进度" max={100} value={job.progressPercent}/>{job.progressPercent!=null && <span>{job.progressPercent}%</span>}</>}
+    </div>: refused?<div className="ad-gaps" role="alert">
+      <b>模型服务暂不可用，未取得全片统筹稿。</b>
+      <p>首次请求已被明确拒绝，自动重试已结束。服务恢复后可在本项目重新发起精修，无需重传原片。</p>
+      {job.error&&<details><summary>查看接口记录</summary><p>{job.error}</p></details>}
     </div>: (review || job.status==='failed') && <div className="ad-gaps dl-row" role="alert">
       <div className="dl-grow">
         <b>{review?'任务结果待核实，已暂停新请求。':'上次任务未完成。'}不会自动重发。</b>

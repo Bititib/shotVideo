@@ -202,6 +202,45 @@ function queued(){
   return {run,db,id,task,close(){db.sql.close();rmSync(dir,{recursive:true,force:true})}};
 }
 describe('persistent recovery through the user queue',()=>{
+  it('leaves exhausted local attempts resumable, without making a new delivery or repeating the plan',async()=>{
+    const {db,run,task,id,close}=queued();
+    try{
+      const plan=JSON.stringify({continuity:'开车离开',scenes:['上车']});
+      const fetchFn=vi.fn().mockResolvedValueOnce(reply(plan)).mockImplementation(async()=>unavailable());
+      const api=previewGemini({...config,fetchFn,sleep:async()=>{}});
+      await run(api.requestModel);
+      expect(fetchFn).toHaveBeenCalledTimes(7);
+      expect(db.directorStatus(id)).toMatchObject({version:1,status:'failed',error:expect.stringContaining('自动重试上限')});
+      expect(db.sql.prepare('SELECT version FROM delivery_versions').all()).toHaveLength(1);
+      expect(db.sql.prepare("SELECT phase FROM precision_steps WHERE status='deferred'").get().phase).toBe('导演编排-01-01');
+      await run(api.requestModel);
+      expect(fetchFn).toHaveBeenCalledTimes(7);
+      const next=db.enqueueDirector(id,{resume:task.id},()=>{});
+      expect(next.id).toBe(task.id);
+      const second=vi.fn(async()=>unavailable());
+      await run(previewGemini({...config,fetchFn:second,sleep:async()=>{}}).requestModel);
+      expect(second).toHaveBeenCalledTimes(1);
+      expect((second.mock.calls as any)[0][1].body).toBe(fetchFn.mock.calls[1][1].body);
+      expect(db.sql.prepare("SELECT result FROM precision_steps WHERE phase='全片统筹-01'").get().result).toBe(plan);
+    }finally{close()}
+  });
+  it.each(['local','production','unresolved','other','received','ledger'])('only a single refused local planning request can release the project (%s)',scenario=>{
+    const {db,task,id,close}=queued();
+    try{
+      if(scenario!=='production')db.configureModels(()=>({text:[{id:'gemini-auto',name:previewGemini(config).name,real:true,billingType:'local-provider'}]}));
+      const reason='模型明确拒绝 全片统筹-01 HTTP 503 · Gemini2API HTTP 503 · '+(scenario==='other'?'unknown':rejection.message);
+      db.sql.prepare("UPDATE tasks SET status='result_error',error=? WHERE id=?").run(reason,task.id);
+      const add=db.sql.prepare('INSERT INTO precision_steps VALUES(?,?,?,?)');
+      add.run(task.id,'全片统筹-01','rejected',reason);
+      if(scenario==='received'||scenario==='unresolved')add.run(task.id,'全片统筹-02',scenario==='received'?'received':'sending',null);
+      if(scenario==='ledger')db.sql.prepare("UPDATE tasks SET input=json_set(input,'$.dispatchStarted',1) WHERE id=?").run(task.id);
+      const resubmit=()=>db.enqueueDirector(id,{requestKey:'retry-after-first-rejection',version:1,analysisModel:'gemini-auto',director:{quality:true}},()=>{});
+      expect(!!db.directorStatus(id).initialRefusal).toBe(scenario==='local');
+      if(scenario==='local')expect(resubmit().id).not.toBe(task.id);
+      else expect(resubmit).toThrow('禁止重复提交');
+      expect(db.sql.prepare("SELECT status,result FROM precision_steps WHERE task=? AND phase='全片统筹-01'").get(task.id)).toEqual({status:'rejected',result:reason});
+    }finally{close()}
+  });
   it.each(['ok','changed','other','partial','production','ambiguous'])('restores only an untouched local source checkpoint after precise gateway timeout (%s)',async scenario=>{
     const {run,task,db,id,close}=queued();
     try{

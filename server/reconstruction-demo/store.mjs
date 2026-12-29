@@ -1,3 +1,4 @@
+import { rejectedBeforePlanning } from './director-recovery.mjs';
 import { directorRetryTarget } from './director-duration.mjs';
 import { buildSegmentPlan } from './segment-plan.mjs';
 import { modelSeconds, segmentProblem, segmentSeconds } from '../../shared/segmentGeneration.mjs';
@@ -779,6 +780,7 @@ export function createStore(root, { presentTask } = {}) {
     presentTask?.(row);
     const { version, index, modelId, progressMessage, progressPercent } = row.input;
     return { id:row.id, status:row.status, error:row.error, version, index, modelId, progressMessage, progressPercent,
+      ...(row.status==='result_error'&&rejectedBeforePlanning(sql,row.id,activeCatalog().text)?{initialRefusal:true}:{}),
       ...(row.quality?{quality:true}:{}),...(row.strategy?{strategy:row.strategy}:{}),...(row.auditAfter?{auditAfter:true}:{}) };
   }
   function directorBusy(id) {
@@ -803,9 +805,10 @@ export function createStore(root, { presentTask } = {}) {
         }
       }
       if (directorBusy(id) || slotInFlight(id, 'analysis', 'main').length) throw error('正在处理本项目，请完成后再提交');
-      if (sql.prepare("SELECT 1 FROM tasks t WHERE t.project=? AND t.kind IN ('analysis','director') " +
+      const blockers=sql.prepare("SELECT t.id FROM tasks t WHERE t.project=? AND t.kind IN ('analysis','director') " +
           "AND (t.status IN ('needs_review','result_error') OR EXISTS " +
-          "(SELECT 1 FROM precision_steps s WHERE s.task=t.id AND s.status='sending')) LIMIT 1").get(id)) {
+          "(SELECT 1 FROM precision_steps s WHERE s.task=t.id AND s.status='sending'))").all(id);
+      if (blockers.some(t=>!rejectedBeforePlanning(sql,t.id,activeCatalog().text))) {
         throw error('此前的模型请求需核对原回执，禁止重复提交');
       }
       const old = resume ? JSON.parse(previous.input) : null;
