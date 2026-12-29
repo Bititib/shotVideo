@@ -129,7 +129,11 @@ export function createWorker(store, { settings, analysisTransport, externalExecu
         const input = JSON.parse(task.input);
         const sent = store.sql.prepare('SELECT phase FROM analysis_attempts WHERE task_id=?').get(task.id);
         const receipt = path.join(store.root, task.project, task.id + '.receipt.json');
-        const unknown = (input.automatic && store.sql.prepare("SELECT 1 FROM precision_steps WHERE task=? AND status='sending'").get(task.id))
+        // A revision-2 director job can rebuild a delivery from saved
+        // prefixes in recovery-only mode. The session blocks all new sends.
+        const recoverPartial=task.kind==='director' && input.directorRevision===2 &&
+          store.sql.prepare("SELECT 1 FROM precision_steps WHERE task=? AND result IS NOT NULL AND status IN ('sending','received')").get(task.id);
+        const unknown = (input.automatic && !recoverPartial && store.sql.prepare("SELECT 1 FROM precision_steps WHERE task=? AND status='sending'").get(task.id))
           || (input.mode === 'website-text' && sent)
           || (input.mode === 'real' && sent && !existsSync(receipt))
           || (input.real && input.dispatchStarted && !input.contentId);

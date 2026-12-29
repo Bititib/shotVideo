@@ -40,6 +40,18 @@ describe('single source video pipeline',()=>{
     expect(decodeReceipt(partial+fence+'json\n{"shots":[{"id":"02"}\n'+fence)).toBeNull();
     expect(decodeReceipt('{"shots":['+' '.repeat(50000))).toBeNull();
   });
+  it('recovers a restarted fenced director answer after a truncated bare object without joining old rows',()=>{
+    const fence='\x60\x60\x60';
+    const broken='  {"shots":[{"id":"01","description":"废弃首稿"},{"id":"02","beats":[{"end":3,"action":"未完';
+    const clean={shots:[{id:'01',description:'50mm 靠近玻璃门',beats:[{end:1.5,action:'站定'},{end:3,action:'回头'}],sound:'关门声'}]};
+    const body=JSON.stringify(clean,null,2);
+    const restart='\n'+fence+'JSON\r\n'+body+'\r\n'+fence;
+    expect(decodeReceipt(broken+restart)).toEqual(clean);
+    expect(decodeReceipt(broken+'\n'+fence+'json\n'+body)).toBeNull();
+    expect(decodeReceipt(broken+'\n'+fence+'json\n'+body.slice(0,-1)+'\n'+fence)).toBeNull();
+    const first={shots:[{id:'01',description:'完整首稿'}]};
+    expect(decodeReceipt(JSON.stringify(first)+restart)).toEqual(first);
+  });
   it('aligns clip seconds and discards overlapping context, without repairing holes',()=>{
     const batch=alignBatch(m,range,{shots:[{start:0,end:2.5},{start:2.5,end:4.5}],utterances:[{start:1.7,end:2.5}]});
     expect(batch.shots).toEqual([{start:3,end:4},{start:4,end:4.5}]);

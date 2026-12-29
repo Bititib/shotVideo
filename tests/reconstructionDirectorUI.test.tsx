@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { AutoImport, AutoDelivery } from '../client/src/reconstruction-demo/AutoDelivery';
 import { normalizeImageFile } from '../client/src/utils/imageNormalization';
 
@@ -32,6 +32,91 @@ afterEach(()=>{
 });
 
 describe('导演稿输入和交付',()=>{
+  it('旧版逐镜区分模型重写、模型补写、原稿与本地补写，并从正文恢复未单列的本地镜头',async()=>{
+    const sample=d(3);
+    Object.assign(sample.parts[0],{directorGuide:{text:'0–2｜S01a\n旧调度\n2–5｜S01b\n原稿保持'},
+      timeline:[{id:'01a'},{id:'01b'}],writing:{mode:'director',geminiIds:['01a'],shots:[{id:'01a',description:'新增调度'}]}});
+    Object.assign(sample.parts[1],{text:'0–1｜S02a\n进店\n1–5｜S02b\n本地补上店门音效\n【声音与防穿帮】\n人群声',
+      timeline:[{id:'02a'},{id:'02b',sourceId:'02',start:1,end:5}],
+      writing:{mode:'director',geminiIds:['02a'],localIds:['02b'],shots:[{id:'02a',description:'进店'}]}});
+    Object.assign(sample.shots[1],{start:6,end:10});
+    const play=vi.spyOn(HTMLMediaElement.prototype,'play').mockResolvedValue(undefined);
+    init(vi.fn(async(url:string)=>url===endpoint?sample:{status:'idle'}));
+    await screen.findByText('AI 已精修 2 / 4 镜');
+    const all=within(screen.getByRole('group',{name:'全片来源'}));
+    for(const label of ['模型完整重写 1 镜','模型补写 1 镜','原稿 1 镜','本地补写 1 镜','未完成 0 镜'])expect(all.getByText(label)).toBeTruthy();
+    fireEvent.click(button('精修对照'));
+    expect(screen.getByRole('article',{name:'S01a 模型补写'}).textContent).toContain('新增调度');
+    expect(screen.getByRole('article',{name:'S01b 原稿'}).textContent).toContain('原稿保持');
+    fireEvent.click(button('第2段 出发'));
+    expect(screen.getByRole('article',{name:'S02a 模型完整重写'}).textContent).toContain('进店');
+    const local=screen.getByRole('article',{name:'S02b 本地补写'});
+    expect(local.textContent).toContain('本地补上店门音效');
+    expect(local.textContent).not.toContain('人群声');
+    fireEvent.click(button('播放 S02b 对应原片'));
+    expect(play).toHaveBeenCalledOnce();
+    expect((screen.getByLabelText('已生成的原速片段') as HTMLVideoElement).currentTime).toBe(1);
+  });
+
+  it('新版本以逐镜来源为准，剩余策略只计未锁定范围内的非模型镜头',async()=>{
+    const sample=d(4);
+    Object.assign(sample.parts[0],{directorGuide:{text:'受保护'}});
+    Object.assign(sample.parts[1],{directorGuide:{text:'原始底稿'},timeline:['02a','02b','02c','02d','02e'].map(id=>({id})),
+      writing:{mode:'director',geminiIds:['02a','02b','02e'],localIds:['02c'],
+        origins:{'02a':'compose','02b':'supplement','02c':'original','02d':'local','02e':'pending'},shots:[]}});
+    const api=vi.fn(async(url:string,body?:any)=>url===endpoint?sample:{status:body?'queued':'idle'});
+    init(api);
+    await screen.findByText('AI 已精修 2 / 6 镜');
+    fireEvent.click(button('第2段 出发'));
+    const current=within(screen.getByRole('group',{name:'本段来源'}));
+    for(const name of ['模型完整重写','模型补写','原稿','本地补写','未完成'])expect(current.getByText(name+' 1 镜')).toBeTruthy();
+    fireEvent.click(button('精修导演稿'));
+    expect((screen.getByLabelText('编写方式') as HTMLSelectElement).value).toBe('remaining');
+    expect(screen.getByText(/本段 3 镜 · 全片 3 镜/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('生成范围'),{target:{value:'all'}});
+    expect(screen.getByText('本次处理 3 镜，跳过 1 个锁定段')).toBeTruthy();
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(button('生成全片导演稿'));
+    await waitFor(()=>expect(api).toHaveBeenCalledWith(endpoint+'/director',expect.objectContaining({
+      version:4,director:expect.objectContaining({strategy:'remaining'}),
+    })));
+    expect(api.mock.calls.filter(([,body])=>body)).toHaveLength(1);
+  });
+
+  it('所有段落锁定时不可提交，已完成的单段也不可重复使用剩余策略',async()=>{
+    const sample=d(4);
+    sample.parts[1].locked=true;
+    const api=vi.fn(async(url:string)=>url===endpoint?sample:{status:'idle'});
+    const {unmount}=init(api);
+    await screen.findByText('精修导演稿');
+    expect(button('精修导演稿').disabled).toBe(true);
+    unmount();
+    sample.parts[1].locked=false;
+    init(api);
+    await screen.findByText('精修导演稿');
+    fireEvent.click(button('第2段 出发'));
+    fireEvent.click(button('精修导演稿'));
+    fireEvent.change(screen.getByLabelText('编写方式'),{target:{value:'remaining'}});
+    fireEvent.click(screen.getByRole('checkbox'));
+    expect(button('生成本段导演稿').disabled).toBe(true);
+    expect(screen.getByText('本段没有可重写的剩余镜头。')).toBeTruthy();
+    expect(api.mock.calls.filter(call=>call.length>1)).toHaveLength(0);
+  });
+
+  it('中断后同时显示批次位置、原因及当前保存量，查询状态只发 GET',async()=>{
+    const api=vi.fn(async(url:string)=>url===endpoint?d(4):{
+      status:'needs_review',version:3,progressMessage:'第 3 批，共 6 批，已保存 1 镜',error:'连接中断，尚无完整回执',
+    });
+    init(api);
+    await screen.findByText('第 3 批，共 6 批，已保存 1 镜');
+    expect(screen.getByText('连接中断，尚无完整回执')).toBeTruthy();
+    expect(screen.getByText('当前版本 V4 已保存模型内容 1 / 2 镜')).toBeTruthy();
+    expect(screen.getByText(/不会自动重发/)).toBeTruthy();
+    fireEvent.click(button('重新查询状态'));
+    await screen.findByText('连接中断，尚无完整回执');
+    expect(api.mock.calls.filter(call=>call.length>1)).toHaveLength(0);
+  });
+
   it('从 part 链接定位一基段号，放大阅读完整导演稿，切段后同步地址',async()=>{
     window.history.replaceState({idx:1},'','/script?view=delivery&part=2');
     const api=vi.fn(async(url:string)=>url===endpoint?d():{status:'idle'});

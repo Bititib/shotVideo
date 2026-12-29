@@ -186,3 +186,46 @@ describe('director task queue',()=>{
     expect(JSON.parse(db.latest(project,'analysis','main').input)).toEqual(old);
   });
 });
+
+describe('recover only verified shots',()=>{
+  const shot={id:'01',description:'65mm，前景带过司机的肩背与玻璃窗沿，轨道微进。',beats:[
+    {end:2,action:'右手握住门把。'},{end:4,action:'向后拉开门。'},{end:6,action:'停步让行。'}],sound:'门轴轻响。'};
+  const latest=()=>JSON.parse(db.sql.prepare('SELECT body FROM delivery_versions WHERE project=? ORDER BY version DESC LIMIT 1').get(id).body);
+  it.each(['network','restart'])('recovers complete rows without replay on %s',async cause=>{
+    const job=db.enqueueDirector(id,{...body,director:{strategy:'remaining'}},noop);
+    const text=JSON.stringify({shots:[shot]});
+    if(cause==='restart'){
+      db.sql.prepare("UPDATE tasks SET status='running' WHERE id=?").run(job.id);
+      db.sql.prepare("INSERT INTO precision_steps VALUES (?,?,'sending',?)").run(job.id,'导演编排-01-01',text);
+    }
+    const requestModel=vi.fn(async(_ctx:any,request:any,mark:()=>void)=>{
+      expect(request.video).toBeUndefined();
+      mark();
+      request.onPartial(text.slice(0,-5));
+      const logged=()=>db.sql.prepare('SELECT result FROM precision_steps WHERE task=?').get(job.id).result;
+      expect(logged()).toBeNull();
+      request.onPartial(text.slice(0,-2));
+      expect(JSON.parse(logged())).toEqual({shots:[shot]});
+      throw Error('connection closed');
+    });
+    const worker=createWorker(db,{requestModel});
+    try{worker.start();await worker.idle();}finally{worker.stop();}
+    expect(requestModel).toHaveBeenCalledTimes(cause==='restart'?0:1);
+    const next=latest();
+    expect(next.version).toBe(2);
+    expect(next.parts[0].text).toContain(shot.description);
+    expect(next.parts[0].text).toContain('Are you ready?');
+    expect(next.parts[0].writing.origins).toEqual({'01':'compose'});
+    expect(next.parts[1]).toEqual(doc.parts[1]);
+    expect(db.directorStatus(id).status).toBe('needs_review');
+    expect(()=>db.enqueueDirector(id,{...body,version:2,requestKey:requestKey+'a'},noop)).toThrow(/禁止重复/);
+  });
+  it('does not charge for a remaining-only request with no missing unlocked rows',()=>{
+    doc.parts[0].writing={geminiIds:['01']};
+    db.sql.prepare('UPDATE delivery_versions SET body=? WHERE project=?').run(JSON.stringify(doc),id);
+    const authorize=vi.fn();
+    expect(()=>db.enqueueDirector(id,{...body,director:{strategy:'remaining'}},authorize)).toThrow(/没有需要/);
+    expect(authorize).not.toHaveBeenCalled();
+    expect(db.directorStatus(id).status).toBe('idle');
+  });
+});

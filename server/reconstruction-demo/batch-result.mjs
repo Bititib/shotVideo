@@ -5,8 +5,14 @@ export function decodeReceipt(value) {
   if (typeof value !== 'string' || value.length > 4_000_000) return null;
   // A stream can restart its fenced answer after an unfinished first draft.
   // Take only a standalone, complete last block. Never concatenate fragments.
-  const fence=value.toLowerCase().lastIndexOf('```json');
-  if(fence>0 && value.slice(0,fence).trim().toLowerCase().startsWith('```json')) {
+  return decodeObject(value,true);
+}
+
+function decodeObject(value,allowRestart) {
+  const fence=allowRestart?value.toLowerCase().lastIndexOf('```json'):-1;
+  const prefix=fence>0?value.slice(0,fence).trimStart():'';
+  if(fence>0 && (prefix.toLowerCase().startsWith('```json') ||
+    (prefix.startsWith('{') && !decodeObject(prefix,false)))) {
     const last=value.slice(fence+7).trim();
     if (last.endsWith('```')) {
       try {

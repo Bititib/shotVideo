@@ -1,3 +1,4 @@
+import { remainingShots } from './director-rewrite.mjs';
 import Database from 'better-sqlite3';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -21,7 +22,7 @@ export function directorSettings(value = {}) {
   const tags = new Set();
   return {
     brief: field(brief, 12000), bindings,
-    ...(['compose','supplement'].includes(value.strategy)?{strategy:value.strategy}:{}),
+    ...(['compose','supplement','remaining'].includes(value.strategy)?{strategy:value.strategy}:{}),
     images: images.map(image => {
       const tag = field(image?.tag, 32);
       if (!/^@[\p{Script=Han}a-zA-Z0-9_-]+$/u.test(tag) || tag.startsWith('@视频') || tags.has(tag)) {
@@ -279,7 +280,7 @@ export function createStore(root, { presentTask } = {}) {
         const matched = textCatalog.find(item => item.id === requestedModel && item.real);
         if (!matched) throw error(`所选文本模型「${requestedModel}」不可用，请刷新后重新选择`, 422);
         return {
-          ...delivery, ...(automatic ? { pipeline: 4, director: directorSettings(body.director) } : {}), mode: 'website-text',
+          ...delivery, ...(automatic ? { pipeline: 4, directorRevision: 2, director: directorSettings(body.director) } : {}), mode: 'website-text',
           modelId: matched.id,
           model: matched.name || matched.id,
           real: true,
@@ -456,6 +457,10 @@ export function createStore(root, { presentTask } = {}) {
         throw error('所选分段不存在', 422);
       }
       if ((index === undefined ? parts : [parts[index]]).every(p => p.locked)) throw error('所选分段已锁定，请先解锁');
+      const strategy=(old?.director||body.director)?.strategy;
+      if(strategy==='remaining' && !(index===undefined?parts:[parts[index]]).some(p=>!p.locked && remainingShots(p).length)){
+        throw error('没有需要重新生成的未锁定镜头',422);
+      }
       const modelId = old?.modelId || (typeof body.analysisModel === 'string' && body.analysisModel.trim());
       const model = activeCatalog().text?.find(item => item.id === modelId && item.real);
       if (!model) throw error('请选择可用的分析模型', 422);
@@ -466,7 +471,7 @@ export function createStore(root, { presentTask } = {}) {
         sql.prepare("UPDATE tasks SET status='queued',error=NULL,input=json_remove(input,'$.progressMessage','$.progressPercent') WHERE id=?").run(taskId);
       } else {
         const input = {
-          automatic: true, pipeline: 4, mode: 'website-text', modelId, model: model.name || modelId, real: true,
+          automatic: true, pipeline: 4, directorRevision: 2, mode: 'website-text', modelId, model: model.name || modelId, real: true,
           version, index, director: directorSettings(body.director),
         };
         sql.prepare("INSERT INTO tasks(id,project,kind,slot,status,request_key,input) VALUES (?,?,'director','main','queued',?,?)")

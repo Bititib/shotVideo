@@ -1,4 +1,4 @@
-import { editorialPhase, readGeminiStream, STREAM_DEADLINE_MS } from './gemini-stream.mjs';
+import { editorialPhase, readGeminiStream, streamLimits } from './gemini-stream.mjs';
 import fs from 'node:fs/promises';
 
 // Local Gemini2API preview only. Production always uses the site's channel and ledger.
@@ -20,10 +20,11 @@ export function previewGemini({ baseUrl, key, model='gemini-auto', allowHttp=fal
         temperature:0.15,responseMimeType:'application/json',maxOutputTokens:request.phase?.startsWith("导演编排-") ? 16384 : stream ? 8192 : 32768,
       }});
       const url=stream ? new URL(endpoint.href.replace(/:generateContent$/,':streamGenerateContent?alt=sse')) : endpoint;
+      const limits=stream ? streamLimits(request.phase) : null;
       mark();
-      const response=await fetchFn(url,{method:'POST',body,redirect:'error',signal:AbortSignal.timeout(stream ? STREAM_DEADLINE_MS : 240000),
+      const response=await fetchFn(url,{method:'POST',body,redirect:'error',signal:AbortSignal.timeout(limits?.deadlineMs??240000),
         headers:{'Content-Type':'application/json',Authorization:'Bearer '+key.trim()}});
-      const data=response.ok && stream ? await readGeminiStream(response,{onPartial:request.onPartial}) : await response.json().catch(()=>null);
+      const data=response.ok && stream ? await readGeminiStream(response,{...limits,onPartial:request.onPartial,key:key.trim()}) : await response.json().catch(()=>null);
       if (!response.ok || data?.error) {
         const detail=data?.detail?.error || data?.error;
         const confirmedRejection=response.status===401 && detail?.type==='auth_error' &&

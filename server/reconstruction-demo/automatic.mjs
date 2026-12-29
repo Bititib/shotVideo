@@ -1,3 +1,4 @@
+import { remainingShots } from './director-rewrite.mjs';
 import { directPart, directorMetadata } from './director.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -59,8 +60,12 @@ function openSession(ctx,requestModel) {
   const modern=real && input.pipeline===4;
   const editorial=modern || (real && input.pipeline===3);
   const direct=real && (input.pipeline===2 || editorial);
-  if (real && !requestModel) throw Error('未连接站内分析执行器');
-  let blocked='';
+  // A stopped worker may have received complete shots, but it must not make
+  // any new request until the existing submission has been reconciled.
+  const recovering=task.kind==='director' && !!sql.prepare("SELECT 1 FROM precision_steps WHERE task=? AND status='sending'").get(task.id);
+  if (real && !requestModel && !recovering) throw Error('未连接站内分析执行器');
+  let blocked=recovering?'本次仅恢复已收到的分镜':'';
+  const savePrefix=sql.prepare("UPDATE precision_steps SET result=? WHERE task=? AND phase=? AND status='sending'");
   function record(phase,text) {
     const data=decodeReceipt(text);
     const status=!data?'回执格式异常':data.emptyResponse?'回执内容为空':'回执已保存';
@@ -70,12 +75,21 @@ function openSession(ctx,requestModel) {
   async function ask(phase,prompt,media={}) {
     const cached=step.get(task.id,phase);
     if (cached?.status==='received') {
+      if(input.directorRevision===2)media.onPartial?.(cached.result);
       return record(phase,cached.result);
     }
     if (cached?.status==='rejected') throw Object.assign(Error(cached.result),{taskStatus:'result_error',rejected:true,statusCode:cached.result.includes('413')?413:0});
+    if(cached?.status==='sending' && cached.result)media.onPartial?.(cached.result);
     if (cached?.status==='sending' || blocked) throw Object.assign(Error('原模型提交待核实，未重发 '+phase),{taskStatus:'needs_review'});
     try {
-      const result=await requestModel(ctx,{phase,prompt:policy+'\n'+prompt,...media},()=>{
+      const request={phase,prompt:policy+'\n'+prompt,...media};
+      if(input.directorRevision===2 && media.onPartial && phase.startsWith('导演编排-')){
+        request.onPartial=text=>{
+          const snapshot=media.onPartial(text);
+          if(snapshot)savePrefix.run(snapshot,task.id,phase);
+        };
+      }
+      const result=await requestModel(ctx,request,()=>{
         if (step.get(task.id,phase)) throw Error('原请求已记录，禁止重复提交');
         write.run(task.id,phase,'sending',null);
       });
@@ -277,7 +291,7 @@ export async function runAutomatic(ctx, requestModel) {
         part=await directPart(analysis,part,i,settings,input.director,ask,phase=>{
           active=phase;
           update('编排导演稿 '+(i+1)+' / '+groups.length+' · '+phase,60+Math.round(32*i/groups.length));
-        },parts.at(-1)?.writing?.continuity);
+        },parts.at(-1)?.writing?.continuity,input.directorRevision);
       } catch(e) {
         pauseAfterAnalysis(e,active);
         if(e.partialPart) part=e.partialPart;
@@ -358,7 +372,8 @@ export async function runDirectorRewrite(ctx,requestModel) {
   const row=latest.get(task.project);
   if(!row || row.version!==input.version)throw Error('交付版本已变化，请重新载入');
   const doc=JSON.parse(row.body);
-  const targets=doc.parts.map((p,i)=>i).filter(i=>!doc.parts[i].locked && (input.index===undefined||i===input.index));
+  const targets=doc.parts.map((p,i)=>i).filter(i=>!doc.parts[i].locked && (input.index===undefined||i===input.index)
+    && (input.director?.strategy!=='remaining'||remainingShots(doc.parts[i]).length));
   if(!targets.length)throw Error('没有可精修的分段');
   let paused,changed=false;
   for(const [j,i] of targets.entries()) {
@@ -368,7 +383,7 @@ export async function runDirectorRewrite(ctx,requestModel) {
       doc.parts[i]=await directPart(doc,p,i,doc.settings,input.director,ask,phase=>{
         active=phase;
         update('导演稿 '+(j+1)+' / '+targets.length+' · '+phase,Math.round(95*j/targets.length));
-      },doc.parts[i-1]?.writing?.continuity);
+      },doc.parts[i-1]?.writing?.continuity,input.directorRevision);
       changed ||= !!doc.parts[i].writing?.geminiIds?.length && doc.parts[i].writing!==p.writing;
     } catch(e) {
       if(!e.taskStatus)throw e;

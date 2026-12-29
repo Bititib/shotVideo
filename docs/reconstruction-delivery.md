@@ -14,7 +14,9 @@
 
 初次自动拉片时可以填改编要求、素材绑定并选图。已有自动交付项目可在「精修导演稿」里选本段或全片。提交前确认模型和费用，每批独立计费。全片精修跳过已锁定的段落。重写沿用已有分镜、原声记录、生成时间轴和剪辑点，不会上传原片，也不会触发切片、语音转录或原片视觉分析。上次参考图仅显示标签及用途，需要使用时重新选择。单次最多 8 张图片，页面会先在本机压缩。
 
-每批携带该段完整镜头记录、角色、对白、相邻镜头、改编要求和参考图说明。新写稿按镜数和动作时长拆批，每批最多 6 镜。模型写摄影调度、表演节拍、声效与切出承接，不限制单镜字数。系统核对镜号、焦段、节拍递增和切点，4 秒及以上镜头至少 3 拍。对白按原句插在起始镜，跨镜只续尾音。「编写方式」可以选择按完整分镜重写，或以已保存的正文为底稿，按原时间轴补充调度。后者优先使用原底稿，不重复堆叠上一次的补写。打开「精修对照」可以逐镜核对新增的内容，并点击镜号定位原片。
+每批携带该段完整镜头记录、角色、对白、相邻镜头、改编要求和参考图说明。新写稿按镜数和动作时长拆批，每批最多 3 镜、累计 9 秒。单个长镜完整保留。底稿补写每批最多 8 镜、累计 20 秒。旧任务恢复时仍按原批次和阶段读取回执。模型写摄影调度、表演节拍、声效与切出承接，不限制单镜字数。系统核对镜号、焦段、节拍递增和切点，4 秒及以上镜头至少 3 拍。对白按原句插在起始镜，跨镜只续尾音。「编写方式」可以选择按完整分镜重写，或以已保存的正文为底稿，按原时间轴补充调度。后者优先使用原底稿，不重复堆叠上一次的补写。打开「精修对照」可以逐镜核对新增的内容，并点击镜号定位原片。
+
+「只重写剩余镜头」会跳过锁定段和已有模型内容的镜头。原稿、本地补写和未完成的镜头都可以独立重写。请求只包含必要分镜字段、对白、人物、参考素材与改编要求，旧正文单独留在本地版本对照中。每镜标明完整重写、补写、原稿、本地补写或未完成。拆镜后逐镜计数，例如 S98a 与 S98c 分开核对。
 
 完成后生成新版本。片段名下的提示会标出缺镜和未通过检查的内容。回执缺失或不合格的镜头不计入本次模型完成数。检查人物、道具数量与末态是否和改编要求相符，再锁定或导出。改对白、时长、素材或切点后需重新精修受影响的段落。可用「版本与进度」恢复以前保存的稿件。
 
@@ -24,7 +26,7 @@
 
 分批音画已完成后，若剧情汇总或某段导演稿请求状态不明，后台暂停后续模型调用，并继续生成本地草稿、定位图和原速切片。项目保留待核实状态，打开交付页可查看已有结果。不要重新提交状态不明的请求。
 
-本机 Gemini2API 预览的剧情分析和导演编排阶段使用 streamGenerateContent。站内 Gemini 渠道如已确认支持此协议，可在服务器环境变量 RECON_GEMINI_STREAM_ORIGINS 中列出支持流式响应的来源，多个来源用逗号分隔，格式为 https://域名[:端口]。未配置的站内渠道继续使用原传输协议。文本回执兼容逐行 JSON、SSE 和 JSON 数组，忽略保活空行与思考内容。流式请求总时限 10 分钟。开始读取响应体后，连续 90 秒未收到任何字节或 5 分钟只收到空行与保活注释时停止等待。没有结束标记时进入待核实状态，禁止自动改用另一种协议重发。Gemini2API 在精修途中明确返回 timeout_error 时，草稿可保留从首镜起镜号连续、对象完整的描述。截断的文字不会拼进下一镜，保留的草稿也不会把待核实订单改成成功。
+本机 Gemini2API 预览的剧情分析和导演编排阶段使用 streamGenerateContent。站内 Gemini 渠道如已确认支持此协议，可在服务器环境变量 RECON_GEMINI_STREAM_ORIGINS 中列出支持流式响应的来源，多个来源用逗号分隔，格式为 https://域名[:端口]。未配置的站内渠道继续使用原传输协议。文本回执兼容逐行 JSON、SSE 和 JSON 数组，忽略保活空行与思考内容。剧情分析流式请求总时限 10 分钟，连续 5 分钟没有正文会停止等待。导演编排请求总时限默认 15 分钟，流式接收期间 10 分钟没有正文会停止等待。分别通过 RECON_DIRECTOR_DEADLINE_MS 和 RECON_DIRECTOR_PROGRESS_MS 调整，单位为毫秒，上限 30 分钟。开始读取流后，连续 90 秒无字节时结束等待。没有结束标记时进入待核实状态，禁止自动改用另一种协议重发。精修过程中，每收到一个镜号匹配且完整闭合的对象，就保存当前批次从首镜起的连续结果。网络断流或服务重启后，后台从已记录的回执和完整对象恢复，核对镜号、节拍、正文和对白。受理情况未确认时暂停后续付费调用。截断的文字不会拼进下一镜，保留的草稿也不会把待核实订单改成成功。
 
 ## 手动分段与旧进度
 
@@ -44,4 +46,4 @@
 
 ## 验证
 
-运行 `npm run lint`、`npm run build` 和 `npm test -- tests/automaticDelivery.test.ts tests/reconstructionEditorial.test.ts tests/reconstructionBatches.test.ts tests/reconstructionDelivery.test.tsx tests/reconstructionRepair.test.ts tests/reconstructionTextAnalysis.test.ts tests/videoReconstructionMainIntegration.test.ts`。
+运行 `npm run lint`、`npm run build` 和 `npm test -- tests/reconstructionGeminiStream.test.ts tests/reconstructionDirector.test.ts tests/reconstructionDirectorQueue.test.ts tests/reconstructionDirectorUI.test.tsx tests/automaticDelivery.test.ts tests/reconstructionEditorial.test.ts tests/reconstructionBatches.test.ts tests/reconstructionDelivery.test.tsx tests/reconstructionRepair.test.ts tests/reconstructionTextAnalysis.test.ts tests/videoReconstructionMainIntegration.test.ts`。

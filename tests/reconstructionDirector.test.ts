@@ -1,5 +1,6 @@
 import { describe,expect,it,vi } from 'vitest';
-import { directPart, batchTimeline } from '../server/reconstruction-demo/director.mjs';
+import { applyRewrites, directPart, batchTimeline } from '../server/reconstruction-demo/director.mjs';
+import { completeRows, remainingShots } from '../server/reconstruction-demo/director-rewrite.mjs';
 import { checkPart } from '../server/reconstruction-demo/story.mjs';
 
 function script(n=2) {
@@ -15,6 +16,168 @@ const settings={aspectRatio:'9:16'};
 const camera='50mm，隔着门框向前微进8厘米。玻璃把日光反射到左手背上，人物收住脚步，先看窗外再低头。近处手背从右下方滑出，门框沿左侧退出，远景站名牌保持在肩线以上。';
 const reply=(items:any[])=>({visual:'隔着门框拍摄',continuity:'脚尖落在台阶内侧',
   shots:items.map(({id,end})=>({id,description:camera,sound:'闸门合拢',beats:[{end,action:'站稳'}]}))});
+
+function mixedScript() {
+  const {a,p}=script(4);
+  const intro='@图1 乘客\n【连续分镜】\n0.000-1.000 | S01a 先前独立成稿\n抬眼看车门。\n\n';
+  const kept='6.000–9.000｜S03 保留精修镜头\n  窗玻璃映出人影。\n这一行是已采用的增补。\n\n';
+  const footer='【声音与防穿帮】\n末尾只留刹车声。';
+  const text=intro+'1.000–3.000｜S01b 本机待改\n甲 “The last stop.”\n3.000–6.000｜S02 衔接待改\n'+
+    kept+'9.000–13.000｜S04 旧稿待改\n'+footer;
+  const part={...p,text,baseline:text,target:13,directorGuide:{text:'旧版导演稿不得发送'},writing:{
+    mode:'director',origins:{'01a':'compose','01b':'local','02':'pending','03':'supplement','04':'original'},
+    geminiIds:['01a','03'],localIds:['01b'],continuity:'过期收镜动作',
+    shots:[{id:'01a',description:'先前独立成稿'},{id:'01b',description:'本机待改'},{id:'03',description:'已采用的增补'}],
+  }};
+  expect(checkPart(part,a)).toEqual([]);
+  return {a,part,intro,kept,footer};
+}
+const newRows=(batch:any[])=>reply(batch).shots.map(row=>row.id==='04'?{...row,beats:[
+  {end:10,action:'抬头'},{end:11.5,action:'跨过台阶'},{end:13,action:'脚跟站稳'},
+]}:row);
+
+describe('compose only remaining director shots',()=>{
+  it('rewrites only local, pending and original takes and keeps the other blocks byte-for-byte',async()=>{
+    const {a,part,intro,kept,footer}=mixedScript();
+    const before=structuredClone(part);
+    const targets:string[]=[];
+    const ask=vi.fn(async(_phase:string,prompt:string)=>{
+      const data=JSON.parse(prompt.split('\n输入数据\n').at(-1)!);
+      targets.push(...data.batch.map((t:any)=>t.id));
+      return {shots:newRows(data.batch)};
+    });
+    const result=await directPart(a,part,0,settings,{strategy:'remaining'},ask);
+    expect(targets).toEqual(['01b','02','04']);
+    expect(result.text.startsWith(intro)).toBe(true);
+    expect(result.text).toContain(kept);
+    expect(result.text.endsWith(footer)).toBe(true);
+    expect(result.text).not.toMatch(/本机待改|衔接待改|旧稿待改/);
+    expect(result.text.match(/The last stop\./g)).toHaveLength(1);
+    expect(result.text).toMatch(/S01b[\s\S]*甲画外（不对口型） “The last stop\.”[\s\S]*S02[\s\S]*承接甲画外（不对口型）上一镜尾音，不重复起句。/);
+    expect(result.text).toContain('11.5–13秒　脚跟站稳');
+    expect(result.errors).toEqual([]);
+    expect(result.writing.origins).toEqual({'01a':'compose','01b':'compose','02':'compose','03':'supplement','04':'compose'});
+    expect(result.writing.geminiIds).toEqual(['01a','01b','02','03','04']);
+    expect(result.writing.localIds).toEqual([]);
+    expect(result.directorGuide).toBeUndefined();
+    expect(result.baseline).toBe(result.text);
+    expect(part).toEqual(before);
+    const never=vi.fn();
+    expect(await directPart(a,result,0,settings,{strategy:'remaining'},never)).toBe(result);
+    expect(never).not.toHaveBeenCalled();
+  });
+
+  it('sends original shot evidence, approved dialogue and references without any older draft text',async()=>{
+    const {a,part}=mixedScript();
+    Object.assign(a.shots[0],{framePrompt:'废弃首帧稿',videoPrompt:'废弃视频稿'});
+    Object.assign(part.timeline[1],{text:'过期时间轴正文',writing:{description:'旧节拍'}});
+    Object.assign(a.characters[0],{prompt:'废弃定妆稿'});
+    Object.assign(a.lines[0],{targetShot:'01b',original:'旧对白'});
+    const ask=vi.fn(async(_phase:string,prompt:string,media:any)=>{
+      const data=JSON.parse(prompt.split('\n输入数据\n').at(-1)!);
+      expect(data.guide).toBeUndefined();
+      expect(data.source.map((s:any)=>s.action)).toEqual(a.shots.map(s=>s.action));
+      expect(data.dialogue).toMatchObject([{text:'The last stop.',shotIds:['01','02']}]);
+      expect(data.brief).toBe('实景车站');
+      expect(data.images).toEqual([{tag:'@站台',description:'背景'}]);
+      expect(media.images).toEqual(['private-bytes']);
+      expect(media.video).toBeUndefined();
+      expect(prompt).not.toMatch(/旧版导演稿|先前独立成稿|本机待改|衔接待改|已采用的增补|旧稿待改|废弃|过期|旧节拍|旧对白|private-bytes/);
+      return {shots:newRows(data.batch)};
+    });
+    const result=await directPart(a,part,0,settings,{strategy:'remaining',brief:'实景车站',
+      images:[{tag:'@站台',description:'背景',dataUrl:'private-bytes'}]},ask);
+    expect(ask).toHaveBeenCalled();
+    expect(result.errors).toEqual([]);
+    expect(result.text.match(/The last stop\./g)).toHaveLength(1);
+  });
+
+  it.each(['missing-beat','non-increasing','overrun','incomplete'])('retains a previous long shot on %s but accepts valid neighboring takes',async issue=>{
+    const {a,part}=mixedScript();
+    const ask=async(_phase:string,prompt:string)=>{
+      const {batch}=JSON.parse(prompt.split('\n输入数据\n').at(-1)!);
+      const shots=newRows(batch);
+      const beats=shots.find(row=>row.id==='04')?.beats;
+      if(beats){
+        if(issue==='missing-beat')beats.shift();
+        if(issue==='non-increasing')beats[1].end=beats[0].end;
+        if(issue==='overrun')beats[2].end=13.01;
+        if(issue==='incomplete')beats[2].end=12.99;
+      }
+      return {shots};
+    };
+    const result=await directPart(a,part,0,settings,{strategy:'remaining'},ask);
+    expect(remainingShots(result).map((t:any)=>t.id)).toEqual(['04']);
+    expect(result.text).toContain('9.000–13.000｜S04 旧稿待改');
+    expect(result.text).not.toContain('本机待改');
+    expect(result.risks.join('')).toContain('S04');
+    expect(result.errors).toEqual([]);
+  });
+
+  it('validates the previous timeline before dispatch, and preserves tags used only in rewritten blocks',async()=>{
+    const {a,part}=mixedScript();
+    const ask=vi.fn(async(_phase:string,prompt:string)=>{
+      const data=JSON.parse(prompt.split('\n输入数据\n').at(-1)!);
+      return {shots:newRows(data.batch)};
+    });
+    const options={strategy:'remaining',images:[{tag:'@站台',description:'栏杆',dataUrl:'jpeg'}]};
+    await expect(directPart(a,{...part,text:part.text.replace('S04','S05')},0,settings,options,ask))
+      .rejects.toThrow(/镜号或时间轴/);
+    expect(ask).not.toHaveBeenCalled();
+    const text=part.text.replace('S04 旧稿待改','S04 旧稿待改 @手提箱');
+    const result=await directPart(a,{...part,text,bindings:part.bindings+'\n@手提箱 棕色皮箱'},0,settings,options,ask);
+    expect(result.errors).toEqual([]);
+    expect(result.text).toContain('@手提箱 棕色皮箱');
+    expect(result.text).toContain('@站台 栏杆');
+    expect(result.text).not.toContain('旧稿待改');
+    expect(result.writing.comparisonText).toBe(text);
+    expect(result.writing.rewrittenIds).toEqual(['01b','02','04']);
+  });
+
+  it('refuses out-of-scope IDs, repeated IDs and mismatched cut markers',()=>{
+    const {a,part}=mixedScript();
+    const first=newRows(remainingShots(part))[0];
+    expect(()=>applyRewrites(a,part,[{...first,id:'03'}])).toThrow(/范围/);
+    expect(()=>applyRewrites(a,part,[first,first])).toThrow(/重复/);
+    for(const text of [part.text.replace('S01b','S01c'),part.text.replace('1.000–3.000','1.000–3.100')]){
+      expect(()=>applyRewrites(a,{...part,text},[first])).toThrow(/镜号或时间轴/);
+    }
+  });
+
+  it('keeps only the fully received prefix after disconnection and requests only the unfinished takes next time',async()=>{
+    const {a,part,kept}=mixedScript();
+    const ask=vi.fn(async(_phase:string,prompt:string,media:any)=>{
+      const {batch}=JSON.parse(prompt.split('\n输入数据\n').at(-1)!);
+      const first=newRows(batch)[0];
+      const stream='{"shots":['+JSON.stringify(first)+',{"id":"02","beats":[{"end":4,"action":"未完';
+      const receipt=media.onPartial(stream);
+      expect(JSON.parse(receipt)).toEqual({shots:[first]});
+      expect(media.onPartial(stream+'整')).toBeUndefined();
+      throw Object.assign(Error('disconnect'),{taskStatus:'needs_review'});
+    });
+    const error=await directPart(a,part,0,settings,{strategy:'remaining'},ask).catch(e=>e);
+    expect(error.taskStatus).toBe('needs_review');
+    expect(ask).toHaveBeenCalledTimes(1);
+    const partial=error.partialPart;
+    expect(partial.text).toContain(kept);
+    expect(partial.text).toContain('S02 衔接待改');
+    expect(partial.text).not.toContain('本机待改');
+    expect(remainingShots(partial).map((t:any)=>t.id)).toEqual(['02','04']);
+    expect(partial.errors).toEqual([]);
+  });
+
+  it('extracts contiguous complete rows across nested beats, escaped punctuation and every cut within the next row',()=>{
+    const batch=[{id:'01a'},{id:'01b'},{id:'02'}];
+    const first={id:'S01a',description:'括号 } ]，转义 " 与 \\',beats:[{end:1,action:'身后{玻璃门}关上'}]};
+    const next={id:'01b',beats:[{end:2,action:'踏过台阶'},{end:3,action:'回身看 "站台"'}]};
+    const head='{"shots":[\n'+JSON.stringify(first)+',\n';
+    const tail=JSON.stringify(next);
+    for(let i=0;i<tail.length;i++)expect(completeRows(head+tail.slice(0,i),batch)).toEqual([first]);
+    expect(completeRows(head+tail,batch)).toEqual([first,next]);
+    expect(completeRows(head+'{"id":"02"},'+tail,batch)).toEqual([first]);
+    expect(completeRows(head+JSON.stringify(first)+','+tail,batch)).toEqual([first]);
+  });
+});
 
 describe('director screenplay',()=>{
   it('sends all evidence, but requests distinct shot subsets and never sends a video',async()=>{

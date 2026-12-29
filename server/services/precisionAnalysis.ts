@@ -1,4 +1,4 @@
-import { editorialPhase, readGeminiStream, STREAM_DEADLINE_MS } from '../reconstruction-demo/gemini-stream.mjs';
+import { editorialPhase, readGeminiStream, streamLimits } from '../reconstruction-demo/gemini-stream.mjs';
 import fs from 'node:fs/promises';
 import { withGeminiKeyFailover } from './aiService.js';
 import { textSubmissionError } from './reconstructionTextResponse.js';
@@ -32,7 +32,9 @@ export async function requestPrecisionAnalysis(
       parts.push({inlineData:{mimeType:'video/mp4',data:(await fs.readFile(request.video)).toString('base64')}});
     }
     parts.push({text:request.prompt});
+    let dispatched=false;
     return withGeminiKeyFailover({modelId:upstreamModel,apiKey:channel.apiKey}, async ({baseUrl,apiKey}) => {
+      if (dispatched) throw new Error('Gemini 请求已发出，已阻止重复提交，请核对原回执');
       const base = (baseUrl || channel.baseUrl).replace(/\/+$/, '').replace(/\/v1beta$/i,'');
       // Only use streaming on explicitly configured, compatible Gemini origins.
       const stream=editorialPhase(request.phase) && !request.video &&
@@ -41,12 +43,19 @@ export async function requestPrecisionAnalysis(
       const body = JSON.stringify({contents:[{role:'user',parts}],generationConfig:{
         temperature:0.15,responseMimeType:'application/json',maxOutputTokens:request.phase.startsWith("导演编排-") ? 16384 : editorialPhase(request.phase) ? 8192 : 32768,
       }});
+      // Non-streaming Gemini origins keep generateContent and may not send
+      // heartbeats. Validate their single director envelope just as strictly.
+      const limits=stream || (!request.video && request.phase.startsWith('导演编排-')) ? streamLimits(request.phase) : null;
       markSending();
+      dispatched=true;
       const res = await fetch(url,{method:'POST',redirect:'error',body,headers:{
         'Content-Type':'application/json','x-goog-api-key':apiKey,
-      },signal:AbortSignal.timeout(stream ? STREAM_DEADLINE_MS : BATCH_TIMEOUT_MS)});
+      },signal:AbortSignal.timeout(limits?.deadlineMs??BATCH_TIMEOUT_MS)});
       if (!res.ok) throw await textSubmissionError(res,'Gemini',apiKey);
-      const json:any = stream ? await readGeminiStream(res,{onPartial:request.onPartial}) : await res.json();
+      const json:any = limits ? await readGeminiStream(res,{
+        ...limits,...(stream?{}:{idleMs:limits.deadlineMs,progressMs:limits.deadlineMs}),
+        onPartial:request.onPartial,key:apiKey,
+      }) : await res.json();
       const text = json.candidates?.[0]?.content?.parts?.filter((p:any)=>!p.thought).map((p:any)=>p.text||'').join('');
       if (!text) throw new Error('Gemini 未返回可核对的内容');
       const u=json.usageMetadata;

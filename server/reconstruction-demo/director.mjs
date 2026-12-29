@@ -1,3 +1,4 @@
+import { checkedMarkers, completeRows, remainingShots, replaceShots, rewritePrompt, shotOrigin, smallBatches } from './director-rewrite.mjs';
 import { clean, pad, checkPart } from './story.mjs';
 
 export function directorMetadata(input={}) {
@@ -56,11 +57,12 @@ function usableText(v,lines) {
   return text;
 }
 
-function verifyShot(raw,t,lines,locked) {
+export function verifyShot(raw,t,lines,locked) {
   const read=v=>usableText(v,lines);
-  const description=read(raw.description),sound=read(raw.sound);
+  const description=read(raw.description),sound=read(clean(raw.sound).replace(/“([啵叮咚嗒啪哒咔嚓铃]{1,3})”/g,'「$1」'));
   if(locked)return description||sound ? {id:t.id,description,sound} : null;
-  if(!description || !/\d\s*(?:mm|毫米)/i.test(description)||!sound||!Array.isArray(raw.beats))return null;
+  const blackOnly=/纯黑|全黑|黑场/.test(description)&&!/人物入画|人脸|肖像/.test(description);
+  if(!description || (!blackOnly && !/\d\s*(?:mm|毫米)/i.test(description))||!sound||!Array.isArray(raw.beats))return null;
   let start=t.start;
   const beats=[];
   for(const beat of raw.beats) {
@@ -117,9 +119,11 @@ function boundReferences(p,input) {
 }
 
 
-export async function directPart(a,part,index,settings,input={},ask,progress=()=>{},previous='') {
+export async function directPart(a,part,index,settings,input={},ask,progress=()=>{},previous='',revision=1) {
+  const remaining=input.strategy==='remaining';
+  const adaptive=revision>=2 || remaining;
   const original=part;
-  if(input.strategy==='compose')part={...part,directorGuide:undefined};
+  if(input.strategy==='compose'||remaining)part={...part,directorGuide:undefined};
   if(input.strategy==='supplement' && !part.directorGuide?.text) {
     part={...part,directorGuide:{text:part.text}};
     if(checkPart(part,a).length)throw Error('当前正文校验未通过，请先修正底稿');
@@ -127,13 +131,33 @@ export async function directPart(a,part,index,settings,input={},ask,progress=()=
   const ctx=directorContext(a,part,index,settings,input,previous);
   const p={...part,manualBindings:part.manualBindings??part.bindings??'',
     bindings:ctx.guide?part.bindings:boundReferences(part,input)};
-  const batches=batchTimeline(ctx.timeline,!!ctx.guide);
+  const targets=remaining?remainingShots(original):ctx.timeline;
+  if(!targets.length)return original;
+  if(remaining)checkedMarkers(original);
+  const batches=(adaptive?smallBatches:batchTimeline)(targets,!!ctx.guide);
   const writing={mode:'director',shots:[],geminiIds:[],visual:'',continuity:'',batches:batches.length};
   const finish=()=>{
-    const missing=ctx.timeline.filter(t=>!writing.geminiIds.includes(t.id));
+    const missing=targets.filter(t=>!writing.geminiIds.includes(t.id));
+    if(remaining) {
+      if(!writing.shots.length)return {...original,risks:[...original.risks,'导演编排待核 · 未返回可用的新镜头']};
+      const revised=applyRewrites(a,original,writing.shots,writing.batches);
+      if(revised.writing===original.writing)return revised;
+      const bound=boundReferences({bindings:original.bindings},input);
+      const existing=new Set((original.bindings||'').split('\n').map(s=>s.trim()));
+      const extra=bound.split('\n').filter(line=>line && !existing.has(line.trim()));
+      if(extra.length) {
+        revised.bindings=bound;
+        revised.text=revised.baseline=extra.join('\n')+'\n'+revised.text;
+        const errors=checkPart(revised,a);
+        if(errors.length)return {...original,risks:[...original.risks,'导演编排待核 · '+errors.join('、')+'，已保留上版正文']};
+      }
+      return revised;
+    }
+    writing.origins=Object.fromEntries(ctx.timeline.map(t=>[t.id,writing.geminiIds.includes(t.id)
+      ? (ctx.guide?'supplement':'compose'):(ctx.guide?'original':'pending')]));
     const risks=(part.risks||[]).filter(r=>!r.startsWith('导演编排待核') && !(r==='参考素材待补充'&&p.bindings));
     if(missing.length)risks.push('导演编排待核 · '+missing.map(t=>'S'+t.id).join('、')+(ctx.guide?' 保留锁定稿':' 未通过逐镜校验'));
-    if(!writing.shots.length || (!ctx.guide && (!writing.visual||!writing.continuity))) {
+    if(!writing.shots.length || (!adaptive && !ctx.guide && (!writing.visual||!writing.continuity))) {
       return {...original,risks:[...risks,'导演编排待核 · 结构不完整，已保留上版正文']};
     }
     const text=render(p,ctx,writing);
@@ -146,26 +170,79 @@ export async function directPart(a,part,index,settings,input={},ask,progress=()=
     if(result.errors.length)return {...original,risks:[...risks,'导演编排待核 · '+result.errors.join('、')+'，保留上版正文']};
     return result;
   };
+  function accept(rows,batch) {
+    for(const [k,raw] of rows.entries()){
+      const shot=verifyShot(raw,batch[k],ctx.dialogue,!!ctx.guide);
+      if(!shot)continue;
+      writing.shots.push(shot);writing.geminiIds.push(shot.id);
+    }
+  }
   for(const [j,batch] of batches.entries()) {
     const phase='导演编排-'+pad(index+1)+'-'+pad(j+1);
-    progress(phase);
-    const prompt=directorRequest({...ctx,carry:writing.continuity||undefined,batch});
-    let reply;
-    try {
-      reply=await ask(phase,prompt,{images:(input.images||[]).map(r=>r.dataUrl)});
-    } catch(e) {
+    const label=phase+' · 第 '+(j+1)+' / '+batches.length+' 批';
+    progress(adaptive?label:phase);
+    const payload={...ctx,carry:writing.continuity||undefined,batch};
+    const prompt=remaining?rewritePrompt(payload):directorRequest(payload);
+    let reply,partial=[];
+    const media={images:(input.images||[]).map(r=>r.dataUrl)};
+    if(adaptive)media.onPartial=text=>{
+      const rows=completeRows(text,batch);
+      if(rows.length<=partial.length)return;
+      partial=rows;
+      progress(label+' · 已接收 '+rows.length+' / '+batch.length+' 镜');
+      return JSON.stringify({shots:rows});
+    };
+    try { reply=await ask(phase,prompt,media); }
+    catch(e) {
+      if(partial.length)accept(partial,batch);
       if(writing.shots.length)e.partialPart=finish();
       throw e;
     }
     const rows=reply?.shots;
-    if(!Array.isArray(rows)||rows.length!==batch.length||rows.some((r,k)=>String(r?.id).replace(/^S/i,'')!==batch[k].id))continue;
+    if(!Array.isArray(rows)||rows.length!==batch.length||rows.some((r,k)=>String(r?.id).replace(/^S/i,'')!==batch[k].id)){
+      if(adaptive && !rows && partial.length)accept(partial,batch);
+      continue;
+    }
     writing.visual ||= usableText(reply.visual,ctx.dialogue);
     writing.continuity=usableText(reply.continuity,ctx.dialogue);
-    for(const [k,t] of batch.entries()) {
-      const shot=verifyShot(rows[k],t,ctx.dialogue,!!ctx.guide);
-      if(!shot)continue;
-      writing.shots.push(shot);writing.geminiIds.push(t.id);
-    }
+    accept(rows,batch);
   }
   return finish();
+}
+
+// Replace only selected, validated takes. Everything outside these blocks
+// (including a preceding model take and the part footer) stays byte-identical.
+export function applyRewrites(a,part,rows,batches=0) {
+  const targets=remainingShots(part);
+  const allowed=new Set(targets.map(t=>t.id));
+  const accepted=new Map(rows.map(s=>[s.id,s]));
+  if(accepted.size!==rows.length || rows.some(s=>!allowed.has(s.id)))throw Error('重写镜号重复或超出选择范围');
+  let text=replaceShots(part,rows,a.lines.filter(l=>l.shotIds.some(id=>
+    part.timeline.some(t=>(t.sourceId||t.id.replace(/[a-z]$/,''))===id))));
+  // A tag may have been attached only to the replaced take. Retain its
+  // binding independently, without restoring that take's old description.
+  const tags=value=>value.match(/@[\p{L}\p{N}_-]+/gu)||[];
+  const present=new Set(tags(text));
+  const lost=(part.bindings||'').split('\n').filter(line=>tags(line).some(tag=>!present.has(tag)));
+  if(lost.length)text=lost.join('\n')+'\n'+text;
+  const origins={},shots=[],geminiIds=[],localIds=[],missing=[];
+  for(const t of part.timeline) {
+    const item=accepted.get(t.id)||part.writing?.shots?.find(s=>s.id===t.id);
+    const origin=accepted.has(t.id)?'compose':shotOrigin(part,t.id);
+    origins[t.id]=origin;
+    if(item)shots.push(item);
+    if(origin==='local')localIds.push(t.id);
+    if(origin==='compose'||origin==='supplement')geminiIds.push(t.id);
+    else missing.push(t.id);
+  }
+  const risks=(part.risks||[]).filter(s=>!s.startsWith('导演编排待核') &&
+    (missing.length || !/^(分段、对白或素材已调整|导演稿缺镜|精修中断)/.test(s)));
+  if(missing.length)risks.push('导演编排待核 · '+missing.map(id=>'S'+id).join('、')+' 未完成，保持上版');
+  const result={...part,text,baseline:text,directorGuide:undefined,risks,
+    reason:'本次重写 '+rows.length+' 镜，保留上一版 '+(part.timeline.length-rows.length)+' 镜。可在精修对照中逐镜查看。',
+    writing:{...part.writing,mode:'director',shots,origins,geminiIds,localIds,batches,
+      comparisonText:part.text,rewrittenIds:[...accepted.keys()]}};
+  result.errors=checkPart(result,a);
+  if(result.errors.length)return {...part,risks:[...part.risks,'导演编排待核 · '+result.errors.join('、')+'，已保留上版正文']};
+  return result;
 }

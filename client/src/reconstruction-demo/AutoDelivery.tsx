@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Download, FileArchive, Loader2, Save, UploadCloud, Scissors, AlertCircle, Copy, ImagePlus, Clapperboard, Maximize2, X } from 'lucide-react';
+import { Check, Download, FileArchive, Loader2, Save, UploadCloud, Scissors, AlertCircle, Copy, ImagePlus, Clapperboard, Maximize2, Play, X } from 'lucide-react';
 import { MOBILE_IMAGE_ACCEPT, normalizeImageFile } from '../utils/imageNormalization';
 import './automatic.css';
 
@@ -177,9 +177,16 @@ export function AutoImport({models,submit,busy}:Props) {
 
 type Line = {id:string;start:number;end:number;text:string;original:string;kind:string;speaker:string;source:string;review:boolean;shotIds:string[]};
 type Shot = {id:string;title:string;characters:string[];action?:string;audio?:string;start:number;end:number;evidence:string;stateIn:string;stateOut:string};
+const sources={compose:'模型完整重写',supplement:'模型补写',original:'原稿',local:'本地补写',pending:'未完成'} as const;
+type Origin=keyof typeof sources;
+type Cue={id:string;sourceId?:string;start?:number;end?:number};
+type AuthoredCue=Cue & {origin:Origin};
 type Part = {title:string;first:number;last:number;start:number;end:number;firstFrame:number;endFrame:number;target:number;
-  method:string;reason:string;timeline?:{id:string}[];previous?:string;next?:string;errors:string[];risks:string[];text:string;bindings?:string;manualBindings?:string;
-  writing?:{mode?:string;shots?:{id:string;description:string;sound?:string;beats?:{start:number;end:number;action:string}[]}[];geminiIds?:string[]};directorGuide?:{text:string};product?:string;locked?:boolean;check:{frames:number};conflict?:string};
+  method:string;reason:string;timeline?:Cue[];previous?:string;next?:string;errors:string[];risks:string[];text:string;bindings?:string;manualBindings?:string;
+  writing?:{mode?:string;shots?:{id:string;description:string;sound?:string;beats?:{start:number;end:number;action:string}[]}[];
+    geminiIds?:string[];localIds?:string[];origins?:Record<string,Origin>;
+    comparisonText?:string;rewrittenIds?:string[];editedIds?:string[]};
+  directorGuide?:{text:string};product?:string;locked?:boolean;check:{frames:number};conflict?:string};
 type Doc = { characters:{id:string;name:string;appearance:string;aliases?:string[];identityEvidence?:string}[];version:number;mode:string;parts:Part[];lines:Line[];shots:Shot[];settings:{limit:number};media:{duration:number;vfr:boolean;count:number};
   director?:{brief:string;bindings:string;images:Omit<Reference,'dataUrl'>[]};directorGuide?:unknown;
   coverage:{start:number;end:number;source:string;reason:string;speech:string;shots:number;lines:number}[];
@@ -189,6 +196,84 @@ const sec=(v:number)=>Number(v.toFixed(3))+'s';
 const num=(i:number)=>String(i).padStart(2,'0');
 const stamp=(v:number)=>num(Math.floor(v/60))+':'+(v%60).toFixed(3).padStart(6,'0');
 const filename=(i:number)=>'Part'+num(i+1);
+const hasWriting=(p:Part)=>!!(p.directorGuide || p.writing?.mode==='director' || p.writing?.origins || p.writing?.geminiIds || p.writing?.localIds);
+const isModel=(cue:AuthoredCue)=>cue.origin==='compose' || cue.origin==='supplement';
+
+// Count generated cues, including splits like 98a/98b, without attributing a whole segment to its model.
+function authoredCues(part:Part,shots:Shot[]):AuthoredCue[]{
+  const writing=part.writing;
+  const model=new Set(writing?.geminiIds), local=new Set(writing?.localIds);
+  const cues=part.timeline?.length?part.timeline:shots.slice(part.first-1,part.last).map(({id})=>({id}));
+  return cues.map(cue=>{
+    const origin=writing?.origins?.[cue.id] ??
+      (model.has(cue.id)?(part.directorGuide?'supplement':'compose'):
+        local.has(cue.id)?'local':part.directorGuide?'original':'pending');
+    return {...cue,origin};
+  });
+}
+
+function SourceCounts({cues,label,showZero=false}:{cues:AuthoredCue[];label:string;showZero?:boolean}){
+  const counts={compose:0,supplement:0,original:0,local:0,pending:0};
+  for(const cue of cues)counts[cue.origin]++;
+  return <div className="ad-sources" role="group" aria-label={label}>
+    <b>{label}</b>
+    {(Object.keys(sources) as Origin[]).map(key=>showZero || counts[key]?
+      <span key={key} data-origin={key}>{sources[key]} {counts[key]} 镜</span>:null)}
+  </div>;
+}
+
+// Local edits can exist only in the saved text. Match explicit time headings, never guess by position.
+function excerptMap(text=''){
+  const excerpts=new Map<string,string>();
+  const blocks=text.split(/\n(?=\d+(?:\.\d+)?\s*[–—-]\s*\d+(?:\.\d+)?秒?\s*[｜|]\s*S\d+|【)/);
+  for(const block of blocks){
+    const match=block.match(/^\d+(?:\.\d+)?\s*[–—-]\s*\d+(?:\.\d+)?秒?\s*[｜|]\s*S(\d+[a-z]?)[｜|\s]*(.*)$/s);
+    if(match)excerpts.set(match[1],match[2].trim());
+  }
+  return excerpts;
+}
+
+function CompareShots({part,cues,shots,seek}:{part:Part;cues:AuthoredCue[];shots:Shot[];seek:(time:number)=>void}){
+  const [active,setActive]=useState('');
+  const rows=new Map(part.writing?.shots?.map(row=>[row.id,row]));
+  const guide=excerptMap(part.directorGuide?.text);
+  const previous=excerptMap(part.writing?.comparisonText);
+  const saved=excerptMap(part.text);
+  return <div className="ad-comparison">
+    {cues.map(cue=>{
+      const row=rows.get(cue.id);
+      const source=shots.find(s=>s.id===(cue.sourceId||cue.id.replace(/[a-z]$/,'')));
+      const original=guide.get(cue.id);
+      const prior=part.writing?.rewrittenIds?.includes(cue.id) && previous.get(cue.id);
+      const written=cue.origin!=='original' && cue.origin!=='pending' && row;
+      const excerpt=written?undefined:saved.get(cue.id)||original;
+      return <article key={cue.id} aria-label={'S'+cue.id+' '+sources[cue.origin]} data-selected={active===cue.id}>
+        <div className="dl-row">
+          <strong>S{cue.id}</strong>
+          <span data-origin={cue.origin}>{sources[cue.origin]}</span>
+          {prior && <small>本次重写</small>}
+          {part.writing?.editedIds?.includes(cue.id) && <small>已校订</small>}
+          {cue.start!=null && cue.end!=null && <small>目标 {sec(cue.start)}–{sec(cue.end)}</small>}
+          <button type="button" disabled={!source} aria-label={'播放 S'+cue.id+' 对应原片'}
+            onClick={()=>{if(source){setActive(cue.id);seek(source.start);}}}>
+            <Play/>原片{source?' '+stamp(source.start):''}</button>
+        </div>
+        {prior && <details><summary>对照上一版</summary><p>{prior}</p></details>}
+        {original && excerpt!==original && <details><summary>对照原稿</summary><p>{original}</p></details>}
+        {excerpt && <p>{excerpt}</p>}
+        {written && <>
+          {written.description && <p>{written.description}</p>}
+          {written.beats?.map(beat=><p key={beat.start}><small>{sec(beat.start)}–{sec(beat.end)}</small>　{beat.action}</p>)}
+          {written.sound && <p className="ad-sound">声音　{written.sound}</p>}
+        </>}
+        {!written && !excerpt && <p>{cue.origin==='original'?'保留原稿，详见本段底稿。':
+          cue.origin==='pending'?'尚无已采用的精修内容。':'请在本段导演稿中查看正文。'}</p>}
+        {source?.action && <details><summary>原片动作记录</summary><p>{source.action}</p></details>}
+      </article>;
+    })}
+    {part.directorGuide && <details><summary>查看本段精修底稿</summary><p>{part.directorGuide.text}</p></details>}
+  </div>;
+}
 function saveText(text:string,name:string){
   const a=document.createElement('a');
   a.href=URL.createObjectURL(new Blob(['\uFEFF',text],{type:'text/plain;charset=utf-8'}));a.download=name;a.click();
@@ -200,14 +285,16 @@ type DirectorJob = {
   id?:string;modelId?:string;version?:number;index?:number;progressMessage?:string;progressPercent?:number;error?:string;
 };
 function running(job?:DirectorJob){return job?.status==='queued' || job?.status==='running';}
-function RewritePanel({doc,index,models,restarting,disabled,onCancel,onStart}:{
-  doc:Doc;index:number;models:Model[];restarting:boolean;disabled:boolean;onCancel:()=>void;onStart:(payload:Action)=>void;
+function RewritePanel({doc,index,models,cues,restarting,disabled,onCancel,onStart}:{
+  doc:Doc;index:number;models:Model[];cues:AuthoredCue[][];restarting:boolean;disabled:boolean;onCancel:()=>void;onStart:(payload:Action)=>void;
 }) {
   const current=doc.parts[index];
   const available=doc.parts.filter(p=>!p.locked);
+  const missing=cues.map((segment,i)=>doc.parts[i].locked?0:segment.filter(cue=>!isModel(cue)).length);
+  const allMissing=missing.reduce((a,b)=>a+b,0);
   const channels=models.filter(m=>m.real);
   const [all,setAll]=useState(!!current.locked);
-  const [strategy,setStrategy]=useState('auto');
+  const [strategy,setStrategy]=useState(()=>doc.parts.some(hasWriting) && allMissing?'remaining':'auto');
   const [selection,setSelection]=useState('');
   const [consent,setConsent]=useState(false);
   const [loading,setLoading]=useState(false);
@@ -216,7 +303,7 @@ function RewritePanel({doc,index,models,restarting,disabled,onCancel,onStart}:{
   const model=channels.find(m=>m.id===selection) || channels.find(m=>m.id==='gemini-auto') ||
     channels.find(m=>/gemini/i.test(m.id)) || channels[0];
   const scope=all?available:[current];
-  const shots=scope.reduce((sum,p)=>sum+(p.timeline?.length||p.last-p.first+1),0);
+  const shots=strategy==='remaining'?(all?allMissing:missing[index]):scope.reduce((sum,p)=>sum+(p.timeline?.length||p.last-p.first+1),0);
   const guided=scope.filter(p=>!!p.directorGuide).length;
   const allowed=model && consent && !disabled && !loading && shots>0 && !referenceProblem(director.images);
   return <section className="ad-rewrite" aria-label="重新生成导演稿">
@@ -233,11 +320,15 @@ function RewritePanel({doc,index,models,restarting,disabled,onCancel,onStart}:{
         {channels.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
       </select></label>
       <label>编写方式<select value={strategy} disabled={disabled} onChange={e=>{setStrategy(e.target.value);setConsent(false);}}>
+        <option value="remaining">只重写剩余镜头</option>
         <option value="auto">沿用各段设置</option>
         <option value="compose">按完整分镜重写</option>
         <option value="supplement">保留底稿，只补调度与声音</option>
       </select></label>
-      <p>{strategy==='supplement'?'优先保留精修底稿，没有底稿时保留当前正文。':strategy==='auto' && guided?
+      <small>可重写剩余镜头 · 本段 {missing[index]} 镜 · 全片 {allMissing} 镜</small>
+      {strategy==='remaining' && !shots && <p role="alert">{all?'全片':'本段'}没有可重写的剩余镜头。</p>}
+      <p>{strategy==='remaining'?'只按分镜重写原稿、本地补写和未完成的镜头，保留已有模型重写与补写。':
+        strategy==='supplement'?'优先保留精修底稿，没有底稿时保留当前正文。':strategy==='auto' && guided?
         guided+' 段保留底稿，只补充调度与声音。其他段按分镜重写。':'保留镜号、时间轴和对白，重新编写镜内动作与声音。'}</p>
       {!!doc.director?.images?.length && <details><summary>上次的参考图标签 · 需重新选图</summary>
         {doc.director.images.map(image=><p key={image.tag}>{image.tag}　{image.description}</p>)}
@@ -285,6 +376,7 @@ export function AutoDelivery({id,api,models=[]}:{id:string;api:<T>(endpoint:stri
   const reader=useRef<HTMLDialogElement>(null);
   const progress=useRef<HTMLInputElement>(null);
   const nav=useRef<HTMLElement>(null);
+  const perPart=React.useMemo(()=>doc?.parts.map(part=>authoredCues(part,doc.shots))||[],[doc]);
   const p=doc?.parts[i];
   const dirty=p && p.text!==text;
   const cache='auto-draft:'+id+':'+doc?.version+':'+i;
@@ -297,7 +389,7 @@ export function AutoDelivery({id,api,models=[]}:{id:string;api:<T>(endpoint:stri
       window.history.replaceState(window.history.state,'',url);
     }
     setDoc(d);setI(n);setVersion(d.version);setPoint(part.first);
-    if (part.writing?.mode!=='director') setTab(t=>t==='精修对照'?'提示词':t);
+    if (!hasWriting(part)) setTab(t=>t==='精修对照'?'提示词':t);
     let saved='';
     try { saved=sessionStorage.getItem('auto-draft:'+id+':'+d.version+':'+n)||''; } catch {}
     setText(saved||part.text);setError('');setNotice(saved?'已恢复本标签页草稿':'');
@@ -377,9 +469,10 @@ export function AutoDelivery({id,api,models=[]}:{id:string;api:<T>(endpoint:stri
   const failed=doc.parts.some(x=>x.errors.length);
   const archive='/demo'+endpoint+'/archive?version='+doc.version;
   const gaps=doc.coverage.filter(b=>b.reason && doc.mode!=='local');
-  const generatedCount=doc.parts.reduce((n,part)=>n+(part.timeline?.length||part.last-part.first+1),0);
-  const hasDirector=doc.parts.some(part=>part.writing?.mode==='director');
-  const refined=doc.parts.reduce((n,part)=>n+(part.writing?.mode==='director'?new Set(part.writing.geminiIds).size:0),0);
+  const allCues=perPart.flat();
+  const generatedCount=allCues.length;
+  const hasDirector=doc.parts.some(hasWriting);
+  const refined=allCues.filter(isModel).length;
   const legacy=doc.stages.some(s=>s.phase.startsWith('导演精修-')) ?
     doc.parts.reduce((n,part)=>n+(part.writing?.mode==='director'?0:
       part.writing?.shots?.filter(s=>s.description && part.text.includes(s.description)).length||0),0) : 0;
@@ -418,15 +511,20 @@ export function AutoDelivery({id,api,models=[]}:{id:string;api:<T>(endpoint:stri
       {!failed && !dirty ? <a className="ad-download ad-accent" href={archive} download><FileArchive/>下载整包 ZIP</a> :
         <span className="dl-warn">请先保存草稿并修复校验问题</span>}
     </div>
-    {open && <RewritePanel doc={doc} index={i} models={models} disabled={waiting || !!dirty || review}
+    {open && <RewritePanel doc={doc} index={i} models={models} cues={perPart} disabled={waiting || !!dirty || review}
       restarting={!!resume} onCancel={()=>setOpen(false)} onStart={body=>void submitDirector(body)}/>}
-    {statusError?<div className="ad-gaps dl-row" role="alert">状态读取失败，已暂停提交。{statusError}
+    {statusError?<div className="ad-gaps dl-row" role="alert">状态读取失败，只查询原任务，不会自动重发。{statusError}
       <button type="button" onClick={checkStatus}>重新查询状态</button></div>:
     (submitting || !job || running(job))?<div className="ad-job dl-row" role="status">
       <Loader2 className="spin"/><span className="dl-grow">{submitting?'正在提交导演稿…':job?.progressMessage || (job?'等待导演精修…':'正在核对任务状态…')}</span>
-      {job && <><progress aria-label="导演稿生成进度" max={100} value={job.progressPercent||0}/><span>{job.progressPercent||0}%</span></>}
+      {job && !submitting && <><progress aria-label="导演稿生成进度" max={100} value={job.progressPercent}/>{job.progressPercent!=null && <span>{job.progressPercent}%</span>}</>}
     </div>: (review || job.status==='failed') && <div className="ad-gaps dl-row" role="alert">
-      <span className="dl-grow">{review?'上次精修结果待核实，已暂停新请求。':'上次精修未完成。'}{job.error||job.progressMessage}</span>
+      <div className="dl-grow">
+        <b>{review?'精修结果待核实，已暂停新请求。':'上次精修未完成。'}不会自动重发。</b>
+        {job.progressMessage && <p>{job.progressMessage}</p>}
+        {job.error && job.error!==job.progressMessage && <p>{job.error}</p>}
+        <small>当前版本 V{doc.version} 已保存模型内容 {refined} / {generatedCount} 镜</small>
+      </div>
       {resume && <button type="button" disabled={busy||!!dirty||open} onClick={()=>{
         if(window.confirm('使用上次的模型、改编要求和参考图继续精修。未完成的批次会调用模型并计费，确认继续？'))void submitDirector({resume:job.id});
       }}>继续上次任务</button>}
@@ -438,9 +536,12 @@ export function AutoDelivery({id,api,models=[]}:{id:string;api:<T>(endpoint:stri
     </div>}
     {gaps.length>0 && <details className="ad-gaps"><summary>有 {gaps.length} 批缺少模型画面分析，已保留本机切点和原声</summary>
       {gaps.map(b=><p key={b.start}>{stamp(b.start)} – {stamp(b.end)}　{b.reason}</p>)}</details>}
-    {(doc.summary || hasDirector || legacy>0) && <details className="ad-summary">
+    {hasDirector && <div className="ad-record">
+      <SourceCounts label="全片来源" cues={allCues} showZero/>
+      <span title="包含模型完整重写和模型补写，拆分后的镜头分别统计">AI 已精修 {refined} / {generatedCount} 镜</span>
+    </div>}
+    {(doc.summary || legacy>0 || unknownVoices>0) && <details className="ad-summary">
       <summary>{doc.summary?'全片剧情梗概':'精修记录'}
-        {hasDirector && <span>AI 已精修 {refined} / {generatedCount} 镜</span>}
         {legacy>0 && <span>旧版精修 {legacy} 镜</span>}
         {unknownVoices>0 && <span>{unknownVoices} 条说话人待辨认</span>}
       </summary>
@@ -453,7 +554,7 @@ export function AutoDelivery({id,api,models=[]}:{id:string;api:<T>(endpoint:stri
         onClick={()=>{if(!dirty || window.confirm('提示词尚未保存，确定切换片段？'))select(doc,n);}}/>)}</div>
       <span>{stamp(doc.media.duration).slice(0,5)}</span>
     </div>
-    <div className="dl-grid">
+    <div className={'dl-grid'+(tab==='精修对照'?' ad-compare':'')}>
       <nav ref={nav} aria-label="剧情段">
         <strong>剧情目录 · {doc.parts.length}</strong>
         {doc.parts.map((s,n)=><button type="button" key={n} aria-current={n===i?'true':undefined} disabled={busy}
@@ -474,8 +575,9 @@ export function AutoDelivery({id,api,models=[]}:{id:string;api:<T>(endpoint:stri
         <div className="dl-row"><strong className="dl-grow">第 {num(i+1)} 段 · 目标 {sec(p.target)}</strong>
           <small>{p.method} · {p.locked?'文案已锁定':dirty?'未保存':'已保存'}</small>
         </div>
-        <p className="ad-reason">{p.reason}</p>
-        <div className="ad-tabs">{['提示词',...(p.writing?.mode==='director'?['精修对照']:[]),'逐句对白','人物','镜头与切点','时长与素材'].map(name=>
+        {hasDirector && <SourceCounts label="本段来源" cues={perPart[i]}/>}
+        {tab!=='精修对照' && <p className="ad-reason">{p.reason}</p>}
+        <div className="ad-tabs">{['提示词',...(hasWriting(p)?['精修对照']:[]),'逐句对白','人物','镜头与切点','时长与素材'].map(name=>
           <button type="button" key={name} aria-pressed={tab===name} onClick={()=>{setTab(name);setNotice('');setError('');}}>{name}</button>)}
           {tab==='提示词' && <button type="button" className="ad-read" aria-haspopup="dialog" aria-label="放大阅读" title="放大阅读"
             onClick={()=>{setNotice('');reader.current?.showModal();}}><Maximize2/><span>放大阅读</span></button>}
@@ -492,21 +594,7 @@ export function AutoDelivery({id,api,models=[]}:{id:string;api:<T>(endpoint:stri
         <fieldset key={i+'-'+doc.version+'-'+tab} className="ad-content" disabled={busy}>
           {tab==='提示词' && <textarea aria-label="本段导演稿" spellCheck={false} value={text} disabled={busy}
             onChange={e=>{const value=e.target.value;setText(value);setNotice('');try{sessionStorage.setItem(cache,value);}catch{setError('草稿暂存失败，请及时保存');}}}/>}
-          {tab==='精修对照' && <>
-            <p>{p.directorGuide?'精修底稿保留原文。下方只列出已采用的模型补写。':'下方按镜号列出模型编排的调度、节拍与声音。'}点击镜号定位原片。</p>
-            {p.writing?.shots?.map(row=>{
-              const origin=shots.find(s=>s.id===row.id.replace(/[a-z]$/,''));
-              return <div className="ad-line" key={row.id}>
-                <button type="button" disabled={!origin} onClick={()=>origin && seek(origin.start)}>S{row.id}　{origin && stamp(origin.start)}</button>
-                {row.description && <p>{row.description}</p>}
-                {row.beats?.map(beat=><p key={beat.start}><small>{sec(beat.start)}–{sec(beat.end)}</small>　{beat.action}</p>)}
-                {row.sound && <p>声音　{row.sound}</p>}
-              </div>;
-            })}
-            {p.directorGuide && <details><summary>查看本段精修底稿</summary>
-              <p style={{whiteSpace:'pre-wrap'}}>{p.directorGuide.text}</p>
-            </details>}
-          </>}
+          {tab==='精修对照' && <CompareShots part={p} cues={perPart[i]} shots={shots} seek={seek}/>}
           {tab==='人物' && <>
             {!doc.characters?.length && <p>未提取到人物资料，请结合原片核对。</p>}
             {doc.characters?.map(r=>{
