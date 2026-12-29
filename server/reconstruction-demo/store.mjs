@@ -15,6 +15,7 @@ export function directorSettings(value = {}) {
     return text.trim();
   }
   if (!value || typeof value !== 'object' || Array.isArray(value)) invalid('导演设置格式无效');
+  if (value.auditAfter!==undefined && typeof value.auditAfter!=='boolean') invalid('请明确选择是否追加导演审校');
   const { brief, images = [] } = value;
   const bindings = field(value.bindings, 12000);
   if (bindings.includes('@视频')) invalid('参考图绑定不能引用视频标签');
@@ -22,7 +23,8 @@ export function directorSettings(value = {}) {
   const tags = new Set();
   return {
     brief: field(brief, 12000), bindings,
-    ...(['compose','supplement','remaining'].includes(value.strategy)?{strategy:value.strategy}:{}),
+    ...(['compose','supplement','remaining','audit'].includes(value.strategy)?{strategy:value.strategy}:{}),
+    ...(value.auditAfter===true && value.strategy!=='audit'?{auditAfter:true}:{}),
     images: images.map(image => {
       const tag = field(image?.tag, 32);
       if (!/^@[\p{Script=Han}a-zA-Z0-9_-]+$/u.test(tag) || tag.startsWith('@视频') || tags.has(tag)) {
@@ -264,6 +266,7 @@ export function createStore(root, { presentTask } = {}) {
         throw error('参考时长和模型上限均需在 1–600 秒内', 422);
       }
       if (automatic && !state.hasSource) throw error('自动拉片需要原片', 422);
+      if (automatic && body.director?.strategy==='audit') throw error('仅审校需要已有的交付稿，请从分段交付发起',422);
       if (automatic && !body.analysisModel?.trim?.()) throw error('请选择分析模式',422);
       const requestedModel = typeof body?.analysisModel === 'string' ? body.analysisModel.trim() : '';
       if (requestedModel) {
@@ -412,14 +415,16 @@ export function createStore(root, { presentTask } = {}) {
     return enqueueBatch(id, kind, slot, body)[0];
   }
   function directorStatus(id, taskId) {
-    const row = sql.prepare("SELECT id,status,error,json_remove(input,'$.director') AS input " +
+    const row = sql.prepare("SELECT id,status,error,json_remove(input,'$.director') AS input, " +
+      "json_extract(input,'$.director.strategy') AS strategy,json_extract(input,'$.director.auditAfter') AS auditAfter " +
       "FROM tasks WHERE project=? AND kind='director' AND (? IS NULL OR id=?) ORDER BY rowid DESC LIMIT 1")
       .get(id, taskId ?? null, taskId ?? null);
     if (!row) return { status: 'idle' };
     row.input = JSON.parse(row.input);
     presentTask?.(row);
     const { version, index, modelId, progressMessage, progressPercent } = row.input;
-    return { id:row.id, status:row.status, error:row.error, version, index, modelId, progressMessage, progressPercent };
+    return { id:row.id, status:row.status, error:row.error, version, index, modelId, progressMessage, progressPercent,
+      ...(row.strategy?{strategy:row.strategy}:{}),...(row.auditAfter?{auditAfter:true}:{}) };
   }
   function directorBusy(id) {
     return slotInFlight(id, 'director', 'main').length > 0;

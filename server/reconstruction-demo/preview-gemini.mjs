@@ -1,4 +1,4 @@
-import { editorialPhase, readGeminiStream, streamLimits } from './gemini-stream.mjs';
+import { directorPhase, editorialPhase, readGeminiStream, streamLimits } from './gemini-stream.mjs';
 import fs from 'node:fs/promises';
 
 // Local Gemini2API preview only. Production always uses the site's channel and ledger.
@@ -17,7 +17,7 @@ export function previewGemini({ baseUrl, key, model='gemini-auto', allowHttp=fal
       if(request.video) parts.push({inlineData:{mimeType:'video/mp4',data:(await fs.readFile(request.video)).toString('base64')}});
       const stream=editorialPhase(request.phase) && !request.video;
       const body=JSON.stringify({contents:[{role:'user',parts}],generationConfig:{
-        temperature:0.15,responseMimeType:'application/json',maxOutputTokens:request.phase?.startsWith("导演编排-") ? 16384 : stream ? 8192 : 32768,
+        temperature:0.15,responseMimeType:'application/json',maxOutputTokens:directorPhase(request.phase) ? 16384 : stream ? 8192 : 32768,
       }});
       const url=stream ? new URL(endpoint.href.replace(/:generateContent$/,':streamGenerateContent?alt=sse')) : endpoint;
       const limits=stream ? streamLimits(request.phase) : null;

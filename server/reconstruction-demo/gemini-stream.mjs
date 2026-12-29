@@ -1,6 +1,10 @@
 // Director requests can carry JPEG references, never the source video.
 export function editorialPhase(phase) {
-  return /^(人物归一|剧情窗口|段落衔接|对白核对|场记终审|导演精修|导演编排)-\d+(?:-\d+)?$/.test(phase);
+  return directorPhase(phase) || /^(人物归一|剧情窗口|段落衔接|对白核对|场记终审|导演精修)-\d+(?:-\d+)?$/.test(phase);
+}
+
+export function directorPhase(phase) {
+  return /^导演编排-\d+(?:-\d+)?$/.test(phase) || /^导演审校-\d+-\d+(?:-复核)?$/.test(phase);
 }
 
 export const STREAM_DEADLINE_MS=600_000;
@@ -11,7 +15,7 @@ const boundedMs=(raw,fallback)=>Number.isSafeInteger(Number(raw)) && Number(raw)
 // The deadline begins before fetch, so even a connection that takes most of
 // the budget cannot start a second full timeout after receiving headers.
 export function streamLimits(phase) {
-  const director=phase?.startsWith('导演编排-');
+  const director=directorPhase(phase);
   const deadlineMs=director ? boundedMs(process.env.RECON_DIRECTOR_DEADLINE_MS,900_000) : STREAM_DEADLINE_MS;
   const progressMs=director ? boundedMs(process.env.RECON_DIRECTOR_PROGRESS_MS,600_000) : 300_000;
   return {deadlineMs,progressMs:Math.min(progressMs,deadlineMs),expiresAt:Date.now()+deadlineMs};

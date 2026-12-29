@@ -187,6 +187,142 @@ describe('director task queue',()=>{
   });
 });
 
+describe('director review queue',()=>{
+  const latest=()=>JSON.parse(db.sql.prepare('SELECT body FROM delivery_versions WHERE project=? ORDER BY version DESC LIMIT 1').get(id).body);
+  const seed=()=>db.sql.prepare('UPDATE delivery_versions SET body=? WHERE project=? AND version=1').run(JSON.stringify(doc),id);
+  const run=async(requestModel:Function)=>{
+    const worker=createWorker(db,{requestModel});
+    try{worker.start();await worker.idle();}finally{worker.stop();}
+  };
+  const script=(shot:any)=>JSON.stringify({visual:'街角侧光',continuity:'手离开门框',shots:[{
+    id:shot.id,description:'65mm，透过玻璃看见司机在画面右侧，平视微推。',sound:'车轮轻响',
+    beats:[{end:2,action:'低头握住把手'},{end:4,action:'侧身推开门'},{end:6,action:'收回手掌'}],
+  }]});
+
+  it('audits once without rewriting a successful draft and preserves metadata, locked parts and zero-change reviews',async()=>{
+    doc.director={brief:'原始设定',bindings:'@背景 车站',images:[{tag:'@背景',description:'站台'}]};
+    seed();
+    const submitted=db.enqueueDirector(id,{...body,director:{...director,strategy:'audit',auditAfter:true}},noop);
+    expect(submitted.strategy).toBe('audit');
+    expect(submitted.auditAfter).not.toBe(true);
+    const requestModel=vi.fn(async(_ctx:any,req:any,mark:()=>void)=>{
+      mark();
+      expect(req.phase).toBe('导演审校-01-01');
+      expect(req.video).toBeUndefined();
+      expect(req.prompt).not.toContain(dataUrl);
+      const data=JSON.parse(req.prompt.split('\n输入数据\n').at(-1));
+      expect(data.ids).toEqual(['01']);
+      expect(data.next.id).toBe('02');
+      expect(data.shots[0].body).toContain('Are you ready?');
+      expect(data.brief).toContain(doc.director.brief);
+      expect(db.directorStatus(id).progressMessage).toContain('每次调用单独计费');
+      return JSON.stringify({checked:data.ids,issues:[]});
+    });
+    await run(requestModel);
+    expect(db.directorStatus(id)).toMatchObject({status:'completed',strategy:'audit'});
+    expect(requestModel).toHaveBeenCalledTimes(1);
+    const result=latest();
+    expect(result.version).toBe(2);
+    expect(result.director).toEqual(doc.director);
+    expect(result.parts[1]).toEqual(doc.parts[1]);
+    expect(result.parts[0].text).toBe(doc.parts[0].text);
+    expect(result.parts[0].directorReview).toMatchObject({baseVersion:1,checkedIds:['01'],changes:[],flags:[],unreviewedIds:[]});
+    expect(JSON.stringify([result,db.directorStatus(id)])).not.toContain(dataUrl);
+    expect(db.enqueueDirector(id,body,noop).id).toBe(submitted.id);
+  });
+
+  it.each([false,true])('clears stale reviews and performs separately recorded checks only after writing all parts (auditAfter=%s)',async auditAfter=>{
+    doc.parts[1].locked=false;
+    doc.parts[0].directorReview={baseVersion:0,checkedIds:['stale']};
+    seed();
+    const submitted=db.enqueueDirector(id,{...body,director:{strategy:'compose',auditAfter}},noop);
+    const requestModel=vi.fn(async(_ctx:any,req:any,mark:()=>void)=>{
+      mark();
+      const data=JSON.parse(req.prompt.split('\n输入数据\n').at(-1));
+      if(req.phase.startsWith('导演编排-'))return script(data.batch[0]);
+      expect(data.shots[0].body).toContain('65mm');
+      expect((data.next||data.previous).body).toContain('65mm');
+      return JSON.stringify({checked:data.ids,issues:[]});
+    });
+    await run(requestModel);
+    const phases=['导演编排-01-01','导演编排-02-01',...(auditAfter?['导演审校-01-01','导演审校-02-01']:[])];
+    expect(requestModel.mock.calls.map(call=>call[1].phase)).toEqual(phases);
+    const rows=db.sql.prepare('SELECT phase,status FROM precision_steps WHERE task=? ORDER BY rowid').all(submitted.id);
+    expect(rows).toEqual(phases.map(phase=>({phase,status:'received'})));
+    expect(db.directorStatus(id).status).toBe('completed');
+    const result=latest();
+    expect(result.version).toBe(2);
+    if(auditAfter)expect(result.parts.map((p:any)=>p.directorReview.checkedIds)).toEqual([['01'],['02']]);
+    else expect(result.parts[0].directorReview).toBeUndefined();
+  });
+
+  it.each(['confirmed','timeout','restart'])('logs the candidate recheck separately and applies only confirmed changes (%s)',async outcome=>{
+    doc.parts=[{...draftPart(doc,{first:1,last:2},12,doc.settings),risks:[],errors:[]}];
+    doc.parts[0].text=doc.parts[0].text.replace('\n【声音与防穿帮】','\n司机右手握住红色门把手。\n【声音与防穿帮】');
+    seed();
+    const job=db.enqueueDirector(id,{...body,director:{strategy:'audit',brief:'车辆门把手为银色'}},noop);
+    const phases=['导演审校-01-01','导演审校-01-01-复核'];
+    const issue={id:'02',category:'道具',reason:'S02 的红色门把手与改编要求的银色不符',before:'红色门把手',after:'银色门把手'};
+    const reply=(checked:string[])=>JSON.stringify({checked,issues:[issue]});
+    if(outcome==='restart'){
+      db.sql.prepare("UPDATE tasks SET status='running' WHERE id=?").run(job.id);
+      db.sql.prepare("INSERT INTO precision_steps VALUES (?,?,'received',?)").run(job.id,phases[0],reply(['01','02']));
+      db.sql.prepare("INSERT INTO precision_steps VALUES (?,?,'sending',NULL)").run(job.id,phases[1]);
+    }
+    const requestModel=vi.fn(async(_ctx:any,req:any,mark:()=>void)=>{
+      mark();
+      const data=JSON.parse(req.prompt.split('\n输入数据\n').at(-1));
+      expect(data.ids).toEqual(req.phase===phases[1]?['02']:['01','02']);
+      if(req.phase===phases[1] && outcome==='timeout')throw Error('review timeout');
+      return reply(data.ids);
+    });
+    await run(requestModel);
+    expect(requestModel.mock.calls.map(call=>call[1].phase)).toEqual(outcome==='restart'?[]:phases);
+    const records=db.sql.prepare('SELECT phase,status FROM precision_steps WHERE task=? ORDER BY rowid').all(job.id);
+    expect(records).toEqual([{phase:phases[0],status:'received'},{phase:phases[1],status:outcome==='confirmed'?'received':'sending'}]);
+    const part=latest().parts[0];
+    if(outcome==='confirmed'){
+      expect(db.directorStatus(id).status).toBe('completed');
+      expect(part.text).toContain('银色门把手');
+      expect(part.directorReview.changes).toHaveLength(1);
+      expect(part.directorReview.checkedIds).toEqual(['01','02']);
+      expect(latest().audit.review).toBe(0);
+    }else{
+      expect(db.directorStatus(id).status).toBe('needs_review');
+      expect(part.text).toBe(doc.parts[0].text);
+      expect(part.directorReview).toMatchObject({checkedIds:['01'],unreviewedIds:['02'],changes:[]});
+      expect(part.directorReview.flags).toEqual([expect.objectContaining({id:'02'})]);
+      expect(latest().audit.review).toBe(1);
+      expect(latest().stages.at(-1).phase).toBe(phases[1]);
+    }
+  });
+
+  it.each(['timeout','restart','rejected'])('keeps written parts and never resends an uncertain or rejected audit after %s',async cause=>{
+    const job=db.enqueueDirector(id,{...body,director:{strategy:'compose',auditAfter:true}},noop);
+    if(cause==='restart'){
+      db.sql.prepare("UPDATE tasks SET status='running' WHERE id=?").run(job.id);
+      db.sql.prepare("INSERT INTO precision_steps VALUES (?,?,'received',?)").run(job.id,'导演编排-01-01',script({id:'01'}));
+      db.sql.prepare("INSERT INTO precision_steps VALUES (?,?,'sending',NULL)").run(job.id,'导演审校-01-01');
+    }
+    const requestModel=vi.fn(async(_ctx:any,req:any,mark:()=>void)=>{
+      mark();
+      if(req.phase==='导演编排-01-01')return script({id:'01'});
+      throw Object.assign(Error(cause),{confirmedRejection:cause==='rejected',httpStatus:401});
+    });
+    await run(requestModel);
+    expect(requestModel).toHaveBeenCalledTimes(cause==='restart'?0:2);
+    expect(db.directorStatus(id).status).toBe(cause==='rejected'?'result_error':'needs_review');
+    expect(latest().parts[0].text).toContain('65mm');
+    expect(latest().version).toBe(2);
+    expect(()=>db.enqueueDirector(id,{...body,version:2,requestKey:'another-audit-request',director:{strategy:'audit'}},noop)).toThrow(/核对/);
+  });
+
+  it('does not silently enable another paid stage for truthy nonboolean values',()=>{
+    expect(()=>directorSettings({auditAfter:'false'})).toThrow(/审校/);
+    expect(directorSettings({})).not.toHaveProperty('auditAfter');
+  });
+});
+
 describe('recover only verified shots',()=>{
   const shot={id:'01',description:'65mm，前景带过司机的肩背与玻璃窗沿，轨道微进。',beats:[
     {end:2,action:'右手握住门把。'},{end:4,action:'向后拉开门。'},{end:6,action:'停步让行。'}],sound:'门轴轻响。'};

@@ -92,6 +92,7 @@ async function revise(doc, change, file, dir) {
     if (!text) throw bad('请保留本段正文');
     if (p.text!==text) {
       delete p.directorGuide;
+      delete p.directorReview;
       p.writing={};
     }
     p.text=text;

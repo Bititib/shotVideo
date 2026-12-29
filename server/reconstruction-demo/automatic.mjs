@@ -1,5 +1,7 @@
 import { remainingShots } from './director-rewrite.mjs';
 import { directPart, directorMetadata } from './director.mjs';
+import { auditPart } from './director-audit.mjs';
+import { directorPhase } from './gemini-stream.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
@@ -83,7 +85,7 @@ function openSession(ctx,requestModel) {
     if (cached?.status==='sending' || blocked) throw Object.assign(Error('原模型提交待核实，未重发 '+phase),{taskStatus:'needs_review'});
     try {
       const request={phase,prompt:policy+'\n'+prompt,...media};
-      if(input.directorRevision===2 && media.onPartial && phase.startsWith('导演编排-')){
+      if(input.directorRevision===2 && media.onPartial && directorPhase(phase)){
         request.onPartial=text=>{
           const snapshot=media.onPartial(text);
           if(snapshot)savePrefix.run(snapshot,task.id,phase);
@@ -111,12 +113,47 @@ function openSession(ctx,requestModel) {
   return {sql,ask,step,update,stages,real,modern,editorial,direct};
 }
 
+const reviewCount=parts=>parts.filter(p=>p.risks?.length || p.errors?.length ||
+  p.directorReview?.unreviewedIds?.length || p.directorReview?.flags?.length).length;
+
+// Audit only after every requested part is written. Adjacent shots from the
+// same delivery are now available, including locked parts as read-only context.
+async function auditDelivery(doc,indices,director,{ask,update,stages},from) {
+  let hasReceipt=false;
+  for(const [j,i] of indices.entries()) {
+    const part=doc.parts[i];
+    if(part.locked)continue;
+    let active='导演审校-'+pad(i+1);
+    const progress=label=>update('导演审校 '+(j+1)+' / '+indices.length+' · 每次调用单独计费 · '+label,
+      from+Math.round((99-from)*j/indices.length));
+    const request=(phase,prompt,media)=>{
+      active=phase;
+      return ask(phase,prompt,media);
+    };
+    try {
+      doc.parts[i]=await auditPart(doc,part,i,director,request,progress);
+      hasReceipt=true;
+    } catch(e) {
+      if(!e.taskStatus)throw e;
+      if(e.partialPart) {
+        doc.parts[i]=e.partialPart;
+        hasReceipt=true;
+      }
+      stages.push({phase:active,status:e.taskStatus==='needs_review'?'审校请求待核实，暂停后续调用':'审校中断，请核对原回执'});
+      return {hasReceipt,paused:e};
+    }
+  }
+  return {hasReceipt};
+}
+
 export async function runAutomatic(ctx, requestModel) {
   const { task,input,state,store,directory }=ctx;
   const file=path.join(directory,'source.mp4'), cwd=path.join(directory,'delivery');
   if (!existsSync(file)) throw Error('缺少项目原片，无法启动自动拉片');
   await fs.mkdir(cwd,{recursive:true});
-  const {sql,ask,step,update,stages,real,modern,editorial,direct}=openSession(ctx,requestModel);
+  const session=openSession(ctx,requestModel);
+  const {sql,ask,step,update,stages,real,modern,editorial,direct}=session;
+  const auditAfter=modern && input.director?.auditAfter===true;
   update('检测帧时间戳、切镜与原声音轨',4);
   const m=await checkpoint(path.join(cwd,'media.json'),()=>inspectSource(file,cwd));
   update('提取同步原声与带时间码的对白',13);
@@ -274,7 +311,8 @@ export async function runAutomatic(ctx, requestModel) {
   }
   const parts=[];
   for (const [i,group] of groups.entries()) {
-    update('原速切片与提示词 '+(i+1)+' / '+groups.length,60+Math.round(32*i/groups.length));
+    const percent=60+Math.round((auditAfter?20:32)*i/groups.length);
+    update('原速切片与提示词 '+(i+1)+' / '+groups.length,percent);
     if (editorial) {
       group.previous=groups[i-1]?.title || '';
       group.next=groups[i+1]?.title || '';
@@ -290,7 +328,7 @@ export async function runAutomatic(ctx, requestModel) {
       try {
         part=await directPart(analysis,part,i,settings,input.director,ask,phase=>{
           active=phase;
-          update('编排导演稿 '+(i+1)+' / '+groups.length+' · '+phase,60+Math.round(32*i/groups.length));
+          update('编排导演稿 '+(i+1)+' / '+groups.length+' · '+phase,percent);
         },parts.at(-1)?.writing?.continuity,input.directorRevision);
       } catch(e) {
         pauseAfterAnalysis(e,active);
@@ -346,20 +384,25 @@ export async function runAutomatic(ctx, requestModel) {
   for (const [i,s] of analysis.shots.entries()) {
     const dest=path.join(directory,'original-'+s.id+'.png');
     if (!existsSync(dest)) await still(file,m,s.firstFrame,dest,360);
-    if (i%10===0) update('生成逐镜定位图 '+(i+1)+' / '+analysis.shots.length,93+Math.round(6*i/analysis.shots.length));
+    if (i%10===0) update('生成逐镜定位图 '+(i+1)+' / '+analysis.shots.length,(auditAfter?80:93)+Math.round(6*i/analysis.shots.length));
   }
   const {pts,candidates,pauses,...media}=m;
-  const body={...analysis,media,settings,parts,stages,...(modern?{director:directorMetadata(input.director)}:{}),mode:real?'website':'local',version:1,
+  const body={...analysis,media,settings,parts,stages,...(modern?{director:directorMetadata(input.director)}:{}),mode:real?'website':'local',version:0,
     audit:{source:'source.mp4',frames:m.count,candidates:candidates.length,detectedCuts:analysis.shots.length-1,
       uncovered:analysis.coverage.filter(b=>b.reason).map(b=>({start:b.start,end:b.end,reason:b.reason})),
       transcription:speech.status,screenText:analysis.screenText.length,dialogue:analysis.lines.length,
-      clips:parts.filter(p=>p.check).length,review:parts.filter(p=>p.risks.length||p.errors.length).length}};
+      clips:parts.filter(p=>p.check).length}};
+  if(auditAfter && !paused) {
+    ({paused}=await auditDelivery(body,parts.map((_,i)=>i),input.director,session,86));
+  }
+  body.audit.review=reviewCount(parts);
+  body.version=1;
   const plan={title:state.title,duration:m.duration,shots:analysis.shots,characters:analysis.characters,
     analysisMode:real?'precise':'precise_local',continuity:analysis.summary||'',delivery:true};
   sql.transaction(()=>{
     sql.prepare('INSERT OR IGNORE INTO delivery_versions(project,version,body) VALUES(?,1,?)').run(task.project,JSON.stringify(body));
     sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify(plan),task.project);
-    update(paused?'已生成本地草稿，模型请求待核实':'分段交付已就绪',100);
+    update(paused?'已保存交付稿，模型请求需核实':'分段交付已就绪',100);
   }).immediate();
   if (paused) throw paused;
 }
@@ -367,7 +410,8 @@ export async function runAutomatic(ctx, requestModel) {
 // Revision tasks do not open a source file, cut a clip, or submit video.
 export async function runDirectorRewrite(ctx,requestModel) {
   const {task,input}=ctx;
-  const {sql,ask,stages,update}=openSession(ctx,requestModel);
+  const session=openSession(ctx,requestModel);
+  const {sql,ask,stages,update}=session;
   const latest=sql.prepare('SELECT version,body FROM delivery_versions WHERE project=? ORDER BY version DESC LIMIT 1');
   const row=latest.get(task.project);
   if(!row || row.version!==input.version)throw Error('交付版本已变化，请重新载入');
@@ -375,37 +419,50 @@ export async function runDirectorRewrite(ctx,requestModel) {
   const targets=doc.parts.map((p,i)=>i).filter(i=>!doc.parts[i].locked && (input.index===undefined||i===input.index)
     && (input.director?.strategy!=='remaining'||remainingShots(doc.parts[i]).length));
   if(!targets.length)throw Error('没有可精修的分段');
-  let paused,changed=false;
-  for(const [j,i] of targets.entries()) {
+  const auditOnly=input.director?.strategy==='audit';
+  const auditAfter=input.director?.auditAfter===true;
+  const rewritten=[];
+  function keepWriting(i,part) {
+    const old=doc.parts[i];
+    if(part.writing!==old.writing && part.writing?.geminiIds?.length) {
+      delete part.directorReview;
+      rewritten.push(i);
+    }
+    doc.parts[i]=part;
+  }
+  let paused;
+  if(!auditOnly)for(const [j,i] of targets.entries()) {
     const p=doc.parts[i];
     let active;
     try {
-      doc.parts[i]=await directPart(doc,p,i,doc.settings,input.director,ask,phase=>{
+      const part=await directPart(doc,p,i,doc.settings,input.director,ask,phase=>{
         active=phase;
-        update('导演稿 '+(j+1)+' / '+targets.length+' · '+phase,Math.round(95*j/targets.length));
+        update('导演稿 '+(j+1)+' / '+targets.length+' · '+phase,Math.round((auditAfter?65:95)*j/targets.length));
       },doc.parts[i-1]?.writing?.continuity,input.directorRevision);
-      changed ||= !!doc.parts[i].writing?.geminiIds?.length && doc.parts[i].writing!==p.writing;
+      keepWriting(i,part);
     } catch(e) {
       if(!e.taskStatus)throw e;
-      if(e.partialPart) {
-        doc.parts[i]=e.partialPart;
-        changed ||= e.partialPart.writing!==p.writing;
-      }
+      if(e.partialPart)keepWriting(i,e.partialPart);
       stages.push({phase:active,status:'请求中断，保留已完成镜头'});
       paused=e;
       break;
     }
   }
-  if(!changed)throw paused || Object.assign(Error('导演稿回执未通过逐镜校验，已保留原版本和回执'),{taskStatus:'result_error'});
+  if(!auditOnly && !rewritten.length)throw paused || Object.assign(Error('导演稿回执未通过逐镜校验，已保留原版本和回执'),{taskStatus:'result_error'});
+  if(!auditOnly)doc.director=directorMetadata(input.director);
+  if(!paused && (auditOnly || auditAfter)) {
+    const result=await auditDelivery(doc,auditOnly?targets:rewritten,input.director,session,auditOnly?0:65);
+    paused=result.paused;
+    if(auditOnly && !result.hasReceipt && paused)throw paused;
+  }
   doc.version++;
-  doc.director=directorMetadata(input.director);
   doc.stages=[...(doc.stages||[]),...stages];
-  doc.audit={...doc.audit,review:doc.parts.filter(p=>p.risks?.length||p.errors?.length).length};
+  doc.audit={...doc.audit,review:reviewCount(doc.parts)};
   sql.transaction(()=>{
     if(latest.get(task.project)?.version!==input.version)throw Object.assign(Error('交付版本已变化，保留本次回执'),{taskStatus:'result_error'});
     sql.prepare('INSERT INTO delivery_versions(project,version,body) VALUES(?,?,?)').run(task.project,doc.version,JSON.stringify(doc));
     sql.prepare('UPDATE tasks SET status=? WHERE id=?').run(paused?.taskStatus||'completed',task.id);
-    update(paused?'保留已完成的导演稿，后续请求暂停':'导演稿已保存为新版本',100);
+    update(paused?'保留已完成的导演稿，后续请求暂停':auditOnly||auditAfter?'导演审校记录已保存为新版本':'导演稿已保存为新版本',100);
   }).immediate();
   if(paused)throw paused;
 }

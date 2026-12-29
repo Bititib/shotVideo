@@ -32,6 +32,110 @@ afterEach(()=>{
 });
 
 describe('导演稿输入和交付',()=>{
+  it('上传即使未填改编材料也能单独启用自动审校，切回本机不携带付费设置',()=>{
+    vi.stubGlobal('URL',Object.assign(class extends URL {},{createObjectURL:()=> 'blob:preview',revokeObjectURL:vi.fn()}));
+    const submit=vi.fn();
+    const {container}=render(<AutoImport models={models} busy={false} submit={submit}/>);
+    const video=new File(['v'],'movie.mp4',{type:'video/mp4'});
+    fireEvent.change(container.querySelector('input[accept="video/*"]')!,{target:{files:[video]}});
+    const toggle=screen.getByRole('switch',{name:'生成后自动审校'}) as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(toggle);
+    expect(button('上传并开始拉片').disabled).toBe(true);
+    expect(screen.getByText(/仅当该批发现具体问题时，再调用一次模型复核冲突/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(button('上传并开始拉片'));
+    expect(JSON.parse(submit.mock.calls[0][1].director)).toEqual({brief:'',bindings:'',images:[],auditAfter:true});
+    fireEvent.change(screen.getByLabelText('分析模型'),{target:{value:'mock-local'}});
+    expect(screen.queryByRole('switch')).toBeNull();
+    fireEvent.click(button('上传并开始拉片'));
+    expect(submit.mock.calls[1][1].director).toBeUndefined();
+  });
+
+  it('单独审校取消此前的生成后审校开关，重新计费确认且不捎带旧图',async()=>{
+    const api=vi.fn(async(url:string,body?:any)=>url===endpoint?d(4):{status:body?'queued':'idle'});
+    init(api);
+    await screen.findByText('精修导演稿');
+    fireEvent.click(button('第2段 出发'));
+    fireEvent.click(button('精修导演稿'));
+    fireEvent.click(screen.getByRole('switch'));
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.change(screen.getByLabelText('编写方式'),{target:{value:'audit'}});
+    expect(screen.queryByRole('switch')).toBeNull();
+    expect(screen.getByText(/仅当该批发现具体问题时，再调用一次模型复核冲突/)).toBeTruthy();
+    expect(button('审校本段').disabled).toBe(true);
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(button('审校本段'));
+    await waitFor(()=>expect(api).toHaveBeenCalledWith(endpoint+'/director',expect.objectContaining({
+      version:4,index:1,director:{strategy:'audit',brief:'保留对白',bindings:'@主角 服装',images:[]},
+    })));
+  });
+
+  it('生成后自动审校保留选中的编写方式，提交时只增加 auditAfter',async()=>{
+    const api=vi.fn(async(url:string,body?:any)=>url===endpoint?d(4):{status:body?'queued':'idle'});
+    init(api);
+    await screen.findByText('精修导演稿');
+    fireEvent.click(button('精修导演稿'));
+    fireEvent.change(screen.getByLabelText('编写方式'),{target:{value:'compose'}});
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('switch'));
+    expect(button('生成全片导演稿').disabled).toBe(true);
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(button('生成全片导演稿'));
+    await waitFor(()=>expect(api).toHaveBeenCalledWith(endpoint+'/director',expect.objectContaining({
+      director:{strategy:'compose',brief:'保留对白',bindings:'@主角 服装',images:[],auditAfter:true},
+    })));
+  });
+
+  it('审校按镜去重，保留原写作来源，改动和待复核可定位，精修对照优先展示当前正文',async()=>{
+    const sample=d(5);
+    Object.assign(sample.parts[1],{text:'0–5｜S02\n左手推门，镜头缓进。',directorReview:{
+      baseVersion:4,checkedIds:['02','02'],unreviewedIds:[],
+      changes:[
+        {id:'02',category:'动作',reason:'沿用原片中的左手',before:'右手推门',after:'左手推门'},
+        {id:'02',category:'运镜',reason:'与相邻镜头衔接',before:'镜头后退',after:'镜头缓进'},
+      ],flags:[{id:'',category:'待核实',reason:'缺少站位证据'}],
+    }});
+    window.history.replaceState(null,'','/script?view=delivery');
+    init(vi.fn(async(url:string)=>url===endpoint?sample:{status:'idle'}));
+    const totals=within(await screen.findByRole('group',{name:'全片审校统计'}));
+    expect(totals.getByText('已审 1 / 2 镜')).toBeTruthy();
+    expect(totals.getByText('未审校 1 镜')).toBeTruthy();
+    expect(totals.getByText('改动 1 镜')).toBeTruthy();
+    fireEvent.click(button('查看改动'));
+    expect(window.location.search).toContain('part=2');
+    expect(window.location.search).toContain('tab=audit');
+    expect(button('审校对照').getAttribute('aria-pressed')).toBe('true');
+    const card=screen.getByRole('article',{name:'S02 审校记录'});
+    expect(card.textContent).toContain('模型完整重写');
+    expect(card.textContent).toContain('沿用原片中的左手');
+    expect(card.querySelector('del')?.textContent).toBe('右');
+    expect(card.querySelector('ins')?.textContent).toBe('左');
+    expect(card.querySelectorAll('ins')).toHaveLength(2);
+    fireEvent.click(button('待复核 1 项'));
+    expect(screen.getAllByRole('article')[0].textContent).toContain('缺少站位证据');
+    fireEvent.click(button('精修对照'));
+    expect(window.location.search).not.toContain('tab=audit');
+    const shot=screen.getByRole('article',{name:'S02 模型完整重写'});
+    expect(shot.textContent).toContain('左手推门，镜头缓进。');
+    expect(shot.textContent).not.toContain('导演稿');
+  });
+
+  it('审校直链只展示实际检查过的拆镜数，尚无审校的段落显示未审说明',async()=>{
+    window.history.replaceState(null,'','/script?view=delivery&part=2&tab=audit');
+    const sample=d(5);
+    Object.assign(sample.parts[1],{timeline:[{id:'02a'},{id:'02b'}],directorReview:{
+      baseVersion:4,checkedIds:['02a'],unreviewedIds:['02b'],changes:[],flags:[],
+    }});
+    init(vi.fn(async(url:string)=>url===endpoint?sample:{status:'idle'}));
+    await screen.findByText(/未审校.*S02b/);
+    expect(screen.getByText('已审 1 / 3 镜')).toBeTruthy();
+    expect(screen.getByText('已审 1 / 2 镜')).toBeTruthy();
+    fireEvent.click(button('第1段 开场'));
+    expect(screen.getByText(/本段尚未审校/)).toBeTruthy();
+  });
+
   it('旧版逐镜区分模型重写、模型补写、原稿与本地补写，并从正文恢复未单列的本地镜头',async()=>{
     const sample=d(3);
     Object.assign(sample.parts[0],{directorGuide:{text:'0–2｜S01a\n旧调度\n2–5｜S01b\n原稿保持'},
@@ -73,6 +177,9 @@ describe('导演稿输入和交付',()=>{
     fireEvent.click(button('精修导演稿'));
     expect((screen.getByLabelText('编写方式') as HTMLSelectElement).value).toBe('remaining');
     expect(screen.getByText(/本段 3 镜 · 全片 3 镜/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('switch'));
+    expect(screen.getByText(/先重写 3 镜，再审校涉及的整段，共 5 镜/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('switch'));
     fireEvent.change(screen.getByLabelText('生成范围'),{target:{value:'all'}});
     expect(screen.getByText('本次处理 3 镜，跳过 1 个锁定段')).toBeTruthy();
     fireEvent.click(screen.getByRole('checkbox'));

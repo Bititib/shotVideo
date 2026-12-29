@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { readGeminiStream, streamLimits } from '../server/reconstruction-demo/gemini-stream.mjs';
+import { editorialPhase, readGeminiStream, streamLimits } from '../server/reconstruction-demo/gemini-stream.mjs';
 import { previewGemini } from '../server/reconstruction-demo/preview-gemini.mjs';
 import { requestPrecisionAnalysis } from '../server/services/precisionAnalysis.js';
 
@@ -159,7 +159,7 @@ describe('incremental Gemini director receipts',()=>{
     expect(streamLimits('人物归一-01')).toMatchObject({deadlineMs:600_000,progressMs:300_000});
   });
 
-  it('routes the configured website origin through the same reader and settles only after STOP with usage',async()=>{
+  it.each([phase,'导演审校-12-03','导演审校-12-03-复核'])('routes website %s through the same reader and settles only after STOP with usage',async phase=>{
     vi.stubEnv('RECON_GEMINI_STREAM_ORIGINS','https://gemini.invalid');
     const send=vi.fn(async()=>new Response('data: '+frame('甲')+'\n\ndata: '+frame('乙','STOP')+
       '\n\ndata: {"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":10}}\n\ndata: [DONE]\n\n'));
@@ -174,6 +174,24 @@ describe('incremental Gemini director receipts',()=>{
     expect(transport.usage).toHaveBeenCalledWith({promptTokens:100,completionTokens:10});
     expect(send).toHaveBeenCalledTimes(1);
     expect((send.mock.calls[0] as any)[0]).toContain(':streamGenerateContent?alt=sse');
+    expect(JSON.parse((send.mock.calls[0] as any)[1].body).generationConfig.maxOutputTokens).toBe(16384);
+  });
+
+  it('gives preview audits the director time budget and output allowance',async()=>{
+    vi.stubEnv('RECON_DIRECTOR_DEADLINE_MS','800000');
+    vi.stubEnv('RECON_DIRECTOR_PROGRESS_MS','500000');
+    const audit='导演审校-03-02-复核';
+    expect(editorialPhase('导演编排-03-02-复核')).toBe(false);
+    expect(editorialPhase('导演审校-03-02-重试')).toBe(false);
+    expect(streamLimits(audit)).toMatchObject({deadlineMs:800000,progressMs:500000});
+    const fetchFn=vi.fn(async()=>new Response(frame('{"checked":["03"],"issues":[]}','STOP')));
+    const preview=previewGemini({baseUrl:transport.channel.baseUrl,key:transport.channel.apiKey,fetchFn});
+    const result=await preview.requestModel({input:{automatic:true,modelId:preview.id}},{phase:audit,prompt:'audit'},vi.fn());
+    expect(JSON.parse(result)).toEqual({checked:['03'],issues:[]});
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    const [url,request]=fetchFn.mock.calls[0] as any;
+    expect(url.href).toContain(':streamGenerateContent?alt=sse');
+    expect(JSON.parse(request.body).generationConfig.maxOutputTokens).toBe(16384);
   });
 
   it('keeps an in-stream error distinct from a confirmed HTTP rejection and strips credentials',async()=>{

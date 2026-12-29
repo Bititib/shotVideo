@@ -74,7 +74,7 @@ describe('reconstruction isolation and real ledger',()=>{
       {characters:[],shots:[{start:0,end:1,title:'开头',action:'起身'},{start:1,end:2,title:'转身',action:'坐下'}],
         utterances:[{start:0,end:1,text:'画面字幕不能成为语音'}],screenText:[{start:0,end:1,text:'招牌'}]},
       {parts:[{firstShot:1,lastShot:2,title:'动作',cutReason:'动作落稳'}]},
-      writing,{...writing,visual:'傍晚的窗光'},
+      writing,{...writing,visual:'傍晚的窗光'},{checked:['01','02'],issues:[]},
     ];
     let calls=0;
     const network=vi.spyOn(globalThis,'fetch').mockImplementation(async(url:any,init?:any)=>{
@@ -165,6 +165,20 @@ describe('reconstruction isolation and real ledger',()=>{
       expect((await post(base,{index:0,version:7,action:'merge'})).status).toBe(200);
       expect(calls).toBe(5);
       expect(wallet()).toBeCloseTo(8.5);
+      const audit={version:8,index:0,analysisModel:'sample-text',requestKey:'audit-idempotent-request',director:{strategy:'audit'}};
+      expect((await post(base+'/director',audit,2)).status).toBe(403);
+      const pending=await (await post(base+'/director',audit)).json();
+      expect(pending.strategy).toBe('audit');
+      await vi.waitFor(async()=>{
+        const result=await (await get('/director')).json();
+        expect(result.status,result.error).toBe('completed');
+      },{timeout:5000});
+      const reviewed=await (await get()).json();
+      expect(reviewed.version).toBe(9);
+      expect(reviewed.parts[0].directorReview).toMatchObject({baseVersion:8,checkedIds:['01','02'],changes:[]});
+      expect((await (await post(base+'/director',audit)).json()).id).toBe(pending.id);
+      expect(calls).toBe(6);
+      expect(wallet()).toBeCloseTo(8.2);
     } finally { network.mockRestore(); channels.mockRestore(); }
   });
   it('checks ownership before exporting an original-speed clip on either mount', async () => {

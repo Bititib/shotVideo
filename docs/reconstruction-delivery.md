@@ -20,6 +20,16 @@
 
 完成后生成新版本。片段名下的提示会标出缺镜和未通过检查的内容。回执缺失或不合格的镜头不计入本次模型完成数。检查人物、道具数量与末态是否和改编要求相符，再锁定或导出。改对白、时长、素材或切点后需重新精修受影响的段落。可用「版本与进度」恢复以前保存的稿件。
 
+## 导演稿二次审校
+
+在分段交付的「精修导演稿」中选择「二次审校 · 仅精修问题镜头」，可按本段或全片检查现有稿件，跳过锁定段。首次付费自动拉片及其他写作方式也可选择「生成后自动审校」，默认关闭。开启时先完成写作，再审涉及的完整段落。即使只重写了部分镜头，整段中其他存在明确冲突的镜头也可能被局部修正。
+
+首轮逐镜核对人物、动作、道具、运镜和改编。每批最多 18 镜，按约 8500 字正文拆分，不拆单镜。只读前后镜及邻段边界作为衔接依据，保留人物造型、素材绑定与改编要求。仅传本次新选的图片和文字，不发送原片或片段。既有参考图只保留用途说明。每批调用一次模型，有具体疑点时再调用一次复核，均单独计费。审校使用已经配置的模型，使用 Gemini 时沿用导演编排的传输与超时限制。
+
+只有镜号在本批候选范围、原文可唯一定位、没有重叠且不影响对白、时间或绑定的替换才会写入。第二次复核可以驳回第一轮建议。检查「审校对照」中的修改理由、原文和新文，点击「原片」定位，或用「下一段改动」浏览。来源统计仍指原来的写作方式。未能确认的问题会标成待复核。断流或回执不完整不计为已审通过，不自动重发。独立审校保留原版本，零修改也保存检查记录。手动改写正文或调整分段时，受影响段落的审校记录仍在历史版本中。
+
+实现从 directorSettings、enqueueDirector 或自动导入进入队列。auditPart 按导演审校阶段及独立复核阶段复用 precision_steps、站内分析传输和原有结算，未引入外部渠道或改变计费规则。恢复按相同任务及阶段读取已存回执。仅在本地测试模拟传输和账本，实际 Gemini2API 结果单独核验。
+
 ## 全片汇总与恢复
 
 新任务使用第四版流程，已经提交的旧任务沿用原有阶段名和处理逻辑。先按角色的外形、出镜位置和台词样本归并身份。全片不超过 160 镜且有画面标题时，使用事件索引做剪辑决策，独立核对未确定的说话人。更长的影片按最多 42 镜的窗口分析，最后一个未闭合事件留给下个窗口。合并结果须按原序连续覆盖全部镜头，校对阶段只允许修改标题、理由、梗概或旁白归类。没有有效剧情边界时显示本地估算标识。
@@ -46,4 +56,4 @@
 
 ## 验证
 
-运行 `npm run lint`、`npm run build` 和 `npm test -- tests/reconstructionGeminiStream.test.ts tests/reconstructionDirector.test.ts tests/reconstructionDirectorQueue.test.ts tests/reconstructionDirectorUI.test.tsx tests/automaticDelivery.test.ts tests/reconstructionEditorial.test.ts tests/reconstructionBatches.test.ts tests/reconstructionDelivery.test.tsx tests/reconstructionRepair.test.ts tests/reconstructionTextAnalysis.test.ts tests/videoReconstructionMainIntegration.test.ts`。
+运行 `npm run lint`、`npm run build` 和 `npm test -- tests/reconstructionDirectorAudit.test.ts tests/reconstructionGeminiStream.test.ts tests/reconstructionDirector.test.ts tests/reconstructionDirectorQueue.test.ts tests/reconstructionDirectorUI.test.tsx tests/automaticDelivery.test.ts tests/reconstructionEditorial.test.ts tests/reconstructionBatches.test.ts tests/reconstructionDelivery.test.tsx tests/reconstructionRepair.test.ts tests/reconstructionTextAnalysis.test.ts tests/videoReconstructionMainIntegration.test.ts`。

@@ -1,4 +1,4 @@
-import { editorialPhase, readGeminiStream, streamLimits } from '../reconstruction-demo/gemini-stream.mjs';
+import { directorPhase, editorialPhase, readGeminiStream, streamLimits } from '../reconstruction-demo/gemini-stream.mjs';
 import fs from 'node:fs/promises';
 import { withGeminiKeyFailover } from './aiService.js';
 import { textSubmissionError } from './reconstructionTextResponse.js';
@@ -41,11 +41,11 @@ export async function requestPrecisionAnalysis(
         (process.env.RECON_GEMINI_STREAM_ORIGINS || '').split(',').map(s=>s.trim()).includes(new URL(base).origin);
       const url = base+'/v1beta/models/'+encodeURIComponent(upstreamModel)+(stream?':streamGenerateContent?alt=sse':':generateContent');
       const body = JSON.stringify({contents:[{role:'user',parts}],generationConfig:{
-        temperature:0.15,responseMimeType:'application/json',maxOutputTokens:request.phase.startsWith("导演编排-") ? 16384 : editorialPhase(request.phase) ? 8192 : 32768,
+        temperature:0.15,responseMimeType:'application/json',maxOutputTokens:directorPhase(request.phase) ? 16384 : editorialPhase(request.phase) ? 8192 : 32768,
       }});
       // Non-streaming Gemini origins keep generateContent and may not send
       // heartbeats. Validate their single director envelope just as strictly.
-      const limits=stream || (!request.video && request.phase.startsWith('导演编排-')) ? streamLimits(request.phase) : null;
+      const limits=stream || (!request.video && directorPhase(request.phase)) ? streamLimits(request.phase) : null;
       markSending();
       dispatched=true;
       const res = await fetch(url,{method:'POST',redirect:'error',body,headers:{

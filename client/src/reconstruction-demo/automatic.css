@@ -233,6 +233,50 @@ html[data-theme="dark"] .ad-work .ad-tabs button[aria-pressed=true] { color:var(
 .ad-work [data-origin=pending] { --origin-color:#dd8a17; }
 .ad-work .ad-compare .dl-source { position:sticky; top:8px; z-index:1; }
 .ad-work .ad-compare .dl-editor .ad-content { max-height:clamp(300px,54vh,700px); padding:0 6px 0 0; }
+/* The optional second pass has its own switch, separate from billing consent. */
+.ad-launch .ad-auto-audit, .ad-work .ad-auto-audit {
+  display:grid; gap:5px; padding:10px 12px; border:1px solid var(--border); border-radius:9px; background:var(--surface);
+}
+.ad-launch .ad-auto-audit label, .ad-work .ad-scope .ad-auto-audit label {
+  display:flex; justify-content:space-between; gap:8px; align-items:center; cursor:pointer; font-size:13px; font-weight:600;
+}
+.ad-launch .ad-auto-audit small, .ad-work .ad-auto-audit small { line-height:1.6; font-size:12px; color:var(--text-secondary); }
+.ad-launch .ad-auto-audit input[role=switch], .ad-work .ad-auto-audit input[role=switch] {
+  appearance:none; width:36px; height:21px; padding:3px; margin:0; border:0; border-radius:20px;
+  display:block; flex:none; cursor:pointer; background:color-mix(in srgb,var(--text-secondary) 70%,var(--surface));
+}
+.ad-auto-audit input[role=switch]::before {
+  content:''; display:block; width:15px; height:15px; border-radius:50%; background:#fff;
+}
+.ad-launch .ad-auto-audit input[role=switch]:checked, .ad-work .ad-auto-audit input[role=switch]:checked { background:var(--primary); }
+.ad-auto-audit input[role=switch]:checked::before { transform:translateX(15px); }
+.ad-auto-audit input[role=switch]:disabled { opacity:.55; cursor:not-allowed; }
+.ad-work .ad-audit-summary, .ad-work .ad-audit-counts {
+  display:flex; flex-wrap:wrap; align-items:center; gap:5px 14px; font-size:13px; font-variant-numeric:tabular-nums;
+}
+.ad-work .ad-audit-summary {
+  justify-content:space-between; padding:6px 16px; border-bottom:1px solid var(--border); background:var(--canvas);
+}
+.ad-work .ad-audit-counts span { white-space:nowrap; }
+.ad-work .ad-audit-summary button { color:var(--text); height:30px; font-size:12px; }
+.ad-work .ad-audit-summary .ad-flag-link { border-color:color-mix(in srgb,#e8a843 70%,var(--border)); background:color-mix(in srgb,#e8a843 12%,var(--surface)); }
+.ad-audit-results .ad-audit-counts { padding-bottom:9px; }
+.ad-audit-results .ad-correction + .ad-correction { padding-top:7px; border-top:1px solid var(--border); }
+.ad-audit-results .ad-correction p { font-size:13px; }
+.ad-audit-results .ad-correction b, .ad-audit-results .ad-audit-warning b { margin-right:8px; font-size:12px; }
+.ad-audit-results .ad-correction b { color:color-mix(in srgb,var(--primary) 72%,var(--text)); }
+.ad-audit-results .ad-diff {
+  display:grid; grid-template-columns:max-content minmax(0,1fr); gap:5px 12px;
+  padding:10px 12px; margin:8px 0; background:var(--canvas); border-radius:7px;
+}
+.ad-diff dt { color:var(--dl-dim); font-size:12px; }
+.ad-diff dd { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; }
+.ad-diff del, .ad-diff ins { color:inherit; padding-inline:2px; border-radius:3px; }
+.ad-diff del { background:color-mix(in srgb,#ef6250 20%,transparent); text-decoration-color:#d65441; }
+.ad-diff ins { background:color-mix(in srgb,#19bd89 22%,transparent); text-decoration-color:#159964; text-underline-offset:3px; }
+.ad-work .ad-audit-warning {
+  margin:6px 0 10px; padding:7px 10px; background:color-mix(in srgb,#e8a843 14%,var(--surface)); border-radius:6px; font-size:13px;
+}
 .ad-comparison article {
   border:1px solid var(--border); border-radius:9px; padding:10px 12px; margin-bottom:10px;
   line-height:1.75; background:var(--surface);
@@ -247,6 +291,9 @@ html[data-theme="dark"] .ad-work .ad-tabs button[aria-pressed=true] { color:var(
 }
 @container delivery (max-width:680px) {
   .ad-work .ad-record { padding:8px 12px; gap:4px; }
+  .ad-work .ad-audit-summary { padding:8px 12px; }
+  .ad-work .ad-audit-summary button { min-height:36px; }
+  .ad-audit-results .ad-diff { padding:8px; gap:5px 7px; }
   .ad-work .ad-sources { gap:4px 10px; }
   .ad-work .ad-compare .dl-source { top:0; border-bottom:1px solid var(--border); }
   .ad-work .ad-compare .dl-source video { height:clamp(118px,21vh,165px); }

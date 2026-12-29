@@ -100,10 +100,11 @@ describe('single source video pipeline',()=>{
     expect(a.characters.map((c:any)=>c.name)).toEqual(['老先生','司机']);
     expect(a.shots[1].characters).toEqual(['role_1','role_2']);
   });
-  it.each(['ok','invalid','unknown','story-timeout','director-timeout'] as const)('drives queue and upload idempotency with %s response',async outcome=>{
+  it.each(['ok','audit','audit-timeout','invalid','unknown','story-timeout','director-timeout'] as const)('drives queue and upload idempotency with %s response',async outcome=>{
     const dir=await fs.mkdtemp(path.join(os.tmpdir(),'recon-batch-'));
     const db=createStore(dir);
     db.configureModels(()=>({text:[{id:'gemini-auto',real:true}]}));
+    const auditAfter=outcome.startsWith('audit');
     const send=vi.fn(async (_:any,r:any,mark:()=>void)=>{
       mark();
       const data=JSON.parse(r.prompt.split('\n输入数据\n').pop());
@@ -119,6 +120,12 @@ describe('single source video pipeline',()=>{
         if(outcome==='unknown')throw Error('timeout');
         return JSON.stringify({characters:[{id:'A',name:'路人',kind:'person'}],
           shots:data.grid.map((s:any)=>({n:s.n,title:'测试',action:'走动',characters:['A']})),speechStatus:'no_speech'});
+      }
+      if(r.phase.startsWith('导演审校-')){
+        expect(auditAfter).toBe(true);
+        expect(data.shots[0].body).toContain('50mm');
+        if(outcome==='audit-timeout')throw Error('audit timeout');
+        return JSON.stringify({checked:data.ids,issues:[]});
       }
       if(r.phase.startsWith('导演编排-')){
         if(outcome==='director-timeout')throw Error('timeout');
@@ -147,7 +154,7 @@ describe('single source video pipeline',()=>{
     const worker=createWorker(db,{requestModel:send});
     try {
       const body={operationId:'single-upload-test-0001',automatic:'true',analysisModel:'gemini-auto',
-        director:JSON.stringify({brief:'保留原来的方向与节奏'})};
+        director:JSON.stringify({brief:'保留原来的方向与节奏',...(auditAfter?{auditAfter:true}:{})})};
       const create=vi.fn(async()=>{
         const id=db.create('sample');
         await ffmpeg(['-f','lavfi','-i','color=blue:s=96x64:r=5:d=33','-f','lavfi','-i','anullsrc=r=16000:cl=mono',
@@ -160,15 +167,23 @@ describe('single source video pipeline',()=>{
       const project=db.project(a.id);
       expect(project.analysis.input.pipeline).toBe(4);
       expect(project.analysis.input.director).toBeUndefined();
-      expect(project.analysis.status).toBe(outcome==='ok'?'completed':outcome==='invalid'?'result_error':'needs_review');
-      if(outcome==='ok'){
+      expect(project.analysis.status).toBe(outcome==='ok'||outcome==='audit'?'completed':outcome==='invalid'?'result_error':'needs_review');
+      if(outcome==='ok'||auditAfter){
         expect(send.mock.calls.filter(c=>c[1].video)).toHaveLength(2);
         expect(project.plan.characters[0].name).toBe('行人');
         expect(project.plan.continuity).toBe('人物走动');
         const delivered=JSON.parse(db.sql.prepare('SELECT body FROM delivery_versions WHERE project=?').get(a.id).body);
         const batches=delivered.parts.reduce((sum:number,p:any)=>sum+p.writing.batches,0);
         expect(send.mock.calls.filter(c=>c[1].phase.startsWith('导演编排-'))).toHaveLength(batches);
-        expect(send.mock.calls).toHaveLength(4+batches);
+        const audits=send.mock.calls.filter(c=>c[1].phase.startsWith('导演审校-'));
+        expect(audits).toHaveLength(auditAfter?1:0);
+        expect(send.mock.calls).toHaveLength(4+batches+audits.length);
+        expect(delivered.version).toBe(1);
+        if(outcome==='audit'){
+          expect(delivered.parts[0].directorReview).toMatchObject({baseVersion:0,changes:[],unreviewedIds:[]});
+          expect(delivered.parts[0].directorReview.checkedIds).toEqual(delivered.shots.map((s:any)=>s.id));
+        }
+        if(outcome==='audit-timeout')expect(delivered.stages.at(-1).status).toContain('待核实');
         expect(delivered.parts.flatMap((p:any)=>p.writing.geminiIds)).toEqual(delivered.shots.map((s:any)=>s.id));
         expect(delivered.parts[0].text).toContain('原地走动');
         expect(delivered.parts[0].method).toBe('剧情模型');
