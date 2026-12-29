@@ -36,6 +36,28 @@ describe('Gemini editorial workflow',()=>{
     await expect(readGeminiStream(new Response(row('{}')+'\n{"error":{"code":504}}'))).rejects.toThrow('504');
     await expect(readGeminiStream(new Response(row('{}')+'\n{'))).rejects.toThrow('截断');
   });
+  it('separates loss of connection from endless keepalives and cancels stalled reads',async()=>{
+    vi.useFakeTimers();
+    try {
+      const cancel=vi.fn();
+      const idle=new Response(new ReadableStream({cancel}));
+      const disconnected=expect(readGeminiStream(idle,{idleMs:20,progressMs:50})).rejects.toThrow('连接无响应');
+      await vi.advanceTimersByTimeAsync(21);
+      await disconnected;
+      let send:()=>void;
+      const heartbeat=new Response(new ReadableStream({start(c){
+        send=()=>c.enqueue(new TextEncoder().encode('\n: ping\n\n'));
+      },cancel}));
+      const stalled=expect(readGeminiStream(heartbeat,{idleMs:20,progressMs:50})).rejects.toThrow('持续无正文');
+      for(let i=0;i<4;i++){
+        await vi.advanceTimersByTimeAsync(10);
+        send!();
+      }
+      await vi.advanceTimersByTimeAsync(11);
+      await stalled;
+      expect(cancel).toHaveBeenCalledTimes(2);
+    }finally{vi.useRealTimers();}
+  });
   it('keeps only coherent aliases, never changes the transcript or merges co-occurring people',async()=>{
     const a=fixture(3);
     a.characters=['顾客','白衣顾客','店主'].map((name,i)=>({name,id:'r'+i,kind:'person'}));

@@ -34,6 +34,10 @@ describe('single source video pipeline',()=>{
     const value={title:'他说 “,]” "} \\"',shots:[{n:1}]};
     expect(decodeReceipt('正文\n'+JSON.stringify(value).replace('}]','},]')+'\n备注 {other}')).toEqual(value);
     expect(decodeReceipt('{"shots":[{"n":1},')).toBeNull();
+    const fence='\x60\x60\x60';
+    const partial=fence+'json\n{"shots":[{"id":"01","description":"unfinished';
+    expect(decodeReceipt(partial+fence+'json\n{"shots":[{"id":"02"}]}\n'+fence)).toEqual({shots:[{id:'02'}]});
+    expect(decodeReceipt(partial+fence+'json\n{"shots":[{"id":"02"}\n'+fence)).toBeNull();
     expect(decodeReceipt('{"shots":['+' '.repeat(50000))).toBeNull();
   });
   it('aligns clip seconds and discards overlapping context, without repairing holes',()=>{

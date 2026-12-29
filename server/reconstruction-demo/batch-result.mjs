@@ -3,6 +3,18 @@ import { at, nearest } from './precision-media.mjs';
 // Recover formatting only. Never manufacture a closing shot or stretch a truncated reply.
 export function decodeReceipt(value) {
   if (typeof value !== 'string' || value.length > 4_000_000) return null;
+  // A stream can restart its fenced answer after an unfinished first draft.
+  // Take only a standalone, complete last block. Never concatenate fragments.
+  const fence=value.toLowerCase().lastIndexOf('```json');
+  if(fence>0 && value.slice(0,fence).trim().toLowerCase().startsWith('```json')) {
+    const last=value.slice(fence+7).trim();
+    if (last.endsWith('```')) {
+      try {
+        const answer=JSON.parse(last.slice(0,-3));
+        if(answer && typeof answer==='object' && !Array.isArray(answer))return answer;
+      } catch { /* Fall through to the first complete object. */ }
+    }
+  }
   const start=value.indexOf('{');
   if (start<0) return null;
   let quoted=false, depth=0, from=start, result='';

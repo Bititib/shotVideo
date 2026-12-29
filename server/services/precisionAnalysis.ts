@@ -1,4 +1,4 @@
-import { editorialPhase, readGeminiStream } from '../reconstruction-demo/gemini-stream.mjs';
+import { editorialPhase, readGeminiStream, STREAM_DEADLINE_MS } from '../reconstruction-demo/gemini-stream.mjs';
 import fs from 'node:fs/promises';
 import { withGeminiKeyFailover } from './aiService.js';
 import { textSubmissionError } from './reconstructionTextResponse.js';
@@ -44,7 +44,7 @@ export async function requestPrecisionAnalysis(
       markSending();
       const res = await fetch(url,{method:'POST',redirect:'error',body,headers:{
         'Content-Type':'application/json','x-goog-api-key':apiKey,
-      },signal:AbortSignal.timeout(BATCH_TIMEOUT_MS)});
+      },signal:AbortSignal.timeout(stream ? STREAM_DEADLINE_MS : BATCH_TIMEOUT_MS)});
       if (!res.ok) throw await textSubmissionError(res,'Gemini',apiKey);
       const json:any = stream ? await readGeminiStream(res) : await res.json();
       const text = json.candidates?.[0]?.content?.parts?.filter((p:any)=>!p.thought).map((p:any)=>p.text||'').join('');

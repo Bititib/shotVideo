@@ -1,4 +1,4 @@
-import { editorialPhase, readGeminiStream } from './gemini-stream.mjs';
+import { editorialPhase, readGeminiStream, STREAM_DEADLINE_MS } from './gemini-stream.mjs';
 import fs from 'node:fs/promises';
 
 // Local Gemini2API preview only. Production always uses the site's channel and ledger.
@@ -21,7 +21,7 @@ export function previewGemini({ baseUrl, key, model='gemini-auto', allowHttp=fal
       }});
       const url=stream ? new URL(endpoint.href.replace(/:generateContent$/,':streamGenerateContent?alt=sse')) : endpoint;
       mark();
-      const response=await fetchFn(url,{method:'POST',body,redirect:'error',signal:AbortSignal.timeout(240000),
+      const response=await fetchFn(url,{method:'POST',body,redirect:'error',signal:AbortSignal.timeout(stream ? STREAM_DEADLINE_MS : 240000),
         headers:{'Content-Type':'application/json',Authorization:'Bearer '+key.trim()}});
       const data=response.ok && stream ? await readGeminiStream(response) : await response.json().catch(()=>null);
       if (!response.ok || data?.error) {

@@ -3,15 +3,35 @@ export function editorialPhase(phase) {
   return /^(人物归一|剧情窗口|段落衔接|对白核对|场记终审|导演精修)-\d+(?:-\d+)?$/.test(phase);
 }
 
-export async function readGeminiStream(response) {
+// The fetch deadline covers connection, headers and body. During generation
+// a heartbeat proves liveness but does not count as progress on the answer.
+export const STREAM_DEADLINE_MS=600_000;
+export async function readGeminiStream(response,{idleMs=90_000,progressMs=300_000}={}) {
   if(!response.body)throw Error('Gemini 流缺少响应体，请核实原请求');
   const decoder=new TextDecoder();
   let buffer='',length=0;
-  for await (const bytes of response.body) {
-    length+=bytes.length;
-    if(length>4_000_000)throw Error('Gemini 流超过回执大小限制');
-    buffer+=decoder.decode(bytes,{stream:true});
-  }
+  const reader=response.body.getReader();
+  let stalledAt=Date.now()+progressMs;
+  try {
+    while(true) {
+      const remaining=stalledAt-Date.now();
+      if(remaining<=0)throw Error('Gemini 流持续无正文，原请求待核实');
+      let timer;
+      const timeout=new Promise((_,reject)=>{
+        timer=setTimeout(()=>reject(Error(remaining<=idleMs?'Gemini 流持续无正文，原请求待核实':'Gemini 流连接无响应，原请求待核实')),Math.min(remaining,idleMs));
+      });
+      const {done,value}=await Promise.race([reader.read(),timeout]).finally(()=>clearTimeout(timer));
+      if(done)break;
+      length+=value.length;
+      if(length>4_000_000)throw Error('Gemini 流超过回执大小限制');
+      const chunk=decoder.decode(value,{stream:true});
+      buffer+=chunk;
+      if(chunk.split(/\r?\n/).some(s=>s.trim() && !s.trimStart().startsWith(':')))stalledAt=Date.now()+progressMs;
+    }
+  } catch (e) {
+    void reader.cancel().catch(()=>{});
+    throw e;
+  } finally { reader.releaseLock(); }
   buffer=(buffer+decoder.decode()).trim();
   // Gemini2API sends a JSON object per line, even with alt=sse. Other
   // Gemini endpoints send SSE events or a single JSON array.
