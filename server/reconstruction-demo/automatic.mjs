@@ -272,7 +272,13 @@ export async function runAutomatic(ctx, requestModel) {
         });
         if (writing) part=draftPart(analysis,group,target,settings,writing);
         else part.risks.push('导演稿缺镜或镜号异常，保留分镜草稿待核');
-      } catch(e) { pauseAfterAnalysis(e,active); }
+      } catch(e) {
+        pauseAfterAnalysis(e,active);
+        if(e.partialWriting){
+          part=draftPart(analysis,group,target,settings,e.partialWriting);
+          part.risks.push('精修中断，已保留 '+e.partialWriting.shots.length+' 镜完整描述，其他镜头使用原始记录');
+        }
+      }
     } else if (real && !paused) {
       let request=director+encode({group,target,settings,shots,characters:analysis.characters.filter(r=>shots.some(s=>s.characters.includes(r.id))),timeline:part.timeline,
         lines:analysis.lines.filter(l=>l.end>part.start && l.start<part.end)});

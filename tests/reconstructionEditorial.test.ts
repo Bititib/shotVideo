@@ -36,6 +36,19 @@ describe('Gemini editorial workflow',()=>{
     await expect(readGeminiStream(new Response(row('{}')+'\n{"error":{"code":504}}'))).rejects.toThrow('504');
     await expect(readGeminiStream(new Response(row('{}')+'\n{'))).rejects.toThrow('截断');
   });
+  it('preserves complete director rows on a provider timeout without claiming acceptance',async()=>{
+    const a=fixture(3);
+    const partial='{"shots":[{"id":"01","description":"近景递物"},{"id":"02","description":"残';
+    const stream=new Response(row(partial)+'\n'+JSON.stringify({error:{type:'timeout_error'}}));
+    const call=vi.fn(async(_:any,_text:any,options:any)=>{
+      try{await readGeminiStream(stream,options);}
+      catch(e){throw Object.assign(e as Error,{taskStatus:'needs_review'});}
+    });
+    await expect(refineShots(a,{first:1,last:3,timeline:a.shots},0,call)).rejects.toMatchObject({
+      taskStatus:'needs_review',partialWriting:{shots:[{id:'01',description:'近景递物'}]},
+    });
+    expect(call).toHaveBeenCalledTimes(1);
+  });
   it('separates loss of connection from endless keepalives and cancels stalled reads',async()=>{
     vi.useFakeTimers();
     try {

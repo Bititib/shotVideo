@@ -6,7 +6,7 @@ export function editorialPhase(phase) {
 // The fetch deadline covers connection, headers and body. During generation
 // a heartbeat proves liveness but does not count as progress on the answer.
 export const STREAM_DEADLINE_MS=600_000;
-export async function readGeminiStream(response,{idleMs=90_000,progressMs=300_000}={}) {
+export async function readGeminiStream(response,{idleMs=90_000,progressMs=300_000,onPartial=undefined}={}) {
   if(!response.body)throw Error('Gemini 流缺少响应体，请核实原请求');
   const decoder=new TextDecoder();
   let buffer='',length=0;
@@ -49,7 +49,11 @@ export async function readGeminiStream(response,{idleMs=90_000,progressMs=300_00
   } catch { throw Error('Gemini 流格式异常或被截断，原请求待核实'); }
   let text='',finishReason,usageMetadata;
   for(const item of messages) {
-    if(item?.error) throw Error('Gemini 流中断 · '+String(item.error.status || item.error.code || '未知状态').slice(0,60));
+    if(item?.error) {
+      if(item.error.type==='timeout_error' && text)onPartial?.(text);
+      const status=item.error.type || item.error.status || item.error.code;
+      throw Error('Gemini 流中断 · '+(/^[A-Za-z0-9_]{1,48}$/.test(String(status??''))?status:'未知状态'));
+    }
     if(item?.usageMetadata)usageMetadata=item.usageMetadata;
     const candidate=item?.candidates?.[0];
     if(!candidate)continue;

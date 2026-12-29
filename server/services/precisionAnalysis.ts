@@ -7,7 +7,7 @@ import { buildOpenAiChatUrl, callOpenAiCompatibleAnalysis, findActiveTextChannel
 
 const BATCH_TIMEOUT_MS = 240_000;
 
-type Request = { phase:string; prompt:string; video?:string; images?:string[] };
+type Request = { phase:string; prompt:string; video?:string; images?:string[]; onPartial?:(text:string)=>void };
 export async function requestPrecisionAnalysis(
   { task, input, state }: any, request: Request, mark: () => void,
 ) {
@@ -46,7 +46,7 @@ export async function requestPrecisionAnalysis(
         'Content-Type':'application/json','x-goog-api-key':apiKey,
       },signal:AbortSignal.timeout(stream ? STREAM_DEADLINE_MS : BATCH_TIMEOUT_MS)});
       if (!res.ok) throw await textSubmissionError(res,'Gemini',apiKey);
-      const json:any = stream ? await readGeminiStream(res) : await res.json();
+      const json:any = stream ? await readGeminiStream(res,{onPartial:request.onPartial}) : await res.json();
       const text = json.candidates?.[0]?.content?.parts?.filter((p:any)=>!p.thought).map((p:any)=>p.text||'').join('');
       if (!text) throw new Error('Gemini 未返回可核对的内容');
       const u=json.usageMetadata;

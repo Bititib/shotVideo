@@ -23,7 +23,7 @@ export function previewGemini({ baseUrl, key, model='gemini-auto', allowHttp=fal
       mark();
       const response=await fetchFn(url,{method:'POST',body,redirect:'error',signal:AbortSignal.timeout(stream ? STREAM_DEADLINE_MS : 240000),
         headers:{'Content-Type':'application/json',Authorization:'Bearer '+key.trim()}});
-      const data=response.ok && stream ? await readGeminiStream(response) : await response.json().catch(()=>null);
+      const data=response.ok && stream ? await readGeminiStream(response,{onPartial:request.onPartial}) : await response.json().catch(()=>null);
       if (!response.ok || data?.error) {
         const detail=data?.detail?.error || data?.error;
         const confirmedRejection=response.status===401 && detail?.type==='auth_error' &&

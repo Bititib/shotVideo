@@ -111,6 +111,27 @@ export async function segmentStory(a,settings,ask,update=()=>{}) {
 const directorPrompt='你是分镜导演。只精修输入镜头的中文视频生成提示词，输出 JSON {"visual":"本段构图、光线和角色造型","shots":[{"id":"原镜号","description":"单镜导演描述"}],"continuity":"声音衔接和动作末态"}。每行是镜号、可用秒数、场景景别、动作、末态、说话人。逐行同序输出，镜号保留前导零。每镜约40到70字，结合动作难度描述景别、焦点、运镜、表情、视线、道具接触与末态，短镜只做一个动作。遵守已有描述与角色名，无画面证据就注明待核。禁止重复写对白、时间码、标签、引号、字幕、额外情节及医学或营销主张。';
 const directorText=v=>clean(v).replace(/[“”]/g,'').replace(/\s+/g,' ').trim();
 
+// A stopped stream may contain a verified prefix of complete shot objects.
+// Never close unfinished JSON or treat a partial result as a completed request.
+export function directorPrefix(text,ids) {
+  const header=/"shots"\s*:\s*\[/.exec(text);
+  if(!header)return [];
+  const object=/\s*(\{\s*"id"\s*:\s*"?\d+"?\s*,\s*"description"\s*:\s*"(?:\\.|[^"\\])*"\s*\})\s*([,\]])/y;
+  object.lastIndex=header.index+header[0].length;
+  const prefix=[];
+  for(const id of ids){
+    const match=object.exec(text);
+    if(!match)break;
+    let shot;
+    try {shot=JSON.parse(match[1]);}catch{break;}
+    const description=directorText(shot.description);
+    if(Number(shot.id)!==Number(id) || !description || description.includes('@'))break;
+    prefix.push({id,description});
+    if(match[2]===']')break;
+  }
+  return prefix;
+}
+
 export async function refineShots(a,part,index,ask,progress=()=>{}) {
   const shots=a.shots.slice(part.first-1,part.last);
   const writing={visual:'',shots:[],continuity:''};
@@ -125,7 +146,17 @@ export async function refineShots(a,part,index,ask,progress=()=>{}) {
     progress(phase);
     const input={title:part.title,previous:start?rows[start-1][4]:concise(part.previous,100),
       next:concise(part.next,100),shots:chunk};
-    const result=await ask(phase,directorPrompt+encode(input));
+    let result,partial=[];
+    try {
+      result=await ask(phase,directorPrompt+encode(input),{
+        onPartial:text=>{partial=directorPrefix(text,chunk.map(s=>s[0]));},
+      });
+    } catch(e) {
+      if (e.taskStatus==='needs_review' && (partial.length || writing.shots.length)) {
+        e.partialWriting={...writing,shots:[...writing.shots,...partial]};
+      }
+      throw e;
+    }
     if(!Array.isArray(result?.shots) || result.shots.length!==chunk.length)return;
     const mapped=result.shots.map((s,i)=>{
       const id=chunk[i][0],description=directorText(s?.description);
