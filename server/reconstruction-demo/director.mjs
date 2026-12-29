@@ -1,4 +1,5 @@
 import { checkedMarkers, completeRows, manualPromptRule, manualPrompts, remainingShots, replaceShots, rewritePrompt, shotOrigin, smallBatches } from './director-rewrite.mjs';
+import { conformScene } from './director-sync.mjs';
 import { integrityInstructions } from './director-integrity.mjs';
 import { clean, pad, checkPart } from './story.mjs';
 
@@ -58,12 +59,12 @@ export function directorContext(a,p,index,settings,input={},previous='') {
 
 // A locked script only needs supplementary cues. For a new script, budget
 // the full beat sheet by both action duration and the number of cuts.
-export function batchTimeline(timeline,locked=false) {
+export function batchTimeline(timeline,locked=false,revision=2) {
   const batches=[];
   let row=[],weight=0;
   for(const t of timeline) {
-    const cost=locked?1:Math.max(1,(t.end-t.start)/3);
-    if(row.length && weight+cost>(locked?18:6)) {
+    const cost=locked?1:Math.max(1,(t.end-t.start)/(revision>=3?2.6:3));
+    if(row.length && weight+cost>(locked?18:revision>=3?5:6)) {
       batches.push(row);
       row=[];weight=0;
     }
@@ -163,7 +164,7 @@ function boundReferences(p,input) {
 
 // Only a completed but unusable reply can lead to new work. Each repair
 // owns a strict subset of unresolved rows or the missing opening/closing.
-async function composeBatch(doc,part,ctx,phase,media,ask,progress) {
+async function composeBatch(doc,part,ctx,phase,media,ask,progress,revision) {
   const accepted=new Map(), reasons=new Map(), isolated=new Set();
   const boundary=v=>usableText(typeof v==='string'?v.replace(/“([^”\n]+)”/g,'《$1》'):v,ctx.dialogue);
   let visual='',continuity='';
@@ -187,7 +188,7 @@ async function composeBatch(doc,part,ctx,phase,media,ask,progress) {
         opening:ctx.opening||visual||undefined,story:doc.directorPlan,
         ...(round?{repair:group.map(t=>[t.id,reasons.get(t.id)||'未收到有效内容']),
           confirmed:[...accepted.values()].map(s=>[s.id,s.beats.at(-1).action])}:{})};
-      const instruction=integrityInstructions(doc,part,group)+'\n全片依照 story 的角色与物品分工。按本段 timeline 和 batch 的时长逐拍写，禁止复述素材、输出镜号以外的标题或段名引号。'
+      const instruction=integrityInstructions(doc,part,group,revision)+'\n全片依照 story 的角色与物品分工。按本段 timeline 和 batch 的时长逐拍写，禁止复述素材、输出镜号以外的标题或段名引号。'
         +(round?'\n这次仅完成 repair 列出的缺项，confirmed 已完成。'+(!group.length?'不再写任何分镜，返回 shots 空数组，只补 visual 和 continuity。':'先核对 repair 失败原因。'):'');
       const pending=ctx.dialogue.filter(l=>doc.directorPlan?.unresolved?.includes(l.id)&&
         !l.approved&&!l.locked&&!l.synchronized&&ids.has(l.shotIds[0]));
@@ -216,7 +217,7 @@ async function composeBatch(doc,part,ctx,phase,media,ask,progress) {
       }
     }
   }
-  return {visual,continuity,shots:batch.map(t=>accepted.get(t.id)||{id:t.id})};
+  return {visual,continuity,isolatedIds:[...isolated],shots:batch.map(t=>accepted.get(t.id)||{id:t.id})};
 }
 
 export async function directPart(a,part,index,settings,input={},ask,progress=()=>{},previous='',revision=1) {
@@ -234,10 +235,10 @@ export async function directPart(a,part,index,settings,input={},ask,progress=()=
   const targets=remaining?remainingShots(original):ctx.timeline;
   if(!targets.length)return original;
   if(remaining)checkedMarkers(original);
-  const batches=(adaptive&&!input.quality?smallBatches:batchTimeline)(targets,!!ctx.guide);
+  const batches=(adaptive&&!input.quality?smallBatches:batchTimeline)(targets,!!ctx.guide,input.integrityRevision);
   const sourceShots=a.shots.slice(part.first-1,part.last);
   const writing={mode:'director',shots:[],geminiIds:[],visual:'',continuity:'',batches:batches.length};
-  const rejected=new Map();
+  const rejected=new Map(),isolated=new Set();
   const finish=(interrupted=false)=>{
     const missing=targets.filter(t=>!writing.geminiIds.includes(t.id));
     const details=missing.map(t=>'S'+t.id+(rejected.has(t.id)?'（'+rejected.get(t.id)+'）':'')).join('、');
@@ -306,12 +307,13 @@ export async function directPart(a,part,index,settings,input={},ask,progress=()=
       progress(label+' · 已接收 '+rows.length+' / '+batch.length+' 镜');
       return JSON.stringify({shots:rows});
     };
-    try { reply=input.quality ? await composeBatch(a,p,payload,phase,media,ask,progress) : await ask(phase,prompt,media); }
+    try { reply=input.quality ? await composeBatch(a,p,payload,phase,media,ask,progress,input.integrityRevision) : await ask(phase,prompt,media); }
     catch(e) {
       if(partial.length)accept(partial,batch);
       if(writing.shots.length)e.partialPart=finish(true);
       throw e;
     }
+    if(input.quality)for(const id of reply?.isolatedIds||[])isolated.add(id);
     const rows=reply?.shots;
     if(!Array.isArray(rows)||rows.length!==batch.length||rows.some((r,k)=>String(r?.id).replace(/^S/i,'')!==batch[k].id)){
       writing.continuity='';
@@ -322,6 +324,15 @@ export async function directPart(a,part,index,settings,input={},ask,progress=()=
     if(!j || (input.quality && !writing.visual))writing.visual=usableText(reply.visual,ctx.dialogue);
     writing.continuity=usableText(reply.continuity,ctx.dialogue);
     accept(rows,batch);
+  }
+  if(isolated.size&&input.quality&&input.integrityRevision>=3&&!input.images?.length&&!ctx.guide&&
+      !original.locked && !remaining && !sourceShots.some(s=>s.manualPrompt) && (original.sourceOnly||!original.writing?.shots?.length)){
+    try{
+      await conformScene({doc:a,part:p,ctx,index,writing,isolated,ask,progress,validate:verifyShot,read:usableText});
+    }catch(e){
+      if(writing.shots.length)e.partialPart=finish(true);
+      throw e;
+    }
   }
   return finish();
 }

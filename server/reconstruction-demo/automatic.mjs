@@ -121,7 +121,8 @@ function openSession(ctx,requestModel) {
         request.onDeferred=hold=>{
           resume=JSON.stringify({...hold,fingerprint});
           if(!defer.run(resume,task.id,phase).changes)throw Error('原请求状态已变更，停止自动恢复 '+phase);
-          const message=phase+' · 渠道明确未分配账号，等待自动恢复（'+hold.attempt+'/3）';
+          const limit=input.director?.integrityRevision>=3?5:3;
+          const message=phase+(hold.connect?' · 尚未连接渠道':' · 渠道明确未分配账号')+'，等待自动恢复（'+hold.attempt+'/'+limit+'）';
           stages.push({phase,status:message+' · '+hold.reason});
           sql.prepare("UPDATE tasks SET input=json_set(input,'$.progressMessage',?) WHERE id=?").run(message,task.id);
         };

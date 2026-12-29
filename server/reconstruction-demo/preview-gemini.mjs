@@ -24,14 +24,30 @@ export function previewGemini({ baseUrl, key, model='gemini-auto', allowHttp=fal
       }});
       const url=stream ? new URL(endpoint.href.replace(/:generateContent$/,':streamGenerateContent?alt=sse')) : endpoint;
       const limits=stream ? streamLimits(request.phase) : null;
+      const adaptive=quality && input.director?.integrityRevision>=3;
       let data;
       let hold=request.deferred;
-      const backoff=[20000,45000,60000];
+      const backoff=adaptive?[20000,45000,60000,90000,120000]:[20000,45000,60000];
       for(;;){
         if(hold) await sleep(Math.max(0,hold.resumeAt-Date.now()));
         mark();
-        const response=await fetchFn(url,{method:'POST',body,redirect:'error',signal:AbortSignal.timeout(limits?.deadlineMs??240000),
-          headers:{'Content-Type':'application/json',Authorization:'Bearer '+key.trim()}});
+        let response;
+        try{
+          response=await fetchFn(url,{method:'POST',body,redirect:'error',signal:AbortSignal.timeout(limits?.deadlineMs??240000),
+            headers:{'Content-Type':'application/json',Authorization:'Bearer '+key.trim()}});
+        }catch(error){
+          // Native fetch rejected during DNS/TCP establishment. A read
+          // timeout, socket reset, AbortError or generic 5xx is ambiguous.
+          const cause=error?.cause;
+          const beforeConnect=(cause?.syscall==='getaddrinfo'&&['EAI_AGAIN','ENOTFOUND'].includes(cause.code))||
+            (cause?.syscall==='connect'&&['ECONNREFUSED','ETIMEDOUT'].includes(cause.code))||
+            (cause?.code==='UND_ERR_CONNECT_TIMEOUT'&&cause.name==='ConnectTimeoutError');
+          const attempt=hold?.attempt??0;
+          if(!adaptive || !beforeConnect || !request.onDeferred || attempt>=backoff.length)throw error;
+          hold={attempt:attempt+1,resumeAt:Date.now()+backoff[attempt],reason:'连接未建立 · '+cause.code,connect:true};
+          request.onDeferred(hold);
+          continue;
+        }
         data=response.ok && stream ? await readGeminiStream(response,{...limits,onPartial:request.onPartial,key:key.trim()}) : await response.json().catch(()=>null);
         if(response.ok && !data?.error && !data?.detail?.error)break;
         const detail=data?.detail?.error || data?.error;

@@ -19,7 +19,7 @@ export function restartedDirectorEnvelope(text){
 // billing reserves at most one text order per project.
 export function qualityPhase(input, request) {
   return (input.director?.quality===true || (input.reviewQuality && input.director?.strategy==='audit')) && !request.video &&
-    /^(?:全片统筹|改编台词|导演编排|导演审校|导演补写)-/.test(request.phase);
+    /^(?:全片统筹|改编台词|导演编排|导演审校|导演补写|场记合稿)-/.test(request.phase);
 }
 
 export const emptyStop=()=>JSON.stringify({emptyResponse:true,finishReason:'STOP'});

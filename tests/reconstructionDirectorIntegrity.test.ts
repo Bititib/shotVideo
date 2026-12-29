@@ -1,5 +1,5 @@
 import { describe,expect,it } from 'vitest';
-import { integrityInstructions,integrityIssues } from '../server/reconstruction-demo/director-integrity.mjs';
+import { integrityInstructions,integrityIssues,integrityLedger } from '../server/reconstruction-demo/director-integrity.mjs';
 
 const brief='把原产品替换成 North，去掉所有诊断指标。';
 const doc={
@@ -21,6 +21,46 @@ function issues(body:string,id='02',end=1.5){
   return integrityIssues(doc,part(body,id,end));
 }
 describe('导演稿全片检查',()=>{
+  it('第三版在首次书写与后续再现共享同一份纸面内容，不把屏幕链接移到纸上',()=>{
+    const story={...doc,director:{brief:'把旧商品替换成新品牌，购物网址 https://shop.example/'},
+      shots:[{id:'12',action:'手指压着纸巾，笔尖写完店名再抬笔。'},
+        {id:'13',action:'上车离开。'},
+        {id:'14',action:'电脑旁放着之前写有店名的餐巾纸。'},
+        {id:'15',action:'拿出另一张餐巾纸，写有电话。'}],
+      parts:[{first:1,last:2,text:'禁止读取上一版剧本'},{first:3,last:4}]};
+    const ledger=integrityLedger(story);
+    expect(ledger.inscriptions).toEqual([{carrier:'纸巾',write:'12',shows:['14'],content:'仅目标品牌'}]);
+    for(const id of ['12','14']){
+      const prompt=integrityInstructions(story,part('',id),[id],3);
+      expect(prompt).toContain('S12 → S14');
+      expect(prompt).toContain('网址只用于屏幕');
+      expect(prompt).not.toContain('禁止读取上一版剧本');
+      expect(integrityInstructions(story,part('',id),[id],2)).not.toContain('S12 → S14');
+    }
+    const inspect=(body:string)=>integrityIssues(story,part(body,'14'),3);
+    expect(inspect('白色餐巾纸上有蓝色手写网址。')).toMatchObject([{id:'14',category:'道具'}]);
+    expect(inspect('拿出同一张餐巾纸，字迹与第一次相同，网页上有网址。')).toEqual([]);
+    expect(inspect('餐巾纸写有品牌，电脑屏幕显示网址。')).toEqual([]);
+    expect(inspect('换一张纸巾，写有手写网址。')).toEqual([]);
+    expect(inspect('翻面后餐巾纸背面可见预印网址。')).toEqual([]);
+    const manual={...story,director:{brief:story.director.brief+'纸巾上写下网址，抬笔露出地址。'}};
+    expect(integrityLedger(manual).inscriptions[0].content).toBe('网址');
+    expect(integrityIssues(manual,part('带回的餐巾纸上有手写网址。','14'),3)).toEqual([]);
+  });
+  it('第三版同侧明暗冲突支持主动句与被动句，并区分转身、不同人物、局部阴影与整体受光',()=>{
+    const inspect=(body:string)=>integrityIssues(doc,part(body,'01'),3);
+    const prompt=integrityInstructions(doc,part('','01'),['01'],3);
+    expect(prompt).toContain('迎光面和背光面');
+    expect(inspect('画面左侧的窗光斜射进来，右侧脸颊被照亮，右面部则藏在暗部。'))
+      .toMatchObject([{id:'01',category:'运镜'}]);
+    expect(inspect('右面部在阴影中。窗光照亮右脸。')).toHaveLength(1);
+    expect(inspect('右面部在阴影中。转身后，窗光照亮右脸。')).toEqual([]);
+    expect(inspect('窗光照亮右侧脸颊，右脸下部仍在阴影里。')).toEqual([]);
+    expect(inspect('窗光照亮右侧脸颊，左脸处于暗部。')).toEqual([]);
+    expect(inspect('两人同框，窗光照亮他右脸，另一人的右脸处于暗部。')).toEqual([]);
+    expect(inspect('窗光从画面左边斜射，人物右侧面部受光。')).toEqual([]);
+    expect(inspect('镜头左侧有亮光，近窗面略亮，背光面有柔和层次。')).toEqual([]);
+  });
   it('同侧脸同时受光与入暗需复核，转头后的明暗变化允许',()=>{
     expect(integrityIssues(doc,part('窗光照亮他右侧脸颊，右侧面部处于暗部。'),1)).toEqual([]);
     expect(issues('窗光照亮他右侧脸颊与木桌，右侧面部处于自然柔和暗部。')).toMatchObject([{category:'运镜'}]);

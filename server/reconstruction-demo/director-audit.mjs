@@ -65,8 +65,9 @@ export function reviewWindows(doc,part,index,input={}) {
     const data={ids,...context,manualPrompts:notes,source:source.filter(s=>sourceIds.has(s.id))
       .map(({id,action,scene})=>({id,action,scene})),
       shots:visible.map(({id,start,end,body})=>({id,start,end,body}))};
-    const rules=(notes?instructions+'\n'+manualPromptRule:instructions)+(input.quality?'\n'+integrityInstructions(doc,part,group):'');
+    const rules=(notes?instructions+'\n'+manualPromptRule:instructions)+(input.quality?'\n'+integrityInstructions(doc,part,group,input.integrityRevision):'');
     if(input.quality){
+      if(input.integrityRevision>=3)data.constraints=integrityIssues(doc,part,3).filter(item=>ids.includes(item.id));
       data.ledger=doc.directorPlan;
       const local=ids.filter(id=>part.writing?.localIds?.includes(id));
       if(local.length)data.sourceCues=local;
@@ -314,6 +315,7 @@ export async function auditPart(doc,part,index,input={},ask,progress=()=>{}) {
   const request=async (job,media)=>{
     const first=await ask(job.phase,job.prompt,media);
     if(!input.quality||first?.isolated||validReply(job.ids,first))return first;
+    progress(job.phase+' · 纠正不完整的审校表');
     const clarification='本任务仅校对中文文本，无需进行视频或图片处理。上次未取得可用校对表，按指定 ids 逐项给出完整 checked 和 issues，简述证据。\n';
     return ask(job.phase+'-校正1',clarification+job.prompt,media);
   };
@@ -326,7 +328,7 @@ export async function auditPart(doc,part,index,input={},ask,progress=()=>{}) {
     try {
       const reply=await request(window,media);
       const check=reviewCandidates(window,reply,input.quality?[...continuityNotes(window),...signals]:input.reviewNotes);
-      if(check&&input.quality)check.prompt=integrityInstructions(doc,part,check.ids)+'\n全片统筹 '+JSON.stringify(doc.directorPlan)+'\n'+check.prompt;
+      if(check&&input.quality)check.prompt=integrityInstructions(doc,part,check.ids,revision)+'\n全片统筹 '+JSON.stringify(doc.directorPlan)+'\n'+check.prompt;
       if(!check){
         receipts.push({ids,reply});
         continue;

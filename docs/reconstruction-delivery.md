@@ -77,10 +77,16 @@
 - 部分镜头中断时，保留该段已编排的镜头。只对未手改、未锁定的占位镜头用原片机位、动作和原声音轨切点重排，镜头来源始终标注为本地，仍需核查改编。整段均无有效模型稿时保留原拉片，缺口不会假计为已编写或已审。后续单独审校可沿用现有全片统筹。
 - 审校读取同一份初稿，使用全片统筹和相邻镜头。模型指出的问题和本地检测到的动作时长、方向、光位、道具冲突一起送去复核。锁定对白、时码或素材标签不能自动改写。若修改引入可检测的新冲突，该镜整组建议撤回并记录原因。规则只能筛查有明确证据的部分问题，未标记仍需主创判断。模型没有检查的镜头不计入已审数。
 - 任务按项目、请求编号和阶段保存进度。刷新只读取任务状态。重启后重用已收回执，明确尚未发送的工作可继续。网站从原有渠道和计费入口串行执行。发送状态不明、账本结算待查或无法证明安全时停止，保留阶段与原因，不推断退款或重新扣款。
-- 本机 Gemini2API 预览独立使用服务商额度，最多并行三段。仅收到明确未分配账号的指定响应时，保留阶段和输入指纹并有界退避。明确的网关生成超时不能证明上游未受理，纯文字预览会隔离该阶段，不重发。独立的未提交工作可以继续。未收到改编台词时，可随该镜首次编排一起确定同步台词，仍未解决的保留原声并标记。普通 HTTP 504、响应断线或任何相互冲突的受理信息仍停止等待核实。
+- 本机 Gemini2API 预览独立使用服务商额度，最多并行三段。新任务遇到明确未分配账号的指定响应、域名解析失败或确认连接尚未建立时，会保留阶段、输入指纹、累计次数和下次执行时间。共用最多五次退避机会，旧版任务仍按原策略继续。明确的网关生成超时不能证明上游未受理，纯文字预览会隔离该阶段，不重发。独立的未提交工作可以继续。未收到改编台词时，可随该镜首次编排一起确定同步台词，仍未解决的保留原声并标记。普通 HTTP 504、响应断线或任何相互冲突的受理信息仍停止等待核实。
 
-相关实现位于 server/reconstruction-demo 下的 director-quality.mjs、director-integrity.mjs、director-audit.mjs、director-recovery.mjs、automatic.mjs 与 worker.mjs。网站模型和账本入口是 server/services/precisionAnalysis.ts 与 reconstructionBilling.ts。
+### 缺镜恢复与跨段复核
+
+- 新版全片任务先按原片事件建立连续性记录。若纸上只写了商品名，后续展示同一张纸时仍应保持原字样。口播网址、屏幕打开网站和纸面写字是不同事件。灯光复核区分光源所在方位、人物朝向和脸部受光面。无法确定左右时，采用靠窗、背窗等可见的相对位置。
+- 按镜头时长分批，长镜头占用更多预算。若纯文字预览收到可识别的网关生成超时，原请求保持隔离。场记合稿只处理具备原片动作、构图或状态依据且对白已确定的缺镜。程序按原声切点和目标时长锁定节拍，模型结合相邻镜头补齐机位、表演与声音。该步骤是独立模型调用，可能另计费用。原请求的计费状态仍待核实。
+- 只有镜号唯一、动作逐条对齐时间格且通过正常镜头校验的结果才计入模型补齐数。已有合格镜头不随缺镜重写。证据不足、失败或未通过校验时仍显示本地来源或缺口。网站计费通道继续依据原有账本判断是否可恢复，不对未知状态的订单重复提交。
+
+相关实现位于 server/reconstruction-demo 下的 director-sync.mjs、director-quality.mjs、director-integrity.mjs、director-audit.mjs、director-recovery.mjs、automatic.mjs 与 worker.mjs。网站模型和账本入口是 server/services/precisionAnalysis.ts 与 reconstructionBilling.ts。
 
 ## 验证
 
-运行 `npm run lint`、`npm run build` 和 `npm test -- tests/reconstructionDirectorAudit.test.ts tests/reconstructionGeminiStream.test.ts tests/reconstructionDirector.test.ts tests/reconstructionDirectorQueue.test.ts tests/reconstructionDirectorUI.test.tsx tests/automaticDelivery.test.ts tests/reconstructionEditorial.test.ts tests/reconstructionBatches.test.ts tests/reconstructionDelivery.test.tsx tests/reconstructionRepair.test.ts tests/reconstructionTextAnalysis.test.ts tests/videoReconstructionMainIntegration.test.ts`。
+运行 `npm run lint`、`npm run build` 和 `npm test -- tests/reconstructionDirectorRecovery.test.ts tests/reconstructionQualityDelivery.test.ts tests/reconstructionDirectorIntegrity.test.ts tests/reconstructionDirectorAudit.test.ts tests/reconstructionGeminiStream.test.ts tests/reconstructionDirector.test.ts tests/reconstructionDirectorQueue.test.ts tests/reconstructionDirectorUI.test.tsx tests/automaticDelivery.test.ts tests/reconstructionEditorial.test.ts tests/reconstructionBatches.test.ts tests/reconstructionDelivery.test.tsx tests/reconstructionRepair.test.ts tests/reconstructionTextAnalysis.test.ts tests/videoReconstructionMainIntegration.test.ts`。

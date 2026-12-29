@@ -31,6 +31,24 @@ const reply=(text='')=>Response.json({candidates:[{content:{parts:[{text}]},fini
 const config={baseUrl:transport.channel.baseUrl,key:transport.channel.apiKey};
 
 describe('quality mode receipt handling',()=>{
+  it.each([
+    [{syscall:'connect',code:'ETIMEDOUT'},true],
+    [{code:'UND_ERR_CONNECT_TIMEOUT',name:'ConnectTimeoutError'},true],
+    [{syscall:'getaddrinfo',code:'EAI_AGAIN'},true],
+    [{syscall:'read',code:'ETIMEDOUT'},false],
+    [{code:'ECONNRESET'},false],
+    [{code:'UND_ERR_HEADERS_TIMEOUT'},false],
+  ] as const)('reruns pre-connect failures only, never an ambiguous timeout (%s)',async(cause,retry)=>{
+    const fetchFn=vi.fn().mockRejectedValueOnce(Object.assign(new TypeError('fetch failed'),{cause})).mockResolvedValueOnce(reply('{"ok":true}'));
+    const api=previewGemini({...config,fetchFn,sleep:async()=>{}});
+    const onDeferred=vi.fn();
+    const result=api.requestModel({...context,input:{...context.input,director:{quality:true,integrityRevision:3}}},
+      {prompt:'test',phase,onDeferred},vi.fn());
+    if(retry)await expect(result).resolves.toContain('"ok"');
+    else await expect(result).rejects.toThrow('fetch failed');
+    expect(onDeferred).toHaveBeenCalledTimes(retry?1:0);
+    expect(fetchFn).toHaveBeenCalledTimes(retry?2:1);
+  });
   it('uses only a complete restarted director response, never merged drafts or two complete answers',()=>{
     const finished={visual:'站台',continuity:'车门关上',shots:[{id:'02'}]};
     const first='{"visual":"旧构图","shots":[{"id":"01","description":"还没写完';
@@ -64,6 +82,23 @@ describe('quality mode receipt handling',()=>{
     await expect(api.requestModel(context,{prompt:'test',phase,onDeferred},vi.fn())).rejects.toMatchObject({confirmedRejection:false});
     expect(onDeferred).not.toHaveBeenCalled();
     expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+  it('shares the five recovery slots across connection failures, no-account refusals and restart',async()=>{
+    const fetchFn=vi.fn().mockRejectedValueOnce(Object.assign(new TypeError('fetch failed'),{
+      cause:{code:'ECONNREFUSED',syscall:'connect'},
+    })).mockImplementation(async()=>unavailable());
+    const job={...context,input:{...context.input,director:{quality:true,integrityRevision:3}}};
+    const onDeferred=vi.fn(),mark=vi.fn();
+    const crash=previewGemini({...config,fetchFn,sleep:async()=>{throw Error('stopped before sending')}});
+    const request={prompt:'test',phase:'场记合稿-01-01',onDeferred};
+    await expect(crash.requestModel(job,request,mark)).rejects.toThrow('stopped before sending');
+    const deferred=onDeferred.mock.calls[0][0];
+    expect(deferred).toMatchObject({attempt:1,connect:true});
+    const resume=previewGemini({...config,fetchFn,sleep:async()=>{}});
+    await expect(resume.requestModel(job,{...request,deferred},mark)).rejects.toMatchObject({confirmedRejection:true});
+    expect(onDeferred.mock.calls.map(c=>c[0].attempt)).toEqual([1,2,3,4,5]);
+    expect(fetchFn).toHaveBeenCalledTimes(6);
+    expect(mark).toHaveBeenCalledTimes(6);
   });
   it('limits recovery to three verified no-account refusals',async()=>{
     const fetchFn=vi.fn(async()=>unavailable()), sleep=vi.fn(async()=>{});

@@ -63,7 +63,7 @@ function load(version:number){
 
 // Replace the transport, not the queue, session, batcher, review or version store.
 function fixture({skipShot=false,conflicts=false,initial=false,stopAt='',badPart=0,
-  isolatedAt='',syncSpeech=false,separateReceipt=false,restartText=false}={}){
+  isolatedAt='',syncSpeech=false,separateReceipt=false,restartText=false,conform=false}={}){
   const calls:Array<{phase:string,prompt:string,data:any,video:boolean,modelId:string}>=[];
   const requestModel=async (ctx:any,r:any,mark:()=>void)=>{
     mark();
@@ -90,6 +90,12 @@ function fixture({skipShot=false,conflicts=false,initial=false,stopAt='',badPart
         sound:'保留脚步声。',beats:t.id==='02'&&conflicts?
           [{end:t.start+0.6,action:'用笔写下完整网址。'},{end:t.end,action:'抬笔。'}]:
           [{end:t.end,action:'抬眼望向出口。'}],
+      }))});
+    }
+    if(phase.startsWith('场记合稿')){
+      return JSON.stringify({opening:'暖光下两人隔桌相望。',out:'停在车灯亮起前。',patches:data.cuts.map((q:any)=>({
+        id:q.id,camera:'50mm 固定机位，平视中近景，前景留出车窗边缘。',audio:'车门轻声合上。',
+        actions:conform?q.grid.map((_:any,j:number)=>j?'目光移向车门。':'抬眼望向出口。'):[],
       }))});
     }
     if(phase.startsWith('导演审校')){
@@ -272,6 +278,32 @@ describe('站内导演稿全片统筹队列',()=>{
     }
     expect(doc.parts[1].directorReview.checkedIds).toEqual(['03']);
     expect(doc.parts[1].errors).toEqual([]);
+  });
+
+  it.each([true,false])('声画衔接只处理孤立缺口，不重发超时编排，合稿须通过真实时轴验证，保留来源 (部分=%s)',async partial=>{
+    const old=savedSource();
+    const isolatedAt=partial?'导演补写-01-01-1-1':'导演编排-01-01';
+    const {calls,run}=fixture({skipShot:partial,isolatedAt,conform:true});
+    const task=db.enqueueDirector(id,{...defaults,director:{quality:true}},authorize);
+    const doc=await run(),p=doc.parts[0];
+    expect(calls.filter(c=>c.phase===isolatedAt)).toHaveLength(1);
+    expect(db.sql.prepare("select status from precision_steps where task=? and phase=?").get(task.id,isolatedAt).status).toBe('isolated');
+    const conform=calls.filter(c=>c.phase.startsWith('场记合稿'));
+    expect(conform).toHaveLength(1);
+    expect(conform[0].data.batch).toBeUndefined();
+    expect(conform[0].data.cuts.map((s:any)=>s.id)).toEqual(partial?['02']:['01','02']);
+    expect(conform[0].data.neighbours.map((s:any)=>s.id)).toEqual(partial?['01']:[]);
+    expect(calls.map(c=>c.prompt).join(' ')).not.toContain('不可泄露旧稿');
+    expect(p.writing.recoveredIds).toEqual(partial?['02']:['01','02']);
+    expect(p.writing.geminiIds).toEqual(['01','02']);
+    expect(p.writing.localIds).toBeUndefined();
+    expect(p.directorReview.checkedIds).toEqual(['01','02']);
+    expect(p.text).toContain('前景留出车窗边缘');
+    expect(p.text).toContain('Old offer.');
+    expect(p.errors).toEqual([]);
+    expect(p.timeline).toEqual(old.parts[0].timeline);
+    expect(doc.lines).toEqual(old.lines);
+    expect(load(1)).toEqual(old);
   });
 
   it('一个批次中断不连带跳过整段审校，只对原片可追溯的占位镜做本地重排，来源单独标记',async()=>{

@@ -32,7 +32,7 @@ export function directorSettings(value = {}) {
   return {
     brief: field(brief, 12000), bindings,
     ...(['compose','supplement','remaining','audit'].includes(value.strategy)?{strategy:value.strategy}:{}),
-    ...(quality?{quality:true,integrityRevision:2,strategy:'compose',auditAfter:true,...(value.adaptDialogue?{adaptDialogue:true}:{})}:
+    ...(quality?{quality:true,integrityRevision:3,strategy:'compose',auditAfter:true,...(value.adaptDialogue?{adaptDialogue:true}:{})}:
       value.auditAfter===true && value.strategy!=='audit'?{auditAfter:true}:{}),
     images: images.map(image => {
       const tag = field(image?.tag, 32);
@@ -849,7 +849,7 @@ export function createStore(root, { presentTask } = {}) {
           version, index, director: directorSettings(body.director),
           ...(strategy==='audit' && currentDoc.director?.quality?{reviewQuality:true}:{}), ...(replan?{replan}:{}),
         };
-        if(input.reviewQuality)input.director.integrityRevision=2;
+        if(input.reviewQuality)input.director.integrityRevision=3;
         sql.prepare("INSERT INTO tasks(id,project,kind,slot,status,request_key,input) VALUES (?,?,'director','main','queued',?,?)")
           .run(taskId, id, body.requestKey, JSON.stringify(input));
       }

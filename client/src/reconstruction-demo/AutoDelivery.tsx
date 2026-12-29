@@ -127,7 +127,7 @@ export function QualitySettings({enabled,disabled,canAdapt=true,adaptDialogue,on
       </select>
     </label>
     <small id={note}>{enabled?
-      '全片统筹剧情和道具，锁定原片已确认的事实，检查动作时长并自动二审。按进度恢复，结果不明的请求暂停核实。额外模型调用按批计费。':
+      '全片统筹剧情和道具，锁定原片已确认的事实，检查动作时长并自动二审。已完成的批次自动保存。可安全恢复时继续，受理不明的请求不重发。补写、场记合稿与审校按批计费。':
       '按分段编写，可单独开启生成后审校。'}</small>
     {enabled && (canAdapt?<><label>允许改编对白
       <input type="checkbox" role="switch" checked={adaptDialogue} disabled={disabled}
@@ -165,7 +165,7 @@ type Part = {title:string;first:number;last:number;start:number;end:number;first
   directorReview?:DirectorReview;sourceOnly?:boolean;durationProblem?:string;
   method:string;reason:string;timeline?:Cue[];previous?:string;next?:string;errors:string[];risks:string[];text:string;bindings?:string;manualBindings?:string;
   writing?:{mode?:string;shots?:{id:string;description:string;sound?:string;beats?:{start:number;end:number;action:string}[]}[];
-    geminiIds?:string[];localIds?:string[];origins?:Record<string,Origin>;
+    geminiIds?:string[];localIds?:string[];recoveredIds?:string[];origins?:Record<string,Origin>;
     comparisonText?:string;rewrittenIds?:string[];editedIds?:string[]};
   directorGuide?:{text:string};product?:string;locked?:boolean;check:{frames:number};conflict?:string};
 type Doc = { characters:{id:string;name:string;appearance:string;kind?:string;aliases?:string[];identityEvidence?:string}[];version:number;mode:string;parts:Part[];lines:Line[];shots:Shot[];settings:{limit:number};media:{duration:number;vfr:boolean;count:number;width?:number;height?:number;rotation?:number};
@@ -848,6 +848,7 @@ export function AutoDelivery({id,api,models=[],onDirtyChange,onVersionChange}:{
   const unconfirmed=doc.stages.filter(s=>s.status.includes('待核实'));
   const isolated=unconfirmed.filter(s=>s.status.includes('原请求未重发'));
   const held=unconfirmed.find(s=>!isolated.includes(s));
+  const conformed=doc.parts.flatMap(s=>s.writing?.recoveredIds||[]);
   const sourceCues=allCues.filter(c=>c.origin==='local');
   const missingCues=allCues.filter(c=>c.origin==='pending');
   const gapsByPart=perPart.map((cues,index)=>({index,cues:cues.filter(c=>c.origin==='local'||c.origin==='pending')}))
@@ -936,10 +937,12 @@ export function AutoDelivery({id,api,models=[],onDirtyChange,onVersionChange}:{
       {held.phase}请求待核实，已暂停模型调用。以下保留已完成的音画记录和本地草稿。
     </div>}
     {!!isolated.length && <details className="ad-gaps">
-      <summary>{isolated.length} 批超时已隔离 · 模型初写 {refined} 镜
+      <summary>{isolated.length} 批超时已隔离 · 模型初写 {refined-conformed.length} 镜
+        {!!conformed.length && ' · 模型合稿 '+conformed.length+' 镜'}
         {!!sourceCues.length && ' · 原片重排 '+sourceCues.length+' 镜'}
         {!!missingCues.length && ' · 缺稿 '+missingCues.length+' 镜'}</summary>
       <p>已保留其他批次。以下请求受理情况待核实，未重复提交。{isolated.map(s=>s.phase).join('、')}</p>
+      {!!conformed.length&&<p>已用原片记录、对白切点和前后镜头完成模型合稿　{conformed.map(id=>'S'+id).join('、')}</p>}
       {!!doc.directorPlan?.synchronizedIds?.length&&<p>{doc.directorPlan.synchronizedIds.length} 句对白已随首次分镜编排完成。</p>}
       {gapsByPart.map(({index,cues})=><button type="button" key={index} disabled={busy||!!dirty}
         onClick={()=>{choosePart(index);showEditor();setTab('提示词');}}>

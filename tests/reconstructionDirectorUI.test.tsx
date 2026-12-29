@@ -36,6 +36,17 @@ afterEach(()=>{
 });
 
 describe('导演稿输入和交付',()=>{
+  it('已由模型合稿的镜头单列来源，不再计入初写或本地重排',async()=>{
+    const doc=d(2);
+    const api=vi.fn(async(url:string)=>url===endpoint?{...doc,
+      director:{...doc.director,quality:true},directorPlan:{scenes:['开场','出发']},
+      stages:[{phase:'导演编排-01-01',status:'网关超时待核实，原请求未重发'}],
+      parts:doc.parts.map((p,i)=>i?p:{...p,locked:false,writing:{...p.writing,geminiIds:['01'],recoveredIds:['01']}})}:{status:'completed'});
+    init(api);
+    expect(await screen.findByText(/1 批超时已隔离 · 模型初写 1 镜 · 模型合稿 1 镜/)).toBeTruthy();
+    expect(screen.getByText(/已用原片记录、对白切点和前后镜头完成模型合稿.*S01/)).toBeTruthy();
+    expect(screen.queryByText(/原片重排 1 镜|缺稿 1 镜|已暂停模型调用/)).toBeNull();
+  });
   it('隔离个别请求时不误报全片暂停，明确区分模型初写和本地原片重排',async()=>{
     const doc=d(4);
     const api=vi.fn(async(url:string)=>url===endpoint?{...doc,

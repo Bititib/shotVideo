@@ -27,7 +27,97 @@ function sourceRows(doc,timeline){
   });
 }
 
-export function integrityInstructions(doc,part,timeline=part.timeline||[]) {
+// Build the book of props from the source in chronological order, before
+// any writing jobs run. Never infer the identity of two arbitrary sheets
+// solely from the presence of text on a computer or a phone.
+const carrier=/餐巾纸|餐纸|纸巾|餐巾|明信片|纸条|便签(?:纸)?|名片|信封|卡片|留言纸/;
+const sheet=v=>v.match(carrier)?.[0].replace(/^餐巾纸?$|^餐纸$/,'纸巾').replace('便签纸','便签');
+const newSheet=/(?:新(?:的|一张|的一张)|另[一张只份]+|换了?[一张只份]+).{0,4}(?:纸|卡片|便签|名片|信封|餐巾|明信片)/;
+const url=/网址|域名|链接|https?:\/\/|[a-z0-9-]{2,}\.[a-z]{2,}/i;
+const notation=/字迹|写着|写有|写下|写完|手写|落笔|笔尖|笔迹|抬笔|收笔|书写|补完|字样|字母/;
+const finishWriting=/写完|写下|执笔|落笔|笔尖|书写|补完|抬笔|运笔|收笔|写字/;
+const reveal=/同一张|上镜|原先|纸面|带回|刚写|那张|此前|刚才|先前|递来/;
+const separate=/补写|另写|加写|翻面|背面|展开|新写|预印|露出.{0,5}(?:遮挡|覆盖)/;
+const onScreen=/屏幕|电脑|手机|网页|浏览器|搜索栏|键盘|输入框|地址栏|显示器/;
+const urlWritten=v=>positiveClauses(v).some(c=>!onScreen.test(c)&&url.test(c)&&
+  !/(?:无|未见|不写|不含|去掉|删去).{0,6}(?:网址|域名|链接)/.test(c)&&
+  /手写|纸面|纸上|写有|写着|写下|字迹|字样|笔迹|印有|加写|留有/.test(c));
+
+function paperRule(brief){
+  const instructions=brief.split(/[，。；\n]/).filter(c=>carrier.test(c)||/纸上|纸面|手写/.test(c));
+  if(instructions.some(c=>url.test(c)&&!/(?:不|勿|禁|无|去掉|删去).{0,6}(?:网址|域名|链接)/.test(c)))return '网址';
+  if(instructions.some(c=>/仅|只|写下|改成|改为|印上/.test(c)))return '按指定字样';
+  return adapting(brief)&&url.test(brief)?'仅目标品牌':'沿用首次字样';
+}
+
+export function integrityLedger(doc){
+  const active=new Map(),chains=[];
+  const brief=[doc.director?.brief,doc.director?.bindings].map(text).join('\n');
+  for(const s of doc.shots||[]){
+    const observation=[record(s),s.stateIn,s.stateOut].map(text).join(' ');
+    const item=sheet(observation);
+    if(!item)continue;
+    if(newSheet.test(observation)||separate.test(observation))active.delete(item);
+    const current=active.get(item);
+    if(finishWriting.test(observation)&&(!current||!reveal.test(observation))){
+      const rule=paperRule(brief);
+      const content=rule==='仅目标品牌'&&urlWritten(observation)?'沿用首次字样':rule;
+      const entry={carrier:item,write:s.id,shows:[],content};
+      active.set(item,entry);chains.push(entry);
+    }else if(current&&(notation.test(observation)||reveal.test(observation))){
+      current.shows.push(s.id);
+    }
+  }
+  return {inscriptions:chains.filter(c=>c.shows.length)};
+}
+
+function ledgerRules(doc,rows){
+  const gates=[
+    '先核对每个人的受光面与背光面，不能在同一时刻把同一侧整张脸又写亮又写暗。光源画面方位不等于人物的生理左右。原片没有明确受光侧时，仅写近窗面、迎光面和背光面，不猜左右；没有窗户证据时不添加窗户。光位变化交代转头或遮挡的时刻。'
+  ];
+  const ids=new Set(rows.map(({s})=>s.id));
+  for(const p of integrityLedger(doc).inscriptions){
+    if(!ids.has(p.write)&&!p.shows.some(id=>ids.has(id)))continue;
+    const rule=p.content==='仅目标品牌'?'纸上只见目标品牌名，网址只用于屏幕或台词，不上纸。':
+      p.content==='网址'?'初见时纸上已有指定网址或其前缀，后镜复现相同字串。':'按简报置换内容，后镜只复现首次字样，不能另添网址。';
+    gates.push('道具记录 S'+p.write+' → '+p.shows.slice(0,12).map(id=>'S'+id).join('、')+' 同一张'+p.carrier+
+      '。'+rule+'首次切入主要文字已在纸上，笔尖仅补末笔，移开后交代全部可见字样。保持墨色和排版。若明确改写或是另一张纸，按用户要求并交代切点。');
+  }
+  return gates;
+}
+
+function lightingConflict(doc,body){
+  // A face in a two-shot, two different moments, or a small pool of
+  // highlight on a dark side cannot establish this contradiction.
+  const single=body.split(/\n(?=\s*\d+(?:\.\d+)?[–—-])/)[0].replace(/\s+/g,'');
+  const names=(doc.characters||[]).filter(c=>c.kind==='person'&&text(c.name)&&single.includes(text(c.name)));
+  if(names.length>1||/两人|二人|双人|对方的|各自|他与她/.test(single))return false;
+  const light=new Set(),dark=new Set();
+  for(const c of positiveClauses(single)){
+    if(/随后|低头|抬头|转头|转身|转脸|移入|转入|转向|遮挡|逐渐|渐暗|渐亮|变暗|变亮|掠过|划过|稍后|收镜|末拍|继而|一瞬/.test(c)){
+      light.clear();dark.clear();continue;
+    }
+    if(/一部分|局部|轮廓|边缘|眼窝|眼下|眉骨|鼻翼|脸颊下|下部|上部|斑驳|光斑|反光|高光点|一线|小块|半明半暗|画面?[左右]侧?的?(?:脸|面部)|没有|未被|不受/.test(c))continue;
+    const faces=[...c.matchAll(/([左右])(?:半边|半|边|侧)?(?:的)?(?:脸颊|脸庞|面颊|面部|侧脸|脸)/g)];
+    if(faces.length!==1)continue;
+    const side=faces[0][1];
+    const bright=/照亮|照明|亮面|受光|偏亮|明亮|亮部|高亮|亮起|被.{0,5}照到/.test(c);
+    const shade=/暗部|阴影|背光面|背阴|暗面|偏暗|较暗|深暗|暗侧/.test(c);
+    if(bright===shade)continue;
+    (bright?light:dark).add(side);
+    if(light.has(side)&&dark.has(side))return true;
+  }
+  return false;
+}
+
+function inscriptionConflict(entry,body,brief){
+  const item=sheet(body);
+  if(!entry||(item&&entry.carrier!==item)||!item&&!/纸上|纸面/.test(body))return false;
+  if(newSheet.test(body)||separate.test(body)||paperRule(brief)==='网址')return false;
+  return entry.content==='仅目标品牌'&&urlWritten(body);
+}
+
+export function integrityInstructions(doc,part,timeline=part.timeline||[],revision=2) {
   if(part.locked)return '';
   const rows=sourceRows(doc,timeline).filter(({s})=>s);
   const intent=briefFor(doc,part);
@@ -54,6 +144,7 @@ export function integrityInstructions(doc,part,timeline=part.timeline||[]) {
     id,构图:short(s.composition),起势:short(s.stateIn),动作:short(s.action),光影:short(s.lighting,88),收势:short(s.stateOut)
   }));
   if(locks.length)guards.push('本批原片复核事实（仅置换改编点，保留其余细节）'+JSON.stringify(locks));
+  if(revision>=3)guards.push(...ledgerRules(doc,rows));
   return guards.join('\n');
 }
 
@@ -65,6 +156,10 @@ export function integrityIssues(doc,part,revision=2) {
   try{marks=checkedMarkers(part);}catch{return [];}
   const rows=sourceRows(doc,part.timeline),issues=[],inscriptions=new Map();
   const intent=briefFor(doc,part);
+  const props=new Map();
+  if(revision>=3)for(const entry of integrityLedger(doc).inscriptions){
+    for(const n of [entry.write,...entry.shows])props.set(n,entry);
+  }
   for(const [i,{id,s}] of rows.entries()){
     const m=marks[i];
     const body=part.text.slice(m.index+m[0].length,marks[i+1]?.index).split('\n【')[0]
@@ -73,7 +168,10 @@ export function integrityIssues(doc,part,revision=2) {
     if(!body)continue;
     const t=part.timeline[i];
     for(const reason of timingIssues(body,t))note('动作',reason);
-    if(revision>=2)for(const sentence of positiveClauses(body)){
+    if(revision>=3&&lightingConflict(doc,body)){
+      note('运镜','同一时刻同侧面部同时受光和处于暗部。按本镜受光证据核实，未确认生理左右时只用迎光面、背光面，不由画面左右倒推。');
+    }
+    if(revision===2)for(const sentence of positiveClauses(body)){
       const lit=/照亮(?:了)?(?:他|她|人物)?(?:的)?([左右])侧?(?:脸颊|脸庞|面部|脸)/.exec(sentence);
       if(!lit)continue;
       const line=body.split(/[。；\n]/).find(line=>line.includes(sentence));
@@ -83,14 +181,17 @@ export function integrityIssues(doc,part,revision=2) {
         break;
       }
     }
-    const paper=revision>=2 && body.match(/餐巾纸|明信片|纸条|便签|名片|信封|卡片/);
+    const paper=revision>=2&&(revision>=3?body.match(carrier):body.match(/餐巾纸|明信片|纸条|便签|名片|信封|卡片/));
+    const entry=props.get(s?.id);
+    const unclear=inscriptionConflict(entry,body,intent+'\n'+text(s?.manualPrompt));
+    if(unclear)note('道具','S'+entry.write+' 起的'+entry.carrier+'按全片道具记录只保留品牌，当前又出现网址。核对书写来源和用户指定字样，区分纸面和屏幕内容。');
     if(paper){
-      const item=paper[0],previous=inscriptions.get(item);
+      const item=revision>=3?sheet(body):paper[0],previous=inscriptions.get(item);
       const hasURL=/网址|域名|https?:|[a-z0-9-]{2,}\.[a-z]{2,}/i;
-      const inscription=body.split(/[。；\n]/).find(line=>/(?:手写|写有|字迹|写着)/.test(line)&&hasURL.test(line));
+      const inscription=revision>=3?urlWritten(body):body.split(/[。；\n]/).find(line=>/(?:手写|写有|字迹|写着)/.test(line)&&hasURL.test(line));
       const another=/新[的一张只份]*|另[一张只份]+/.test(body.slice(Math.max(0,paper.index-6),paper.index));
       if(another)inscriptions.delete(item);
-      if(!another && previous && inscription && /(?:带回|刚才|先前|原先|同一张|上镜|那张|刚写|此前)/.test(body) &&
+      if(!unclear && !another && previous && inscription && /(?:带回|刚才|先前|原先|同一张|上镜|那张|刚写|此前)/.test(body) &&
           !/补写|另写|加写|翻面|背面|展开|新写|预印|原有|露出.{0,4}(?:遮挡|覆盖)/.test(body)){
         note('道具','S'+previous+' 完成书写时未交代网址，带回的'+item+'上出现网址。核对是否预先写好或中间有补写，不要让字迹凭空出现。');
       }
