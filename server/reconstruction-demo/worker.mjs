@@ -7,6 +7,7 @@ import { assetFrame, matchingSources } from './asset-frame.mjs';
 import { videoFrameFile } from './video-frame.mjs';
 import { previewSegment, segmentFilm, segmentReferenceFiles } from './segment-media.mjs';
 import { runAutomatic, runDirectorRewrite } from './automatic.mjs';
+import { scheduleLocalRecovery, isolatePausedDialogue } from './director-recovery.mjs';
 import { styles, mockAnalysis } from './fixtures.mjs';
 import { animateFrame, assemble, ffmpeg, fixtureFrame } from './media.mjs';
 import { analyzeGemini, redact } from './gemini-analysis.mjs';
@@ -114,6 +115,7 @@ export function createWorker(store, { settings, analysisTransport, externalExecu
       if (!['analysis','director'].includes(task.kind)) await fs.rename(temp, output);
       store.sql.prepare("UPDATE tasks SET status='completed',error=NULL WHERE id=?").run(task.id);
     } catch (error) {
+      if(scheduleLocalRecovery(store.sql,task,input,error))return;
       const sent = store.sql.prepare('SELECT phase FROM analysis_attempts WHERE task_id=?').get(task.id);
       const savedInput = JSON.parse(store.sql.prepare('SELECT input FROM tasks WHERE id=?').get(task.id)?.input || '{}');
       const interrupted = savedInput.real && (savedInput.dispatchStarted || savedInput.contentId);
@@ -147,6 +149,7 @@ export function createWorker(store, { settings, analysisTransport, externalExecu
   }
   return {
     start() {
+      isolatePausedDialogue(store.sql,requestModel);
       for (const task of store.sql.prepare("SELECT * FROM tasks WHERE status='running'").all()) {
         const input = JSON.parse(task.input);
         const sent = store.sql.prepare('SELECT phase FROM analysis_attempts WHERE task_id=?').get(task.id);
@@ -159,6 +162,12 @@ export function createWorker(store, { settings, analysisTransport, externalExecu
           || (input.mode === 'website-text' && sent)
           || (input.mode === 'real' && sent && !existsSync(receipt))
           || (input.real && input.dispatchStarted && !input.contentId);
+        if(!unknown && input.automatic && input.director?.quality===true){
+          const saved=store.sql.prepare("SELECT COUNT(*) AS n FROM precision_steps WHERE task=? AND status='received'").get(task.id);
+          store.sql.prepare("UPDATE tasks SET status='queued',error=NULL,input=json_set(input,'$.progressMessage',?) WHERE id=? AND status='running'")
+            .run('已恢复 '+saved.n+' 份回执，正在继续处理',task.id);
+          continue;
+        }
         store.sql.prepare("UPDATE tasks SET status=?,error=?,input=CASE WHEN ? THEN json_set(input,'$.progressMessage','模型请求待核实，已暂停','$.progressPercent',null) ELSE input END WHERE id=?")
           .run(unknown ? 'needs_review' : 'queued',
           unknown ? '进程中断：原任务已开始发送，请核对原回执及结算，不会自动重发' : null, Number(Boolean(input.automatic && unknown)), task.id);

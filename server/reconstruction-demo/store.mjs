@@ -21,6 +21,9 @@ export function directorSettings(value = {}) {
   }
   if (!value || typeof value !== 'object' || Array.isArray(value)) invalid('导演设置格式无效');
   if (value.auditAfter!==undefined && typeof value.auditAfter!=='boolean') invalid('请明确选择是否追加导演审校');
+  if (value.quality!==undefined && typeof value.quality!=='boolean' ||
+      value.adaptDialogue!==undefined && typeof value.adaptDialogue!=='boolean') invalid('请明确选择全片统筹和对白改编');
+  const quality=value.quality===true && (!value.strategy || value.strategy==='compose');
   const { brief, images = [] } = value;
   const bindings = field(value.bindings, 12000);
   if (bindings.includes('@视频')) invalid('参考图绑定不能引用视频标签');
@@ -29,7 +32,8 @@ export function directorSettings(value = {}) {
   return {
     brief: field(brief, 12000), bindings,
     ...(['compose','supplement','remaining','audit'].includes(value.strategy)?{strategy:value.strategy}:{}),
-    ...(value.auditAfter===true && value.strategy!=='audit'?{auditAfter:true}:{}),
+    ...(quality?{quality:true,strategy:'compose',auditAfter:true,...(value.adaptDialogue?{adaptDialogue:true}:{})}:
+      value.auditAfter===true && value.strategy!=='audit'?{auditAfter:true}:{}),
     images: images.map(image => {
       const tag = field(image?.tag, 32);
       if (!/^@[\p{Script=Han}a-zA-Z0-9_-]+$/u.test(tag) || tag.startsWith('@视频') || tags.has(tag)) {
@@ -767,7 +771,7 @@ export function createStore(root, { presentTask } = {}) {
   }
   function directorStatus(id, taskId) {
     const row = sql.prepare("SELECT id,status,error,json_remove(input,'$.director') AS input, " +
-      "json_extract(input,'$.director.strategy') AS strategy,json_extract(input,'$.director.auditAfter') AS auditAfter " +
+      "json_extract(input,'$.director.strategy') AS strategy,json_extract(input,'$.director.quality') AS quality,json_extract(input,'$.director.auditAfter') AS auditAfter " +
       "FROM tasks WHERE project=? AND kind='director' AND (? IS NULL OR id=?) ORDER BY rowid DESC LIMIT 1")
       .get(id, taskId ?? null, taskId ?? null);
     if (!row) return { status: 'idle' };
@@ -775,7 +779,7 @@ export function createStore(root, { presentTask } = {}) {
     presentTask?.(row);
     const { version, index, modelId, progressMessage, progressPercent } = row.input;
     return { id:row.id, status:row.status, error:row.error, version, index, modelId, progressMessage, progressPercent,
-      ...(row.strategy?{strategy:row.strategy}:{}),...(row.auditAfter?{auditAfter:true}:{}) };
+      ...(row.quality?{quality:true}:{}),...(row.strategy?{strategy:row.strategy}:{}),...(row.auditAfter?{auditAfter:true}:{}) };
   }
   function directorBusy(id) {
     return slotInFlight(id, 'director', 'main').length > 0;
@@ -820,6 +824,10 @@ export function createStore(root, { presentTask } = {}) {
         throw error('所选分段超出模型时长，请先调整切点或时长',422);
       }
       const strategy=(old?.director||body.director)?.strategy;
+      if (!old && body.director?.adaptDialogue && (index!==undefined || !body.director.quality ||
+          parts.some(p=>!p.sourceOnly || p.locked || p.durationProblem))) {
+        throw error('仅在首次全片改编且所有分段均可写入时允许改编原声',422);
+      }
       if(['audit','supplement'].includes(strategy) &&
          (workflow==='analysis'||(index===undefined?parts:[parts[index]]).some(p=>p.sourceOnly&&!p.locked))) {
         throw error('所选分段尚未生成导演稿，请先完成改编精修',422);
@@ -838,7 +846,8 @@ export function createStore(root, { presentTask } = {}) {
       } else {
         const input = {
           automatic: true, pipeline: 4, directorRevision: 2, mode: 'website-text', modelId, model: model.name || modelId, real: true,
-          version, index, director: directorSettings(body.director), ...(replan?{replan}:{}),
+          version, index, director: directorSettings(body.director),
+          ...(strategy==='audit' && currentDoc.director?.quality?{reviewQuality:true}:{}), ...(replan?{replan}:{}),
         };
         sql.prepare("INSERT INTO tasks(id,project,kind,slot,status,request_key,input) VALUES (?,?,'director','main','queued',?,?)")
           .run(taskId, id, body.requestKey, JSON.stringify(input));

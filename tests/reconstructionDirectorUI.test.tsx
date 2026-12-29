@@ -36,9 +36,23 @@ afterEach(()=>{
 });
 
 describe('导演稿输入和交付',()=>{
+  it('隔离个别请求时不误报全片暂停，明确区分模型初写和本地原片重排',async()=>{
+    const doc=d(4);
+    const api=vi.fn(async(url:string)=>url===endpoint?{...doc,
+      director:{...doc.director,quality:true},directorPlan:{scenes:['开场','出发'],synchronizedIds:['U03']},
+      stages:[{phase:'导演编排-01-01',status:'网关超时待核实，原请求未重发'}],
+      parts:doc.parts.map((p,i)=>i?p:{...p,writing:{...p.writing,localIds:['01']}})}:{status:'completed'});
+    init(api);
+    expect(await screen.findByText(/1 批超时已隔离 · 模型初写 1 镜 · 原片重排 1 镜/)).toBeTruthy();
+    expect(screen.queryByText(/已暂停模型调用/)).toBeNull();
+    expect(screen.getByText(/1 句对白已随首次分镜编排完成/)).toBeTruthy();
+    expect(screen.getByText(/查看第 01 段 · S01/)).toBeTruthy();
+  });
   it('未填改编材料也能启用自动审校，切回本机仅拉片不携带付费设置',()=>{
     const submit=vi.fn();
     adapt(submit);
+    expect((screen.getByLabelText('导演稿模式') as HTMLSelectElement).value).toBe('quality');
+    fireEvent.change(screen.getByLabelText('导演稿模式'),{target:{value:'standard'}});
     const toggle=screen.getByRole('switch',{name:'生成后自动审校'}) as HTMLInputElement;
     expect(toggle.checked).toBe(false);
     fireEvent.click(screen.getByRole('checkbox'));
@@ -260,7 +274,9 @@ describe('导演稿输入和交付',()=>{
     expect(toggle.textContent).toContain('已填写');
     fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.click(button('开始改编精修'));
-    expect(JSON.parse(submit.mock.calls[0][0].director)).toEqual({brief:'',bindings:'@主角 红色外套',images:[]});
+    expect(JSON.parse(submit.mock.calls[0][0].director)).toEqual({
+      brief:'',bindings:'@主角 红色外套',images:[],quality:true,auditAfter:true,strategy:'compose',
+    });
   });
 
   it('压缩多张参考图并校验标签，在确认前不上传，大字段分块',async()=>{
@@ -293,6 +309,7 @@ describe('导演稿输入和交付',()=>{
     expect(fields.director).toBeUndefined();
     expect(fields.director0.length).toBe(800000);
     expect(JSON.parse(fields.director0+fields.director1)).toEqual({
+      quality:true,auditAfter:true,strategy:'compose',
       brief:'同步脚步',bindings:'@图1 服装',images:[{tag:'@图1',description:'衣服细节',dataUrl},{tag:'@路灯',description:'灯光',dataUrl}],
     });
   });

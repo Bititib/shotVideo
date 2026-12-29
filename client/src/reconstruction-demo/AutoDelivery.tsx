@@ -22,9 +22,9 @@ async function referenceJpeg(file:File) {
   return dataUrl;
 }
 
-function directorFields(d:Director,auditAfter:boolean):Record<string,string> {
-  if(!d.brief && !d.bindings && !d.images.length && !auditAfter)return {};
-  const value=JSON.stringify(auditAfter?{...d,auditAfter:true}:d);
+function directorFields(d:Director,auditAfter:boolean,quality=false,adaptDialogue=false):Record<string,string> {
+  if(!d.brief && !d.bindings && !d.images.length && !auditAfter && !quality)return {};
+  const value=JSON.stringify({...d,...directorOptions(auditAfter,quality,adaptDialogue)});
   if(value.length<=900000)return {director:value};
   // Single multipart fields must fit under 1 MiB. The bulk of these strings is ASCII JPEG data.
   const fields:Record<string,string>={};
@@ -108,6 +108,34 @@ function DirectorInputs({value,onChange,loading,onLoading,disabled}:{
 }
 
 const auditBilling='每批审校调用 1 次模型，发现问题时再复核 1 次，按次计费。';
+function directorOptions(audit:boolean,quality:boolean,dialogue:boolean) {
+  if(quality)return {quality:true,strategy:'compose',auditAfter:true,...(dialogue?{adaptDialogue:true}:{})};
+  return audit?{auditAfter:true}:{};
+}
+
+export function QualitySettings({enabled,disabled,canAdapt=true,adaptDialogue,onChange,onDialogue}:{
+  enabled:boolean;disabled:boolean;canAdapt?:boolean;adaptDialogue:boolean;
+  onChange:(value:boolean)=>void;onDialogue:(value:boolean)=>void;
+}){
+  const note=React.useId();
+  return <div className="ad-auto-audit vc-check-script ad-quality">
+    <label>导演稿模式
+      <select disabled={disabled} value={enabled?'quality':'standard'} aria-describedby={note}
+        onChange={e=>onChange(e.target.value==='quality')}>
+        <option value="quality">高质量导演稿</option>
+        <option value="standard">常规导演稿</option>
+      </select>
+    </label>
+    <small id={note}>{enabled?
+      '全片统筹剧情和道具，锁定原片已确认的事实，检查动作时长并自动二审。按进度恢复，结果不明的请求暂停核实。额外模型调用按批计费。':
+      '按分段编写，可单独开启生成后审校。'}</small>
+    {enabled && (canAdapt?<><label>允许改编对白
+      <input type="checkbox" role="switch" checked={adaptDialogue} disabled={disabled}
+        onChange={e=>onDialogue(e.target.checked)}/>
+    </label><small>{adaptDialogue?'按改编要求只改必要的原声台词，保留原片版。改写另计模型费用。':'默认保留原声台词。'}</small></>:
+      <small>仅在首次全片精修、原声台词未经手动确认且各段可写入时允许改编对白。</small>)}
+  </div>;
+}
 function AuditSwitch({enabled,disabled,onChange}:{enabled:boolean;disabled:boolean;onChange:(value:boolean)=>void}){
   const note=React.useId();
   return <div className="ad-auto-audit vc-check-script">
@@ -121,7 +149,7 @@ function AuditSwitch({enabled,disabled,onChange}:{enabled:boolean;disabled:boole
 export { DirectorInputs, AuditSwitch, emptyDirector, referenceProblem, directorFields, cost };
 export type { Model, Director };
 
-type Line = {id:string;start:number;end:number;text:string;original:string;kind:string;speaker:string;source:string;review:boolean;shotIds:string[]};
+type Line = {id:string;start:number;end:number;text:string;original:string;kind:string;speaker:string;source:string;review:boolean;shotIds:string[];approved?:boolean};
 type Shot = {id:string;title:string;manualPrompt?:string;videoPrompt?:string;framePrompt?:string;characters:string[];action?:string;audio?:string;start:number;end:number;evidence:string;stateIn:string;stateOut:string;
   scene?:string;shotSize?:string;angle?:string;camera?:string;composition?:string;lighting?:string};
 const sources={compose:'模型完整重写',supplement:'模型补写',original:'原稿',local:'本地补写',pending:'未完成'} as const;
@@ -134,7 +162,7 @@ type DirectorReview={
   changes:(AuditIssue & {before:string;after:string})[];flags:AuditIssue[];
 };
 type Part = {title:string;first:number;last:number;start:number;end:number;firstFrame:number;endFrame:number;target:number;
-  directorReview?:DirectorReview;sourceOnly?:boolean;
+  directorReview?:DirectorReview;sourceOnly?:boolean;durationProblem?:string;
   method:string;reason:string;timeline?:Cue[];previous?:string;next?:string;errors:string[];risks:string[];text:string;bindings?:string;manualBindings?:string;
   writing?:{mode?:string;shots?:{id:string;description:string;sound?:string;beats?:{start:number;end:number;action:string}[]}[];
     geminiIds?:string[];localIds?:string[];origins?:Record<string,Origin>;
@@ -142,7 +170,8 @@ type Part = {title:string;first:number;last:number;start:number;end:number;first
   directorGuide?:{text:string};product?:string;locked?:boolean;check:{frames:number};conflict?:string};
 type Doc = { characters:{id:string;name:string;appearance:string;kind?:string;aliases?:string[];identityEvidence?:string}[];version:number;mode:string;parts:Part[];lines:Line[];shots:Shot[];settings:{limit:number};media:{duration:number;vfr:boolean;count:number;width?:number;height?:number;rotation?:number};
   workflow?:'analysis'|'adapt'|'replicate';
-  director?:{brief:string;bindings:string;images:Omit<Reference,'dataUrl'>[]};directorGuide?:unknown;
+  director?:{brief:string;bindings:string;images:Omit<Reference,'dataUrl'>[];quality?:boolean;adaptDialogue?:boolean};directorGuide?:unknown;
+  directorPlan?:{continuity?:string;scenes?:string[];fallback?:boolean;dialogueChanges?:number;unresolved?:string[];synchronizedIds?:string[]};
   coverage:{start:number;end:number;source:string;reason:string;speech:string;shots:number;lines:number}[];
   summary?:string;screenText:{start:number;text:string}[];stages:{phase:string;status:string}[] };
 type Action = Record<string,unknown>;
@@ -398,7 +427,7 @@ function saveText(text:string,name:string){
 
 type DirectorJob = {
   status:'idle'|'queued'|'running'|'completed'|'needs_review'|'result_error'|'failed';
-  strategy?:string;auditAfter?:boolean;
+  strategy?:string;auditAfter?:boolean;quality?:boolean;
   id?:string;modelId?:string;version?:number;index?:number;progressMessage?:string;progressPercent?:number;error?:string;
 };
 function running(job?:DirectorJob){return job?.status==='queued' || job?.status==='running';}
@@ -410,13 +439,20 @@ function RewritePanel({doc,index,models,cues,restarting,disabled,onCancel,onStar
   const missing=cues.map((segment,i)=>doc.parts[i].locked?0:segment.filter(cue=>!isModel(cue)).length);
   const allMissing=missing.reduce((a,b)=>a+b,0);
   const channels=models.filter(m=>m.real);
-  const [all,setAll]=useState(!!current.locked);
+  const freshProject=doc.parts.every(p=>isReport(doc,p)&&!p.locked&&!hasWriting(p));
+  const [all,setAll]=useState(!!current.locked||freshProject);
   const scope=all?available:[current];
   const hasReports=scope.some(p=>isReport(doc,p));
   const usesManual=scope.some(part=>doc.shots.slice(part.first-1,part.last).some(s=>s.manualPrompt));
   const firstDraft=scope.every(p=>isReport(doc,p));
   const [strategy,setStrategy]=useState(()=>firstDraft?'compose':doc.parts.some(hasWriting) && allMissing?'remaining':'auto');
   const [auditAfter,setAuditAfter]=useState(false);
+  const [highQuality,setHighQuality]=useState(true);
+  const [adaptDialogue,setAdaptDialogue]=useState(false);
+  const showQuality=all&&freshProject&&strategy==='compose'&&channels.length>0;
+  const quality=showQuality&&highQuality;
+  const canAdapt=doc.parts.every(p=>p.sourceOnly&&!p.durationProblem)&&doc.lines.length>0&&!doc.lines.some(l=>l.approved);
+  const dialogue=quality&&canAdapt&&adaptDialogue;
   const auditOnly=strategy==='audit';
   const [selection,setSelection]=useState('');
   const [consent,setConsent]=useState(false);
@@ -439,7 +475,7 @@ function RewritePanel({doc,index,models,cues,restarting,disabled,onCancel,onStar
         if(full && available.some(p=>isReport(doc,p)) && available.some(p=>!isReport(doc,p))){
           setStrategy('remaining');
         }else if(!full && isReport(doc,current))setStrategy('compose');
-        setAll(full);setConsent(false);
+        setAll(full);setConsent(false);setAdaptDialogue(false);
       }}>
         <option value="part" disabled={current.locked}>本段 · 第 {num(index+1)} 段{current.locked?'（已锁定）':''}</option>
         <option value="all">全片 · {available.length} 段可精修</option>
@@ -458,7 +494,7 @@ function RewritePanel({doc,index,models,cues,restarting,disabled,onCancel,onStar
       </select></label>}
       {!firstDraft && !auditOnly && <small>可重写剩余镜头 · 本段 {missing[index]} 镜 · 全片 {allMissing} 镜</small>}
       {strategy==='remaining' && !shots && <p role="alert">{all?'全片':'本段'}没有可重写的剩余镜头。</p>}
-      <p>{firstDraft?'根据分镜和改编要求编写导演稿，保留镜号与对白。':auditOnly?'逐镜检查人物、动作、道具、运镜和改编。只修改有问题的文字，保留原写作来源，疑点列为待复核。':
+      <p>{firstDraft?(dialogue?'根据原片分镜和改编要求编写导演稿，保留镜号。':'根据分镜和改编要求编写导演稿，保留镜号与对白。'):auditOnly?'逐镜检查人物、动作、道具、运镜和改编。只修改有问题的文字，保留原写作来源，疑点列为待复核。':
         strategy==='remaining'?'只按分镜重写原稿、本地补写和未完成的镜头，保留已有模型重写与补写。':
         strategy==='supplement'?'优先保留精修底稿，没有底稿时保留当前正文。':strategy==='auto' && guided?
         guided+' 段保留底稿，只补充调度与声音。其他段按分镜重写。':'保留镜号、时间轴和对白，重新编写镜内动作与声音。'}</p>
@@ -469,7 +505,10 @@ function RewritePanel({doc,index,models,cues,restarting,disabled,onCancel,onStar
     <div className="ad-scope">
       <DirectorInputs value={director} onChange={value=>{setDirector(value);setConsent(false);}} disabled={disabled}
         loading={loading} onLoading={value=>{setLoading(value);if(value)setConsent(false);}}/>
-      {!auditOnly && <AuditSwitch enabled={auditAfter} disabled={disabled||!model||loading} onChange={v=>{setAuditAfter(v);setConsent(false);}}/>}
+      {showQuality&&<QualitySettings enabled={quality} disabled={disabled||!model||loading} canAdapt={canAdapt}
+        adaptDialogue={dialogue} onDialogue={v=>{setAdaptDialogue(v);setConsent(false);}}
+        onChange={v=>{setHighQuality(v);setAuditAfter(false);setAdaptDialogue(false);setConsent(false);}}/>}
+      {!auditOnly && !quality && <AuditSwitch enabled={auditAfter} disabled={disabled||!model||loading} onChange={v=>{setAuditAfter(v);setConsent(false);}}/>}
       {auditAfter && strategy==='remaining' && remainingAuditSize>shots && <p>
         先重写 {shots} 镜，再审校涉及的整段，共 {remainingAuditSize} 镜。已有模型稿中的问题也可能被局部修正。
       </p>}
@@ -477,15 +516,16 @@ function RewritePanel({doc,index,models,cues,restarting,disabled,onCancel,onStar
     <div className="ad-charge">
       {restarting && <p role="alert">新建任务会再次调用已完成的批次。沿用原设置时，可取消并选择继续上次任务。</p>}
       {usesManual && <p>本次会发送所处理镜头的手改提示词，每镜最多取前 2,000 字作为改编要求。</p>}
+      {auditOnly && doc.director?.quality && <p>沿用全片统筹与原片事实。缺稿镜头使用已有画面记录和音轨重排，单独标记来源。回执格式异常时可能额外调用模型校正并计费。</p>}
       {model && <p>{auditOnly?auditBilling:'每批精修分别计费。'}{cost(model)}
         {auditOnly && !director.images.length?'沿用项目改编要求、人物和场景绑定及参考图标签说明，不重发旧图。':'只发送本次选择的参考图。'}</p>}
       <div className="dl-row">
         <label className="dl-grow"><input type="checkbox" disabled={disabled||!model||loading} checked={consent} onChange={e=>setConsent(e.target.checked)}/>
-          确认发送{auditOnly?'导演稿、':''}分镜、对白、改编要求{director.images.length?'及 '+director.images.length+' 张参考图':''}{auditAfter?'并支付含二次审校的费用':'并计费'}</label>
+          确认发送{auditOnly?'导演稿、':''}分镜、对白、改编要求{director.images.length?'及 '+director.images.length+' 张参考图':''}{quality?'并支付含全片统筹、'+(dialogue?'对白改编、':'')+'二次审校的费用':auditAfter?'并支付含二次审校的费用':'并计费'}</label>
         <button type="button" disabled={disabled} onClick={onCancel}>取消</button>
         <button type="button" className="dl-primary" disabled={!allowed} onClick={()=>{
           if(allowed)onStart({version:doc.version,...(all?{}:{index}),requestKey,analysisModel:model.id,
-            director:{...director,...(strategy==='auto'?{}:{strategy}),...(auditAfter && !auditOnly?{auditAfter:true}:{})}});
+            director:{...director,...(strategy==='auto'?{}:{strategy}),...directorOptions(auditAfter&&!auditOnly,quality,dialogue)}});
         }}><Clapperboard/>{auditOnly?(all?'审校全片':'审校本段'):all?'生成全片导演稿':'生成本段导演稿'}</button>
       </div>
     </div>
@@ -595,7 +635,7 @@ export function AutoDelivery({id,api,models=[],onDirtyChange,onVersionChange}:{
     finally {setSubmitting(false);checkStatus();}
   }
   useEffect(()=>{
-    let live=true, timer:number;
+    let live=true, timer:number, retryDelay=1800;
     let previous=doc;
     async function poll(){
       try {
@@ -625,17 +665,24 @@ export function AutoDelivery({id,api,models=[],onDirtyChange,onVersionChange}:{
             select(d,selected);
             setPostError('');setNotice((result.status==='completed'?'导演稿':'已完成部分')+'已保存为 V'+d.version);
             setFlagsFirst(false);
-            if(!isReport(d,d.parts[selected]))setTab(audit?'审校对照':'提示词');
+            if(!isReport(d,d.parts[selected]))setTab(audit&&!result.quality?'审校对照':'提示词');
           }
           previous=d;
         }
+        retryDelay=1800;
+        setStatusError('');
         setJob(result);
         if(result.status==='needs_review' || result.status==='result_error')setOpen(false);
         if(running(result)){
           setPostError('');setOpen(false);
           timer=window.setTimeout(poll,1800);
         }
-      } catch(e){if(live)setStatusError((e as Error).message);}
+      } catch(e){
+        if(!live)return;
+        setStatusError((e as Error).message);
+        timer=window.setTimeout(poll,retryDelay);
+        retryDelay=Math.min(retryDelay*2,30000);
+      }
     }
     void poll();
     return ()=>{live=false;window.clearTimeout(timer);};
@@ -693,7 +740,7 @@ export function AutoDelivery({id,api,models=[],onDirtyChange,onVersionChange}:{
     player.currentTime=Math.max(0,doc.shots[index].start-p.start);
   },[doc,p,perPart,i,tab,flagsFirst]);
   if(!doc || !p) return <div className="ad-import" role="status">{statusError ?
-    <>{statusError}<button type="button" onClick={checkStatus}>重新读取交付</button></>:'读取分镜和交付文件…'}</div>;
+    <>{statusError} 正在自动恢复读取。<button type="button" onClick={checkStatus}>重新读取交付</button></>:'读取分镜和交付文件…'}</div>;
   const clip='/demo'+endpoint+'/clip/'+(i+1)+'?version='+clipVersion;
   const lines=doc.lines.filter(l=>l.end>p.start && l.start<p.end);
   const shots=doc.shots.slice(p.first-1,p.last);
@@ -798,6 +845,13 @@ export function AutoDelivery({id,api,models=[],onDirtyChange,onVersionChange}:{
     setTab('审校对照');
   }
   const refined=allCues.filter(isModel).length;
+  const unconfirmed=doc.stages.filter(s=>s.status.includes('待核实'));
+  const isolated=unconfirmed.filter(s=>s.status.includes('原请求未重发'));
+  const held=unconfirmed.find(s=>!isolated.includes(s));
+  const sourceCues=allCues.filter(c=>c.origin==='local');
+  const missingCues=allCues.filter(c=>c.origin==='pending');
+  const gapsByPart=perPart.map((cues,index)=>({index,cues:cues.filter(c=>c.origin==='local'||c.origin==='pending')}))
+    .filter(group=>group.cues.length>0);
   const legacy=doc.stages.some(s=>s.phase.startsWith('导演精修-')) ?
     doc.parts.reduce((n,part)=>n+(part.writing?.mode==='director'?0:
       part.writing?.shots?.filter(s=>s.description && part.text.includes(s.description)).length||0),0) : 0;
@@ -856,10 +910,11 @@ export function AutoDelivery({id,api,models=[],onDirtyChange,onVersionChange}:{
     </div>
     {open && <RewritePanel doc={doc} index={i} models={models} cues={perPart} disabled={waiting || !!dirty || review}
       restarting={!!resume} onCancel={()=>setOpen(false)} onStart={body=>void submitDirector(body)}/>}
-    {statusError?<div className="ad-gaps dl-row" role="alert">状态读取失败，只查询原任务，不会自动重发。{statusError}
+    {statusError?<div className="ad-gaps dl-row" role="alert">状态读取失败，正在自动查询原任务，不会自动重发。{statusError}
       <button type="button" onClick={checkStatus}>重新查询状态</button></div>:
     (submitting || !job || running(job))?<div className="ad-job dl-row" role="status">
       <Loader2 className="spin"/><span className="dl-grow">{submitting?'正在提交任务…':job?.progressMessage || (job?job.strategy==='audit'?'等待二次审校…':'等待导演精修…':'正在核对任务状态…')}</span>
+      {job?.quality&&!submitting&&<small>{job.modelId} · 后台分批保存，刷新后将自动读取进度</small>}
       {job && !submitting && <><progress aria-label="导演稿生成进度" max={100} value={job.progressPercent}/>{job.progressPercent!=null && <span>{job.progressPercent}%</span>}</>}
     </div>: (review || job.status==='failed') && <div className="ad-gaps dl-row" role="alert">
       <div className="dl-grow">
@@ -872,21 +927,42 @@ export function AutoDelivery({id,api,models=[],onDirtyChange,onVersionChange}:{
       </div>
       {resume && <button type="button" disabled={busy||!!dirty||open} onClick={()=>{
         if(window.confirm('沿用上次的模型、改编要求和参考图。未完成的批次会调用模型并计费。'+
-          (job.strategy==='audit'||job.auditAfter?auditBilling:'')+'确认继续？'))void submitDirector({resume:job.id});
+          (job.quality?'高质量模式会按进度继续，额外模型调用按批计费。':job.strategy==='audit'||job.auditAfter?auditBilling:'')+'确认继续？'))void submitDirector({resume:job.id});
       }}>继续上次任务</button>}
       {review && <button type="button" onClick={checkStatus}>重新查询状态</button>}
     </div>}
     {postError && <div className="ad-gaps" role="alert">{postError}</div>}
-    {doc.stages.some(s=>s.status.includes('待核实')) && <div className="ad-gaps" role="status">
-      {doc.stages.find(s=>s.status.includes('待核实'))?.phase}请求待核实，已暂停模型调用。以下保留已完成的音画记录和本地草稿。
+    {held && <div className="ad-gaps" role="status">
+      {held.phase}请求待核实，已暂停模型调用。以下保留已完成的音画记录和本地草稿。
     </div>}
+    {!!isolated.length && <details className="ad-gaps">
+      <summary>{isolated.length} 批超时已隔离 · 模型初写 {refined} 镜
+        {!!sourceCues.length && ' · 原片重排 '+sourceCues.length+' 镜'}
+        {!!missingCues.length && ' · 缺稿 '+missingCues.length+' 镜'}</summary>
+      <p>已保留其他批次。以下请求受理情况待核实，未重复提交。{isolated.map(s=>s.phase).join('、')}</p>
+      {!!doc.directorPlan?.synchronizedIds?.length&&<p>{doc.directorPlan.synchronizedIds.length} 句对白已随首次分镜编排完成。</p>}
+      {gapsByPart.map(({index,cues})=><button type="button" key={index} disabled={busy||!!dirty}
+        onClick={()=>{choosePart(index);showEditor();setTab('提示词');}}>
+        查看第 {num(index+1)} 段 · {cues.map(c=>'S'+c.id).join('、')}
+      </button>)}
+    </details>}
     {gaps.length>0 && <details className="ad-gaps"><summary>有 {gaps.length} 批缺少模型画面分析，已保留本机切点和原声</summary>
       {gaps.map(b=><p key={b.start}>{stamp(b.start)} – {stamp(b.end)}　{b.reason}</p>)}</details>}
+    {doc.director?.quality&&doc.directorPlan&&<details className="ad-plan">
+      <summary>全片统筹 · {doc.directorPlan.fallback?'统筹不完整，沿用原片事件':doc.directorPlan.scenes?.length+' 段剧情'}
+        {doc.director?.adaptDialogue&&doc.directorPlan.dialogueChanges!=null?' · 改编对白 '+doc.directorPlan.dialogueChanges+' 句':''}
+        {!!doc.directorPlan.unresolved?.length&&<span className="dl-warn"> · 待核对白 {doc.directorPlan.unresolved.length} 句</span>}
+      </summary>
+      {doc.directorPlan.continuity&&<p>{doc.directorPlan.continuity}</p>}
+      {doc.directorPlan.scenes?.[i]&&<p>第 {num(i+1)} 段　{doc.directorPlan.scenes[i]}</p>}
+      {!!doc.directorPlan.unresolved?.length&&<p>以下台词保留原声，需核对　{doc.directorPlan.unresolved.join('、')}</p>}
+    </details>}
     {hasAudit && <div className="ad-audit-summary" role="group" aria-label="全片审校统计">
       <div className="ad-audit-counts">
-        <b>二次审校</b>
+        <b>{doc.director?.quality?'高质量导演稿 · 二次审校':'二次审校'}</b>
         <span>已审 {checked} / {generatedCount} 镜</span>
         <span>改动 {changed} 镜</span>
+        {doc.director?.quality&&<span>共 {doc.parts.reduce((sum,item)=>sum+(item.directorReview?.changes.length||0),0)} 处</span>}
         {checked<generatedCount && <span>未审校 {generatedCount-checked} 镜</span>}
       </div>
       <div className="dl-row">

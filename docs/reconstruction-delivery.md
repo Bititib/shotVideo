@@ -67,6 +67,20 @@
 
 本地示例默认不调用外部模型。需要接入 Gemini2API 时，在启动进程的环境中提供 HTTPS 服务地址 `RECON_PREVIEW_GEMINI_URL` 和服务端密钥 `RECON_PREVIEW_GEMINI_KEY`，可选 `RECON_PREVIEW_GEMINI_MODEL`，默认 gemini-auto。仅用于本机预览，使用服务商自己的额度。密钥不要写进代码、前端配置或项目数据。
 
+## 高质量导演稿
+
+在“拉片改编精修”或已有拉片结果的“继续改编精修”入口，首次全片生成可选择高质量模式。先核对模型、改编要求和计费提示，再提交一次。默认锁定原声。明确勾选“允许改编对白”后才会改编，保留原句、原编号和已批准内容。二审及缺失内容补写均会产生额外模型调用。仅拉片分析不会启动这些调用。
+
+- 两个入口共用生成流程。复用现有项目时仅从保存的分镜与原声取得事实，允许用户本次指定的参考图、绑定和逐镜手改要求。新任务无需再次上传或切片。独立编写不将旧稿、过往审校或未选段落的正文当作写作样本。
+- 先通过全片索引确定人物关系、商品与剧情道具的分工及各段承接，在已确定的分段和视频模型时长内分批编排。每批核对镜号、焦段、节拍覆盖和对白。完整回执中缺失的内容最多进行两轮局部补写，已接受镜头保持原文。
+- 同一份回执若在破损 JSON 中从头重写，只有末尾独立、完整且能通过校验的结果可以采用。若历史任务已经进入补写则优先沿用原有进度。保留原始回执。
+- 部分镜头中断时，保留该段已编排的镜头。只对未手改、未锁定的占位镜头用原片机位、动作和原声音轨切点重排，镜头来源始终标注为本地，仍需核查改编。整段均无有效模型稿时保留原拉片，缺口不会假计为已编写或已审。后续单独审校可沿用现有全片统筹。
+- 审校读取同一份初稿，使用全片统筹和相邻镜头。模型指出的问题和本地检测到的动作时长、方向、光位、道具冲突一起送去复核。锁定对白、时码或素材标签不能自动改写。若修改引入可检测的新冲突，该镜整组建议撤回并记录原因。规则只能筛查有明确证据的部分问题，未标记仍需主创判断。模型没有检查的镜头不计入已审数。
+- 任务按项目、请求编号和阶段保存进度。刷新只读取任务状态。重启后重用已收回执，明确尚未发送的工作可继续。网站从原有渠道和计费入口串行执行。发送状态不明、账本结算待查或无法证明安全时停止，保留阶段与原因，不推断退款或重新扣款。
+- 本机 Gemini2API 预览独立使用服务商额度，最多并行三段。仅收到明确未分配账号的指定响应时，保留阶段和输入指纹并有界退避。明确的网关生成超时不能证明上游未受理，纯文字预览会隔离该阶段，不重发。独立的未提交工作可以继续。未收到改编台词时，可随该镜首次编排一起确定同步台词，仍未解决的保留原声并标记。普通 HTTP 504、响应断线或任何相互冲突的受理信息仍停止等待核实。
+
+相关实现位于 server/reconstruction-demo 下的 director-quality.mjs、director-integrity.mjs、director-audit.mjs、director-recovery.mjs、automatic.mjs 与 worker.mjs。网站模型和账本入口是 server/services/precisionAnalysis.ts 与 reconstructionBilling.ts。
+
 ## 验证
 
 运行 `npm run lint`、`npm run build` 和 `npm test -- tests/reconstructionDirectorAudit.test.ts tests/reconstructionGeminiStream.test.ts tests/reconstructionDirector.test.ts tests/reconstructionDirectorQueue.test.ts tests/reconstructionDirectorUI.test.tsx tests/automaticDelivery.test.ts tests/reconstructionEditorial.test.ts tests/reconstructionBatches.test.ts tests/reconstructionDelivery.test.tsx tests/reconstructionRepair.test.ts tests/reconstructionTextAnalysis.test.ts tests/videoReconstructionMainIntegration.test.ts`。

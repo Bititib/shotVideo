@@ -136,6 +136,14 @@ html[data-theme="dark"] .ad-work .ad-tabs button[aria-pressed=true] { color:var(
 .vc-director .ad-auto-audit input[role=switch]:checked, .ad-work .ad-auto-audit input[role=switch]:checked { background:var(--primary); }
 .ad-auto-audit input[role=switch]:checked::before { transform:translateX(15px); }
 .ad-auto-audit input[role=switch]:disabled { opacity:.55; cursor:not-allowed; }
+.ad-auto-audit.ad-quality label + small + label { padding-top:9px; border-top:1px solid var(--border); margin-top:5px; }
+.ad-work .ad-plan { font-size:13px; line-height:1.7; padding:0 4px 8px; }
+.ad-work .ad-plan summary { cursor:pointer; color:var(--primary); font-weight:550; }
+.ad-work .ad-plan p { margin:8px 0; overflow-wrap:anywhere; }
+.vc-director .ad-quality select, .ad-work .ad-scope .ad-quality select {
+  width:auto; max-width:64%; min-width:0; height:32px; border:1px solid var(--border); border-radius:7px;
+  font:inherit; font-weight:500; padding:3px 8px; background:var(--surface); color:var(--text);
+}
 .ad-work .ad-audit-summary, .ad-work .ad-audit-counts {
   display:flex; flex-wrap:wrap; align-items:center; gap:5px 14px; font-size:13px; font-variant-numeric:tabular-nums;
 }

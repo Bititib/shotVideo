@@ -4,7 +4,7 @@ import {
   Link2, Loader2, ScanLine, SlidersHorizontal, Upload, WandSparkles,
 } from 'lucide-react';
 import {
-  AuditSwitch, cost, directorFields, DirectorInputs, emptyDirector, referenceProblem,
+  AuditSwitch, QualitySettings, cost, directorFields, DirectorInputs, emptyDirector, referenceProblem,
   type Model,
 } from './AutoDelivery';
 import './creation.css';
@@ -160,12 +160,14 @@ export function CreationDesk(props:DeskProps){
   const [director,setDirector]=useState(emptyDirector);
   const [processing,setProcessing]=useState(false);
   const [auditAfter,setAuditAfter]=useState(false);
+  const [quality,setQuality]=useState(true);
+  const [adaptDialogue,setAdaptDialogue]=useState(false);
   const [consent,setConsent]=useState('');
   const [advanced,setAdvanced]=useState(false);
   const settingsId=React.useId();
   useEffect(()=>{
     if(lastSource.current && lastSource.current!==source?.id){
-      setDirector(emptyDirector);setAuditAfter(false);setConsent('');
+      setDirector(emptyDirector);setAuditAfter(false);setConsent('');setQuality(true);setAdaptDialogue(false);
     }
     lastSource.current=source?.id;
   },[source?.id]);
@@ -183,7 +185,7 @@ export function CreationDesk(props:DeskProps){
   const spec=[productionNotice,timing?.label,...seconds].join('|');
   const upper=timed?(seconds.at(-1)??0):adapt?Number(limit):60;
   const preferred=timed?(target?.spec===spec&&seconds.includes(target.value)?target.value:upper):Number(goal);
-  const key=[source?.id,model,mode,preferred,upper,language,auditAfter,spec].join('|');
+  const key=[source?.id,model,mode,preferred,upper,language,auditAfter,quality,adaptDialogue,spec].join('|');
   const mustConfirm=paid || (full&&embedded);
   const validSeconds=(value:string)=>Number(value)>=1&&Number(value)<=600;
   const times=timed?!!seconds.length:validSeconds(goal)&&(!adapt||validSeconds(limit));
@@ -197,7 +199,7 @@ export function CreationDesk(props:DeskProps){
   const submit=()=>{
     if(!valid)return;
     launch({workflow:mode,analysisModel:model,language,goal:preferred,limit:upper,
-      ...(adapt?directorFields(director,auditAfter):{})});
+      ...(adapt?directorFields(director,auditAfter,quality,adaptDialogue):{})});
   };
   const durationSummary=timing&&(timed?times&&<div className="vc-video-timing">
     <label>每段目标
@@ -260,7 +262,9 @@ export function CreationDesk(props:DeskProps){
       {adapt&&paid&&<div className="vc-director">
         <DirectorInputs value={director} onChange={v=>{setDirector(v);setConsent('');}} disabled={!!busy}
           loading={processing} onLoading={setProcessing}/>
-        <AuditSwitch enabled={auditAfter} disabled={!!busy||processing} onChange={setAuditAfter}/>
+        <QualitySettings enabled={quality} disabled={!!busy||processing} adaptDialogue={adaptDialogue}
+          onDialogue={setAdaptDialogue} onChange={v=>{setQuality(v);setAdaptDialogue(false);setAuditAfter(false);}}/>
+        {!quality&&<AuditSwitch enabled={auditAfter} disabled={!!busy||processing} onChange={setAuditAfter}/>}
       </div>}
       {full&&<div className="vc-production"><h3>成片设置</h3>{production}{durationSummary}
         <p>{props.segmented ? '每段用完整导演稿和资产参考图生成一条视频。超出模型时长或图片上限时会暂停，计费前可核对总价。' : props.reuseFrames
@@ -272,7 +276,7 @@ export function CreationDesk(props:DeskProps){
       {ready&&mustConfirm&&!blocked&&<div className="vc-consent">
         {paid&&<p>分批音画分析、必要的画面复核和全片分段分别计费。{mode!=='analysis'?'导演稿生成和精修按批计费。':''}{cost(chosen)}</p>}
         <label><input name="vc-consent" type="checkbox" checked={consent===key} onChange={e=>setConsent(e.target.checked?key:'')}/>
-          确认{paid?'发送音画':''}{adapt?'、改编要求'+(director.images.length?'和 '+director.images.length+' 张参考图':''):''}{full?(paid?'并开始自动制作':'开始自动制作'):''}，同意以上费用{adapt&&auditAfter?'（含二次审校）':''}</label>
+          确认{paid?'发送音画':''}{adapt?'、改编要求'+(director.images.length?'和 '+director.images.length+' 张参考图':''):''}{full?(paid?'并开始自动制作':'开始自动制作'):''}，同意以上费用{adapt&&quality?'（含全片统筹、'+(adaptDialogue?'对白改编、':'')+'二次审校）':adapt&&auditAfter?'（含二次审校）':''}</label>
       </div>}
     </div>
     <div className="vc-footer">

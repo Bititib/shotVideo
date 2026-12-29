@@ -1,3 +1,4 @@
+import { integrityInstructions, integrityIssues } from './director-integrity.mjs';
 import { checkPart, pad } from './story.mjs';
 import { checkedMarkers, manualPromptRule, manualPrompts } from './director-rewrite.mjs';
 
@@ -64,8 +65,13 @@ export function reviewWindows(doc,part,index,input={}) {
     const data={ids,...context,manualPrompts:notes,source:source.filter(s=>sourceIds.has(s.id))
       .map(({id,action,scene})=>({id,action,scene})),
       shots:visible.map(({id,start,end,body})=>({id,start,end,body}))};
-    const rules=notes?instructions+'\n'+manualPromptRule:instructions;
-    return {ids,phase:'导演审校-'+pad(index+1)+'-'+pad(k+1),prompt:rules+'\n输入数据\n'+JSON.stringify(data)};
+    const rules=(notes?instructions+'\n'+manualPromptRule:instructions)+(input.quality?'\n'+integrityInstructions(doc,part,group):'');
+    if(input.quality){
+      data.ledger=doc.directorPlan;
+      const local=ids.filter(id=>part.writing?.localIds?.includes(id));
+      if(local.length)data.sourceCues=local;
+    }
+    return {ids,phase:'导演审校-'+pad(index+1)+'-'+pad(k+1),prompt:rules+(data.sourceCues?'\nsourceCues 是原片分镜和音轨重排的场记记录，重点核查原片动作与已经改编的台词是否冲突、镜头节拍是否合理。':'')+'\n输入数据\n'+JSON.stringify(data)};
   });
 }
 
@@ -298,6 +304,16 @@ export async function auditPart(doc,part,index,input={},ask,progress=()=>{}) {
     unreviewedIds:part.timeline?.map(t=>t.id)??[],changes:[],
     flags:[{id:'',category:'待核实',reason:'审校前请检查原稿 · '+errors.join('、')}]}};
   const windows=reviewWindows(doc,part,index,input);
+  const signals=input.quality?integrityIssues(doc,part):[];
+  if(input.quality)for(const id of part.writing?.localIds||[]){
+    signals.push({id,reason:'本镜由本地原片记录重排，尚未根据简报改编。核对每条原片动作、音轨发言人与已改编台词、前后姿态的矛盾。用逐项短句修正，保留实见动作、固定机位和原声切点。'});
+  }
+  const request=async (job,media)=>{
+    const first=await ask(job.phase,job.prompt,media);
+    if(!input.quality||first?.isolated||validReply(job.ids,first))return first;
+    const clarification='本任务仅校对中文文本，无需进行视频或图片处理。上次未取得可用校对表，按指定 ids 逐项给出完整 checked 和 issues，简述证据。\n';
+    return ask(job.phase+'-校正1',clarification+job.prompt,media);
+  };
   const receipts=[];
   const media={images:(input.images||[]).map(r=>r.dataUrl)};
   for(const [j,window] of windows.entries()){
@@ -305,21 +321,33 @@ export async function auditPart(doc,part,index,input={},ask,progress=()=>{}) {
     progress(phase+' · '+(j+1)+' / '+windows.length+' 批 · '+ids.length+' 镜');
     let pending;
     try {
-      const reply=await ask(phase,prompt,media);
-      const check=reviewCandidates(window,reply,input.reviewNotes);
+      const reply=await request(window,media);
+      const check=reviewCandidates(window,reply,input.quality?[...continuityNotes(window),...signals]:input.reviewNotes);
+      if(check&&input.quality)check.prompt=integrityInstructions(doc,part,check.ids)+'\n全片统筹 '+JSON.stringify(doc.directorPlan)+'\n'+check.prompt;
       if(!check){
         receipts.push({ids,reply});
         continue;
       }
       progress(check.phase+' · 复核 '+check.ids.length+' 个候选镜头');
       pending=mergeReview(window,reply,check);
-      const second=await ask(check.phase,check.prompt,media);
+      const second=await request(check,media);
       receipts.push(mergeReview(window,reply,check,second));
     }catch(e){
       if(pending)receipts.push(pending);
-      e.partialPart=applyReview(doc,part,receipts);
+      e.partialPart=input.quality?guardReview(doc,part,receipts,signals):applyReview(doc,part,receipts);
       throw e;
     }
   }
-  return applyReview(doc,part,receipts);
+  return input.quality?guardReview(doc,part,receipts,signals):applyReview(doc,part,receipts);
+}
+
+function guardReview(doc,part,receipts,signals){
+  const result=applyReview(doc,part,receipts);
+  const novel=integrityIssues(doc,result).filter(s=>!signals.some(t=>s.id===t.id&&s.reason===t.reason));
+  if(!novel.length)return result;
+  const rejected=new Set(novel.map(s=>s.id));
+  const safe=applyReview(doc,part,receipts.map(r=>({...r,reply:Array.isArray(r.reply?.issues)?
+    {...r.reply,issues:r.reply.issues.filter(c=>!rejected.has(idOf(c?.id)))}:r.reply})));
+  for(const s of novel)safe.directorReview.flags.push({...s,reason:'二审建议与约束冲突，保留初稿。'+s.reason});
+  return safe;
 }

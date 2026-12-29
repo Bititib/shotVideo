@@ -229,6 +229,9 @@ describe('仅拉片分析的交付视图',()=>{
     fireEvent.click(button('继续改编精修'));
     expect(screen.getByText(/无需重传原片/)).toBeTruthy();
     expect(screen.queryByLabelText('编写方式')).toBeNull();
+    expect((screen.getByLabelText('生成范围') as HTMLSelectElement).value).toBe('all');
+    fireEvent.change(screen.getByLabelText('生成范围'),{target:{value:'part'}});
+    expect(screen.queryByLabelText('导演稿模式')).toBeNull();
     expect(button('生成本段导演稿').disabled).toBe(true);
     expect(api.mock.calls.filter(([,body])=>body)).toHaveLength(0);
     fireEvent.click(screen.getByRole('checkbox'));
@@ -246,6 +249,79 @@ describe('仅拉片分析的交付视图',()=>{
     expect(screen.queryByLabelText('本段导演稿')).toBeNull();
   });
 
+  it('从原片记录默认全片统筹，明确授权才改编对白且重新确认费用，断网恢复只读原任务',async()=>{
+    const original=sample();
+    original.parts.forEach(p=>Object.assign(p,{sourceOnly:true}));
+    let writes=0,reads=0;
+    const api=vi.fn(async(url:string,body?:any)=>{
+      if(url===endpoint)return original;
+      if(body){writes++;return {status:'queued'};}
+      if(!writes)return {status:'idle'};
+      if(!reads++)throw Error('网络断开');
+      return {status:'running',quality:true,modelId:'gemini-auto',progressMessage:'全片统筹进行中'};
+    });
+    render(<AutoDelivery id="solo" api={api as any} models={models}/>);
+    await screen.findByText('分镜速览');
+    fireEvent.click(button('继续改编精修'));
+    expect((screen.getByLabelText('导演稿模式') as HTMLSelectElement).value).toBe('quality');
+    expect((screen.getByLabelText('精修模型') as HTMLSelectElement).value).toBe('gemini-auto');
+    const dialogue=screen.getByRole('switch',{name:'允许改编对白'}) as HTMLInputElement;
+    expect(dialogue.checked).toBe(false);
+    fireEvent.change(screen.getByLabelText('改编要求'),{target:{value:'产品在结尾出现'}});
+    fireEvent.click(screen.getByRole('checkbox'));
+    expect(button('生成全片导演稿').disabled).toBe(false);
+    fireEvent.click(dialogue);
+    expect(button('生成全片导演稿').disabled).toBe(true);
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(button('生成全片导演稿'));
+    await screen.findByText(/网络断开/);
+    await screen.findByText('全片统筹进行中',{}, {timeout:3500});
+    expect(api.mock.calls.filter(([,body])=>body)).toEqual([[endpoint+'/director',{
+      version:1,analysisModel:'gemini-auto',requestKey:expect.any(String),
+      director:{brief:'产品在结尾出现',bindings:'',images:[],strategy:'compose',quality:true,adaptDialogue:true,auditAfter:true},
+    }]]);
+  });
+
+  it('已人工确认的对白不参与改编，常规模式不追加高质量参数或费用',async()=>{
+    const original=sample();
+    original.parts.forEach(p=>Object.assign(p,{sourceOnly:true}));
+    Object.assign(original.lines[0],{approved:true});
+    const api=vi.fn(async(url:string,body?:any)=>url===endpoint?original:{status:body?'queued':'idle'});
+    render(<AutoDelivery id="solo" api={api as any} models={models}/>);
+    await screen.findByText('分镜速览');
+    fireEvent.click(button('继续改编精修'));
+    expect(screen.queryByRole('switch',{name:'允许改编对白'})).toBeNull();
+    expect(screen.getByText(/原声台词未经手动确认/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.change(screen.getByLabelText('导演稿模式'),{target:{value:'standard'}});
+    expect(button('生成全片导演稿').disabled).toBe(true);
+    expect(screen.getByRole('switch',{name:'生成后自动审校'})).toBeTruthy();
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(button('生成全片导演稿'));
+    await waitFor(()=>expect(api.mock.calls.filter(([,body])=>body)).toEqual([[endpoint+'/director',{
+      version:1,analysisModel:'gemini-auto',requestKey:expect.any(String),
+      director:{brief:'',bindings:'',images:[],strategy:'compose'},
+    }]]));
+  });
+
+  it('高质量结果展示统筹与未完成台词，保留整段导演稿和审校记录',async()=>{
+    const adapted=sample(2,'adapt');
+    Object.assign(adapted,{
+      director:{quality:true,adaptDialogue:true,images:[]},
+      directorPlan:{continuity:'进店前先下车，人物始终是小何。',scenes:['开门下车','走到门前'],dialogueChanges:0,unresolved:['L1']},
+    });
+    Object.assign(adapted.parts[0],{directorReview:{baseVersion:1,checkedIds:['01','02'],unreviewedIds:[],flags:[],changes:[]}});
+    const api=vi.fn(async(url:string)=>url===endpoint?adapted:{status:'completed',quality:true,auditAfter:true,version:1});
+    render(<AutoDelivery id="solo" api={api as any} models={models}/>);
+    await screen.findByText('高质量导演稿 · 二次审校');
+    fireEvent.click(screen.getByText(/全片统筹 · 2 段剧情/));
+    expect(screen.getByText('进店前先下车，人物始终是小何。')).toBeTruthy();
+    expect(screen.getByText(/以下台词保留原声，需核对/).textContent).toContain('L1');
+    expect(screen.getByLabelText('本段导演稿')).toBeTruthy();
+    expect(button('查看审校结果')).toBeTruthy();
+    expect(api.mock.calls.filter(call=>call.length>1)).toHaveLength(0);
+  });
+
   it('单段升级后其余原片记录仍可回看，切到混合范围时不把已有导演稿重新生成或审校拉片记录',async()=>{
     const mixed=sample(2,'adapt');
     Object.assign(mixed.parts[0],{sourceOnly:true});
@@ -257,6 +333,7 @@ describe('仅拉片分析的交付视图',()=>{
     expect(screen.queryByLabelText('编写方式')).toBeNull();
     fireEvent.change(screen.getByLabelText('生成范围'),{target:{value:'all'}});
     expect((screen.getByLabelText('编写方式') as HTMLSelectElement).value).toBe('remaining');
+    expect(screen.queryByLabelText('导演稿模式')).toBeNull();
     expect(screen.queryByRole('option',{name:/二次审校/})).toBeNull();
     expect(screen.queryByRole('option',{name:/保留底稿/})).toBeNull();
     fireEvent.click(button('取消'));

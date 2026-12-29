@@ -1,4 +1,5 @@
 import { directorPhase, editorialPhase, readGeminiStream, streamLimits } from '../reconstruction-demo/gemini-stream.mjs';
+import { emptyStop, qualityPhase } from '../reconstruction-demo/director-recovery.mjs';
 import fs from 'node:fs/promises';
 import { withGeminiKeyFailover } from './aiService.js';
 import { textSubmissionError } from './reconstructionTextResponse.js';
@@ -36,16 +37,17 @@ export async function requestPrecisionAnalysis(
     return withGeminiKeyFailover({modelId:upstreamModel,apiKey:channel.apiKey}, async ({baseUrl,apiKey}) => {
       if (dispatched) throw new Error('Gemini 请求已发出，已阻止重复提交，请核对原回执');
       const base = (baseUrl || channel.baseUrl).replace(/\/+$/, '').replace(/\/v1beta$/i,'');
+      const quality=qualityPhase(input,request);
       // Only use streaming on explicitly configured, compatible Gemini origins.
       const stream=editorialPhase(request.phase) && !request.video &&
         (process.env.RECON_GEMINI_STREAM_ORIGINS || '').split(',').map(s=>s.trim()).includes(new URL(base).origin);
       const url = base+'/v1beta/models/'+encodeURIComponent(upstreamModel)+(stream?':streamGenerateContent?alt=sse':':generateContent');
       const body = JSON.stringify({contents:[{role:'user',parts}],generationConfig:{
-        temperature:0.15,responseMimeType:'application/json',maxOutputTokens:directorPhase(request.phase) ? 16384 : editorialPhase(request.phase) ? 8192 : 32768,
+        temperature:0.15,responseMimeType:'application/json',maxOutputTokens:quality || directorPhase(request.phase) ? 16384 : editorialPhase(request.phase) ? 8192 : 32768,
       }});
       // Non-streaming Gemini origins keep generateContent and may not send
       // heartbeats. Validate their single director envelope just as strictly.
-      const limits=stream || (!request.video && directorPhase(request.phase)) ? streamLimits(request.phase) : null;
+      const limits=stream || quality || (!request.video && directorPhase(request.phase)) ? streamLimits(request.phase) : null;
       markSending();
       dispatched=true;
       const res = await fetch(url,{method:'POST',redirect:'error',body,headers:{
@@ -57,9 +59,10 @@ export async function requestPrecisionAnalysis(
         onPartial:request.onPartial,key:apiKey,
       }) : await res.json();
       const text = json.candidates?.[0]?.content?.parts?.filter((p:any)=>!p.thought).map((p:any)=>p.text||'').join('');
-      if (!text) throw new Error('Gemini 未返回可核对的内容');
+      const stoppedEmpty=quality && !text?.trim() && json.candidates?.[0]?.finishReason==='STOP';
+      if (!text && !stoppedEmpty) throw new Error('Gemini 未返回可核对的内容');
       const u=json.usageMetadata;
-      return {result:text as string,usage:u ? {promptTokens:u.promptTokenCount,completionTokens:u.candidatesTokenCount}:undefined};
+      return {result:stoppedEmpty ? emptyStop() : text as string,usage:u ? {promptTokens:u.promptTokenCount,completionTokens:u.candidatesTokenCount}:undefined};
     }, channel);
   }, {taskId:task.id+':'+request.phase,projectId:task.project});
 }
