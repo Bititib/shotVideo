@@ -73,8 +73,40 @@ export async function animateFrame(input, output, seconds, variant = 0, camera =
 
 export function captions(plan, vtt = false) {
   const stamp = seconds => new Date(seconds * 1000).toISOString().slice(11, 23).replace('.', vtt ? '.' : ',');
-  return (vtt ? 'WEBVTT\n\n' : '') + plan.shots.map((shot, i) =>
-    `${i + 1}\n${stamp(shot.start)} --> ${stamp(shot.end)}\n${(shot.caption || ' ').replace(/[<>\r\n]/g, ' ')}\n`).join('\n');
+  return (vtt ? 'WEBVTT\n\n' : '') + plan.shots.filter(shot => shot.caption?.trim()).map((shot, i) =>
+    `${i + 1}\n${stamp(shot.start)} --> ${stamp(shot.captionEnd ?? shot.end)}\n${shot.caption.replace(/[<>\r\n]/g, ' ')}\n`).join('\n');
+}
+
+const silence = ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo'];
+const hasAudio = info => info.streams.some(stream => stream.codec_type === 'audio');
+
+// Round absolute cut points rather than each span independently. Copying -t
+// slices of H.264 keeps extra B-frames at every cut and displaces later shots.
+async function normalizeClip(input, destination, shot, info, rate, keepSound) {
+  const video = info.streams.find(s => s.codec_type === 'video');
+  const [num, den] = rate.split('/').map(Number);
+  const frames = Math.round(shot.end * num / den) - Math.round(shot.start * num / den);
+  const span = frames * den / num;
+  // ffprobe reports durations rounded to microseconds. Allow one frame of
+  // rounding at a boundary, never conceal a shorter provider result.
+  if (!video || !(frames > 0) || Number(video.duration) + den / num + 1e-6 < span) {
+    throw new Error('分镜 ' + (shot.id || shot.start) + ' 的画面时长不足，请核对视频和切点');
+  }
+  const exact = video.codec_name === 'h264' && video.avg_frame_rate === rate &&
+    Number(video.nb_frames) === frames && Math.abs(Number(video.duration) - span) < 0.001;
+  const useSound = keepSound && hasAudio(info);
+  await ffmpeg([
+    '-i', input, ...(keepSound && !useSound ? silence : []),
+    '-t', String(span), '-map', '0:v:0',
+    ...(exact ? ['-c:v','copy'] : [
+      '-vf', 'setpts=PTS-STARTPTS,fps=' + rate + ',tpad=stop_mode=clone:stop=1',
+      '-c:v','libx264','-preset','veryfast','-crf','18','-threads','2','-pix_fmt','yuv420p',
+    ]),
+    '-video_track_timescale', String(num),
+    // PCM avoids inserting one AAC encoder delay at every join.
+    ...(keepSound ? ['-map', useSound ? '0:a:0' : '1:a:0', '-af', 'apad', '-ar','48000','-ac','2','-c:a','pcm_s16le'] : ['-an']),
+    destination,
+  ]);
 }
 
 export async function assemble(files, output, plan, options = {}) {
@@ -83,47 +115,38 @@ export async function assemble(files, output, plan, options = {}) {
   const concatFile = path.join(folder, 'concat.txt');
   const srtFile = path.join(folder, 'captions.srt');
   try {
+    const sourceFile = options.sourceFile || path.join(folder, 'source.mp4');
+    const mute = options.audioMode === 'mute';
+    const original = !mute && existsSync(sourceFile) && hasAudio(await probe(sourceFile));
+    const keepSound = !mute && !original;
+    let rate;
     for (let i = 0; i < files.length; i++) {
       // Every input is a server-controlled local path, never an upstream URL.
-      const destination = path.join(folder, 'assemble-' + i + '.mp4');
-      await ffmpeg(['-i', files[i], '-t', String(plan.shots[i].end - plan.shots[i].start),
-        '-map', '0:v:0', '-map', '0:a:0', '-c', 'copy', destination]);
+      const info = await probe(files[i]);
+      if (!rate) {
+        const fps = info.streams.find(s => s.codec_type === 'video')?.avg_frame_rate;
+        rate = /^[1-9]\d*\/[1-9]\d*$/.test(fps) ? fps : '30/1';
+      }
+      const destination = path.join(folder, 'assemble-' + i + '.mov');
       normalized.push(destination);
+      await normalizeClip(files[i], destination, plan.shots[i], info, rate, keepSound);
     }
     await fs.writeFile(concatFile, normalized.map(file => "file '" + path.basename(file) + "'").join('\n'));
-    await fs.writeFile(srtFile, captions(plan), 'utf8');
+    const srt = captions(plan);
+    if (srt) await fs.writeFile(srtFile, srt, 'utf8');
     await fs.writeFile(path.join(folder, 'captions.vtt'), captions(plan, true), 'utf8');
 
-    const sourceFile = options.sourceFile || path.join(folder, 'source.mp4');
-    let useOriginalAudio = options.audioMode !== 'mute' && existsSync(sourceFile);
-    if (useOriginalAudio) {
-      try {
-        const srcInfo = await probe(sourceFile);
-        useOriginalAudio = Boolean(srcInfo.streams?.some(s => s.codec_type === 'audio'));
-      } catch {
-        useOriginalAudio = false;
-      }
-    }
-
-    if (useOriginalAudio) {
-      await ffmpeg([
-        '-f', 'concat', '-safe', '1', '-i', 'concat.txt',
-        '-f', 'srt', '-i', 'captions.srt',
-        '-i', path.basename(sourceFile),
-        '-t', String(plan.duration),
-        '-map', '0:v:0', '-map', '2:a:0', '-map', '1:s:0',
-        '-c:v', 'copy', '-c:a', 'aac', '-c:s', 'mov_text',
-        '-disposition:s:0', 'default', '-shortest', '-movflags', '+faststart', output,
-      ], folder);
-    } else {
-      await ffmpeg([
-        '-f', 'concat', '-safe', '1', '-i', 'concat.txt',
-        '-f', 'srt', '-i', 'captions.srt',
-        '-map', '0:v:0', '-map', '0:a:0', '-map', '1:s:0',
-        '-c:v', 'copy', '-c:a', 'copy', '-c:s', 'mov_text',
-        '-disposition:s:0', 'default', '-movflags', '+faststart', output,
-      ], folder);
-    }
+    // A silent shot, an early final caption, or a short original audio track
+    // must not truncate the movie. The project timeline owns the end point.
+    await ffmpeg([
+      '-f', 'concat', '-safe', '1', '-i', 'concat.txt',
+      ...(srt ? ['-f', 'srt', '-i', 'captions.srt'] : []),
+      ...(original ? ['-i', path.resolve(sourceFile)] : mute ? silence : []),
+      '-t', String(plan.duration), '-map', '0:v:0', '-map', keepSound ? '0:a:0' : srt ? '2:a:0' : '1:a:0',
+      '-c:v', 'copy', '-c:a', 'aac', '-af', 'apad',
+      ...(srt ? ['-map', '1:s:0', '-c:s', 'mov_text', '-disposition:s:0', 'default'] : []),
+      '-movflags', '+faststart', path.resolve(output),
+    ], folder);
 
     const info = await probe(output);
     if (!info.streams.some(stream => stream.codec_name === 'h264') || Math.abs(Number(info.format.duration) - plan.duration) > .2) {

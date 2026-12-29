@@ -38,7 +38,7 @@ export async function createDemo({ directory, port, frontend = true, analysisTra
     res.setHeader('Cache-Control', 'no-store');
     next();
   });
-  app.use('/demo/projects/:id/delivery/director', express.json({ limit: '8mb' }));
+  app.use(['/demo/projects/:id/delivery/director','/demo/projects/:id/analysis/main/generate'], express.json({ limit: '8mb' }));
   app.use(express.json({ limit: '1mb' }));
   const upload = multer({ dest: directory, limits: { fileSize: 150 * 1024 * 1024, files: 1 } });
   const wrap = handler => (req, res, next) => Promise.resolve().then(() => handler(req, res)).catch(next);
@@ -75,10 +75,11 @@ export async function createDemo({ directory, port, frontend = true, analysisTra
       const info = await probe(req.file.path);
       const duration = Number(info.format.duration);
       const real = settings.get().selected.mode === 'real';
-      if (!info.streams.some(stream => stream.codec_type === 'video') || !Number.isFinite(duration) || duration <= 0 || duration > (real || req.body.automatic === 'true' ? 3600 : 30) || (!real && req.body.automatic !== 'true' && duration < 15)) {
-        throw store.error(real || req.body.automatic === 'true' ? '本地自动模式支持 60 分钟以内的视频' : '模拟样例需上传 15–30 秒的视频，也可以使用示例视频', 422);
+      const precise = req.body.staged === 'true' || req.body.automatic === 'true';
+      if (!info.streams.some(stream => stream.codec_type === 'video') || !Number.isFinite(duration) || duration <= 0 || duration > (real || precise ? 3600 : 30) || (!real && !precise && duration < 15)) {
+        throw store.error(real || precise ? '本地自动模式支持 60 分钟以内的视频' : '模拟样例需上传 15–30 秒的视频，也可以使用示例视频', 422);
       }
-      if (real && req.body.automatic!=='true' && req.file.size > 18 * 1024 * 1024) throw store.error('当前内联验证支持 18 MB 以内的视频，请使用较小测试视频', 422);
+      if (real && !precise && req.file.size > 18 * 1024 * 1024) throw store.error('当前内联验证支持 18 MB 以内的视频，请使用较小测试视频', 422);
       const state=await uploadOnce(store,0,req.body,async()=>{
         const id = store.create(req.file.originalname.slice(0, 100), '', { aspectRatio: detectAspectRatio(info) });
         await fs.copyFile(req.file.path, path.join(directory, id, 'source.mp4'));

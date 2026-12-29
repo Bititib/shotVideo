@@ -49,7 +49,7 @@ export default function EcommerceHubPage() {
             <div className="h-44 overflow-hidden relative">
               <img
                 src="/showcase/ecom-perfume.jpg"
-                alt="一键视频复刻"
+                alt="视频创作工作台"
                 className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
               />
               <span className="lx-glass-badge absolute top-3 left-3 px-2.5 py-0.5 rounded-full text-[11px]">
@@ -58,8 +58,8 @@ export default function EcommerceHubPage() {
             </div>
             <div className="p-4 flex items-center justify-between">
               <div>
-                <div className="font-semibold text-sm">一键视频复刻</div>
-                <div className="text-xs lx-muted mt-0.5">拆镜换品成片</div>
+                <div className="font-semibold text-sm">视频创作工作台</div>
+                <div className="text-xs lx-muted mt-0.5">拉片分析、改编精修与复刻</div>
               </div>
               <span className="text-xs lx-pill px-2.5 py-1 rounded-full">→</span>
             </div>

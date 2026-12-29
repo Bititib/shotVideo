@@ -243,7 +243,44 @@ export function schedule(analysis, group, target) {
   return { timeline, conflict };
 }
 
+// Analysis is a record of the source. Its segment-relative timestamps must
+// follow the actual cut points even if a future generation limit is shorter.
+function sourcePart(analysis, group) {
+  const shots=analysis.shots.slice(group.first-1,group.last);
+  const first=shots[0], last=shots.at(-1);
+  const lines=analysis.lines.filter(l=>overlap(l,first.start,last.end));
+  const own=lines.filter(l=>l.start>=first.start);
+  const title=group.title || first.title;
+  const risks=new Set([...(group.risks||[]),...analysis.issues.filter(x=>overlap(x,first.start,last.end)).map(x=>x.reason)]);
+  if (lines.some(l=>l.review)) risks.add('说话人或原文待核');
+  if (lines.some(l=>l.start<first.start || l.end>last.end)) risks.add('跨段对白，请核对尾音与承接');
+  const timeline=shots.map(s=>({id:s.id,sourceId:s.id,start:round(s.start-first.start),
+    end:round(s.end-first.start),lines:s.utteranceIds}));
+  // Keep source captions and extracted descriptions out of the binding and
+  // quoted-dialogue syntax reserved by checkPart.
+  const record=text=>clean(text).replace(/[\r\n]+/g,' ').replaceAll('@','＠').replaceAll('“','「').replaceAll('”','」');
+  const content=['【拉片记录】'+record(title),'原片 '+round(first.start)+'–'+round(last.end)+' 秒 · 下列时码相对段首'];
+  for (const [i,shot] of shots.entries()) {
+    const t=timeline[i];
+    const cast=analysis.characters.filter(c=>shot.characters.includes(c.id)).map(c=>record(c.name)).join('、');
+    content.push('',t.start.toFixed(3)+'–'+t.end.toFixed(3)+'｜S'+t.id+' '+record(shot.title));
+    if(cast) content.push('主体　'+cast);
+    const picture=[shot.scene,shot.shotSize,shot.angle,shot.camera!=='auto'?shot.camera:'',shot.composition,
+      shot.lighting,shot.action,shot.stateOut].map(record).filter(Boolean);
+    if(picture.length) content.push('画面　'+picture.join(' · '));
+    for(const line of lines.filter(l=>l.shotIds.includes(t.id))){
+      const speaker=record(line.kind==='旁白'?'旁白':line.speaker);
+      content.push(line.shotIds[0]===t.id ? speaker+' “'+line.text+'”' : '延续 '+line.id+' '+speaker);
+    }
+    if(shot.audio) content.push('声音　'+record(shot.audio));
+  }
+  const text=content.join('\n');
+  return {...group,sourceOnly:true,title,start:first.start,end:last.end,firstFrame:first.firstFrame,endFrame:last.endFrame,
+    target:timeline.at(-1).end,timeline,risks:[...risks],conflict:'',lines:own.map(l=>l.id),writing:{},text,baseline:text};
+}
+
 export function draftPart(analysis, group, target, settings, writing={}) {
+  if (analysis.workflow==='analysis'||group.sourceOnly) return sourcePart(analysis,group);
   const shots=analysis.shots.slice(group.first-1,group.last);
   const first=shots[0], last=shots.at(-1);
   const lines=analysis.lines.filter(l=>overlap(l,first.start,last.end));

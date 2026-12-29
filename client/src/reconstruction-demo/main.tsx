@@ -3,7 +3,7 @@ import { videoBody } from '../api/videoUpload';
 import { MOBILE_IMAGE_ACCEPT, normalizeImageFile, referenceImageOptions } from '../utils/imageNormalization';
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter, Link, useMatch, useNavigate } from 'react-router-dom';
+import { BrowserRouter, Link, useLocation, useMatch, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
   ArrowRight,
@@ -15,7 +15,6 @@ import {
   Film,
   Image as ImageIcon,
   Layers,
-  Link2,
   Loader2,
   Play,
   Plus,
@@ -32,7 +31,8 @@ import {
 } from 'lucide-react';
 import './style.css';
 import { Delivery } from './Delivery';
-import { AutoImport, AutoDelivery } from './AutoDelivery';
+import { AutoDelivery } from './AutoDelivery';
+import { CreationDesk, type Launch, type Staging } from './CreationDesk';
 
 type AnalysisConfiguration = { selected: { mode: string; channelId?: number; model?: string }; notice?: string };
 type Asset = { id: string; status: string; confirmed: boolean; file: string | null; error?: string; input: Record<string, any>; created?: string };
@@ -164,6 +164,7 @@ function Lightbox({ media, close }: { media: { file: string; video?: boolean; ca
 
 export function VideoReconstructionApp({ embedded = false }: { embedded?: boolean } = {}) {
   const navigate = useNavigate();
+  const location = useLocation();
   const matchStep = useMatch(root + '/project/:id/:step');
   const matchBase = useMatch(root + '/project/:id');
   const id = matchStep?.params.id || matchBase?.params.id;
@@ -184,14 +185,12 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   const [analysisElapsed, setAnalysisElapsed] = useState<number>(0);
   const [imageSettings, setImageSettings] = useState<GenSettings>({ model: 'jimeng-image-3', count: 4 });
   const [videoSettings, setVideoSettings] = useState<GenSettings>({ model: 'kling-2-1', count: 1, resolution: '720p' });
-  const [imported, setImported] = useState<Project | null>(null);
-  const [importTab, setImportTab] = useState<'video' | 'script' | 'auto'>(() => new URLSearchParams(window.location.search).get('mode')==='video' ? 'video' : 'auto');
+  const [importTab, setImportTab] = useState<'video' | 'script'>(() => new URLSearchParams(window.location.search).get('mode')==='script' ? 'script' : 'video');
   const [directScriptTitle, setDirectScriptTitle] = useState('');
   const [directScriptText, setDirectScriptText] = useState('');
   const [directScriptAspect, setDirectScriptAspect] = useState<'9:16' | '16:9' | '1:1'>('9:16');
   const scriptFileInput = useRef<HTMLInputElement>(null);
   const [selectedStyle, setSelectedStyle] = useState('cel-anime');
-  const [link, setLink] = useState('');
   const [busy, setBusy] = useState('');
   const [autoStage, setAutoStage] = useState<{ step: number; text: string } | null>(null);
   const [slotBusy, setSlotBusy] = useState<Record<string, boolean>>({});
@@ -259,7 +258,8 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   const operation = useRef(false);
   const autoRunning = useRef(false);
   const shotCameraProjectRef = useRef<string | null>(null);
-  const fileInput = useRef<HTMLInputElement>(null);
+  const workflowRoute = useRef(id);
+  workflowRoute.current = id;
 
   useEffect(() => {
     void api<AnalysisConfiguration>('/analysis-configuration').then(setAnalysisConfig).catch(e => setError(e.message));
@@ -283,7 +283,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
       if (cat.video[0]) setVideoSettings(prev => (cat.video.some(m => m.id === prev.model) ? prev : { model: cat.video[0].id, count: cat.video[0].defaultCount, resolution: cat.video[0].resolutions?.[0] || '720p' }));
     }).catch(e => setError(e.message));
     void api<{ id: string; name: string }[]>('/projects').then(setHistory).catch(e => setError(e.message));
-  }, [id]);
+  }, []);
 
   useEffect(() => {
     setAuditReport(null);
@@ -294,6 +294,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
       try {
         const state = await api<Project>('/projects/' + id);
         if (live) setProject(state);
+        if (!state.analysis && !state.plan && state.hasSource) return;
         if (!state.plan && ['needs_review','result_error'].includes(state.analysis?.status || '')) return;
         if ((state.plan as any)?.delivery && currentStepSlug==='script') return;
       } catch (e) {
@@ -303,7 +304,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
     }
     void poll();
     return () => { live = false; clearTimeout(timer); };
-  }, [id,currentStepSlug]);
+  }, [id,currentStepSlug,location.search]);
 
   useEffect(() => {
     if (!id || project?.plan || !isWorking(project?.analysis)) {
@@ -317,6 +318,14 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
     }, 1000);
     return () => clearInterval(timer);
   }, [id, Boolean(project?.plan), project?.analysis?.id, project?.analysis?.status]);
+
+  // Restore the original production choices when resuming from project history.
+  const production=project?.analysis?.input?.production;
+  useEffect(()=>{
+    if(!production || project?.id!==id || !modelCatalog)return;
+    setImageSettings({model:production.image,count:1});
+    setVideoSettings({model:production.video,resolution:production.resolution,count:1});
+  },[id,project?.analysis?.id,modelCatalog]);
 
   useEffect(() => {
     if (!project?.plan) return;
@@ -382,9 +391,43 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
     }
   }
 
-  function openImported(state: Project) {
-    setImported(state);
-    setHistory(old => [{ id: state.id, name: state.title }, ...old.filter(item => item.id !== state.id)]);
+  function stageSource(input: Staging) {
+    const label = input.kind==='file' ? '正在上传原片' : input.kind==='sample' ? '正在载入示例' : '正在导入链接';
+    void run(label,async()=>{
+      let state:Project;
+      if(input.kind==='file'){
+        const form=new FormData();
+        form.append('file',input.file);
+        form.append('staged','true');
+        form.append('operationId',input.operationId);
+        const body=embedded ? await videoBody(form,n=>setBusy('正在上传原片 '+n+'%')) : form;
+        state=await api<Project>('/projects/upload',body);
+      } else if(input.kind==='sample'){
+        state=await api<Project>('/projects/sample',{preset:'duo'});
+      } else {
+        state=await api<Project>('/projects/import',{url:input.url});
+      }
+      setHistory(old=>[{id:state.id,name:state.title},...old.filter(item=>item.id!==state.id)]);
+      setProject(state);
+      navigate(projectUrl(state.id),{replace:!!id});
+    });
+  }
+
+  function launchVideo(input:Launch){
+    if(!id||project?.id!==id||project.plan||project.analysis||!project.source)return;
+    const full=input.workflow==='replicate';
+    void run('正在启动任务',async()=>{
+      if(full && selectedStyle!==project.style)await api('/projects/'+id+'/style',{style:selectedStyle});
+      const state=await api<Project>('/projects/'+id+'/analysis/main/generate',{
+        ...input,automatic:true,requestKey:'analysis-'+id,
+        ...(full?{production:{image:imageSettings.model,video:videoSettings.model,resolution:videoSettings.resolution}}:{}),
+      });
+      setAnalysisModel(input.analysisModel);
+      setProject(state);
+      setScriptViewMode('delivery');
+      navigate(full?projectUrl(id,'overview'):projectUrl(id)+'?view=delivery',{replace:true});
+      if(full)void runAutoPilot(id);
+    });
   }
 
   async function generateAndAutoConfirm(
@@ -392,7 +435,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
     kind: 'role' | 'frame' | 'video' | 'film',
     slot: string,
     promptText: string,
-    options: { count?: number; audioMode?: string; force?: boolean; camera?: string } = {},
+    options: { count?: number; audioMode?: string; force?: boolean; camera?: string; shot?: Shot; requestKey?: string } = {},
   ): Promise<Project> {
     const key = `${kind}:${slot}`;
     setSlotBusy(prev => ({ ...prev, [key]: true }));
@@ -404,7 +447,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
           prompt: promptText,
           audioMode: options.audioMode || project?.audioMode || 'original',
           force: Boolean(options.force),
-          requestKey: crypto.randomUUID(),
+          requestKey: options.requestKey || crypto.randomUUID(),
         });
         for (let i = 0; i < 240; i++) {
           await sleep(350);
@@ -427,7 +470,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
         kind === 'video' && camObj && camObj.id !== 'auto' && camObj.promptHint && !promptText.includes(camObj.name)
           ? `【${camObj.name}】${promptText}`
           : promptText;
-      const shotObj = kind === 'video' ? project?.plan?.shots?.find(s => s.id === slot) : undefined;
+      const shotObj = kind === 'video' ? options.shot ?? project?.plan?.shots?.find(s => s.id === slot) : undefined;
       const body = {
         prompt: effectivePrompt,
         model: settings.model,
@@ -439,7 +482,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
         } : {}),
       };
       await api(`${endpoint}/quote`, body);
-      const reply = await api<Project & { taskIds: string[] }>(`${endpoint}/generate`, { ...body, requestKey: crypto.randomUUID() });
+      const reply = await api<Project & { taskIds: string[] }>(`${endpoint}/generate`, { ...body, requestKey: options.requestKey || crypto.randomUUID() });
       setProject(reply);
       const ids = reply.taskIds;
 
@@ -497,78 +540,83 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
     return current;
   }
 
-  async function runAutoPilot(targetProjectId: string, styleId?: string) {
-    if (autoRunning.current) return;
-    autoRunning.current = true;
+  // The launch endpoint already owns analysis. Observe that job even when a partial
+  // plan was saved. Reopening an unfinished project must never submit it again.
+  async function runAutoPilot(targetId:string) {
+    if(autoRunning.current)return;
+    autoRunning.current=true;
     setError('');
+    const active=()=>workflowRoute.current===targetId;
+    const endpoint='/projects/'+targetId;
     try {
-      setAutoStage({ step: 1, text: '1/5 拆解参考视频分镜与角色…' });
-      let current = await ensureBreakdown(targetProjectId, styleId);
-      const plan = current.plan!;
-
-      for (let i = 0; i < plan.characters.length; i++) {
-        const r = plan.characters[i];
-        if (!current.assets.role[r.id]?.confirmed) {
-          setAutoStage({ step: 2, text: `2/5 生成角色立绘：${r.name} (${i + 1}/${plan.characters.length})…` });
-          const p = prompts[`role:${r.id}`] ?? r.appearance;
-          current = await generateAndAutoConfirm(targetProjectId, 'role', r.id, p, { count: 1 });
+      setAutoStage({step:1,text:'1/5 分析原片与角色…'});
+      let current=await api<Project>(endpoint);
+      async function observe(){
+        await sleep(900);
+        if(!active())throw Error('自动制作已暂停，回到原项目可继续。');
+        current=await api<Project>(endpoint);
+        if(active())setProject(current);
+      }
+      while(isWorking(current.analysis))await observe();
+      if(!active())return;
+      if(!current.plan || (current.analysis && current.analysis.status!=='completed')){
+        throw Error(current.analysis?.error||'分析尚未完成，请先核实原任务。');
+      }
+      const script=current.plan;
+      const ownEdits=project?.id===targetId && !!project.plan;
+      const steps=[
+        {kind:'role',items:script.characters,step:2,title:'生成角色'},
+        {kind:'frame',items:script.shots,step:3,title:'生成首帧'},
+        {kind:'video',items:script.shots,step:4,title:'生成分镜视频'},
+      ] as const;
+      for(const {kind,items,step,title} of steps){
+        for(const [n,item] of items.entries()){
+          if(!active())return;
+          const slot=item.id;
+          const asset=()=>current.assets[kind][slot];
+          if(asset()?.confirmed)continue;
+          setAutoStage({step,text:step+'/5 '+title+' · '+(n+1)+' / '+items.length});
+          while(isWorking(asset()))await observe();
+          if(!active())return;
+          const prior=asset();
+          if(prior?.confirmed)continue;
+          if(prior && ['needs_review','result_error'].includes(prior.status))throw Error(prior.error||'已有待核实的生成记录，请先核对原任务。');
+          const done=current.versions[kind][slot]?.find(v=>v.status==='completed');
+          if(done){
+            current=await api<Project>(endpoint+'/'+kind+'/'+slot+'/confirm',{taskId:done.id});
+            setProject(current);
+            continue;
+          }
+          const shot='framePrompt' in item?item:undefined;
+          const prompt=(ownEdits&&prompts[kind+':'+slot]) ||
+            ('appearance' in item ? item.appearance || item.name :
+              (kind==='frame'?item.framePrompt:item.videoPrompt) || [item.scene,item.action||item.title,item.lighting].filter(Boolean).join('，'));
+          const camera=(ownEdits&&shotCameras[slot])||shot?.camera;
+          const settings=kind==='video'?videoSettings:imageSettings;
+          const selected=(kind==='video'?modelCatalog?.video:modelCatalog?.image)?.find(m=>m.id===settings.model);
+          if(!selected || !selected.counts?.includes(1))throw Error('请先选择支持单次生成一份素材的模型。');
+          current=await generateAndAutoConfirm(targetId,kind,slot,prompt,{
+            count:1,shot,camera:modelCatalog?.cameraMovements?.some(c=>c.id===camera)?camera:'auto',
+            requestKey:'autopilot-'+kind+'-'+slot+'-'+(prior?.id||'initial'),
+          });
         }
       }
-
-      for (let i = 0; i < plan.shots.length; i++) {
-        const s = plan.shots[i];
-        if (!current.assets.frame[s.id]?.confirmed) {
-          setAutoStage({ step: 3, text: `3/5 生成分镜首帧：镜头 ${s.id} (${i + 1}/${plan.shots.length})…` });
-          const p = prompts[`frame:${s.id}`] ?? s.framePrompt;
-          current = await generateAndAutoConfirm(targetProjectId, 'frame', s.id, p, { count: 1 });
-        }
+      if(!active())return;
+      setAutoStage({step:5,text:'5/5 合成最终成片与字幕…'});
+      while(isWorking(current.film))await observe();
+      if(!active())return;
+      if(current.film&&['result_error','needs_review'].includes(current.film.status))throw Error(current.film.error||'请先核实上次合成任务。');
+      if(current.film?.status!=='completed'){
+        current=await generateAndAutoConfirm(targetId,'film','main','',{
+          audioMode:current.audioMode,requestKey:'autopilot-film-main-'+(current.film?.id||'initial'),
+        });
       }
-
-      for (let i = 0; i < plan.shots.length; i++) {
-        const s = plan.shots[i];
-        if (!current.assets.video[s.id]?.confirmed) {
-          setAutoStage({ step: 4, text: `4/5 生成分镜视频：镜头 ${s.id} (${i + 1}/${plan.shots.length})…` });
-          const p = prompts[`video:${s.id}`] ?? s.videoPrompt;
-          const camera = shotCameras[s.id] ?? current.assets?.video?.[s.id]?.input?.camera ?? s.camera ?? 'auto';
-          current = await generateAndAutoConfirm(targetProjectId, 'video', s.id, p, { count: 1, camera });
-        }
-      }
-
-      if (current.film?.status !== 'completed') {
-        setAutoStage({ step: 5, text: '5/5 合成最终成片与字幕…' });
-        current = await generateAndAutoConfirm(targetProjectId, 'film', 'main', '');
-      }
-
-      setAutoStage(null);
+      if(active()){setProject(current);navigate(projectUrl(targetId,'film'));}
     } catch (e) {
-      setError((e as Error).message);
-      setAutoStage(null);
+      if(active())setError((e as Error).message);
     } finally {
-      autoRunning.current = false;
-    }
-  }
-
-  async function startFromImport(autoMode: boolean) {
-    if (!imported) return;
-    const targetId = imported.id;
-    const channel = modelCatalog?.text?.find(m=>m.id===analysisModel && m.real);
-    if (channel && !window.confirm(channel.name+' 将分批接收视频与声音。音画分析、必要的画面复核（每批最多一次）、全片剧情与每段提示词分别按服务价格计费。确认开始？')) return;
-    if (channel && !autoMode) {
-      await run('启动后台分析', async () => {
-        await api('/projects/'+targetId+'/style',{style:selectedStyle});
-        await api('/projects/'+targetId+'/analysis/main/generate',{automatic:true,analysisModel,requestKey:'analysis-'+targetId});
-        setScriptViewMode('delivery');
-        navigate(projectUrl(targetId,'script')+'?view=delivery');
-      });
-      return;
-    }
-    navigate(projectUrl(targetId, autoMode ? 'overview' : 'script'));
-    if (autoMode) {
-      void runAutoPilot(targetId, selectedStyle);
-    } else {
-      await run('正在拆解视频分镜', async () => {
-        await ensureBreakdown(targetId, selectedStyle);
-      });
+      setAutoStage(null);
+      autoRunning.current=false;
     }
   }
 
@@ -646,7 +694,9 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
     );
   }
 
-  const plan = project?.plan;
+  const draft = project?.id===id && project?.source && !project.plan && !project.analysis ? project : null;
+  const creating = !id || !!draft;
+  const plan = id && project?.id===id ? project.plan : null;
   const hasAuto = Boolean((plan as any)?.delivery);
   useEffect(()=>{
     setManualDelivery(false);
@@ -1157,13 +1207,13 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
     {
       num: 1,
       title: '导入原片',
-      meta: id ? '已导入' : imported ? '已就绪' : '待上传',
+      meta: id ? '已导入' : '待上传',
       done: Boolean(id),
       enabled: true,
     },
     {
       num: 2,
-      title: '剧本定稿',
+      title: (plan as any)?.workflow==='analysis'?'分镜分析':(plan as any)?.workflow==='adapt'?'改编精修':'剧本定稿',
       meta: plan ? `${plan.shots.length} 镜脚本` : '待拆解',
       done: Boolean(plan && !scriptDirty),
       enabled: Boolean(id && plan),
@@ -1199,7 +1249,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   ];
 
   return (
-    <div className={'studio-shell recon-studio-shell'+(hasAuto && showScript && scriptViewMode==='delivery' && !manualDelivery?' ad-review':'')}>
+    <div className={'studio-shell recon-studio-shell'+(creating?' vc-home':'')+(hasAuto && showScript && scriptViewMode==='delivery' && !manualDelivery?' ad-review':'')}>
       {/* Minimal Modern Top Navigation */}
       <header className="studio-topbar">
         <div className="topbar-left">
@@ -1208,7 +1258,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
             <strong>灵序 AI</strong>
           </Link>
           <span className="brand-divider" style={{ margin: '0 6px' }}>/</span>
-          <Link to={root} className="brand-feature"><Clapperboard size={15} /> 一键视频复刻</Link>
+          <Link to={root} className="brand-feature"><Clapperboard size={15} /> 视频创作</Link>
         </div>
 
         <div className="topbar-right">
@@ -1222,7 +1272,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
               type="button"
               className="ghost-btn is-accent"
               disabled={Boolean(autoStage) || Boolean(busy)}
-              onClick={() => void runAutoPilot(id)}
+              onClick={() => {if(!embedded||window.confirm('将使用当前模型继续生成未完成的角色、首帧、视频和成片，按实际调用计费。确认继续？'))void runAutoPilot(id);}}
               title="自动完成当前项目尚未生成的全部步骤"
             >
               <Zap size={13} />
@@ -1240,25 +1290,26 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
               {filmReady ? '重新合成' : '合成成片'}
             </button>
           )}
-          {id && (
+          {id && !creating && (
             <Link to={root} className="ghost-btn">
               <ArrowLeft size={13} /> 新建
             </Link>
           )}
           <select
-            aria-label="复刻记录"
+            aria-label="项目记录"
+            disabled={!!busy || !!autoStage}
             className="project-switcher"
-            value={id || ''}
-            onChange={e => navigate(e.target.value ? projectUrl(e.target.value) : root)}
+            value={creating?'':id || ''}
+            onChange={e => {setImportTab('video');navigate(e.target.value ? projectUrl(e.target.value) : root);}}
           >
-            <option value="">切换复刻项目 ({history.length})</option>
+            <option value="">项目记录 ({history.length})</option>
             {history.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select>
         </div>
       </header>
 
       {/* 6-Step Commercial Workflow Navigation */}
-      <nav className="workflow-stepper" aria-label="复刻步骤导航">
+      {!creating && <nav className="workflow-stepper" aria-label="创作步骤导航">
         <div className="workflow-stepper-inner">
           {navSteps.map((step, idx) => {
             const slugByStep: Record<number, StepSlug> = { 2: 'script', 3: 'characters', 4: 'frames', 5: 'videos', 6: 'film' };
@@ -1295,7 +1346,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
             </button>
           )}
         </div>
-      </nav>
+      </nav>}
 
       <main className="studio-main">
         {/* Global notifications */}
@@ -1317,53 +1368,45 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
         )}
 
         {/* ================================================================ */}
-        {/* STEP 1: Focused Commercial Import Stage                          */}
-        {/* ================================================================ */}
-        {!id && (
-          <section className={'import-stage'+(importTab==='auto'?' ad-stage':'')}>
-            <div className="import-hero">
-              <h1>{importTab==='auto'?'视频拉片工作台':importTab==='script'?'导入剧本':'视频复刻'}</h1>
-              <p>{importTab==='auto'?'原片只需上传一次。后台分析音画，按剧情生成片段与导演稿。':'选择素材，开始创作'}</p>
-            </div>
-
-            <fieldset disabled={Boolean(busy) || Boolean(autoStage)} className="import-single-card">
-              <div className="import-mode-tabs" role="tablist" aria-label="导入方式">
-                <button type="button" role="tab" aria-selected={importTab==='auto'}
-                  className={'import-mode-tab'+(importTab==='auto'?' is-active':'')}
-                  onClick={()=>setImportTab('auto')}>自动拉片</button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={importTab === 'video'}
-                  className={`import-mode-tab ${importTab === 'video' ? 'is-active' : ''}`}
-                  onClick={() => setImportTab('video')}
-                >
-                  视频复刻
-                </button>
-
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={importTab === 'script'}
-                  className={`import-mode-tab ${importTab === 'script' ? 'is-active' : ''}`}
-                  onClick={() => setImportTab('script')}
-                >
-                  剧本直导
-                </button>
+        {/* Video and script entry share the same workspace. A project with only a source is a draft. */}
+        {creating && (
+          <section className="vc-workspace">
+            <div className="vc-heading">
+              <h1>视频创作工作台</h1>
+              <div className="vc-tabs" role="group" aria-label="创作入口">
+                <button type="button" aria-pressed={importTab==='video'} disabled={!!busy}
+                  onClick={()=>setImportTab('video')}><Film size={17}/>视频创作</button>
+                <button type="button" aria-pressed={importTab==='script'} disabled={!!busy}
+                  onClick={()=>setImportTab('script')}><FileText size={17}/>剧本直导</button>
               </div>
-
-              {importTab === 'auto' ? (
-                <AutoImport models={modelCatalog?.text || []} busy={Boolean(busy)}
-                  submit={(file,fields)=>void run('正在上传原片',async()=>{
-                    const form=new FormData();
-                    form.append('file',file);
-                    for (const [key,value] of Object.entries(fields)) form.append(key,value);
-                    const body=embedded ? await videoBody(form,n=>setBusy('正在上传原片 '+n+'%')) : form;
-                    const created=await api<Project>('/projects/upload',body);
-                    setScriptViewMode('delivery');
-                    navigate(projectUrl(created.id)+'?view=delivery');
-                  })}/>
-              ) : importTab === 'script' ? (
+            </div>
+            <div hidden={importTab!=='video'}>
+              <CreationDesk source={draft} models={modelCatalog?.text||[]} embedded={embedded}
+                busy={busy||autoStage?.text||''} error={error} stage={stageSource} launch={launchVideo}
+                initialMode={new URLSearchParams(location.search).get('mode')==='video'?'replicate':'analysis'}
+                productionReady={!!modelCatalog?.image.some(m=>m.id===imageSettings.model&&m.counts.includes(1))&&!!modelCatalog.video.some(m=>m.id===videoSettings.model&&m.counts.includes(1))}
+                productionNotice={[selectedStyle,imageSettings.model,videoSettings.model,videoSettings.resolution].join('/')}
+                production={<div className="vc-generation">
+                  <label>画面风格<select value={selectedStyle} onChange={e=>setSelectedStyle(e.target.value)}>
+                    {styles.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
+                  </select></label>
+                  <label>图像模型<select value={imageSettings.model} onChange={e=>setImageSettings({model:e.target.value,count:1})}>
+                    {modelCatalog?.image.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
+                  </select></label>
+                  <label>视频模型<select value={videoSettings.model} onChange={e=>{
+                    const m=modelCatalog?.video.find(m=>m.id===e.target.value);
+                    if(m)setVideoSettings({model:m.id,count:1,resolution:m.resolutions?.[0]});
+                  }}>
+                    {modelCatalog?.video.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
+                  </select></label>
+                  {!!currentVideoModel?.resolutions?.length&&<label>分辨率<select value={videoSettings.resolution}
+                    onChange={e=>setVideoSettings(prev=>({...prev,resolution:e.target.value}))}>
+                    {currentVideoModel.resolutions.map(r=><option key={r}>{r}</option>)}
+                  </select></label>}
+                </div>}/>
+            </div>
+            {importTab==='script' && <fieldset disabled={!!busy||!!autoStage} className="vc-script">
+              <div className="vc-label"><h2><FileText size={20}/>导入剧本</h2><small>从文本创建分镜，无需原片</small></div>
                 <div className="direct-script-box">
                   <div className="direct-script-top">
                     <input
@@ -1371,14 +1414,17 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                       className="direct-script-title"
                       value={directScriptTitle}
                       onChange={e => setDirectScriptTitle(e.target.value)}
-                      placeholder="剧本标题（选填，不填自动从首行提取）"
+                      placeholder="剧本标题（默认取首行）"
                     />
                     <div className="direct-script-actions-mini">
                       <select
                         aria-label="生成视频模型"
                         className="direct-script-aspect"
                         value={videoSettings.model}
-                        onChange={e => setVideoSettings(prev => ({ ...prev, model: e.target.value }))}
+                        onChange={e => {
+                          const model=modelCatalog?.video.find(m=>m.id===e.target.value);
+                          if(model)setVideoSettings({model:model.id,count:1,resolution:model.resolutions?.[0]});
+                        }}
                       >
                         {(modelCatalog?.video || []).map(m => {
                           const rangeText = m.allowedSeconds?.length
@@ -1467,145 +1513,26 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                       })}
                     >
                       <Wand2 size={15} />
-                      <span>跳过原片，直接生成分镜剧本</span>
+                      <span>生成分镜剧本</span>
                       <ArrowRight size={15} />
                     </button>
                   </div>
                 </div>
-              ) : (
-                <>
-                  {imported ? (
-                    <div className="video-stage-preview">
-                      <div className="video-player-frame">
-                        <video src={imported.source} controls playsInline preload="metadata" />
-                      </div>
-                      <div className="video-stage-bar">
-                        <span><Check size={14} /> 已就绪：{imported.title}</span>
-                        <button type="button" className="link-btn" onClick={() => setImported(null)}>更换视频</button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div
-                      className="dropzone-area"
-                      onDragOver={e => e.preventDefault()}
-                      onDrop={e => {
-                        e.preventDefault();
-                        const f = e.dataTransfer.files[0];
-                        if (f) void run('正在导入视频', async () => {
-                          const form = new FormData();
-                          form.append('file', f);
-                          openImported(await api<Project>('/projects/upload', await videoBody(form, n => setBusy('正在上传原片 ' + n + '%'))));
-                        });
-                      }}
-                    >
-                      <div className="dropzone-icon"><UploadCloud size={24} /></div>
-                      <h3>拖拽或点击上传视频</h3>
-                      <p>MP4 / MOV / WebM · 最大 5 GB</p>
-                      <div className="dropzone-btns">
-                        <button type="button" className="btn-secondary" onClick={() => fileInput.current?.click()}>
-                          选择视频
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-accent-soft"
-                          onClick={() => void run('正在载入双人示例视频', async () => openImported(await api<Project>('/projects/sample', { preset: 'duo' })))}
-                        >
-                          <Play size={13} /> 示例视频
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="import-composer-dock">
-                    <div className="url-import-bar">
-                      <Link2 size={15} />
-                      <input
-                        aria-label="视频链接"
-                        value={link}
-                        onChange={e => setLink(e.target.value)}
-                        onKeyDown={e => {
-                          if (e.key === 'Enter' && link.trim() && !busy) {
-                            e.preventDefault();
-                            void run('正在解析并导入视频链接', async () => openImported(await api<Project>('/projects/import', { url: link })));
-                          }
-                        }}
-                        placeholder="粘贴抖音 / TikTok / YouTube / 小红书链接…"
-                      />
-                      <button
-                        type="button"
-                        disabled={!link.trim() || Boolean(busy)}
-                        onClick={() => void run('正在解析并导入视频链接', async () => openImported(await api<Project>('/projects/import', { url: link })))}
-                      >
-                        导入
-                      </button>
-                    </div>
-
-                    <div className="import-dock-footer">
-                      <div className="analysis-model-pill">
-                        <label htmlFor="recon-analysis-model">拆解</label>
-                        <select
-                          id="recon-analysis-model"
-                          value={analysisModel}
-                          onChange={e => setAnalysisModel(e.target.value)}
-                          disabled={!modelCatalog?.text?.length}
-                        >
-                          {(modelCatalog?.text || []).map(m => (
-                            <option key={m.id} value={m.id}>
-                              {m.name}{m.tag ? ` · ${m.tag}` : ''}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div className="import-dock-actions">
-                        <button
-                          type="button"
-                          className="btn-secondary dock-btn"
-                          disabled={!imported || (!analysisConfig && !analysisModel)}
-                          onClick={() => void startFromImport(true)}
-                        >
-                          <Zap size={13} />
-                          <span>一键成片</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-primary-action dock-btn is-primary"
-                          disabled={!imported || (!analysisConfig && !analysisModel)}
-                          onClick={() => void startFromImport(false)}
-                        >
-                          <Wand2 size={14} />
-                          <span>分批拆解分镜</span>
-                          <ArrowRight size={14} />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  <input
-                    ref={fileInput}
-                    hidden
-                    type="file"
-                    accept="video/*"
-                    onChange={e => {
-                      const f = e.target.files?.[0];
-                      if (f) void run('正在导入视频', async () => {
-                        const form = new FormData();
-                        form.append('file', f);
-                        openImported(await api<Project>('/projects/upload', await videoBody(form, n => setBusy('正在上传原片 ' + n + '%'))));
-                      });
-                      e.target.value = '';
-                    }}
-                  />
-                </>
-              )}
-            </fieldset>
+            </fieldset>}
+            {history.some(row=>row.id!==draft?.id) && <div className="vc-recent">
+              <h2>最近项目</h2>
+              <div>{history.filter(row=>row.id!==draft?.id).slice(0,3).map(row=>
+                <Link key={row.id} to={projectUrl(row.id)} onClick={e=>{if(busy||autoStage)e.preventDefault();else setImportTab('video');}}>
+                  <Clapperboard size={17}/><span>{row.name}</span><ArrowRight size={16}/>
+                </Link>)}</div>
+            </div>}
           </section>
         )}
 
         {/* ================================================================ */}
         {/* STEP 2: Gallery-Grade Single-Page Storyboard Workbench           */}
         {/* ================================================================ */}
-        {id && !plan && (
+        {id && !creating && !plan && (
           <section className="bento-card loading-state-card">
             {project?.analysis && ['needs_review','result_error'].includes(project.analysis.status) ? (
               <div><h2>{project.analysis.status==='result_error'?'分镜结果未通过校验':'原任务待核实'}</h2><p>{project.analysis.error}</p><p>保留原有任务和已完成步骤，未重新提交。</p></div>
@@ -1613,8 +1540,9 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
               <div><h2>自动拉片中断</h2><p>{project.analysis.error}</p>
                 <button type="button" className="btn-secondary" disabled={Boolean(busy)}
                   onClick={()=>void run('恢复任务',async()=>{
-                    const {modelId,goal,limit,language}=project.analysis!.input;
-                    await api('/projects/'+id+'/analysis/main/generate',{automatic:true,analysisModel:modelId,goal,limit,language,requestKey:crypto.randomUUID()});
+                    const {modelId,goal,limit,language,workflow}=project.analysis!.input;
+                    await api('/projects/'+id+'/analysis/main/generate',{automatic:true,analysisModel:modelId,workflow,goal,limit,language,requestKey:crypto.randomUUID()});
+                    if(workflow==='replicate')void runAutoPilot(id);
                   })}>恢复未完成步骤</button></div>
             ) : project?.analysis?.status === 'failed' ? (
               <div style={{ width: '100%' }}>
@@ -1658,9 +1586,9 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
             ) : (
               <div className="analysis-progress-wrap">
                 {project?.analysis?.input?.automatic && <ol className="ad-progress" aria-label="处理步骤">
-                  {['检测原片','分批分析','合并与分段','生成导演稿','交付校验'].map((name,n)=>{
+                  {['检测原片','分批分析','合并与分段',...(project.analysis.input.workflow==='analysis'?[]:['生成导演稿']),'交付校验'].map((name,n)=>{
                     const percent=Number(project.analysis?.input.progressPercent || 0);
-                    const step=[20,56,60,93].filter(v=>percent>=v).length;
+                    const step=(project.analysis?.input.workflow==='analysis'?[20,56,93]:[20,56,60,93]).filter(v=>percent>=v).length;
                     return <li key={name} aria-current={step===n?'step':undefined} className={step>n?'done':''}>
                       <b>{step>n?<Check size={14}/>:n+1}</b>{name}</li>;
                   })}
@@ -1681,7 +1609,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                       : '进行中'}
                   </span>
                 </div>
-                {project?.analysis?.input?.automatic && <p className="ad-background">原片已保存，可以离开页面。返回项目即可查看进度。</p>}
+                {project?.analysis?.input?.automatic && <p className="ad-background">{project.analysis.input.workflow==='replicate'?'原片已保存。请保持当前页面打开，以便自动衔接后续制作。':'原片已保存，可以离开页面。返回项目即可查看进度。'}</p>}
                 <div className="analysis-progress-track">
                   <div
                     className="analysis-progress-fill"

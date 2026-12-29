@@ -1081,7 +1081,7 @@ export default function ExploreHubPage() {
 
         {/* 2. 4 Clean Minimal Feature Cards */}
         <section className="grid grid-cols-2 md:grid-cols-4 gap-3">
-          {/* Card 1: 一键视频复刻 */}
+          {/* Card 1: 视频创作工作台 */}
           <div
             role="button"
             tabIndex={0}
@@ -1091,14 +1091,14 @@ export default function ExploreHubPage() {
           >
             <img
               src="/showcase/ecom-perfume.jpg"
-              alt="一键视频复刻"
+              alt="视频创作工作台"
               className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
             />
             <div className="lx-card-vignette absolute inset-0" />
             <div className="absolute inset-x-3.5 bottom-3 flex items-end justify-between">
               <div>
-                <div className="text-white font-semibold text-[14px] leading-snug tracking-tight">一键视频复刻</div>
-                <div className="text-white/75 text-[11px] mt-0.5">爆款拆镜换品</div>
+                <div className="text-white font-semibold text-[14px] leading-snug tracking-tight">视频创作工作台</div>
+                <div className="text-white/75 text-[11px] mt-0.5">拉片分析、改编精修与复刻</div>
               </div>
               <span className="lx-glass-badge w-6 h-6 rounded-full flex items-center justify-center text-[11px] opacity-0 group-hover:opacity-100 group-hover:bg-white group-hover:text-black transition-all">
                 →

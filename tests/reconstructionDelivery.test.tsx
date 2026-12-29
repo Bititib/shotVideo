@@ -3,7 +3,7 @@ import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { compose, importWork, inspect, mergePlans, split } from '../client/src/reconstruction-demo/deliveryEngine';
-import { AutoImport } from '../client/src/reconstruction-demo/AutoDelivery';
+import { CreationDesk } from '../client/src/reconstruction-demo/CreationDesk';
 import { Delivery } from '../client/src/reconstruction-demo/Delivery';
 
 const batch = (n: number, offset = 0) => ({
@@ -14,29 +14,114 @@ const batch = (n: number, offset = 0) => ({
 });
 afterEach(() => { cleanup(); sessionStorage.clear(); vi.restoreAllMocks(); });
 
-describe('segment delivery', () => {
-  it('stages the original locally, requires consent and keeps an upload id across reconnects',()=>{
-    const submit=vi.fn();
-    vi.stubGlobal('URL',Object.assign(class extends URL {},{createObjectURL:()=> 'blob:preview',revokeObjectURL:vi.fn()}));
-    try {
-      const {container}=render(<AutoImport models={[{id:'gemini-auto',name:'Gemini',real:true}]} busy={false} submit={submit}/>);
-      const file=new File(['source'],'clip.mp4',{type:'video/mp4'});
-      fireEvent.change(container.querySelector('input[type=file]')!,{target:{files:[file]}});
-      const start=screen.getByRole('button',{name:'上传并开始拉片'});
-      fireEvent.click(start);
-      expect(submit).not.toHaveBeenCalled();
-      fireEvent.click(screen.getByRole('checkbox'));
-      fireEvent.click(start);
-      const [source,fields]=submit.mock.calls[0];
-      expect(source).toBe(file);
-      expect(fields).toMatchObject({analysisModel:'gemini-auto',automatic:'true'});
-      expect(fields.operationId.length).toBeGreaterThan(15);
-      fireEvent.click(start);
-      expect(submit.mock.calls[1][1].operationId).toEqual(fields.operationId);
-      fireEvent.change(container.querySelector('input[type=file]')!,{target:{files:[new File(['new'],'other.mp4',{type:'video/mp4'})]}});
-      expect((start as HTMLButtonElement).disabled).toBe(true);
-    }finally{vi.unstubAllGlobals();}
+describe('视频创作工作台',()=>{
+  const props=()=>({models:[{id:'gemini-auto',name:'Gemini',real:true}],busy:'',embedded:false,
+    stage:vi.fn(),launch:vi.fn(),productionReady:true});
+  const source={id:'sample',title:'clip.mp4',source:'/demo/projects/sample/source'};
+  const choose=(name:string)=>fireEvent.click(screen.getByRole('radio',{name}));
+  const upload=(file:File)=>fireEvent.change(screen.getByLabelText('上传原片'),{target:{files:[file]}});
+  const button=(name:string)=>screen.getByRole('button',{name}) as HTMLButtonElement;
+  it('上传中禁用启动，同一文件在上传中断后沿用操作编号，更换文件则使用新编号',()=>{
+    const desk=props();
+    const {rerender}=render(<CreationDesk {...desk}/>);
+    const file=new File(['source'],'clip.mp4',{type:'video/mp4'});
+    upload(file);
+    const [input]=desk.stage.mock.calls[0];
+    expect(input.file).toBe(file);
+    expect(input.kind).toBe('file');
+    expect(input.operationId.length).toBeGreaterThan(15);
+    rerender(<CreationDesk {...desk} busy="正在上传原片 36%"/>);
+    expect(button('正在上传原片 36%').disabled).toBe(true);
+    rerender(<CreationDesk {...desk} error="连接中断"/>);
+    expect(desk.stage).toHaveBeenCalledTimes(1);
+    fireEvent.click(button('重试上传'));
+    expect(desk.stage.mock.calls[1][0].operationId).toEqual(input.operationId);
+    upload(new File(['new'],'other.mp4',{type:'video/mp4'}));
+    expect(desk.stage.mock.calls[2][0].operationId).not.toEqual(input.operationId);
+    expect(desk.launch).not.toHaveBeenCalled();
   });
+
+  it('一条已上传的原片切换三种流程、进入剧本再返回均不重传，提交前独立确认费用',()=>{
+    const desk=props();
+    const panel=(ready:boolean,script=false)=><div hidden={script}>
+      <CreationDesk {...desk} source={ready?source:null}/>
+    </div>;
+    const {rerender}=render(panel(false));
+    expect(button('开始拉片分析').disabled).toBe(true);
+    upload(new File(['source'],'clip.mp4',{type:'video/mp4'}));
+    rerender(panel(true));
+    const player=screen.getByLabelText('原片预览');
+    expect(button('开始拉片分析').disabled).toBe(true);
+    fireEvent.click(screen.getByRole('checkbox'));
+    expect(button('开始拉片分析').disabled).toBe(false);
+    choose('拉片改编精修');
+    expect(button('开始改编精修').disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('导演改编要求'),{target:{value:'保留中文对白'}});
+    rerender(panel(true,true));
+    expect(screen.queryByRole('radiogroup',{name:'创作方式'})).toBeNull();
+    rerender(panel(true));
+    expect(screen.getByDisplayValue('保留中文对白')).toBeTruthy();
+    expect(screen.getByLabelText('原片预览')).toBe(player);
+    fireEvent.click(screen.getByRole('switch'));
+    fireEvent.click(screen.getByRole('checkbox'));
+    choose('全自动复刻');
+    expect(button('开始全自动复刻').disabled).toBe(true);
+    expect(screen.queryByLabelText('导演改编要求')).toBeNull();
+    choose('仅拉片分析');
+    expect(desk.stage).toHaveBeenCalledTimes(1);
+    expect(desk.launch).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('原片预览').getAttribute('src')).toBe(source.source);
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(button('开始拉片分析'));
+    expect(desk.launch.mock.calls).toEqual([[{workflow:'analysis',analysisModel:'gemini-auto',language:'auto',goal:30,limit:60}]]);
+    expect(desk.stage).toHaveBeenCalledTimes(1);
+  });
+
+  it('成片需具备素材生成条件，变更成片设置后重置费用确认，不提交其他流程的参考图或审校',()=>{
+    const desk={...props(),embedded:true,source};
+    const {rerender}=render(<CreationDesk {...desk} productionReady={false}/>);
+    choose('拉片改编精修');
+    fireEvent.change(screen.getByLabelText('导演改编要求'),{target:{value:'保留中文对白'}});
+    fireEvent.click(screen.getByRole('switch'));
+    choose('全自动复刻');
+    expect(button('开始全自动复刻').disabled).toBe(true);
+    rerender(<CreationDesk {...desk} productionNotice="模型 A"/>);
+    fireEvent.click(screen.getByRole('checkbox'));
+    expect(button('开始全自动复刻').disabled).toBe(false);
+    rerender(<CreationDesk {...desk} productionNotice="模型 B"/>);
+    expect(button('开始全自动复刻').disabled).toBe(true);
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(button('开始全自动复刻'));
+    expect(desk.launch.mock.calls).toEqual([[{workflow:'replicate',analysisModel:'gemini-auto',language:'auto',goal:30,limit:60}]]);
+    expect(desk.stage).not.toHaveBeenCalled();
+  });
+
+  it('原声语言和参考段长跨流程共用，导演稿上限仅用于改编，更换原片前不能沿用旧确认',()=>{
+    const desk=props();
+    const {rerender}=render(<CreationDesk {...desk} source={source} initialMode="adapt"/>);
+    fireEvent.click(button('分段设置'));
+    fireEvent.change(screen.getByLabelText('原声语言'),{target:{value:'en'}});
+    fireEvent.change(screen.getByLabelText('参考段长（秒）'),{target:{value:'23'}});
+    fireEvent.change(screen.getByLabelText('生成上限（秒）'),{target:{value:'15'}});
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(button('开始改编精修'));
+    expect(desk.launch.mock.calls[0][0]).toMatchObject({workflow:'adapt',language:'en',goal:23,limit:15});
+    choose('仅拉片分析');
+    expect(screen.queryByLabelText('生成上限（秒）')).toBeNull();
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(button('更换原片'));
+    expect(button('开始拉片分析').disabled).toBe(true);
+    upload(new File(['new'],'other.mp4',{type:'video/mp4'}));
+    rerender(<CreationDesk {...desk} source={{id:'next',title:'other.mp4',source:'/demo/projects/next/source'}}/>);
+    expect(button('开始拉片分析').disabled).toBe(true);
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(button('开始拉片分析'));
+    expect(desk.launch.mock.calls[1][0]).toMatchObject({workflow:'analysis',language:'en',goal:23,limit:60});
+    expect(desk.stage).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('segment delivery', () => {
   it('joins relative and absolute batches, keeps every shot and only retimes the script', () => {
     const plan = mergePlans([batch(80), batch(66)]);
     expect(mergePlans([batch(80), batch(66, 160)])).toEqual(plan);

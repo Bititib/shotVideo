@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Download, FileArchive, Loader2, Save, UploadCloud, Scissors, AlertCircle, Copy, ImagePlus, Clapperboard, Maximize2, Play, X } from 'lucide-react';
+import { Check, Download, FileArchive, Loader2, Save, Scissors, AlertCircle, Copy, ImagePlus, Clapperboard, Maximize2, Play, X } from 'lucide-react';
 import { MOBILE_IMAGE_ACCEPT, normalizeImageFile } from '../utils/imageNormalization';
 import './automatic.css';
 
@@ -103,92 +103,12 @@ function AuditSwitch({enabled,disabled,onChange}:{enabled:boolean;disabled:boole
   </div>;
 }
 
-type Props = { models:Model[]; submit:(file:File, fields:Record<string,string>)=>void; busy:boolean };
-export function AutoImport({models,submit,busy}:Props) {
-  const picker=useRef<HTMLInputElement>(null);
-  const [selection,setSelection]=useState('');
-  const [file,setFile]=useState<File>();
-  const operation=useRef('');
-  const [url,setUrl]=useState('');
-  const [goal,setGoal]=useState('30');
-  const [limit,setLimit]=useState('60');
-  const [language,setLanguage]=useState('auto');
-  const [consent,setConsent]=useState('');
-  const [message,setMessage]=useState('');
-  const [director,setDirector]=useState(emptyDirector);
-  const [auditAfter,setAuditAfter]=useState(false);
-  const [processing,setProcessing]=useState(false);
-  const channels=models.filter(m=>m.real);
-  const model=selection || channels.find(m=>m.id==='gemini-auto')?.id || channels.find(m=>/gemini/i.test(m.id))?.id || 'mock-local';
-  const chosen=channels.find(m=>m.id===model);
-  const paid=model!=='mock-local';
-  const times=[goal,limit].every(s=>Number(s)>=1 && Number(s)<=600);
-  const valid=!busy && !processing && !!file && times && (!paid || !!chosen && consent===model && !referenceProblem(director.images));
-  useEffect(()=>{
-    if(!file) {setUrl('');return;}
-    const preview=URL.createObjectURL(file);
-    setUrl(preview);
-    return ()=>URL.revokeObjectURL(preview);
-  },[file]);
-  function choose(next?:File){
-    if(!next || busy)return;
-    if(!next.size || (next.type && !next.type.startsWith('video/'))){setMessage('请选取非空视频文件');return;}
-    operation.current=crypto.randomUUID();
-    setFile(next);setMessage('');setConsent('');
-  }
-  return <div className="ad-import ad-launch">
-    <div className="ad-pick" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();choose(e.dataTransfer.files[0]);}}>
-      <input hidden type="file" ref={picker} accept="video/*" onChange={e=>{choose(e.target.files?.[0]);e.target.value='';}}/>
-      {file ? <>
-        {url && <video controls playsInline preload="metadata" src={url} aria-label="原片预览"/>}
-        <div className="ad-file"><b>{file.name}</b><span>{(file.size/1048576).toFixed(1)} MB</span>
-          <button type="button" onClick={()=>picker.current?.click()}>更换原片</button></div>
-      </> : <button className="ad-target" type="button" onClick={()=>picker.current?.click()}>
-        <UploadCloud size={38} strokeWidth={1.5}/>
-        <strong>拖入一条完整视频</strong>
-        <span>或点击此处选择原片</span>
-        <small>先在本机预览，确认后再上传</small>
-      </button>}
-      {message && <p role="alert">{message}</p>}
-    </div>
-    <div className="ad-options">
-      <strong>分析设置</strong>
-      <div className="ad-form">
-        <label>分析模型<select value={model} disabled={busy||processing} onChange={e=>{setSelection(e.target.value);setAuditAfter(false);setConsent('');}}>
-          <option value="mock-local">本机检测 · 免费</option>
-          {channels.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
-        </select></label>
-        <label>原声语言<select value={language} disabled={busy} onChange={e=>{setLanguage(e.target.value);setConsent('');}}>
-          <option value="auto">自动识别</option><option value="zh">中文</option><option value="en">英语</option><option value="ja">日语</option>
-        </select></label>
-        <label>参考段长（秒）<input type="number" min="1" max="600" value={goal} disabled={busy} onChange={e=>{setGoal(e.target.value);setConsent('');}} /></label>
-        <label>生成上限（秒）<input type="number" min="1" max="600" value={limit} disabled={busy} onChange={e=>{setLimit(e.target.value);setConsent('');}} /></label>
-      </div>
-      {!times && <p role="alert">两项时长均需在 1 到 600 秒之间</p>}
-      <p>参考段长用于选择剧情切点。生成上限只影响导演稿，原片保留原速。</p>
-      {paid ? <>
-        <details className="ad-brief">
-          <summary>导演改编与参考图 <small>{referenceProblem(director.images)?'请完善参考图':director.images.length?director.images.length+' 张':director.brief||director.bindings?'已填写':'选填'}</small></summary>
-          <DirectorInputs value={director} onChange={value=>{setDirector(value);setConsent('');}}
-            disabled={busy} loading={processing} onLoading={value=>{setProcessing(value);if(value)setConsent('');}}/>
-        </details>
-        <AuditSwitch enabled={auditAfter} disabled={busy||processing} onChange={v=>{setAuditAfter(v);setConsent('');}}/>
-        <div className="ad-bill">
-          <p>音画分批发送。每批分析、画面复核（每批最多一次）、全片分段与每批导演精修分别计费。{cost(chosen)}</p>
-          <label><input type="checkbox" disabled={busy||processing} checked={consent===model} onChange={e=>setConsent(e.target.checked?model:'')} />
-            确认发送音画{director.images.length?'、改编要求和 '+director.images.length+' 张参考图':'和改编要求'}{auditAfter?'并支付含二次审校的费用':'并按上述规则计费'}</label>
-        </div>
-      </> : <p className="ad-bill">本机检测镜头与停顿，可用时提取对白。人物识别、剧情理解和提示词精修需选择可读取视频的模型。</p>}
-      <button className="btn-primary-action" type="button" disabled={!valid}
-        onClick={()=>{if(file && valid)submit(file,{automatic:'true',operationId:operation.current,goal,limit,analysisModel:model,language,...(paid?directorFields(director,auditAfter):{})});}}>
-        {busy?<Loader2 className="spin" size={18}/>:<Scissors size={18}/>}{busy?'正在处理原片':'上传并开始拉片'}
-      </button>
-    </div>
-  </div>;
-}
+export { DirectorInputs, AuditSwitch, emptyDirector, referenceProblem, directorFields, cost };
+export type { Model, Director };
 
 type Line = {id:string;start:number;end:number;text:string;original:string;kind:string;speaker:string;source:string;review:boolean;shotIds:string[]};
-type Shot = {id:string;title:string;characters:string[];action?:string;audio?:string;start:number;end:number;evidence:string;stateIn:string;stateOut:string};
+type Shot = {id:string;title:string;characters:string[];action?:string;audio?:string;start:number;end:number;evidence:string;stateIn:string;stateOut:string;
+  scene?:string;shotSize?:string;angle?:string;camera?:string;composition?:string;lighting?:string};
 const sources={compose:'模型完整重写',supplement:'模型补写',original:'原稿',local:'本地补写',pending:'未完成'} as const;
 type Origin=keyof typeof sources;
 type Cue={id:string;sourceId?:string;start?:number;end?:number};
@@ -199,13 +119,14 @@ type DirectorReview={
   changes:(AuditIssue & {before:string;after:string})[];flags:AuditIssue[];
 };
 type Part = {title:string;first:number;last:number;start:number;end:number;firstFrame:number;endFrame:number;target:number;
-  directorReview?:DirectorReview;
+  directorReview?:DirectorReview;sourceOnly?:boolean;
   method:string;reason:string;timeline?:Cue[];previous?:string;next?:string;errors:string[];risks:string[];text:string;bindings?:string;manualBindings?:string;
   writing?:{mode?:string;shots?:{id:string;description:string;sound?:string;beats?:{start:number;end:number;action:string}[]}[];
     geminiIds?:string[];localIds?:string[];origins?:Record<string,Origin>;
     comparisonText?:string;rewrittenIds?:string[];editedIds?:string[]};
   directorGuide?:{text:string};product?:string;locked?:boolean;check:{frames:number};conflict?:string};
 type Doc = { characters:{id:string;name:string;appearance:string;aliases?:string[];identityEvidence?:string}[];version:number;mode:string;parts:Part[];lines:Line[];shots:Shot[];settings:{limit:number};media:{duration:number;vfr:boolean;count:number};
+  workflow?:'analysis'|'adapt'|'replicate';
   director?:{brief:string;bindings:string;images:Omit<Reference,'dataUrl'>[]};directorGuide?:unknown;
   coverage:{start:number;end:number;source:string;reason:string;speech:string;shots:number;lines:number}[];
   summary?:string;screenText:{start:number;text:string}[];stages:{phase:string;status:string}[] };
@@ -216,6 +137,47 @@ const stamp=(v:number)=>num(Math.floor(v/60))+':'+(v%60).toFixed(3).padStart(6,'
 const filename=(i:number)=>'Part'+num(i+1);
 const hasWriting=(p:Part)=>!!(p.directorGuide || p.writing?.mode==='director' || p.writing?.origins || p.writing?.geminiIds || p.writing?.localIds);
 const isModel=(cue:AuthoredCue)=>cue.origin==='compose' || cue.origin==='supplement';
+
+const analysisTabs=['分镜速览','逐句对白','人物','镜头与切点'];
+const isReport=(doc:Doc,part:Part)=>doc.workflow==='analysis'||!!part.sourceOnly;
+
+function AnalysisShots({project,shots,lines,characters,seek}:{
+  project:string;shots:Shot[];lines:Line[];characters:Doc['characters'];seek:(time:number)=>void;
+}){
+  const cast=new Map(characters.map(c=>[c.id,c.name]));
+  // Anchor a line to its first shot in this segment. A sentence may span several cuts.
+  const visible=new Set(shots.map(s=>s.id));
+  const byShot=new Map<string,Line[]>();
+  for(const line of lines){
+    const id=line.shotIds.find(s=>visible.has(s));
+    if(id)byShot.set(id,[...(byShot.get(id)||[]),line]);
+  }
+  return <div className="ad-breakdown">
+    {shots.map(s=>{
+      const names=s.characters?.map(id=>cast.get(id)).filter(Boolean).join('、');
+      const framing=[s.shotSize,s.angle,s.camera!=='auto' && s.camera].filter(Boolean).join(' · ');
+      const detail=[['场景',s.scene],['构图',s.composition],['光影',s.lighting],['声音',s.audio],['依据',s.evidence]]
+        .filter(([,value])=>value);
+      return <article key={s.id} aria-label={'S'+s.id+' 分镜记录'}>
+        <button type="button" aria-label={'播放 S'+s.id+' 对应原片'} onClick={()=>seek(s.start)}>
+          <img src={'/demo/projects/'+encodeURIComponent(project)+'/original/'+encodeURIComponent(s.id)} alt="" loading="lazy"/>
+          <span><Play/>{sec(s.end-s.start)}</span>
+        </button>
+        <div>
+          <div className="dl-row"><b>S{s.id}</b><strong>{s.title}</strong><small>{stamp(s.start)} – {stamp(s.end)}</small></div>
+          {(names || framing) && <small>{[names,framing].filter(Boolean).join(' · ')}</small>}
+          {s.action && <p>{s.action}</p>}
+          {byShot.get(s.id)?.map(l=><p key={l.id} className="ad-utterance">
+            <b>{l.kind==='旁白'?'旁白':l.speaker}</b>{l.shotIds[0]!==s.id && '（续）'}{l.text}
+          </p>)}
+          {!!detail.length && <details><summary>画面与声音细节</summary>
+            <dl>{detail.map(([label,value])=><div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+          </details>}
+        </div>
+      </article>;
+    })}
+  </div>;
+}
 
 // Count generated cues, including splits like 98a/98b, without attributing a whole segment to its model.
 function authoredCues(part:Part,shots:Shot[]):AuthoredCue[]{
@@ -380,7 +342,10 @@ function RewritePanel({doc,index,models,cues,restarting,disabled,onCancel,onStar
   const allMissing=missing.reduce((a,b)=>a+b,0);
   const channels=models.filter(m=>m.real);
   const [all,setAll]=useState(!!current.locked);
-  const [strategy,setStrategy]=useState(()=>doc.parts.some(hasWriting) && allMissing?'remaining':'auto');
+  const scope=all?available:[current];
+  const hasReports=scope.some(p=>isReport(doc,p));
+  const firstDraft=scope.every(p=>isReport(doc,p));
+  const [strategy,setStrategy]=useState(()=>firstDraft?'compose':doc.parts.some(hasWriting) && allMissing?'remaining':'auto');
   const [auditAfter,setAuditAfter]=useState(false);
   const auditOnly=strategy==='audit';
   const [selection,setSelection]=useState('');
@@ -390,16 +355,22 @@ function RewritePanel({doc,index,models,cues,restarting,disabled,onCancel,onStar
   const [requestKey]=useState(()=>crypto.randomUUID());
   const model=channels.find(m=>m.id===selection) || channels.find(m=>m.id==='gemini-auto') ||
     channels.find(m=>/gemini/i.test(m.id)) || channels[0];
-  const scope=all?available:[current];
   const shots=strategy==='remaining'?(all?allMissing:missing[index]):scope.reduce((sum,p)=>sum+(p.timeline?.length||p.last-p.first+1),0);
   const remainingAuditSize=cues.reduce((sum,segment,n)=>sum+((all||n===index)&&missing[n]?segment.length:0),0);
   const guided=scope.filter(p=>!!p.directorGuide).length;
   const allowed=model && consent && !disabled && !loading && shots>0 && !referenceProblem(director.images);
-  return <section className="ad-rewrite" aria-label="重新生成导演稿">
+  const label=firstDraft?'生成导演稿':'重新生成导演稿';
+  return <section className="ad-rewrite" aria-label={label}>
     <div className="ad-scope">
-      <strong>{auditOnly?'二次审校':'重新生成导演稿'}</strong>
+      <strong>{auditOnly?'二次审校':label}</strong>
       <p>复用 V{doc.version} 的分镜、对白和人物。无需重传原片，完成后另存新版本。</p>
-      <label>生成范围<select value={all?'all':'part'} disabled={disabled} onChange={e=>{setAll(e.target.value==='all');setConsent(false);}}>
+      <label>生成范围<select value={all?'all':'part'} disabled={disabled} onChange={e=>{
+        const full=e.target.value==='all';
+        if(full && available.some(p=>isReport(doc,p)) && available.some(p=>!isReport(doc,p))){
+          setStrategy('remaining');
+        }else if(!full && isReport(doc,current))setStrategy('compose');
+        setAll(full);setConsent(false);
+      }}>
         <option value="part" disabled={current.locked}>本段 · 第 {num(index+1)} 段{current.locked?'（已锁定）':''}</option>
         <option value="all">全片 · {available.length} 段可精修</option>
       </select></label>
@@ -408,16 +379,16 @@ function RewritePanel({doc,index,models,cues,restarting,disabled,onCancel,onStar
         {!channels.length && <option value="">暂无可用模型</option>}
         {channels.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
       </select></label>
-      <label>编写方式<select value={strategy} disabled={disabled} onChange={e=>{setStrategy(e.target.value);setAuditAfter(false);setConsent(false);}}>
-        <option value="audit">二次审校 · 仅精修问题镜头</option>
+      {!firstDraft && <label>编写方式<select value={strategy} disabled={disabled} onChange={e=>{setStrategy(e.target.value);setAuditAfter(false);setConsent(false);}}>
+        {!hasReports && <option value="audit">二次审校 · 仅精修问题镜头</option>}
         <option value="remaining">只重写剩余镜头</option>
         <option value="auto">沿用各段设置</option>
         <option value="compose">按完整分镜重写</option>
-        <option value="supplement">保留底稿，只补调度与声音</option>
-      </select></label>
-      {!auditOnly && <small>可重写剩余镜头 · 本段 {missing[index]} 镜 · 全片 {allMissing} 镜</small>}
+        {!hasReports && <option value="supplement">保留底稿，只补调度与声音</option>}
+      </select></label>}
+      {!firstDraft && !auditOnly && <small>可重写剩余镜头 · 本段 {missing[index]} 镜 · 全片 {allMissing} 镜</small>}
       {strategy==='remaining' && !shots && <p role="alert">{all?'全片':'本段'}没有可重写的剩余镜头。</p>}
-      <p>{auditOnly?'逐镜检查人物、动作、道具、运镜和改编。只修改有问题的文字，保留原写作来源，疑点列为待复核。':
+      <p>{firstDraft?'根据分镜和改编要求编写导演稿，保留镜号与对白。':auditOnly?'逐镜检查人物、动作、道具、运镜和改编。只修改有问题的文字，保留原写作来源，疑点列为待复核。':
         strategy==='remaining'?'只按分镜重写原稿、本地补写和未完成的镜头，保留已有模型重写与补写。':
         strategy==='supplement'?'优先保留精修底稿，没有底稿时保留当前正文。':strategy==='auto' && guided?
         guided+' 段保留底稿，只补充调度与声音。其他段按分镜重写。':'保留镜号、时间轴和对白，重新编写镜内动作与声音。'}</p>
@@ -489,9 +460,13 @@ export function AutoDelivery({id,api,models=[]}:{id:string;api:<T>(endpoint:stri
       window.history.replaceState(window.history.state,'',url);
     }
     setDoc(d);setI(n);setVersion(d.version);setPoint(part.first);
-    if (!hasWriting(part)) setTab(t=>t==='精修对照'?'提示词':t);
+    setTab(t=>isReport(d,part)
+      ? (analysisTabs.includes(t)?t:analysisTabs[0])
+      : (t==='分镜速览' || (t==='精修对照' && !hasWriting(part))?'提示词':t));
     let saved='';
-    try { saved=sessionStorage.getItem('auto-draft:'+id+':'+d.version+':'+n)||''; } catch {}
+    if(!isReport(d,part)){
+      try { saved=sessionStorage.getItem('auto-draft:'+id+':'+d.version+':'+n)||''; } catch {}
+    }
     setText(saved||part.text);setError('');setNotice(saved?'已恢复本标签页草稿':'');
   }
   function checkStatus(){
@@ -523,15 +498,17 @@ export function AutoDelivery({id,api,models=[]}:{id:string;api:<T>(endpoint:stri
           const initial=Number.isSafeInteger(requested) && requested>0 && requested<=d.parts.length?requested-1:0;
           if(!previous){
             select(d,initial);
-            if(new URLSearchParams(window.location.search).get('tab')==='audit')setTab('审校对照');
+            if(!isReport(d,d.parts[initial]) && new URLSearchParams(window.location.search).get('tab')==='audit')setTab('审校对照');
           }
           if(previous && d.version>previous.version){
             const audit=result.strategy==='audit'||result.auditAfter;
             const firstReviewed=audit?d.parts.findIndex(part=>part.directorReview?.baseVersion===previous?.version):-1;
-            select(d,firstReviewed>=0 && d.parts[i]?.directorReview?.baseVersion!==previous.version?
-              firstReviewed:Math.min(i,d.parts.length-1));
+            const selected=firstReviewed>=0 && d.parts[i]?.directorReview?.baseVersion!==previous.version?
+              firstReviewed:Math.min(i,d.parts.length-1);
+            select(d,selected);
             setPostError('');setNotice((result.status==='completed'?'导演稿':'已完成部分')+'已保存为 V'+d.version);
-            setFlagsFirst(false);setTab(audit?'审校对照':'提示词');
+            setFlagsFirst(false);
+            if(!isReport(d,d.parts[selected]))setTab(audit?'审校对照':'提示词');
           }
           previous=d;
         }
@@ -566,6 +543,8 @@ export function AutoDelivery({id,api,models=[]}:{id:string;api:<T>(endpoint:stri
   const clip='/demo'+endpoint+'/clip/'+(i+1)+'?version='+doc.version;
   const lines=doc.lines.filter(l=>l.end>p.start && l.start<p.end);
   const shots=doc.shots.slice(p.first-1,p.last);
+  const analysisOnly=isReport(doc,p);
+  const tabs=analysisOnly?analysisTabs:['提示词',...(hasWriting(p)?['精修对照']:[]),'审校对照','逐句对白','人物','镜头与切点','时长与素材'];
   const next=doc.parts[i+1];
   const seek=(t:number)=>{if(video.current){video.current.currentTime=Math.max(0,t-p.start);void video.current.play().catch(()=>setError('请点击播放器播放'));}};
   const edit=async(action:Action)=>{
@@ -586,8 +565,8 @@ export function AutoDelivery({id,api,models=[]}:{id:string;api:<T>(endpoint:stri
   const gaps=doc.coverage.filter(b=>b.reason && doc.mode!=='local');
   const allCues=perPart.flat();
   const generatedCount=allCues.length;
-  const hasDirector=doc.parts.some(hasWriting);
-  const hasAudit=doc.parts.some(part=>!!part.directorReview);
+  const hasDirector=doc.workflow!=='analysis' && doc.parts.some(hasWriting);
+  const hasAudit=doc.workflow!=='analysis' && doc.parts.some(part=>!!part.directorReview);
   const compare=tab==='精修对照'||tab==='审校对照';
   const checked=audits.reduce((sum,a)=>sum+a.checked,0);
   const changed=audits.reduce((sum,a)=>sum+a.changed,0);
@@ -614,7 +593,7 @@ export function AutoDelivery({id,api,models=[]}:{id:string;api:<T>(endpoint:stri
   const count=doc.parts.filter(needsCheck).length;
   return <div className="delivery ad-work">
     <div className="dl-row dl-head">
-      <div className="dl-grow"><strong>{doc.parts.length} 段 · {doc.shots.length} 镜</strong>
+      <div className="dl-grow"><strong>{doc.workflow==='analysis'?'拉片分析 · ':''}{doc.parts.length} 段 · {doc.shots.length} 镜</strong>
         <span className="dl-meta">{doc.mode==='local'?'本机检测':doc.coverage.length+' 批音画'} · {count?count+' 段待核':'已校验分段'} · {doc.media.count} 帧</span></div>
       <input hidden ref={progress} type="file" accept=".json" aria-label="选择自动交付进度" onChange={async e=>{
         const file=e.target.files?.[0]; e.target.value='';
@@ -631,7 +610,7 @@ export function AutoDelivery({id,api,models=[]}:{id:string;api:<T>(endpoint:stri
       <button type="button" className="ad-director-toggle" aria-expanded={open} disabled={waiting||!!dirty||review||!unlocked}
         onClick={()=>{setOpen(!open);setPostError('');}}
         title={dirty?'请先保存或撤销草稿':unlocked?'基于已有分镜生成新版本':'所有段落已锁定，请先解除锁定'}>
-        <Clapperboard/>{open?'收起设置':'精修导演稿'}</button>
+        <Clapperboard/>{open?'收起设置':analysisOnly?'继续改编精修':'精修导演稿'}</button>
       <details className="ad-history"><summary>版本与进度 · V{doc.version}</summary>
       <div className="dl-row">
       <button type="button" disabled={busy} onClick={()=>progress.current?.click()} title="恢复本项目交付包对应的已保存版本">导入进度</button>
@@ -721,12 +700,12 @@ export function AutoDelivery({id,api,models=[]}:{id:string;api:<T>(endpoint:stri
         <a className="ad-download" href={clip+'&download=1'} download><Download/>下载 {filename(i)}.mp4</a>
       </div>
       <div className="dl-editor">
-        <div className="dl-row"><strong className="dl-grow">第 {num(i+1)} 段 · 目标 {sec(p.target)}</strong>
-          <small>{p.method} · {p.locked?'文案已锁定':dirty?'未保存':'已保存'}</small>
+        <div className="dl-row"><strong className="dl-grow">第 {num(i+1)} 段 · {analysisOnly?shots.length+' 镜 · '+lines.length+' 句':'目标 '+sec(p.target)}</strong>
+          <small>{p.method} · {analysisOnly?'原速 '+sec(p.end-p.start):p.locked?'文案已锁定':dirty?'未保存':'已保存'}</small>
         </div>
-        {hasDirector && <SourceCounts label="本段来源" cues={perPart[i]}/>}
+        {hasDirector && !analysisOnly && <SourceCounts label="本段来源" cues={perPart[i]}/>}
         {!compare && <p className="ad-reason">{p.reason}</p>}
-        <div className="ad-tabs">{['提示词',...(hasWriting(p)?['精修对照']:[]),'审校对照','逐句对白','人物','镜头与切点','时长与素材'].map(name=>
+        <div className="ad-tabs">{tabs.map(name=>
           <button type="button" key={name} aria-pressed={tab===name} onClick={()=>{setFlagsFirst(false);setTab(name);setNotice('');setError('');}}>{name}</button>)}
           {tab==='提示词' && <button type="button" className="ad-read" aria-haspopup="dialog" aria-label="放大阅读" title="放大阅读"
             onClick={()=>{setNotice('');reader.current?.showModal();}}><Maximize2/><span>放大阅读</span></button>}
@@ -741,6 +720,7 @@ export function AutoDelivery({id,api,models=[]}:{id:string;api:<T>(endpoint:stri
           <pre tabIndex={0}>{text}</pre>
         </dialog>
         <fieldset ref={content} key={i+'-'+doc.version+'-'+tab} className="ad-content" disabled={busy}>
+          {tab==='分镜速览' && <AnalysisShots project={id} shots={shots} lines={lines} characters={doc.characters} seek={seek}/>}
           {tab==='提示词' && <textarea aria-label="本段导演稿" spellCheck={false} value={text} disabled={busy}
             onChange={e=>{const value=e.target.value;setText(value);setNotice('');try{sessionStorage.setItem(cache,value);}catch{setError('草稿暂存失败，请及时保存');}}}/>}
           {tab==='精修对照' && <CompareShots part={p} cues={perPart[i]} shots={shots} seek={seek}/>}
@@ -813,6 +793,7 @@ export function AutoDelivery({id,api,models=[]}:{id:string;api:<T>(endpoint:stri
         {error && <p role="alert">{error}</p>}
         <div className="dl-row">
           {p.locked && <button type="button" disabled={busy} onClick={()=>void edit({action:'unlock'})}>解除锁定</button>}
+          {analysisOnly && <button type="button" disabled={!!p.errors.length} onClick={()=>saveText(p.text,filename(i)+'.txt')}><Download/>导出本段记录</button>}
           {tab==='提示词' && <>
             <button type="button" disabled={busy||!dirty} onClick={()=>{setText(p.text);sessionStorage.removeItem(cache);}}>撤销</button>
             <button type="button" disabled={busy||!dirty} onClick={()=>void edit({action:'text',text})}><Save/>保存并锁定</button>

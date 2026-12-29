@@ -2,7 +2,8 @@
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { AutoImport, AutoDelivery } from '../client/src/reconstruction-demo/AutoDelivery';
+import { AutoDelivery } from '../client/src/reconstruction-demo/AutoDelivery';
+import { CreationDesk, type Launch } from '../client/src/reconstruction-demo/CreationDesk';
 import { normalizeImageFile } from '../client/src/utils/imageNormalization';
 
 vi.mock('../client/src/utils/imageNormalization',()=>({
@@ -26,31 +27,35 @@ const d=(version=1)=>({
 const endpoint='/projects/sample/delivery';
 const button=(name:string)=>screen.getByRole('button',{name}) as HTMLButtonElement;
 const init=(api:ReturnType<typeof vi.fn>)=>render(<AutoDelivery id="sample" api={api as any} models={models}/>);
+const adapt=(launch:(input:Launch)=>void)=>render(<CreationDesk
+  source={{id:'sample',title:'movie.mp4',source:'/demo/projects/sample/source'}} models={models}
+  busy="" embedded={false} productionReady initialMode="adapt" stage={vi.fn()} launch={launch}/>);
 afterEach(()=>{
   cleanup();sessionStorage.clear();vi.restoreAllMocks();vi.unstubAllGlobals();
   window.history.replaceState(null,'','/');
 });
 
 describe('导演稿输入和交付',()=>{
-  it('上传即使未填改编材料也能单独启用自动审校，切回本机不携带付费设置',()=>{
-    vi.stubGlobal('URL',Object.assign(class extends URL {},{createObjectURL:()=> 'blob:preview',revokeObjectURL:vi.fn()}));
+  it('未填改编材料也能启用自动审校，切回本机仅拉片不携带付费设置',()=>{
     const submit=vi.fn();
-    const {container}=render(<AutoImport models={models} busy={false} submit={submit}/>);
-    const video=new File(['v'],'movie.mp4',{type:'video/mp4'});
-    fireEvent.change(container.querySelector('input[accept="video/*"]')!,{target:{files:[video]}});
+    adapt(submit);
     const toggle=screen.getByRole('switch',{name:'生成后自动审校'}) as HTMLInputElement;
     expect(toggle.checked).toBe(false);
     fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.click(toggle);
-    expect(button('上传并开始拉片').disabled).toBe(true);
+    expect(button('开始改编精修').disabled).toBe(true);
     expect(screen.getByText(/仅当该批发现具体问题时，再调用一次模型复核冲突/)).toBeTruthy();
     fireEvent.click(screen.getByRole('checkbox'));
-    fireEvent.click(button('上传并开始拉片'));
-    expect(JSON.parse(submit.mock.calls[0][1].director)).toEqual({brief:'',bindings:'',images:[],auditAfter:true});
+    fireEvent.click(button('开始改编精修'));
+    expect(submit.mock.calls[0][0].workflow).toBe('adapt');
+    expect(JSON.parse(submit.mock.calls[0][0].director)).toEqual({brief:'',bindings:'',images:[],auditAfter:true});
     fireEvent.change(screen.getByLabelText('分析模型'),{target:{value:'mock-local'}});
     expect(screen.queryByRole('switch')).toBeNull();
-    fireEvent.click(button('上传并开始拉片'));
-    expect(submit.mock.calls[1][1].director).toBeUndefined();
+    expect(button('开始改编精修').disabled).toBe(true);
+    fireEvent.click(screen.getByRole('radio',{name:'仅拉片分析'}));
+    fireEvent.click(button('开始拉片分析'));
+    expect(submit.mock.calls[1][0]).toMatchObject({workflow:'analysis',analysisModel:'mock-local'});
+    expect(submit.mock.calls[1][0].director).toBeUndefined();
   });
 
   it('单独审校取消此前的生成后审校开关，重新计费确认且不捎带旧图',async()=>{
@@ -244,11 +249,8 @@ describe('导演稿输入和交付',()=>{
 
   it('压缩多张参考图并校验标签，在确认前不上传，大字段分块',async()=>{
     vi.mocked(normalizeImageFile).mockResolvedValue({dataUrl} as any);
-    vi.stubGlobal('URL',Object.assign(class extends URL {},{createObjectURL:()=> 'blob:preview',revokeObjectURL:vi.fn()}));
     const submit=vi.fn();
-    const {container}=render(<AutoImport models={models} busy={false} submit={submit}/>);
-    const video=new File(['v'],'movie.mp4',{type:'video/mp4'});
-    fireEvent.change(container.querySelector('input[accept="video/*"]')!,{target:{files:[video]}});
+    adapt(submit);
     fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.click(screen.getByText('导演改编与参考图'));
     fireEvent.change(screen.getByLabelText('导演改编要求'),{target:{value:'同步脚步'}});
@@ -263,13 +265,13 @@ describe('导演稿输入和交付',()=>{
     fireEvent.change(tag,{target:{value:'@路灯'}});
     fireEvent.change(screen.getByLabelText('参考图 1 用途'),{target:{value:'衣服细节'}});
     fireEvent.change(screen.getByLabelText('参考图 2 用途'),{target:{value:'灯光'}});
-    const upload=button('上传并开始拉片');
+    const upload=button('开始改编精修');
     expect(upload.disabled).toBe(true);
     expect(submit).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.click(upload);
-    const [source,fields]=submit.mock.calls[0];
-    expect(source).toBe(video);
+    const [fields]=submit.mock.calls[0];
+    expect(fields.workflow).toBe('adapt');
     expect(fields.director).toBeUndefined();
     expect(fields.director0.length).toBe(800000);
     expect(JSON.parse(fields.director0+fields.director1)).toEqual({

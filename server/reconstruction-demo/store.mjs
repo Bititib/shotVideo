@@ -48,6 +48,27 @@ export function directorSettings(value = {}) {
   };
 }
 
+// Multipart form fields are capped at 1 MiB by multer. Numbered fields keep
+// the original upload protocol and allow a bounded set of compressed stills.
+export function readDirector(body) {
+  const bad=message=>Object.assign(new Error(message),{status:422});
+  const keys = Object.keys(body).filter(key => /^director\d+$/.test(key));
+  let value = body.director;
+  if (keys.length) {
+    if (value !== undefined || keys.length > 10) throw bad('导演设置分块无效');
+    value = keys.map((_, i) => {
+      const chunk = body['director' + i];
+      if (typeof chunk !== 'string' || !chunk || chunk.length > 900000) throw bad('导演设置分块不完整');
+      return chunk;
+    }).join('');
+  }
+  if (typeof value === 'string') {
+    if (value.length > 7000000) throw bad('导演设置过大，请压缩参考图');
+    try { value = JSON.parse(value); } catch { throw bad('导演设置格式错误'); }
+  }
+  return directorSettings(value);
+}
+
 function snapDurationToAllowed(rawSeconds, allowedSeconds) {
   const list = Array.isArray(allowedSeconds)
     ? [...new Set(allowedSeconds.map(Number).filter(n => Number.isFinite(n) && n > 0))].sort((a, b) => a - b)
@@ -260,17 +281,28 @@ export function createStore(root, { presentTask } = {}) {
       const previous = latest(id, 'analysis', slot);
       if (previous && ['needs_review', 'result_error'].includes(previous.status)) throw error('原分析已有发送记录或结果，请先核对原回执，禁止重复提交');
       const automatic = body?.automatic === true;
-      const delivery = automatic ? { automatic, goal:Number(body.goal ?? 30), limit:Number(body.limit ?? 60),
+      if (body.workflow!==undefined && (!automatic || !['analysis','adapt','replicate'].includes(body.workflow))) {
+        throw error('请选择有效的视频创作流程',422);
+      }
+      const delivery = automatic ? { automatic, ...(body.workflow ? {workflow:body.workflow}:{}), goal:Number(body.goal ?? 30), limit:Number(body.limit ?? 60),
         language: ['auto','zh','en','ja'].includes(body.language) ? body.language : 'auto' } : {};
       if (automatic && (!(delivery.goal >= 1 && delivery.goal <= 600) || !(delivery.limit >= 1 && delivery.limit <= 600))) {
         throw error('参考时长和模型上限均需在 1–600 秒内', 422);
       }
+      if (delivery.workflow==='replicate' && body.production) {
+        // Use only model capabilities from the server's catalog, not client limits.
+        const image=pickModel('role',{model:body.production.image});
+        const video=pickModel('video',{model:body.production.video,resolution:body.production.resolution});
+        delivery.production={image:image.modelId,video:video.modelId,resolution:video.resolution,
+          allowedSeconds:video.real ? video.allowedSeconds : []};
+      }
       if (automatic && !state.hasSource) throw error('自动拉片需要原片', 422);
-      if (automatic && body.director?.strategy==='audit') throw error('仅审校需要已有的交付稿，请从分段交付发起',422);
       if (automatic && !body.analysisModel?.trim?.()) throw error('请选择分析模式',422);
       const requestedModel = typeof body?.analysisModel === 'string' ? body.analysisModel.trim() : '';
       if (requestedModel) {
         if (requestedModel === 'mock-local') {
+          if (delivery.workflow==='adapt') throw error('改编精修需要支持音画分析的模型',422);
+          if (automatic && body.director?.strategy==='audit') throw error('仅审校需要已有的交付稿，请从分段交付发起',422);
           return {
             ...delivery, mode: 'mock',
             modelId: 'mock-local',
@@ -282,8 +314,12 @@ export function createStore(root, { presentTask } = {}) {
         const textCatalog = activeCatalog().text || [];
         const matched = textCatalog.find(item => item.id === requestedModel && item.real);
         if (!matched) throw error(`所选文本模型「${requestedModel}」不可用，请刷新后重新选择`, 422);
+        // A workflow switch may leave old form values on the client. Never
+        // persist or forward reference pixels or schedule audit in analysis.
+        const director=automatic && delivery.workflow!=='analysis' ? readDirector(body) : undefined;
+        if (director?.strategy==='audit') throw error('仅审校需要已有的交付稿，请从分段交付发起',422);
         return {
-          ...delivery, ...(automatic ? { pipeline: 4, directorRevision: 2, director: directorSettings(body.director) } : {}), mode: 'website-text',
+          ...delivery, ...(automatic ? { pipeline: 4, directorRevision: 2, director } : {}), mode: 'website-text',
           modelId: matched.id,
           model: matched.name || matched.id,
           real: true,
@@ -370,6 +406,12 @@ export function createStore(root, { presentTask } = {}) {
       project(id);
       const key = body.requestKey;
       if (typeof key !== 'string' || !/^[\w-]{16,90}$/.test(key)) throw error('缺少有效的操作编号', 422);
+      if (kind==='analysis' && body.workflow!==undefined) {
+        const prior=latest(id,kind,slot);
+        if (prior && (JSON.parse(prior.input).workflow || 'adapt')!==body.workflow) {
+          throw error('该原片已启动其他流程，请打开原任务查看进度',409);
+        }
+      }
       const batch = sql.prepare("SELECT * FROM tasks WHERE project=? AND (request_key=? OR request_key GLOB ?) ORDER BY rowid").all(id, key, key + '#*');
       if (batch.length) {
         if (batch.some(row => row.kind !== kind || row.slot !== String(slot))) throw error('操作编号已用于其他素材');
@@ -393,7 +435,8 @@ export function createStore(root, { presentTask } = {}) {
       if (input.automatic && previous?.status === 'failed' && JSON.parse(previous.input).automatic) {
         const old = JSON.parse(previous.input);
         if (old.modelId !== input.modelId || old.goal !== input.goal || old.limit !== input.limit || old.language !== input.language ||
-            (body.director !== undefined && JSON.stringify(old.director) !== JSON.stringify(input.director))) {
+            ((body.director !== undefined || Object.keys(body).some(k=>/^director\d+$/.test(k))) &&
+              JSON.stringify(old.director) !== JSON.stringify(input.director))) {
           throw error('恢复任务必须沿用原分析设置，避免重新扣费',409);
         }
         sql.prepare("UPDATE tasks SET status='queued',error=NULL WHERE id=?").run(previous.id);
@@ -457,12 +500,16 @@ export function createStore(root, { presentTask } = {}) {
       const { version, index } = old || body;
       const current = sql.prepare('SELECT version,body FROM delivery_versions WHERE project=? ORDER BY version DESC LIMIT 1').get(id);
       if (!current || current.version !== version) throw error('交付版本已变化，请重新载入后再提交');
-      const { parts } = JSON.parse(current.body);
+      const { parts, workflow } = JSON.parse(current.body);
       if (!parts?.length || (index !== undefined && (!Number.isSafeInteger(index) || !parts[index]))) {
         throw error('所选分段不存在', 422);
       }
       if ((index === undefined ? parts : [parts[index]]).every(p => p.locked)) throw error('所选分段已锁定，请先解锁');
       const strategy=(old?.director||body.director)?.strategy;
+      if(['audit','supplement'].includes(strategy) &&
+         (workflow==='analysis'||(index===undefined?parts:[parts[index]]).some(p=>p.sourceOnly&&!p.locked))) {
+        throw error('所选分段尚未生成导演稿，请先完成改编精修',422);
+      }
       if(strategy==='remaining' && !(index===undefined?parts:[parts[index]]).some(p=>!p.locked && remainingShots(p).length)){
         throw error('没有需要重新生成的未锁定镜头',422);
       }

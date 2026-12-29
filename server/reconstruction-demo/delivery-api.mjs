@@ -5,7 +5,7 @@ import { pipeline } from 'node:stream/promises';
 import JSZip from 'jszip';
 import { ensureClip, clipName } from './automatic.mjs';
 import { pad, checkPart, draftPart } from './story.mjs';
-import { directorSettings } from './store.mjs';
+import { readDirector } from './store.mjs';
 
 const active=new Set();
 const bad=(message,status=422)=>Object.assign(Error(message),{status});
@@ -18,43 +18,36 @@ const current=(store,id,version)=>{
 
 // Deduplicate before copying multi-GB files, including two uploads finishing at once.
 const pendingUploads = new WeakMap();
-// Multipart form fields are capped at 1 MiB by multer. Numbered fields keep
-// the original upload protocol and allow a bounded set of compressed stills.
-function readDirector(body) {
-  const keys = Object.keys(body).filter(key => /^director\d+$/.test(key));
-  let value = body.director;
-  if (keys.length) {
-    if (value !== undefined || keys.length > 10) throw bad('导演设置分块无效');
-    value = keys.map((_, i) => {
-      const chunk = body['director' + i];
-      if (typeof chunk !== 'string' || !chunk || chunk.length > 900000) throw bad('导演设置分块不完整');
-      return chunk;
-    }).join('');
-  }
-  if (typeof value === 'string') {
-    if (value.length > 7000000) throw bad('导演设置过大，请压缩参考图');
-    try { value = JSON.parse(value); } catch { throw bad('导演设置格式错误'); }
-  }
-  return directorSettings(value);
-}
-
 export async function uploadOnce(store, owner, body, create) {
-  if (body?.automatic !== 'true' && body?.automatic !== true) return create();
-  const start = () => {
-    if (body.analysisModel !== 'mock-local') {
-      body.director = readDirector(body);
+  const staged=body?.staged==='true' || body?.staged===true;
+  const automatic=body?.automatic==='true' || body?.automatic===true;
+  if (!staged && !automatic) return create();
+  if (staged && automatic) throw bad('请先保存原片，再选择创作流程');
+  const start=()=>{
+    if (automatic && body.analysisModel!=='mock-local' && body.workflow!=='analysis') {
+      body.director=readDirector(body);
       for (const key of Object.keys(body)) if (/^director\d+$/.test(key)) delete body[key];
     }
     return create();
   };
-  if (typeof body.operationId !== 'string' || !/^[\w-]{16,90}$/.test(body.operationId)) return start();
-  const operation=body.operationId;
+  if (typeof body.operationId !== 'string' || !/^[\w-]{16,90}$/.test(body.operationId)) {
+    if (staged) throw bad('缺少有效的上传编号');
+    return start();
+  }
+  // A staged upload creates an immutable source, never a task. The later
+  // choice of workflow has its own queue key and may not reuse an old POST.
+  const operation=staged?'source:'+body.operationId:body.operationId;
   const previous=store.sql.prepare('SELECT project FROM delivery_uploads WHERE owner=? AND operation=?').get(owner,operation);
   if (previous) return store.project(previous.project);
   if (!pendingUploads.has(store)) pendingUploads.set(store,new Map());
   const uploads=pendingUploads.get(store), key=owner+':'+operation;
   if (uploads.has(key)) return uploads.get(key);
-  const result=Promise.resolve().then(start);
+  const result=Promise.resolve().then(start).then(state=>{
+    if (!staged) return state;
+    store.sql.prepare('INSERT OR IGNORE INTO delivery_uploads(owner,operation,project) VALUES(?,?,?)').run(owner,operation,state.id);
+    const saved=store.sql.prepare('SELECT project FROM delivery_uploads WHERE owner=? AND operation=?').get(owner,operation);
+    return store.project(saved.project);
+  });
   uploads.set(key,result);
   try { return await result; } finally { uploads.delete(key); }
 }
@@ -71,7 +64,7 @@ export function autoEnqueue(store, worker, state, body, authorize) {
     const existing=store.sql.prepare('SELECT project FROM delivery_uploads WHERE owner=? AND operation=?').get(state.userId,operation);
     if (existing) return existing.project;
     store.enqueueBatch(state.id,'analysis','main',{automatic:true,analysisModel,goal:body.goal,limit:body.limit,
-      language:body.language,director:body.director,requestKey:'automatic-'+state.id});
+      language:body.language,workflow:body.workflow,director:body.director,requestKey:'automatic-'+state.id});
     store.sql.prepare('INSERT INTO delivery_uploads(owner,operation,project) VALUES(?,?,?)').run(state.userId,operation,state.id);
     return state.id;
   }).immediate();
@@ -112,7 +105,7 @@ async function revise(doc, change, file, dir) {
     const end=change.last;
     if (!Number.isInteger(end) || end<p.first || end>=p.last) throw bad('请选择本段内的完整镜头');
     const shared=p.manualBindings==='' ? {bindings:p.bindings,manualBindings:''} : {};
-    doc.parts.splice(i+1,0,{first:end+1,last:p.last,reason:'手动拆分',method:'人工',risks:[],...shared});
+    doc.parts.splice(i+1,0,{sourceOnly:p.sourceOnly,first:end+1,last:p.last,reason:'手动拆分',method:'人工',risks:[],...shared});
     p.last=end; affected.add(i+1);
   } else if (change.action==='merge') {
     const shared=right?.manualBindings==='' && right.bindings===p.bindings;
@@ -145,7 +138,7 @@ async function revise(doc, change, file, dir) {
     const regroup=['boundary','split','merge'].includes(change.action);
     const first=doc.shots[old.first-1], last=doc.shots[old.last-1];
     const target=regroup ? Math.min(doc.settings.limit,Number((last.end-first.start).toFixed(3))) : old.target;
-    const group={first:old.first,last:old.last,reason:regroup?'人工调整完整镜头边界':old.reason,
+    const group={sourceOnly:old.sourceOnly,first:old.first,last:old.last,reason:regroup?'人工调整完整镜头边界':old.reason,
       title:regroup?first.title:old.title,method:regroup?'人工':old.method,
       previous:doc.shots[old.first-2]?.stateOut,next:doc.shots[old.last]?.stateIn,
       bindings:old.bindings,manualBindings:old.manualBindings,product:old.product,risks:[]};
