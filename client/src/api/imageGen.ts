@@ -146,11 +146,15 @@ export async function downloadGeneratedImage(url: string, filename = 'generated-
     throw new Error(error.error || `图片下载失败 (${response.status})`);
   }
 
-  const blobUrl = URL.createObjectURL(await response.blob());
+  const blob = await response.blob();
+  const blobUrl = URL.createObjectURL(blob);
   try {
     const anchor = document.createElement('a');
     anchor.href = blobUrl;
-    anchor.download = filename;
+    // A synced canvas frame has an opaque media URL. Its full-size bytes
+    // may be JPEG even when the node has no extension and defaults to PNG.
+    anchor.download = url.startsWith('/api/media/') && blob.type === 'image/jpeg'
+      ? filename.replace(/\.png$/i, '.jpg') : filename;
     anchor.style.display = 'none';
     document.body.appendChild(anchor);
     anchor.click();

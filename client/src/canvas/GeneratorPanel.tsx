@@ -25,6 +25,7 @@ import { Link } from 'react-router-dom';
 import type { ImageModel } from '../api/imageGen';
 import type { VideoModel } from '../api/video';
 import { useCanvasModels, type CanvasModel } from './useCanvasModels';
+import { supportsContinuation } from './frameNodes';
 import { snumomSdMiniSecondsForResolution } from '../utils/videoModelCapabilities';
 import { useAuthStore } from '../stores/authStore';
 import { canvasVideoReferenceLimits } from '../../../shared/canvasVideoReferences';
@@ -249,7 +250,11 @@ export default function GeneratorPanel({ skipInitialMatch, onWaitingForUpload, o
   const resolutions = managedLimits?.resolutions?.length ? managedLimits.resolutions : defaultResolutions;
   const durations = kind === 'video' && videoMode === 'edit' ? [10] : model === 'sd-mini' ? [snumomSdMiniSecondsForResolution(resolution)]
     : video?.allowedSeconds?.length ? video.allowedSeconds : [5, 10, 15].filter(n => !video?.maxSeconds || n <= video.maxSeconds);
-  useEffect(() => { if (!loading && !models.some(m => m.id === model)) setModel(models.find(m => m.id === selected?.model)?.id || models.find(m => m.available)?.id || models[0]?.id || ''); }, [kind, videoMode, images, videos, audios, model, loading]);
+  useEffect(() => {
+    if (loading || models.some(m => m.id === model)) return;
+    const frameModel = inFrames && firstFrameId ? models.find(supportsContinuation) : undefined;
+    setModel(frameModel?.id || models.find(m => m.id === selected?.model)?.id || models.find(m => m.available)?.id || models[0]?.id || '');
+  }, [kind, videoMode, firstFrameId, images, videos, audios, model, loading]);
   useEffect(() => { if (!loading && !resolutions.includes(resolution)) setResolution(resolutions[0] || (kind === 'image' ? '1K' : '720p')); }, [kind, model, resolutions.join(','), loading]);
   // A storyboard proposes a specific shot length. Loading a catalog, switching
   // models or changing resolution must never silently change that duration.

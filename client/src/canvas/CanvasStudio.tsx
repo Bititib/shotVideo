@@ -1,6 +1,8 @@
 import { directMedia } from '../api/directMedia';
 import { canvasStorageStatus, prepareCanvasDirect } from './directReferences';
-import CachedVideo from '../components/CachedVideo';
+import { FrameButtons, VideoFramePreview } from './VideoFrameTools';
+import { captureVideoFrame } from './videoFrameCapture';
+import { createFrameNodes, type FrameAction } from './frameNodes';
 import { getCachedVideoModels } from '../api/video';
 import { isZhiyingVideoModel, zhiyingVideoDisplayName } from '../../../shared/zhiyingVideo';
 import { HUSS_MJ_MODEL } from '../../../shared/hussMidjourney';
@@ -24,7 +26,7 @@ import { expandGroupIds } from './nodeGroups';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { usePhoneLayout } from '../hooks/usePhoneLayout';
-import { Check, Copy, Download, FolderOpen, Frame, Image as ImageIcon, LayoutGrid, Scan, Link2, Maximize, Plus, Sparkles, Trash2, Type, Upload, Video, X, Layers3, Music2, PencilLine, Crop, History as HistoryIcon } from 'lucide-react';
+import { Camera, Check, Copy, Download, FolderOpen, Frame, Image as ImageIcon, LayoutGrid, Scan, Link2, Maximize, Plus, Sparkles, Trash2, Type, Upload, Video, X, Layers3, Music2, PencilLine, Crop, History as HistoryIcon } from 'lucide-react';
 import { useAuthGuard } from '../hooks/useAuthGuard';
 import { contentApi } from '../api/content';
 import { api } from '../api/client';
@@ -147,9 +149,20 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
   const suppressPortClick = useRef(false);
   const [linkPointer, setLinkPointer] = useState<Point | null>(null);
   const [marquee, setMarquee] = useState<{ a: Point; b: Point } | null>(null);
-  const [context, setContext] = useState<(Point & { nodeId?: string; link?: LinkOrigin & { at: Point } }) | null>(null);
+  const [context, setContext] = useState<(Point & { nodeId?: string; framesOnly?: boolean; link?: LinkOrigin & { at: Point } }) | null>(null);
   useCanvasContextDismiss(!!context, () => { setContext(null); setConnecting(null); });
   const [preview, setPreview] = useState<CanvasNode | null>(null);
+  const [frameBusy, setFrameBusy] = useState<FrameAction>();
+  const [frameError, setFrameError] = useState('');
+  const [previewTime, setPreviewTime] = useState<number>();
+  const capturing = useRef<AbortController | null>(null);
+  useEffect(() => () => capturing.current?.abort(), [doc.id]);
+  const closePreview = () => {
+    capturing.current?.abort();
+    setFrameError('');
+    setPreviewTime(undefined);
+    setPreview(null);
+  };
   const [compare, setCompare] = useState<CanvasNode[] | null>(null);
 
   const [nodeHistory, setNodeHistory] = useState<string | null>(null);
@@ -1194,6 +1207,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
       }
       if (key === 'escape') {
         suppressPortClick.current = true;
+        if (a.preview?.kind === 'video') { closePreview(); return; }
         cancelLink(); setConnecting(null); setContext(null); setHelp(false); setProjectMenu(false); setPreview(null);
         setCompare(null); setBatch(false); setNodeHistory(null); setAssetBrowser(false); setAssetIntent(null);
         setImageTools(null); setSectionDraft(null); setEdgeId(undefined);
@@ -1293,16 +1307,16 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
   useEffect(() => {
     if (!projectMenu && !help && !preview && !compare && !batch && !nodeHistory && !assetBrowser && !imageTools) return;
     const previous = document.activeElement as HTMLElement | null;
-    // A reference image can open over the long prompt. Focus and Escape
+    // A media preview can open over the long prompt. Focus and Escape
     // belong to the viewer until it closes, without clearing the selection.
-    const viewer = preview?.kind === 'image' && document.querySelector<HTMLElement>('.studio-shell .studio-image-viewer');
+    const viewer = preview && document.querySelector<HTMLElement>('.studio-shell .studio-image-viewer, .studio-shell .studio-frame-preview');
     const dialog = viewer || document.querySelector<HTMLElement>('.studio-shell [role="dialog"]');
-    const focusable = () => Array.from(dialog?.querySelectorAll<HTMLElement>('button:not(:disabled),input,select,textarea,a[href]') ?? []);
+    const focusable = () => Array.from(dialog?.querySelectorAll<HTMLElement>('button:not(:disabled),input,select,textarea,a[href],video[controls]') ?? []);
     focusable()[0]?.focus();
     const trap = (event: KeyboardEvent) => {
       if (viewer && event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) {
         event.preventDefault();
-        setPreview(null);
+        closePreview();
         return;
       }
       if (event.key !== 'Tab') return;
@@ -1909,7 +1923,8 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
     if (!node.src) return;
     try {
       if (node.src.startsWith('/api/media/')) await downloadGeneratedImage(node.src, /\.[a-z0-9]{2,5}$/i.test(node.title) ? node.title : `${node.title}.${node.kind==='image'?'png':node.kind==='video'?'mp4':'wav'}`);
-      else if (node.kind === 'image') await downloadGeneratedImage(node.src, `${node.title}.png`);
+      else if (node.kind === 'image') await downloadGeneratedImage(node.src,
+        node.title + (node.src.startsWith('data:image/jpeg') ? '.jpg' : '.png'));
       else {
         const a = document.createElement('a');
         a.download = `${node.title}.${node.kind === 'audio' ? /audio\/(mpeg|mp3)/.test(node.src) ? 'mp3' : /audio\/ogg/.test(node.src) ? 'ogg' : /audio\/webm/.test(node.src) ? 'webm' : 'wav' : 'mp4'}`;
@@ -1921,9 +1936,85 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
       }
     } catch (error: any) { setNotice(error.message || '下载失败，请重试'); }
   };
+  const frameMenu = (node: CanvasNode, button: HTMLButtonElement) => {
+    const rect = button.getBoundingClientRect();
+    const anchor = localPoint(rect.left, rect.bottom + 6);
+    setContext({...anchor, nodeId:node.id, framesOnly:true});
+  };
+  const cardPlayer = (id: string) => Array.from<HTMLVideoElement>(surface.current?.querySelectorAll('.studio-node video') ?? [])
+    .find(video => video.closest<HTMLElement>('[data-node-id]')?.dataset.nodeId === id);
+  const openVideo = (node: CanvasNode, seek = false) => {
+    const player = cardPlayer(node.id);
+    if (player && !player.paused) player.pause();
+    setPreviewTime(seek || player?.currentTime ? player?.currentTime ?? 0 : undefined);
+    setFrameError('');
+    setContext(null);
+    setPreview(node);
+  };
+  const takeFrame = async (source: CanvasNode, action: FrameAction, previewVideo?: HTMLVideoElement) => {
+    setContext(null);
+    if (capturing.current || !source.src || source.kind !== 'video') return;
+    const video = previewVideo ?? cardPlayer(source.id);
+    if (action === 'current') {
+      if (!previewVideo && (!video || (!video.currentTime && video.readyState < 2))) {
+        openVideo(source, true);
+        return;
+      }
+      if (video && !video.paused) video.pause();
+    }
+    const controller = new AbortController();
+    capturing.current = controller;
+    const projectId = docRef.current.id;
+    const session = getAuthSession();
+    const selectionAtStart = selectedRef.current;
+    setFrameBusy(action);
+    setFrameError('');
+    setNotice('');
+    try {
+      const frame = await captureVideoFrame(source, action === 'continue' ? 'last' : action, {
+        video, signal: controller.signal,
+      });
+      const current = docRef.current;
+      if (controller.signal.aborted || !mounted.current || current.id !== projectId || !isCurrentAuthSession(session)) return;
+      const live = current.nodes.find(node => node.id === source.id);
+      if (!live || live.kind !== 'video' || live.src !== source.src || live.job?.status === 'running')
+        throw new Error('原视频已更改或删除，未添加截图。');
+      const {next, image, target} = createFrameNodes(current, live, action, frame, vertical,
+        action === 'continue' ? getCachedVideoModels() : []);
+      const focus = selectedRef.current === selectionAtStart;
+      const entry = record();
+      if (target) addedDraftIds.current.set(entry, [target.id]);
+      if (focus) {
+        const view = current.view;
+        const last = target ?? image;
+        const right = (last.x + last.width) * view.zoom + view.x;
+        const bottom = (last.y + last.height) * view.zoom + view.y;
+        if (right > workSize.width - 24 || bottom > workSize.height - 70 ||
+            image.x * view.zoom + view.x < 16 || image.y * view.zoom + view.y < 60) {
+          next.view = safeFit(target ? [image,target] : [live,image], size.width, size.height, !phone && library);
+        }
+        setSelected([last.id]);
+        setSelectedSectionId(null);
+        setPanel(!!target);
+        if (phone) setLibrary(false);
+      }
+      update(next);
+      if (previewVideo) { setPreview(null); setPreviewTime(undefined); }
+      setNotice(target ? '已将尾帧设为下一段的首帧。填写提示词后再生成。'
+        : '已添加图片「' + image.title + '」 · ' + frame.width + ' × ' + frame.height);
+    } catch (error) {
+      if (controller.signal.aborted || !mounted.current) return;
+      const message = error instanceof Error ? error.message : '浏览器无法读取当前视频画面。';
+      if (previewVideo) setFrameError(message);
+      else setNotice(message);
+    } finally {
+      capturing.current = null;
+      if (mounted.current) setFrameBusy(undefined);
+    }
+  };
   const nodeActions = useRef<CanvasNodeActions>(null!);
   nodeActions.current = {
-    begin, beginLink, editNode, downloadNode, previewNode: setPreview, openHistory: setNodeHistory,
+    begin, beginLink, editNode, downloadNode, previewNode: setPreview, frameMenu, openHistory: setNodeHistory,
     select: (id, open) => { setSelected([id]); setSelectedSectionId(null); setPanel(open); },
     context: (event, node) => {
       if (suppressContextMenu.current || activeGesture === 'pan') { event.preventDefault(); event.stopPropagation(); suppressContextMenu.current = false; return; }
@@ -2085,7 +2176,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
   const toolbarBounds = active ? frameFor(active) : visibleBounds;
   const selCenterX = toolbarBounds ? (toolbarBounds.x + toolbarBounds.width / 2) * zoom + doc.view.x : size.width / 2;
   const mjClearance = active && mjImages.length === 4 ? 136 : 0;
-  const halfToolbar = active ? 192 : Math.min(370, size.width / 2 - 16);
+  const halfToolbar = active ? (active.kind === 'video' && active.src ? 224 : 192) : Math.min(370, size.width / 2 - 16);
   const minToolbarLeft = (library ? 335 : 16) + halfToolbar;
   const selToolbarLeft = clamp(selCenterX, Math.min(minToolbarLeft, workSize.width / 2 + (library ? 156 : 0)), workSize.width - 16 - halfToolbar);
   const selToolbarTop = toolbarBounds ? selectionToolbarTop(toolbarBounds, doc.view, size.height, mjClearance) : 84;
@@ -2134,6 +2225,8 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
   const highlighted = highlightId && panel ? references.find(n => n.id === highlightId) : undefined;
   const highlightFrame = highlighted && frameFor(highlighted);
   const contextNode = context?.nodeId ? doc.nodes.find(n => n.id === context.nodeId) : undefined;
+  const videoActions = contextNode?.kind === 'video' && contextNode.src && contextNode.job?.status !== 'running' &&
+    <FrameButtons menu busy={frameBusy} onAction={action => void takeFrame(contextNode, action)}/>;
   const historyNode = nodeHistory ? doc.nodes.find(n => n.id === nodeHistory) : undefined;
   const twoSelectedImages = selection.filter(n => n.kind === 'image' && n.src);
   const isGrouped = Boolean(selection[0]?.group && selection.every(n => n.group === selection[0].group));
@@ -2317,6 +2410,9 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
             {active ? <PencilLine size={17}/> : <Sparkles size={17}/>}{active ? phone ? '继续创作' : '编辑创作' : '创作'}
           </button>
           {active?.src && <button onClick={() => void downloadNode(active)} aria-label="下载素材" title="下载到本地"><Download size={16}/>下载</button>}
+          {active?.kind === 'video' && active.src && active.job?.status !== 'running' &&
+            <button className="studio-frame-trigger" aria-label="截帧与续拍" aria-haspopup="menu" title="截帧与续拍"
+              onClick={event => frameMenu(active, event.currentTarget)}><Camera size={16}/>截帧</button>}
           {active && <>
             <hr/>
             <button aria-label="＋ 连接下一步" onClick={() => {
@@ -2342,7 +2438,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
           </>}
           <SelectionMore key={active?.id || 'multiple'} phone={phone} above={phone || selToolbarTop > size.height / 2}>
             {twoSelectedImages.length === 2 && phone && <button onClick={() => setCompare(twoSelectedImages)}><Layers3 size={15}/>并排对比这两张图</button>}
-            {active?.src && <button onClick={() => setPreview(active)}><Maximize size={15}/>预览素材</button>}
+            {active?.src && <button onClick={() => active.kind === 'video' ? openVideo(active) : setPreview(active)}><Maximize size={15}/>预览素材</button>}
             {active?.kind === 'image' && active.src && <>
               <button onClick={() => continueCreation('image')}><Sparkles size={15}/>继续修改</button>
               <button onClick={() => continueCreation('video')}><Video size={15}/>生成视频</button>
@@ -2368,8 +2464,12 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
           onReferenceMany={assets => attachLibraryAssets(assets)}
           onReference={(p,n)=>attachLibraryAssets([{...n,origin:{projectId:p.id,nodeId:n.id,title:p.title}}])}
           onMove={(id,folder)=>commit(d=>({...d,nodes:d.nodes.map(n=>n.id===id?{...n,assetFolder:folder}:n)}))} onCreateFolder={name=>update({...docRef.current,assetFolders:[...new Set([...(docRef.current.assetFolders||[]),name])].slice(0,100)})} onUpload={(files,folder)=>void importFiles(files,center(),undefined,folder)} onDownload={n=>void downloadNode(n)}/>}
-        {context && <div className="studio-context" data-canvas-ui role="menu" aria-label={contextNode ? '节点操作' : context.link ? '添加并连接节点' : '添加节点'} style={{ left: clamp(context.x, 8, Math.max(8, size.width - 246)), top: clamp(context.y, 8, Math.max(8, size.height - (phone ? 440 : 386))) }}>
-          {contextNode && selection.length > 1 ? <>
+        {context && <div className="studio-context" data-canvas-ui role="menu" aria-label={context.framesOnly ? '截帧与续拍' : contextNode ? '节点操作' : context.link ? '添加并连接节点' : '添加节点'} style={{ left: clamp(context.x, 8, Math.max(8, size.width - 246)), top: clamp(context.y, 8, Math.max(8, size.height - (context.framesOnly ? 210 : phone ? 440 : 386))) }}>
+          {context.framesOnly ? contextNode && <>
+            <p className="studio-context-title">{contextNode.title}</p>
+            {videoActions}
+            <button role="menuitem" onClick={() => openVideo(contextNode)}><Maximize size={15}/>预览素材</button>
+          </> : contextNode && selection.length > 1 ? <>
             <p className="studio-context-title">已选中 {selection.length} 项</p>
             {selection.some(readySource) && <button role="menuitem" onClick={() => createFromSelection(selectedIds)}><Video size={15}/>新建视频并连线</button>}
             {editMenu}
@@ -2380,6 +2480,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
             <button role="menuitem" disabled={selection.every(n => n.job?.status === 'running')} onClick={() => { remove(); setContext(null); }}><Trash2 size={15}/>删除所选</button>
           </> : contextNode ? <>
             <p className="studio-context-title">{contextNode.title}</p>
+            {videoActions}
             {editMenu}
             <button role="menuitem" disabled={!selectedHasEdges} onClick={() => showRelated(contextNode)}><Link2 size={15}/>查看引用节点</button>
             <button role="menuitem" onClick={focusEditor}><Maximize size={15}/>进入聚焦编辑视图<kbd aria-hidden="true">{/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'}+Shift+F</kbd></button>
@@ -2395,7 +2496,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
             }}><PencilLine size={15}/> 重命名</button>
             <button role="menuitem" onClick={() => { const node = { ...nextNode(contextNode, contextNode.kind, vertical), generator: contextNode.kind !== 'text' }; commit(d => ({ ...d, nodes: [...d.nodes, node] })); setSelected([node.id]); setContext(null); setPanel(node.kind !== 'text'); }}><Plus size={15}/> 克隆空节点</button>
             {contextNode.kind !== 'text' && <button role="menuitem" onClick={() => { setPanel(true); setContext(null); }}><Sparkles size={15}/> 打开创作面板</button>}
-            {contextNode.src && <><hr/><button role="menuitem" onClick={() => { setPreview(contextNode); setContext(null); }}><Maximize size={15}/> 预览素材</button><button role="menuitem" onClick={() => { void downloadNode(contextNode); setContext(null); }}><Download size={15}/> 下载素材</button></>}
+            {contextNode.src && <><hr/><button role="menuitem" onClick={() => { contextNode.kind === 'video' ? openVideo(contextNode) : setPreview(contextNode); setContext(null); }}><Maximize size={15}/> 预览素材</button><button role="menuitem" onClick={() => { void downloadNode(contextNode); setContext(null); }}><Download size={15}/> 下载素材</button></>}
             {!!contextNode.versions?.length && <button role="menuitem" onClick={() => { setNodeHistory(contextNode.id); setContext(null); }}><Layers3 size={15}/> 生成历史</button>}
             {doc.edges.some(e => e.from === contextNode.id || e.to === contextNode.id) && <button role="menuitem" onClick={() => { commit(d => ({ ...d, edges: d.edges.filter(e => e.from !== contextNode.id && e.to !== contextNode.id) })); setContext(null); }}><Link2 size={15}/> 断开连线</button>}
             <hr/><button role="menuitem" className="studio-context-danger" disabled={contextNode.job?.status === 'running'} onClick={() => { remove(); setContext(null); }}><Trash2 size={15}/> 删除节点</button>
@@ -2456,7 +2557,9 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
         update({...docRef.current,drafts:{...docRef.current.drafts,[intent.id]:{...draft,prompt:result.prompt,unboundReferences:result.unboundReferences,referenceBindings:bindings}}});
         return {...result,bindings,picked};
       }} onPickReferences={kind => openAssets(referenceIntent(kind))} onFocus={active ? () => focusActive() : undefined} onReorderReference={active ? (id, direction) => { const incoming = docRef.current.edges.filter(e => e.to === active.id); const index = incoming.findIndex(e => e.from === id); const next = index + direction; if (index < 0 || next < 0 || next >= incoming.length) return; [incoming[index], incoming[next]] = [incoming[next], incoming[index]]; commit(d => ({...d, edges:[...d.edges.filter(e => e.to !== active.id), ...incoming]})); } : undefined} importing={importing} onUploadReferences={kind => uploadReferences(kind)} onDropReferences={(kind, files) => uploadReferences(kind, files)} key={composerKey} draft={doc.drafts?.[active?.id || "general"]} onDraft={draft => { const key = active?.id || "general"; if (JSON.stringify(docRef.current.drafts?.[key]) !== JSON.stringify(draft)) update({ ...docRef.current, drafts: { ...docRef.current.drafts, [key]: draft } }); }} onRemoveReference={active && (active.generator || !active.src) ? id => { commit(d => ({ ...d, edges: d.edges.filter(e => !(e.from === id && e.to === active.id)) })); } : undefined} references={references} selected={active} busy={active?.job?.status === 'running'} onClose={closeComposer} onGenerate={options => void generate(options)} onConnect={() => { openLibrary(true); setNotice('选中一张图片即可作为参考；按 Shift 可选择多张。'); }} /></div>}
-        {notice && <div className="studio-toast" role="status"><span>{notice}</span><button onClick={() => setNotice('')} aria-label="关闭提示"><X size={15} /></button></div>}
+        {frameBusy && !preview ? <div className="studio-toast" role="status"><span>正在截取画面…</span>
+          <button onClick={() => capturing.current?.abort()} aria-label="取消截帧">取消</button></div>
+          : notice && <div className="studio-toast" role="status"><span>{notice}</span><button onClick={() => setNotice('')} aria-label="关闭提示"><X size={15} /></button></div>}
       </div>
 
     </div>
@@ -2470,6 +2573,12 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
     {projectMenu && <div className="studio-overlay" onClick={() => setProjectMenu(false)}><section className="studio-project-menu" role="dialog" aria-modal="true" aria-label="画布项目" onClick={e => e.stopPropagation()}><header><h2>我的创作空间</h2><button className="studio-icon" onClick={() => setProjectMenu(false)} aria-label="关闭项目列表"><X size={18} /></button></header><label className="studio-field">当前画布名称<input value={doc.title} maxLength={80} onChange={e => update({ ...docRef.current, title: e.target.value })} /></label><div className="studio-project-list">{projects.map(p => <button key={p.id} onClick={() => { onSwitch(p.id); setProjectMenu(false); }}><Layers3 size={18} /><span><strong>{p.title || '未命名画布'}</strong><small>{p.nodes.length} 个素材</small></span>{p.id === doc.id && <Check size={15} />}</button>)}</div><div className="studio-project-actions"><button onClick={() => onCreate(newDocument(`新画布 ${projects.length + 1}`))}><Plus size={16} /> 新建画布</button><button onClick={() => backupInput.current?.click()}><Upload size={16} /> 导入备份</button></div><p>{status}</p>{onImportGuest && <button className="studio-import-guest" onClick={() => void onImportGuest()}>导入此浏览器的访客作品</button>}<p>访客保存在此浏览器；登录后自动同步到账户。云端暂不可用时可继续编辑，导出备份可独立保存作品。</p></section></div>}
     {help && <CanvasShortcutHelp phone={phone} close={() => setHelp(false)}/>}
     {compare && <div className="studio-overlay" onClick={() => setCompare(null)}><section className="studio-compare" role="dialog" aria-modal="true" aria-label="版本对比" onClick={e => e.stopPropagation()}><header><h2>并排对比 · 保留每次探索</h2><button onClick={() => setCompare(null)} aria-label="关闭对比"><X size={20} /></button></header><div>{compare.map(n => <figure key={n.id}><img src={n.src} alt={n.title} /><figcaption><strong>{n.title}</strong><small>{[n.model, n.ratio, n.settings?.resolution].filter(Boolean).join(' · ') || '原始素材'}</small><p>{n.text || '未填写提示词'}</p><button onClick={() => { focusNode(n); setCompare(null); setPanel(true); }}>使用这个版本继续创作</button></figcaption></figure>)}</div></section></div>}
-    {preview && (preview.kind === 'image' ? <CanvasImagePreview key={preview.src} src={preview.src!} title={preview.title} onClose={() => setPreview(null)}/> : <div className="studio-overlay studio-preview" onClick={() => setPreview(null)} role="dialog" aria-modal="true" aria-label="素材预览"><button className="studio-preview-close" onClick={() => setPreview(null)} aria-label="关闭预览"><X size={24} /></button>{preview.kind === 'audio' ? <audio src={preview.src} controls autoPlay onClick={e => e.stopPropagation()} /> : <CachedVideo cacheUrl={preview.src!} src={playable(preview.src!)} showCacheBadge controls autoPlay onClick={e => e.stopPropagation()} />}<span>{preview.title}</span></div>)}
+    {preview?.kind === 'image' && <CanvasImagePreview key={preview.src} src={preview.src!} title={preview.title} onClose={closePreview}/>}
+    {preview?.kind === 'video' && <VideoFramePreview node={preview} busy={frameBusy} initialTime={previewTime}
+      error={frameError} onAction={(action,video) => void takeFrame(preview,action,video)} onClose={closePreview}/>}
+    {preview?.kind === 'audio' && <div className="studio-overlay studio-preview" onClick={closePreview} role="dialog" aria-modal="true" aria-label="素材预览">
+      <button className="studio-preview-close" aria-label="关闭预览"><X size={24}/></button>
+      <audio src={preview.src} controls autoPlay onClick={e => e.stopPropagation()}/><span>{preview.title}</span>
+    </div>}
   </main>;
 }
