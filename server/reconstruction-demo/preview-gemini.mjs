@@ -15,9 +15,9 @@ export function previewGemini({ baseUrl, key, model='gemini-auto', allowHttp=fal
       const parts=[{text:request.prompt}];
       for(const image of request.images || []) parts.push({inlineData:{mimeType:'image/jpeg',data:image.split(',')[1]}});
       if(request.video) parts.push({inlineData:{mimeType:'video/mp4',data:(await fs.readFile(request.video)).toString('base64')}});
-      const stream=editorialPhase(request.phase) && !request.video && !request.images?.length;
+      const stream=editorialPhase(request.phase) && !request.video;
       const body=JSON.stringify({contents:[{role:'user',parts}],generationConfig:{
-        temperature:0.15,responseMimeType:'application/json',maxOutputTokens:stream ? 8192 : 32768,
+        temperature:0.15,responseMimeType:'application/json',maxOutputTokens:request.phase?.startsWith("导演编排-") ? 16384 : stream ? 8192 : 32768,
       }});
       const url=stream ? new URL(endpoint.href.replace(/:generateContent$/,':streamGenerateContent?alt=sse')) : endpoint;
       mark();

@@ -657,7 +657,9 @@ router.use((req: AuthRequest, res, next) => {
   return authMiddleware(req, res, next);
 });
 
-installDelivery(router, '', store, wrap, assertProjectAccess);
+installDelivery(router, '', store, wrap, assertProjectAccess, {
+  worker, authorizeModel: (model:string, req:AuthRequest) => assertUserModelAccess(req.userId, model),
+});
 router.get('/analysis-configuration', wrap((_req, res) => res.json(settings.get())));
 router.get('/generation-models', wrap((req, res) => res.json(buildDynamicCatalog(req.userId ?? null))));
 
@@ -1081,7 +1083,7 @@ router.post('/projects/:id/:kind/:slot/confirm', wrap((req, res) => {
 
 router.get('/media/:id', wrap((req, res) => {
   const row = store.sql.prepare("SELECT * FROM tasks WHERE id=? AND status='completed'").get(req.params.id) as any;
-  if (!row || row.kind === 'analysis') throw store.error('素材尚未完成', 404);
+  if (!row || ['analysis','director'].includes(row.kind)) throw store.error('素材尚未完成', 404);
   assertProjectAccess(store.project(row.project), req);
   if (req.query.captions === '1' && row.kind === 'film') {
     return res.type('text/vtt').sendFile(path.join(store.root, row.project, 'captions.vtt'));

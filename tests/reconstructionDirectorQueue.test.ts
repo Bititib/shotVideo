@@ -1,0 +1,188 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import sharp from 'sharp';
+import { autoEnqueue, installDelivery, uploadOnce } from '../server/reconstruction-demo/delivery-api.mjs';
+import { createStore, directorSettings } from '../server/reconstruction-demo/store.mjs';
+import { createWorker } from '../server/reconstruction-demo/worker.mjs';
+import { assembleAnalysis, draftPart } from '../server/reconstruction-demo/story.mjs';
+
+const model = 'gemini-test';
+const requestKey = 'director-request-0001';
+const body = { version:1, analysisModel:model, requestKey };
+const noop = () => {};
+let dir:string, id:string, db:any, doc:any, dataUrl:string, director:any;
+
+beforeEach(async () => {
+  dir = await fs.mkdtemp(path.join(os.tmpdir(),'recon-director-'));
+  db = createStore(dir);
+  db.configureModels(() => ({text:[{id:model, name:'Gemini', real:true}]}));
+  id = db.create('director test','',{userId:72});
+  const m = { duration:12,count:12,tick:1,pts:Array.from({length:13},(_,i)=>i),audio:true,candidates:[] };
+  const analysis = assembleAnalysis(m,[{range:{start:0,end:12},data:{
+    shots:[{start:0,end:6,title:'出门',action:'推门'},{start:6,end:12,title:'上车',action:'打开车门'}],
+    utterances:[{start:1,end:3,text:'Are you ready?',speaker:'司机'}],
+  }}],{lines:[]});
+  const settings = {limit:60,aspectRatio:'9:16'};
+  const parts = [1,2].map(n => ({
+    ...draftPart(analysis,{first:n,last:n},6,settings),check:{frames:6},errors:[],locked:n===2,
+  }));
+  doc = {...analysis,settings,parts,version:1,stages:[],audit:{},mode:'website'};
+  db.sql.prepare('INSERT INTO delivery_versions(project,version,body) VALUES(?,1,?)').run(id,JSON.stringify(doc));
+  db.sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify({...analysis,delivery:true}),id);
+  const jpeg = await sharp({create:{width:8,height:8,channels:3,background:'white'}}).jpeg().toBuffer();
+  dataUrl = 'data:image/jpeg;base64,' + jpeg.toString('base64');
+  director = {brief:'人物穿深色外套',bindings:'@图1 表示司机',images:[{tag:'@图1',description:'司机的衣着',dataUrl}]};
+});
+afterEach(async()=>{
+  db.sql.close();
+  await fs.rm(dir,{recursive:true,force:true});
+});
+
+describe('director task queue',()=>{
+  it('recovers a queued rewrite using existing shots and dialogue, preserving locked parts, old versions and private images',async()=>{
+    const authorize = vi.fn();
+    const submitted = db.enqueueDirector(id,{...body,director},authorize);
+    expect(submitted).toMatchObject({status:'queued',version:1,modelId:model});
+    expect(authorize).toHaveBeenCalledWith(model);
+    expect(db.enqueueDirector(id,{...body,director},authorize)).toEqual(submitted);
+    expect(()=>db.enqueueDirector(id,{...body,requestKey:'director-request-0002'},authorize)).toThrow(/正在处理/);
+    expect(JSON.stringify([submitted,db.project(id)])).not.toContain(dataUrl);
+    db.sql.prepare("UPDATE tasks SET status='running' WHERE id=?").run(submitted.id);
+    const requestModel = vi.fn(async (ctx:any, request:any, mark:()=>void)=>{
+      expect(ctx.input).toMatchObject({automatic:true,mode:'website-text',modelId:model,real:true,pipeline:4});
+      expect(ctx.state.userId).toBe(72);
+      expect(request.phase).toBe('导演编排-01-01');
+      expect(request.video).toBeUndefined();
+      expect(request.images).toContain(dataUrl);
+      expect(request.prompt).not.toContain(dataUrl);
+      const data = JSON.parse(request.prompt.split('\n输入数据\n').pop());
+      expect(data.dialogue[0].text).toBe('Are you ready?');
+      expect(data.brief).toBe(director.brief);
+      expect(data.batch).toMatchObject([{id:'01',start:0,end:6}]);
+      mark();
+      return JSON.stringify({
+        visual:'车站清晨，窗外的冷光穿过玻璃门，在地面投下长影。',continuity:'玻璃门停在门框右侧，司机的目光投向车内。',
+        shots:[{id:'01',description:'50mm 平视中景，司机在画面左侧，缓慢向前推轨，将焦点从右手转到眼睛。玻璃门向外开启时，门框从前景右侧滑出，车身在背景显现，保持原有的视线方向。',
+          sound:'门轴转动，随着门打开，街道车声渐响。',beats:[
+            {end:2,action:'司机右手贴住门把，视线越过门框。'},
+            {end:4,action:'右手推开玻璃门，头转向车身。'},
+            {end:6,action:'手掌松开门把，停在门外。'},
+          ]}],
+      });
+    });
+    const worker = createWorker(db,{requestModel});
+    try { worker.start(); await worker.idle(); }
+    finally { worker.stop(); }
+    expect(db.directorStatus(id)).toMatchObject({status:'completed',id:submitted.id});
+    expect(requestModel).toHaveBeenCalledTimes(1);
+    const versions = db.sql.prepare('SELECT body FROM delivery_versions WHERE project=? ORDER BY version').all(id)
+      .map((row:any)=>JSON.parse(row.body));
+    expect(versions).toHaveLength(2);
+    expect(versions[0]).toEqual(doc);
+    expect(versions[1].parts[1]).toEqual(versions[0].parts[1]);
+    expect(versions[1].parts[0].text).toContain('50mm');
+    expect(versions[1].parts[0].text).toContain('Are you ready?');
+    expect(versions[1].parts[0].errors).toEqual([]);
+    expect(JSON.stringify([versions,db.directorStatus(id),db.project(id)])).not.toContain(dataUrl);
+    expect(db.enqueueDirector(id,body,authorize).id).toBe(submitted.id);
+  });
+
+  it('checks project and model access, revision, locking and edit exclusion before a paid submission',async()=>{
+    const handlers = new Map<string,Function>();
+    const router = {get:noop,post:(route:string,fn:Function)=>handlers.set(route,fn)};
+    const worker = {tick:vi.fn(async()=>{})};
+    const authorize = (project:any,req:any)=>{if(req.userId!==project.userId)throw Error('forbidden');};
+    const authorizeModel = vi.fn().mockImplementationOnce(()=>{throw Error('denied');});
+    installDelivery(router,'',db,(fn:Function)=>fn,authorize,{worker,authorizeModel});
+    const post = handlers.get('/projects/:id/delivery/director')!;
+    const request = {params:{id},userId:72,body};
+    const res = {json:vi.fn()};
+    expect(()=>post({...request,userId:3},res)).toThrow(/forbidden/);
+    expect(()=>post(request,res)).toThrow(/denied/);
+    expect(()=>db.enqueueDirector(id,{...body,index:1},noop)).toThrow(/锁定/);
+    expect(()=>db.enqueueDirector(id,{...body,version:0},noop)).toThrow(/版本/);
+    expect(()=>db.enqueueDirector(id,{...body,index:null},noop)).toThrow(/不存在/);
+    expect(()=>db.enqueueDirector(id,{...body,analysisModel:'mock-local'},noop)).toThrow(/模型/);
+    expect(()=>db.enqueueBatch(id,'director','main',body)).toThrow();
+    expect(db.directorStatus(id).status).toBe('idle');
+    expect(worker.tick).not.toHaveBeenCalled();
+    post(request,res);
+    expect(worker.tick).toHaveBeenCalledTimes(1);
+    await expect(handlers.get('/projects/:id/delivery')!(request,res)).rejects.toThrow(/正在生成/);
+  });
+
+  it('resumes failed work only with original input and blocks unknown receipts on restart',async()=>{
+    const original = db.enqueueDirector(id,{...body,index:0,director},noop);
+    db.sql.prepare("UPDATE tasks SET status='failed' WHERE id=?").run(original.id);
+    const denied = ()=>{throw Error('denied');};
+    expect(()=>db.enqueueDirector(id,{resume:original.id},denied)).toThrow(/denied/);
+    expect(db.enqueueDirector(id,{resume:original.id,director:{}},noop).id).toBe(original.id);
+    expect(JSON.parse(db.latest(id,'director','main').input).director).toEqual(director);
+    db.sql.prepare("UPDATE tasks SET status='running' WHERE id=?").run(original.id);
+    db.sql.prepare("INSERT INTO precision_steps(task,phase,status) VALUES (?,'导演编排-01-01','sending')").run(original.id);
+    const requestModel = vi.fn();
+    const worker = createWorker(db,{requestModel});
+    try { worker.start(); await worker.idle(); }
+    finally { worker.stop(); }
+    expect(db.directorStatus(id)).toMatchObject({status:'needs_review',progressPercent:null,progressMessage:'模型请求待核实，已暂停'});
+    expect(requestModel).not.toHaveBeenCalled();
+    expect(()=>db.enqueueDirector(id,{resume:original.id},noop)).toThrow();
+    expect(()=>db.enqueueDirector(id,{...body,requestKey:'director-request-0002'},noop)).toThrow(/禁止重复/);
+  });
+
+  it.each([
+    {rejected:true,status:'result_error',step:'rejected'},
+    {rejected:false,status:'needs_review',step:'sending'},
+  ])('keeps $status distinct and never resubmits a sent batch',async({rejected,status,step})=>{
+    const pending = db.enqueueDirector(id,{...body,index:0,director},noop);
+    const requestModel = vi.fn(async (_ctx:any,_request:any,mark:()=>void)=>{
+      mark();
+      throw Object.assign(Error((rejected?'unsupported input ':'timeout ')+dataUrl),{confirmedRejection:rejected,httpStatus:422});
+    });
+    const worker = createWorker(db,{requestModel});
+    try { await worker.tick(); await worker.idle(); }
+    finally { worker.stop(); }
+    const result = db.directorStatus(id);
+    expect(result.status).toBe(status);
+    expect(result.error).toContain(rejected?'422':'timeout');
+    expect(result.error).not.toContain('data:image/');
+    expect(db.sql.prepare('SELECT status FROM precision_steps WHERE task=?').get(pending.id).status).toBe(step);
+    expect(db.enqueueDirector(id,body,noop).id).toBe(pending.id);
+    expect(()=>db.enqueueDirector(id,{...body,requestKey:'director-request-0002'},noop)).toThrow(/禁止重复/);
+    expect(requestModel).toHaveBeenCalledTimes(1);
+  });
+
+  it('validates image settings before project creation and supports split fields without returning references',async()=>{
+    expect(()=>directorSettings({...director,images:[...director.images,...director.images]})).toThrow(/唯一/);
+    expect(()=>directorSettings({...director,images:[{...director.images[0],dataUrl:'https://example.invalid/a.jpg'}]})).toThrow(/JPEG/);
+    expect(()=>directorSettings({...director,brief:'a'.repeat(12001)})).toThrow(/过长/);
+    const encoded = JSON.stringify(director);
+    const fields = {automatic:'true',operationId:requestKey,analysisModel:model,director0:encoded.slice(0,80),director1:encoded.slice(80)};
+    const create = vi.fn(async()=>{
+      const nextId = db.create('upload');
+      await fs.writeFile(path.join(dir,nextId,'source.mp4'),'sample');
+      const quote = db.prepare(nextId,'analysis','main',{automatic:true,analysisModel:model,director});
+      expect(quote.director).toBeUndefined();
+      return autoEnqueue(db,{tick:async()=>{}},db.project(nextId),fields,noop);
+    });
+    await expect(uploadOnce(db,0,{...fields,director1:''},create)).rejects.toThrow(/不完整/);
+    expect(create).not.toHaveBeenCalled();
+    const project = await uploadOnce(db,0,fields,create);
+    expect(JSON.stringify(project)).not.toContain(dataUrl);
+    expect(JSON.parse(db.latest(project.id,'analysis','main').input)).toMatchObject({pipeline:4,director});
+  });
+
+  it('keeps the original pipeline when resuming a previously interrupted analysis',async()=>{
+    const project = db.create('older upload');
+    await fs.writeFile(path.join(dir,project,'source.mp4'),'sample');
+    const old = {automatic:true,pipeline:3,mode:'website-text',modelId:model,real:true,goal:30,limit:60,language:'auto'};
+    db.sql.prepare("INSERT INTO tasks(id,project,kind,slot,status,request_key,input) VALUES ('old',?,'analysis','main','failed','legacy-upload',?)")
+      .run(project,JSON.stringify(old));
+    const retry = {automatic:true,analysisModel:model,requestKey};
+    expect(()=>db.enqueue(project,'analysis','main',{...retry,director})).toThrow(/沿用原分析设置/);
+    expect(db.enqueue(project,'analysis','main',retry)).toBe('old');
+    expect(JSON.parse(db.latest(project,'analysis','main').input)).toEqual(old);
+  });
+});

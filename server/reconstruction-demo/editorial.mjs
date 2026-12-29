@@ -108,7 +108,7 @@ export async function segmentStory(a,settings,ask,update=()=>{}) {
   return suggested;
 }
 
-const directorPrompt='你是分镜导演。只精修输入镜头的中文视频生成提示词，输出 JSON {"visual":"本段构图、光线和角色造型","shots":[{"id":"原镜号","description":"单镜导演描述"}],"continuity":"声音衔接和动作末态"}。每行是镜号、可用秒数、场景景别、动作、末态、说话人。逐行同序输出，镜号保留前导零。每镜约40到70字，结合动作难度描述景别、焦点、运镜、表情、视线、道具接触与末态，短镜只做一个动作。遵守已有描述与角色名，无画面证据就注明待核。禁止重复写对白、时间码、标签、引号、字幕、额外情节及医学或营销主张。';
+const directorPrompt='你是分镜导演。只精修输入镜头的中文视频生成提示词，输出 JSON {"visual":"本段构图、光线和角色造型","shots":[{"id":"原镜号","description":"单镜导演描述"}],"continuity":"声音衔接和动作末态"}。每行是镜号、可用秒数、场景景别、动作、末态、说话人。逐行同序输出，镜号保留前导零。按镜内动作节拍展开，不限字数，结合动作难度描述景别、焦点、运镜、表情、视线、道具接触与末态，短镜只做一个动作。遵守已有描述与角色名，无画面证据就注明待核。禁止重复写对白、时间码、标签、引号、字幕、额外情节及医学或营销主张。';
 const directorText=v=>clean(v).replace(/[“”]/g,'').replace(/\s+/g,' ').trim();
 
 // A stopped stream may contain a verified prefix of complete shot objects.

@@ -38,13 +38,14 @@ export async function createDemo({ directory, port, frontend = true, analysisTra
     res.setHeader('Cache-Control', 'no-store');
     next();
   });
+  app.use('/demo/projects/:id/delivery/director', express.json({ limit: '8mb' }));
   app.use(express.json({ limit: '1mb' }));
   const upload = multer({ dest: directory, limits: { fileSize: 150 * 1024 * 1024, files: 1 } });
   const wrap = handler => (req, res, next) => Promise.resolve().then(() => handler(req, res)).catch(next);
   app.get('/demo/health', (req, res) => res.json({ ok: true, mode: previewAnalysis || settings.get().selected.mode === 'real' ? 'third-party-analysis' : 'local-simulation',
     externalCalls: store.sql.prepare('SELECT count(*) AS count FROM analysis_attempts').get().count +
       store.sql.prepare('SELECT count(*) AS count FROM precision_steps').get().count }));
-  installDelivery(app, '/demo', store, wrap);
+  installDelivery(app, '/demo', store, wrap, undefined, {worker, authorizeModel:authorizePreview});
   app.get('/demo/analysis-configuration', wrap((req, res) => res.json(settings.get())));
   app.get('/app/video-reconstruction/settings', (_req,res) => res.redirect(303,'/app/video-reconstruction'));
   app.get('/demo/styles', (req, res) => res.json(styles));
@@ -166,7 +167,7 @@ export async function createDemo({ directory, port, frontend = true, analysisTra
   }));
   app.get('/demo/media/:id', wrap((req, res) => {
     const row = store.sql.prepare("SELECT * FROM tasks WHERE id=? AND status='completed'").get(req.params.id);
-    if (!row || row.kind === 'analysis') throw store.error('素材尚未完成', 404);
+    if (!row || ['analysis','director'].includes(row.kind)) throw store.error('素材尚未完成', 404);
     if (req.query.captions === '1' && row.kind === 'film') return res.type('text/vtt').sendFile(path.join(directory, row.project, 'captions.vtt'));
     const file = taskFile(store, row);
     if (req.query.download === '1') res.attachment(row.kind === 'film' ? '雨夜来信-模拟成片.mp4' : path.basename(file));

@@ -1,6 +1,6 @@
-// Text-only editorial phases. Keep the media transport unchanged.
+// Director requests can carry JPEG references, never the source video.
 export function editorialPhase(phase) {
-  return /^(人物归一|剧情窗口|段落衔接|对白核对|场记终审|导演精修)-\d+(?:-\d+)?$/.test(phase);
+  return /^(人物归一|剧情窗口|段落衔接|对白核对|场记终审|导演精修|导演编排)-\d+(?:-\d+)?$/.test(phase);
 }
 
 // The fetch deadline covers connection, headers and body. During generation

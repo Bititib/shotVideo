@@ -108,13 +108,24 @@ describe('single source video pipeline',()=>{
         return JSON.stringify({characters:[{id:'A',name:'路人',kind:'person'}],
           shots:data.grid.map((s:any)=>({n:s.n,title:'测试',action:'走动',characters:['A']})),speechStatus:'no_speech'});
       }
+      if(r.phase.startsWith('导演编排-')){
+        if(outcome==='director-timeout')throw Error('timeout');
+        expect(data.brief).toBe('保留原来的方向与节奏');
+        expect(data.batch.length).toBeGreaterThan(0);
+        return JSON.stringify({visual:'晨光斜射入车站，地面还留着雨水',continuity:'脚尖停在右侧石阶前',
+          shots:data.batch.map(({id,start,end}:any)=>({
+            id,description:'50mm 平视，人物位于画面右侧，镜头缓缓向前推进，前景的雨伞滑出画面，焦点从伞尖移到人物脸上。人物原地走动，晃动的衣摆落下后，剪到下一镜。',sound:'风吹过身侧的布料',
+            beats:['抬起右脚','目光转向右前方','鞋底轻轻落地'].map((action,i)=>({
+              end:i===2?end:Number((start+(end-start)*(i+1)/3).toFixed(3)),action,
+            })),
+          }))});
+      }
       expect(r.images).toBeUndefined();
       if(r.phase==='人物归一-01'){
         expect(data.rows[0][1]).toBe('路人');
         return JSON.stringify({identities:[{ids:['role_1'],name:'行人',evidence:'两镜同装束'}]});
       }
       if(r.phase.startsWith('段落衔接') && outcome==='story-timeout')throw Error('timeout');
-      if(r.phase.startsWith('导演精修') && outcome==='director-timeout')throw Error('timeout');
       if(r.phase.startsWith('段落衔接')){
         expect(data.events.length).toBeGreaterThan(1);
         return JSON.stringify({summary:'人物走动',parts:[{through:data.events.length,title:'动作',cutReason:'结束'}]});
@@ -123,7 +134,8 @@ describe('single source video pipeline',()=>{
     });
     const worker=createWorker(db,{requestModel:send});
     try {
-      const body={operationId:'single-upload-test-0001',automatic:'true',analysisModel:'gemini-auto'};
+      const body={operationId:'single-upload-test-0001',automatic:'true',analysisModel:'gemini-auto',
+        director:JSON.stringify({brief:'保留原来的方向与节奏'})};
       const create=vi.fn(async()=>{
         const id=db.create('sample');
         await ffmpeg(['-f','lavfi','-i','color=blue:s=96x64:r=5:d=33','-f','lavfi','-i','anullsrc=r=16000:cl=mono',
@@ -134,13 +146,18 @@ describe('single source video pipeline',()=>{
       expect(a.id).toEqual(b.id);expect(create).toHaveBeenCalledTimes(1);
       await worker.idle();
       const project=db.project(a.id);
+      expect(project.analysis.input.pipeline).toBe(4);
+      expect(project.analysis.input.director).toBeUndefined();
       expect(project.analysis.status).toBe(outcome==='ok'?'completed':outcome==='invalid'?'result_error':'needs_review');
       if(outcome==='ok'){
         expect(send.mock.calls.filter(c=>c[1].video)).toHaveLength(2);
-        expect(send.mock.calls).toHaveLength(5);
         expect(project.plan.characters[0].name).toBe('行人');
         expect(project.plan.continuity).toBe('人物走动');
         const delivered=JSON.parse(db.sql.prepare('SELECT body FROM delivery_versions WHERE project=?').get(a.id).body);
+        const batches=delivered.parts.reduce((sum:number,p:any)=>sum+p.writing.batches,0);
+        expect(send.mock.calls.filter(c=>c[1].phase.startsWith('导演编排-'))).toHaveLength(batches);
+        expect(send.mock.calls).toHaveLength(4+batches);
+        expect(delivered.parts.flatMap((p:any)=>p.writing.geminiIds)).toEqual(delivered.shots.map((s:any)=>s.id));
         expect(delivered.parts[0].text).toContain('原地走动');
         expect(delivered.parts[0].method).toBe('剧情模型');
         expect(project.plan.shots.at(-1).end).toBe(33);

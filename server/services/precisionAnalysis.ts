@@ -35,11 +35,11 @@ export async function requestPrecisionAnalysis(
     return withGeminiKeyFailover({modelId:upstreamModel,apiKey:channel.apiKey}, async ({baseUrl,apiKey}) => {
       const base = (baseUrl || channel.baseUrl).replace(/\/+$/, '').replace(/\/v1beta$/i,'');
       // Only use streaming on explicitly configured, compatible Gemini origins.
-      const stream=editorialPhase(request.phase) && !request.video && !images.length &&
+      const stream=editorialPhase(request.phase) && !request.video &&
         (process.env.RECON_GEMINI_STREAM_ORIGINS || '').split(',').map(s=>s.trim()).includes(new URL(base).origin);
       const url = base+'/v1beta/models/'+encodeURIComponent(upstreamModel)+(stream?':streamGenerateContent?alt=sse':':generateContent');
       const body = JSON.stringify({contents:[{role:'user',parts}],generationConfig:{
-        temperature:0.15,responseMimeType:'application/json',maxOutputTokens:editorialPhase(request.phase) ? 8192 : 32768,
+        temperature:0.15,responseMimeType:'application/json',maxOutputTokens:request.phase.startsWith("导演编排-") ? 16384 : editorialPhase(request.phase) ? 8192 : 32768,
       }});
       markSending();
       const res = await fetch(url,{method:'POST',redirect:'error',body,headers:{

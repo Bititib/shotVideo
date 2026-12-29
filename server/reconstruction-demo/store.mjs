@@ -5,6 +5,46 @@ import path from 'node:path';
 import { styles, generationModels, cameraMovements, aspectRatios, audioModes } from './fixtures.mjs';
 import { parsePlainScriptToPlan } from './script-parser.mjs';
 
+// Reference pixels are private queue input. Only the allowlisted text settings
+// can be carried over to a delivery, never a client-provided URL or extra keys.
+export function directorSettings(value = {}) {
+  const invalid = message => { throw Object.assign(new Error(message), { status: 422 }); };
+  function field(text = '', limit) {
+    if (typeof text !== 'string' || text.length > limit || /data:image\//i.test(text)) invalid('导演设置内容无效或过长');
+    return text.trim();
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) invalid('导演设置格式无效');
+  const { brief, images = [] } = value;
+  const bindings = field(value.bindings, 12000);
+  if (bindings.includes('@视频')) invalid('参考图绑定不能引用视频标签');
+  if (!Array.isArray(images) || images.length > 8) invalid('最多添加 8 张参考图');
+  const tags = new Set();
+  return {
+    brief: field(brief, 12000), bindings,
+    ...(['compose','supplement'].includes(value.strategy)?{strategy:value.strategy}:{}),
+    images: images.map(image => {
+      const tag = field(image?.tag, 32);
+      if (!/^@[\p{Script=Han}a-zA-Z0-9_-]+$/u.test(tag) || tag.startsWith('@视频') || tags.has(tag)) {
+        invalid('参考图标签需唯一，以 @ 开头，仅含中文、字母、数字、下划线或短横线，不能使用视频标签');
+      }
+      tags.add(tag);
+      const { dataUrl } = image;
+      const prefix = 'data:image/jpeg;base64,';
+      if (typeof dataUrl !== 'string' || dataUrl.length > 850000 || !dataUrl.startsWith(prefix + '/9j/')) {
+        invalid('参考图仅支持压缩后的 JPEG，单张编码长度不得超过 850000');
+      }
+      const encoded = dataUrl.slice(prefix.length);
+      const bytes = Buffer.from(encoded, 'base64');
+      if (bytes.length < 16 || bytes.readUInt16BE(bytes.length - 2) !== 0xffd9 || bytes.toString('base64') !== encoded) {
+        invalid('参考图 JPEG 数据不完整，请重新选择');
+      }
+      const description = field(image.description, 1000);
+      if (!description || description.includes('@视频')) invalid('请填写不含视频标签的参考图用途');
+      return { tag, description, dataUrl };
+    }),
+  };
+}
+
 function snapDurationToAllowed(rawSeconds, allowedSeconds) {
   const list = Array.isArray(allowedSeconds)
     ? [...new Set(allowedSeconds.map(Number).filter(n => Number.isFinite(n) && n > 0))].sort((a, b) => a - b)
@@ -145,13 +185,16 @@ export function createStore(root, { presentTask } = {}) {
     const row = sql.prepare('SELECT * FROM projects WHERE id=?').get(id);
     if (!row) throw error('项目不存在', 404);
     const plan = row.plan ? JSON.parse(row.plan) : null;
-    const tasks = sql.prepare('SELECT * FROM tasks WHERE project=? ORDER BY rowid').all(id);
+    const tasks = sql.prepare("SELECT id,kind,slot,status,confirmed,error,created," +
+      "CASE kind WHEN 'director' THEN NULL WHEN 'analysis' THEN json_remove(input,'$.director') ELSE input END AS input " +
+      "FROM tasks WHERE project=? ORDER BY rowid").all(id);
     const assets = { role: {}, frame: {}, video: {} };
     const versions = { role: {}, frame: {}, video: {} };
     let analysis = null;
     let film = null;
     let hasPaidTask = false;
     for (const task of tasks) {
+      if (task.kind === 'director') { hasPaidTask = true; continue; }
       const input = JSON.parse(task.input);
       const item = { id: task.id, status: task.status, confirmed: Boolean(task.confirmed), error: task.error,
         file: task.status === 'completed' ? '/demo/media/' + task.id : null, input, cost: input.mode === 'real' || input.real ? null : 0,
@@ -203,6 +246,7 @@ export function createStore(root, { presentTask } = {}) {
     };
   }
   function prepare(id, kind, slot, body) {
+    if (kind === 'director') throw error('请从分段交付发起导演稿任务', 422);
     if (['analysis','film'].includes(kind) && slot !== 'main') throw error('分析与成片只能使用项目主任务', 422);
     const state = project(id);
     if (['role','frame','video'].includes(kind) && ['needs_review','result_error'].includes(latest(id, kind, slot)?.status)) {
@@ -235,7 +279,7 @@ export function createStore(root, { presentTask } = {}) {
         const matched = textCatalog.find(item => item.id === requestedModel && item.real);
         if (!matched) throw error(`所选文本模型「${requestedModel}」不可用，请刷新后重新选择`, 422);
         return {
-          ...delivery, ...(automatic ? {pipeline:3} : {}), mode: 'website-text',
+          ...delivery, ...(automatic ? { pipeline: 4, director: directorSettings(body.director) } : {}), mode: 'website-text',
           modelId: matched.id,
           model: matched.name || matched.id,
           real: true,
@@ -316,6 +360,7 @@ export function createStore(root, { presentTask } = {}) {
   // Returns every task id created (or already created) for this logical request. One request may produce
   // several candidates; each candidate stores its own request key so a retried request never duplicates work.
   function enqueueBatch(id, kind, slot, body) {
+    if (kind === 'director') throw error('请从分段交付发起导演稿任务', 422);
     if (['analysis','film'].includes(kind) && slot !== 'main') throw error('分析与成片只能使用项目主任务', 422);
     return sql.transaction(() => {
       project(id);
@@ -343,7 +388,8 @@ export function createStore(root, { presentTask } = {}) {
       const input = prepare(id, kind, slot, body);
       if (input.automatic && previous?.status === 'failed' && JSON.parse(previous.input).automatic) {
         const old = JSON.parse(previous.input);
-        if (old.modelId !== input.modelId || old.goal !== input.goal || old.limit !== input.limit || old.language !== input.language) {
+        if (old.modelId !== input.modelId || old.goal !== input.goal || old.limit !== input.limit || old.language !== input.language ||
+            (body.director !== undefined && JSON.stringify(old.director) !== JSON.stringify(input.director))) {
           throw error('恢复任务必须沿用原分析设置，避免重新扣费',409);
         }
         sql.prepare("UPDATE tasks SET status='queued',error=NULL WHERE id=?").run(previous.id);
@@ -364,8 +410,78 @@ export function createStore(root, { presentTask } = {}) {
   function enqueue(id, kind, slot, body) {
     return enqueueBatch(id, kind, slot, body)[0];
   }
+  function directorStatus(id, taskId) {
+    const row = sql.prepare("SELECT id,status,error,json_remove(input,'$.director') AS input " +
+      "FROM tasks WHERE project=? AND kind='director' AND (? IS NULL OR id=?) ORDER BY rowid DESC LIMIT 1")
+      .get(id, taskId ?? null, taskId ?? null);
+    if (!row) return { status: 'idle' };
+    row.input = JSON.parse(row.input);
+    presentTask?.(row);
+    const { version, index, modelId, progressMessage, progressPercent } = row.input;
+    return { id:row.id, status:row.status, error:row.error, version, index, modelId, progressMessage, progressPercent };
+  }
+  function directorBusy(id) {
+    return slotInFlight(id, 'director', 'main').length > 0;
+  }
+  function enqueueDirector(id, body, authorizeModel) {
+    if (!body || typeof body !== 'object') throw error('请填写导演稿设置', 422);
+    if (!authorizeModel) throw error('本地预览没有接入付费渠道', 422);
+    return sql.transaction(() => {
+      const resume = body.resume !== undefined;
+      const previous = latest(id, 'director', 'main');
+      if (resume) {
+        if (!previous || previous.id !== body.resume || previous.status !== 'failed') {
+          throw error('只能继续最近一次可恢复的导演稿任务');
+        }
+      } else {
+        if (typeof body.requestKey !== 'string' || !/^[\w-]{16,90}$/.test(body.requestKey)) throw error('缺少有效的操作编号', 422);
+        const existing = sql.prepare('SELECT kind,id FROM tasks WHERE project=? AND request_key=?').get(id, body.requestKey);
+        if (existing) {
+          if (existing.kind !== 'director') throw error('操作编号已用于其他素材');
+          return directorStatus(id, existing.id);
+        }
+      }
+      if (directorBusy(id) || slotInFlight(id, 'analysis', 'main').length) throw error('正在处理本项目，请完成后再提交');
+      if (sql.prepare("SELECT 1 FROM tasks t WHERE t.project=? AND t.kind IN ('analysis','director') " +
+          "AND (t.status IN ('needs_review','result_error') OR EXISTS " +
+          "(SELECT 1 FROM precision_steps s WHERE s.task=t.id AND s.status='sending')) LIMIT 1").get(id)) {
+        throw error('此前的模型请求需核对原回执，禁止重复提交');
+      }
+      const old = resume ? JSON.parse(previous.input) : null;
+      const { version, index } = old || body;
+      const current = sql.prepare('SELECT version,body FROM delivery_versions WHERE project=? ORDER BY version DESC LIMIT 1').get(id);
+      if (!current || current.version !== version) throw error('交付版本已变化，请重新载入后再提交');
+      const { parts } = JSON.parse(current.body);
+      if (!parts?.length || (index !== undefined && (!Number.isSafeInteger(index) || !parts[index]))) {
+        throw error('所选分段不存在', 422);
+      }
+      if ((index === undefined ? parts : [parts[index]]).every(p => p.locked)) throw error('所选分段已锁定，请先解锁');
+      const modelId = old?.modelId || (typeof body.analysisModel === 'string' && body.analysisModel.trim());
+      const model = activeCatalog().text?.find(item => item.id === modelId && item.real);
+      if (!model) throw error('请选择可用的分析模型', 422);
+      authorizeModel(modelId);
+      const taskId = resume ? previous.id : crypto.randomUUID();
+      if (resume) {
+        // Reuse the original immutable settings and precision_steps for billing and recovery.
+        sql.prepare("UPDATE tasks SET status='queued',error=NULL,input=json_remove(input,'$.progressMessage','$.progressPercent') WHERE id=?").run(taskId);
+      } else {
+        const input = {
+          automatic: true, pipeline: 4, mode: 'website-text', modelId, model: model.name || modelId, real: true,
+          version, index, director: directorSettings(body.director),
+        };
+        sql.prepare("INSERT INTO tasks(id,project,kind,slot,status,request_key,input) VALUES (?,?,'director','main','queued',?,?)")
+          .run(taskId, id, body.requestKey, JSON.stringify(input));
+      }
+      return directorStatus(id, taskId);
+    }).immediate();
+  }
   return {
-    sql, root, project, latest, prepare, enqueue, enqueueBatch, error,
+    sql, root, project, latest, enqueue, enqueueBatch, error, enqueueDirector, directorStatus, directorBusy,
+    prepare(...args) {
+      const input = prepare(...args);
+      delete input.director;
+      return input;
+    },
     configureAnalysis(provider) { analysisProvider = provider; },
     configureModels(provider) { modelProvider = provider; },
     create(name, preset = '', options = {}) {
@@ -714,7 +830,7 @@ export function createStore(root, { presentTask } = {}) {
       return sql.transaction(() => {
         const state = project(id);
         if (!styles.some(option => option.id === style)) throw error('请选择可用风格', 422);
-        if (state.style !== style && sql.prepare("SELECT 1 FROM tasks WHERE project=? AND kind!='analysis' AND status!='failed'").get(id)) {
+        if (state.style !== style && sql.prepare("SELECT 1 FROM tasks WHERE project=? AND kind NOT IN ('analysis','director') AND status!='failed'").get(id)) {
           throw error('当前风格已有生成素材，请新建项目切换风格');
         }
         sql.prepare('UPDATE projects SET style=? WHERE id=?').run(style, id);

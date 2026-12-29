@@ -2108,7 +2108,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
 
                 {scriptViewMode === 'delivery' ? (
                   hasAuto && !manualDelivery ? <React.Fragment key={project.id}>
-                    <AutoDelivery id={project.id} api={api}/>
+                    <AutoDelivery id={project.id} api={api} models={modelCatalog?.text || []}/>
                   </React.Fragment> : scriptDraft.projectId === project.id && <React.Fragment key={project.id}>
                     <Delivery
                       projectId={project.id}

@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
-import { runAutomatic } from './automatic.mjs';
+import { runAutomatic, runDirectorRewrite } from './automatic.mjs';
 import { styles, mockAnalysis } from './fixtures.mjs';
 import { animateFrame, assemble, ffmpeg, fixtureFrame } from './media.mjs';
 import { analyzeGemini, redact } from './gemini-analysis.mjs';
@@ -38,7 +38,9 @@ export function createWorker(store, { settings, analysisTransport, externalExecu
     const temp = output.replace(/\.(png|mp4)$/, '.part.$1');
     const state = store.project(task.project);
     try {
-      if (task.kind === 'analysis' && input.automatic) {
+      if (task.kind === 'director') {
+        await runDirectorRewrite({ task,input,state,store,directory },requestModel);
+      } else if (task.kind === 'analysis' && input.automatic) {
         await runAutomatic({ task,input,state,store,directory },requestModel);
       } else if (externalExecutor && await externalExecutor({ task, input, state, directory, output, temp, store })) {
         // Handled by real website channel executor
@@ -87,7 +89,7 @@ export function createWorker(store, { settings, analysisTransport, externalExecu
           sourceFile: path.join(directory, 'source.mp4'),
         });
       }
-      if (task.kind !== 'analysis') await fs.rename(temp, output);
+      if (!['analysis','director'].includes(task.kind)) await fs.rename(temp, output);
       store.sql.prepare("UPDATE tasks SET status='completed',error=NULL WHERE id=?").run(task.id);
     } catch (error) {
       const sent = store.sql.prepare('SELECT phase FROM analysis_attempts WHERE task_id=?').get(task.id);
@@ -97,7 +99,8 @@ export function createWorker(store, { settings, analysisTransport, externalExecu
         ? (sent.phase === 'sending' ? 'needs_review' : 'result_error')
         : interrupted ? 'needs_review' : 'failed');
       const message = input.automatic && /Command failed|ENOENT|[A-Z]:\\/i.test(error.message)
-        ? '媒体读取或转码失败，检查 FFmpeg、原片和存储空间' : redact(error.message);
+        ? '媒体读取或转码失败，检查 FFmpeg、原片和存储空间'
+        : redact(String(error.message || error).replace(/data:image\/\S*/gi,'[参考图已隐藏]'));
       store.sql.prepare("UPDATE tasks SET status=?,error=?,input=json_set(input,'$.progressMessage',?,'$.progressPercent',null) WHERE id=?")
         .run(taskStatus,message,taskStatus==='needs_review'?'模型请求待核实，已暂停':'处理已停止，请查看任务详情',task.id);
       console.error('[reconstruction-demo]', task.id, message);
@@ -130,8 +133,9 @@ export function createWorker(store, { settings, analysisTransport, externalExecu
           || (input.mode === 'website-text' && sent)
           || (input.mode === 'real' && sent && !existsSync(receipt))
           || (input.real && input.dispatchStarted && !input.contentId);
-        store.sql.prepare('UPDATE tasks SET status=?,error=? WHERE id=?').run(unknown ? 'needs_review' : 'queued',
-          unknown ? '进程中断：原任务已开始发送，请核对原回执及结算，不会自动重发' : null, task.id);
+        store.sql.prepare("UPDATE tasks SET status=?,error=?,input=CASE WHEN ? THEN json_set(input,'$.progressMessage','模型请求待核实，已暂停','$.progressPercent',null) ELSE input END WHERE id=?")
+          .run(unknown ? 'needs_review' : 'queued',
+          unknown ? '进程中断：原任务已开始发送，请核对原回执及结算，不会自动重发' : null, Number(Boolean(input.automatic && unknown)), task.id);
       }
       timer = setInterval(() => void tick().catch(console.error), 160);
       timer.unref();

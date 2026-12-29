@@ -65,18 +65,27 @@ describe('reconstruction isolation and real ledger',()=>{
       {type:'openai',apiKey:'test',baseUrl:'https://example.invalid'}
     ] as any);
     const realFetch=globalThis.fetch;
+    const writing={visual:'自然光',shots:[
+      {id:'01',description:'50mm 平视中景，右侧窗户逆光，镜头轻推。',beats:[{end:1,action:'起身'}],sound:'椅子擦过地面'},
+      {id:'02',description:'35mm 左侧机位，前景保留椅背，镜头停稳。',beats:[{end:2,action:'坐下'}],sound:'衣料摩擦'},
+    ],continuity:'停在座位前'};
     const responses=[
       '{"shots":[',
       {characters:[],shots:[{start:0,end:1,title:'开头',action:'起身'},{start:1,end:2,title:'转身',action:'坐下'}],
         utterances:[{start:0,end:1,text:'画面字幕不能成为语音'}],screenText:[{start:0,end:1,text:'招牌'}]},
       {parts:[{firstShot:1,lastShot:2,title:'动作',cutReason:'动作落稳'}]},
-      {visual:'自然光',shots:[{id:'01',description:'起身'},{id:'02',description:'坐下'}],continuity:'停在座位前'},
+      writing,{...writing,visual:'傍晚的窗光'},
     ];
     let calls=0;
     const network=vi.spyOn(globalThis,'fetch').mockImplementation(async(url:any,init?:any)=>{
       if (String(url).startsWith(origin)) return realFetch(url,init);
       expect(String(url)).toBe('https://example.invalid/v1/chat/completions');
       const item=responses[calls++];
+      if(calls===5){
+        const parts=JSON.parse(init.body).messages[0].content;
+        expect(parts.map((part:any)=>part.type)).toEqual(['text']);
+        expect(parts[0].text).toContain('衣着改成黑色');
+      }
       return Response.json({choices:[{message:{content:typeof item==='string'?item:JSON.stringify(item)}}],
         usage:{prompt_tokens:120,completion_tokens:50}});
     });
@@ -84,6 +93,7 @@ describe('reconstruction isolation and real ledger',()=>{
       const data=new FormData();
       data.append('file',new Blob([fs.readFileSync(video)],{type:'video/mp4'}),'short.mp4');
       data.append('automatic','true'); data.append('analysisModel','sample-text');data.append('operationId','automatic-idempotent-upload');
+      data.append('director',JSON.stringify({bindings:'@图1 全局造型'}));
       const r=await fetch(origin+'/demo/projects/upload',{method:'POST',body:data,headers:auth(1)});
       const body=await r.json();
       expect(r.status, JSON.stringify(body)).toBe(201);
@@ -110,7 +120,7 @@ describe('reconstruction isolation and real ledger',()=>{
       expect(doc.lines).toHaveLength(0);
       expect(doc.screenText[0].text).toBe('招牌');
       expect(doc.parts[0].text).toContain('自然光');
-      for(const suffix of ['','/clip/1','/archive']){
+      for(const suffix of ['','/clip/1','/archive','/director']){
         expect((await get(suffix,2)).status).toBe(403);
         expect((await fetch(origin+base+suffix)).status).toBe(401);
       }
@@ -118,6 +128,7 @@ describe('reconstruction isolation and real ledger',()=>{
       const split=await (await post(base,{index:0,version:1,action:'split',last:1})).json();
       expect(split.error).toBeUndefined();
       expect(split.parts.map((p:any)=>p.check.frames)).toEqual([10,10]);
+      expect(split.parts.map((p:any)=>p.bindings)).toEqual(['@图1 全局造型','@图1 全局造型']);
       expect((await post(base,{index:0,version:1,action:'split',last:1})).status).toBe(409);
       const edit=await post(base,{index:0,version:2,action:'text',text:split.parts[0].text+'\n保留手改'});
       expect(edit.status).toBe(200);
@@ -131,6 +142,29 @@ describe('reconstruction isolation and real ledger',()=>{
       expect((await post(base,{index:0,version:3,action:'restore',restoreVersion:1})).status).toBe(200);
       expect((await (await get()).json()).parts.length).toBe(1);
       expect(calls).toBe(4);
+      const adjusted=await (await post(base,{index:0,action:'settings',version:4,target:2,bindings:'@图1 服装',product:''})).json();
+      expect(adjusted.parts[0].manualBindings).toBe('@图1 服装');
+      expect(adjusted.parts[0].text).not.toContain('自然光');
+      const rewrite={version:5,index:0,analysisModel:'sample-text',requestKey:'director-idempotent-request',director:{brief:'衣着改成黑色'}};
+      expect((await post(base+'/director',rewrite,2)).status).toBe(403);
+      expect((await post(base+'/director',{...rewrite,version:4})).status).toBe(409);
+      expect(calls).toBe(4);
+      const submitted=await (await post(base+'/director',rewrite)).json();
+      expect(submitted.status).toBe('queued');
+      await vi.waitFor(async()=>{
+        const result=await (await get('/director')).json();
+        expect(result.status,result.error).toBe('completed');
+      },{timeout:5000});
+      expect((await (await post(base+'/director',rewrite)).json()).id).toBe(submitted.id);
+      const rewritten=await (await get()).json();
+      expect(rewritten.version).toBe(6);
+      expect(rewritten.parts[0].text).toContain('傍晚的窗光');
+      expect(rewritten.parts[0].text).toContain('@图1 服装');
+      expect(rewritten.parts[0].text).not.toContain('全局造型');
+      expect((await post(base,{index:0,version:6,action:'restore',restoreVersion:2})).status).toBe(200);
+      expect((await post(base,{index:0,version:7,action:'merge'})).status).toBe(200);
+      expect(calls).toBe(5);
+      expect(wallet()).toBeCloseTo(8.5);
     } finally { network.mockRestore(); channels.mockRestore(); }
   });
   it('checks ownership before exporting an original-speed clip on either mount', async () => {

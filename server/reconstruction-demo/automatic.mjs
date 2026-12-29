@@ -1,3 +1,4 @@
+import { directPart, directorMetadata } from './director.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
@@ -47,18 +48,16 @@ export async function ensureClip(file, m, p, cwd) {
   return checkpoint(dest+'.json',()=>cut(file,m,p.firstFrame,p.endFrame,dest));
 }
 
-export async function runAutomatic(ctx, requestModel) {
-  const { task,input,state,store,directory }=ctx;
-  const file=path.join(directory,'source.mp4'), cwd=path.join(directory,'delivery');
-  if (!existsSync(file)) throw Error('缺少项目原片，无法启动自动拉片');
-  await fs.mkdir(cwd,{recursive:true});
+function openSession(ctx,requestModel) {
+  const {task,input,store}=ctx;
   const sql=store.sql;
   const update=(message,percent)=>sql.prepare("UPDATE tasks SET input=json_set(input,'$.progressMessage',?,'$.progressPercent',?) WHERE id=?").run(message,percent,task.id);
   const step=sql.prepare('SELECT * FROM precision_steps WHERE task=? AND phase=?');
   const write=sql.prepare('INSERT OR REPLACE INTO precision_steps(task,phase,status,result) VALUES(?,?,?,?)');
   const stages=[];
   const real=input.mode==='website-text';
-  const editorial=real && input.pipeline===3;
+  const modern=real && input.pipeline===4;
+  const editorial=modern || (real && input.pipeline===3);
   const direct=real && (input.pipeline===2 || editorial);
   if (real && !requestModel) throw Error('未连接站内分析执行器');
   let blocked='';
@@ -84,17 +83,26 @@ export async function runAutomatic(ctx, requestModel) {
       return record(phase,result);
     } catch(e) {
       if (e.confirmedRejection) {
-        const reason='模型明确拒绝 '+phase+' HTTP '+e.httpStatus+' · '+String(e.message).slice(0,350);
+        const reason='模型明确拒绝 '+phase+' HTTP '+e.httpStatus+' · '+String(e.message).replace(/data:image\/\S*/gi,'[参考图已隐藏]').slice(0,350);
         write.run(task.id,phase,'rejected',reason);
         throw Object.assign(Error(reason),{rejected:true,statusCode:e.httpStatus,taskStatus:'result_error'});
       }
       if (step.get(task.id,phase)?.status==='sending' || e.taskStatus==='needs_review') {
-        blocked=phase+' 受理或结算待核实，暂停后续付费请求 · '+String(e.message).slice(0,350);
+        blocked=phase+' 受理或结算待核实，暂停后续付费请求 · '+String(e.message).replace(/data:image\/\S*/gi,'[参考图已隐藏]').slice(0,350);
         throw Object.assign(Error(blocked),{taskStatus:'needs_review'});
       }
       throw e;
     }
   }
+  return {sql,ask,step,update,stages,real,modern,editorial,direct};
+}
+
+export async function runAutomatic(ctx, requestModel) {
+  const { task,input,state,store,directory }=ctx;
+  const file=path.join(directory,'source.mp4'), cwd=path.join(directory,'delivery');
+  if (!existsSync(file)) throw Error('缺少项目原片，无法启动自动拉片');
+  await fs.mkdir(cwd,{recursive:true});
+  const {sql,ask,step,update,stages,real,modern,editorial,direct}=openSession(ctx,requestModel);
   update('检测帧时间戳、切镜与原声音轨',4);
   const m=await checkpoint(path.join(cwd,'media.json'),()=>inspectSource(file,cwd));
   update('提取同步原声与带时间码的对白',13);
@@ -263,7 +271,18 @@ export async function runAutomatic(ctx, requestModel) {
     const target=Math.round(1000*Math.min(input.limit,suggestedDuration))/1000;
     let part=draftPart(analysis,group,target,settings);
     const check=await ensureClip(file,m,part,cwd);
-    if (editorial && !paused) {
+    if (modern && !paused) {
+      let active;
+      try {
+        part=await directPart(analysis,part,i,settings,input.director,ask,phase=>{
+          active=phase;
+          update('编排导演稿 '+(i+1)+' / '+groups.length+' · '+phase,60+Math.round(32*i/groups.length));
+        },parts.at(-1)?.writing?.continuity);
+      } catch(e) {
+        pauseAfterAnalysis(e,active);
+        if(e.partialPart) part=e.partialPart;
+      }
+    } else if (editorial && !paused) {
       let active;
       try {
         const writing=await refineShots(analysis,part,i,ask,phase=>{
@@ -316,7 +335,7 @@ export async function runAutomatic(ctx, requestModel) {
     if (i%10===0) update('生成逐镜定位图 '+(i+1)+' / '+analysis.shots.length,93+Math.round(6*i/analysis.shots.length));
   }
   const {pts,candidates,pauses,...media}=m;
-  const body={...analysis,media,settings,parts,stages,mode:real?'website':'local',version:1,
+  const body={...analysis,media,settings,parts,stages,...(modern?{director:directorMetadata(input.director)}:{}),mode:real?'website':'local',version:1,
     audit:{source:'source.mp4',frames:m.count,candidates:candidates.length,detectedCuts:analysis.shots.length-1,
       uncovered:analysis.coverage.filter(b=>b.reason).map(b=>({start:b.start,end:b.end,reason:b.reason})),
       transcription:speech.status,screenText:analysis.screenText.length,dialogue:analysis.lines.length,
@@ -329,4 +348,49 @@ export async function runAutomatic(ctx, requestModel) {
     update(paused?'已生成本地草稿，模型请求待核实':'分段交付已就绪',100);
   }).immediate();
   if (paused) throw paused;
+}
+
+// Revision tasks do not open a source file, cut a clip, or submit video.
+export async function runDirectorRewrite(ctx,requestModel) {
+  const {task,input}=ctx;
+  const {sql,ask,stages,update}=openSession(ctx,requestModel);
+  const latest=sql.prepare('SELECT version,body FROM delivery_versions WHERE project=? ORDER BY version DESC LIMIT 1');
+  const row=latest.get(task.project);
+  if(!row || row.version!==input.version)throw Error('交付版本已变化，请重新载入');
+  const doc=JSON.parse(row.body);
+  const targets=doc.parts.map((p,i)=>i).filter(i=>!doc.parts[i].locked && (input.index===undefined||i===input.index));
+  if(!targets.length)throw Error('没有可精修的分段');
+  let paused,changed=false;
+  for(const [j,i] of targets.entries()) {
+    const p=doc.parts[i];
+    let active;
+    try {
+      doc.parts[i]=await directPart(doc,p,i,doc.settings,input.director,ask,phase=>{
+        active=phase;
+        update('导演稿 '+(j+1)+' / '+targets.length+' · '+phase,Math.round(95*j/targets.length));
+      },doc.parts[i-1]?.writing?.continuity);
+      changed ||= !!doc.parts[i].writing?.geminiIds?.length && doc.parts[i].writing!==p.writing;
+    } catch(e) {
+      if(!e.taskStatus)throw e;
+      if(e.partialPart) {
+        doc.parts[i]=e.partialPart;
+        changed ||= e.partialPart.writing!==p.writing;
+      }
+      stages.push({phase:active,status:'请求中断，保留已完成镜头'});
+      paused=e;
+      break;
+    }
+  }
+  if(!changed)throw paused || Object.assign(Error('导演稿回执未通过逐镜校验，已保留原版本和回执'),{taskStatus:'result_error'});
+  doc.version++;
+  doc.director=directorMetadata(input.director);
+  doc.stages=[...(doc.stages||[]),...stages];
+  doc.audit={...doc.audit,review:doc.parts.filter(p=>p.risks?.length||p.errors?.length).length};
+  sql.transaction(()=>{
+    if(latest.get(task.project)?.version!==input.version)throw Object.assign(Error('交付版本已变化，保留本次回执'),{taskStatus:'result_error'});
+    sql.prepare('INSERT INTO delivery_versions(project,version,body) VALUES(?,?,?)').run(task.project,doc.version,JSON.stringify(doc));
+    sql.prepare('UPDATE tasks SET status=? WHERE id=?').run(paused?.taskStatus||'completed',task.id);
+    update(paused?'保留已完成的导演稿，后续请求暂停':'导演稿已保存为新版本',100);
+  }).immediate();
+  if(paused)throw paused;
 }

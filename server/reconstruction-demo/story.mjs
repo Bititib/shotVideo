@@ -306,7 +306,7 @@ export function checkPart(p, analysis) {
     errors.push('对白必须保留在对应的起始原镜中');
   }
   if (/@视频/.test(p.text)) errors.push('纯图片模式不能引用视频');
-  const tags=t=>t.match(/@[\p{L}\p{N}_-]+/gu)||[];
+  const tags=t=>[...new Set(t.match(/@[\p{L}\p{N}_-]+/gu)||[])].sort();
   if (JSON.stringify(tags(p.text))!==JSON.stringify(tags(p.bindings||''))) errors.push('素材标签与绑定表不一致');
   if (!errors.length) p.timeline=marks.map((x,i)=>({id:x[3],sourceId:ids[i],start:Number(x[1]),end:Number(x[2]),
     lines:analysis.shots.find(s=>s.id===ids[i])?.utteranceIds || []}));
