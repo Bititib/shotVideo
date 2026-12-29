@@ -5,7 +5,7 @@ import { getCachedVideoModels } from '../api/video';
 import { isZhiyingVideoModel, zhiyingVideoDisplayName } from '../../../shared/zhiyingVideo';
 import { HUSS_MJ_MODEL } from '../../../shared/hussMidjourney';
 import { publicGenerationError } from '../../../shared/generationMessages';
-import { bindAdditionalReferences, bindReferences, cyclicReferenceIds, detachedDrafts, referenceLabel, referencePositions, insertReference, type DetachedDraft } from './referenceMentions';
+import { bindAdditionalReferences, bindReferences, cyclicReferenceIds, detachedDrafts, referenceLabel, editorReferencePositions, insertReference, type DetachedDraft } from './referenceMentions';
 import { planSmartReferences } from './smartReferences';
 import CanvasWelcome from './CanvasWelcome';
 import CanvasEditMenu from './CanvasEditMenu';
@@ -1701,7 +1701,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
   const labels = useMemo(() => {
     const result = new Map<string, string>();
     if (!usesIncoming && !panel) return result;
-    for (const [id, position] of referencePositions(references, labelMode)) result.set(id, position.label);
+    for (const [id, position] of editorReferencePositions(references, labelMode)) result.set(id, position.label);
     return result;
   }, [references, labelMode?.kind, labelMode?.videoMode, labelMode?.firstFrameId, labelMode?.lastFrameId, usesIncoming, panel]);
   const generate = async (options: GenerateOptions) => {
@@ -2406,9 +2406,9 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
         const picked=nodes?.at(-1);
         if(!picked) return;
         const bindings=bindAdditionalReferences(draft.referenceBindings,references,nodes);
-        const result=insertReference(draft.prompt,start,end,referenceLabel(bindings,picked.id)!,draft.unboundReferences);
+        const result=insertReference(draft.prompt,start,end,referenceLabel(bindings,picked.id)!,draft.unboundReferences,picked);
         update({...docRef.current,drafts:{...docRef.current.drafts,[intent.id]:{...draft,prompt:result.prompt,unboundReferences:result.unboundReferences,referenceBindings:bindings}}});
-        return {...result,bindings};
+        return {...result,bindings,picked};
       }} onPickReferences={kind => openAssets(referenceIntent(kind))} onFocus={active ? () => focusActive() : undefined} onReorderReference={active ? (id, direction) => { const incoming = docRef.current.edges.filter(e => e.to === active.id); const index = incoming.findIndex(e => e.from === id); const next = index + direction; if (index < 0 || next < 0 || next >= incoming.length) return; [incoming[index], incoming[next]] = [incoming[next], incoming[index]]; commit(d => ({...d, edges:[...d.edges.filter(e => e.to !== active.id), ...incoming]})); } : undefined} importing={importing} onUploadReferences={kind => uploadReferences(kind)} onDropReferences={(kind, files) => uploadReferences(kind, files)} key={composerKey} draft={doc.drafts?.[active?.id || "general"]} onDraft={draft => { const key = active?.id || "general"; if (JSON.stringify(docRef.current.drafts?.[key]) !== JSON.stringify(draft)) update({ ...docRef.current, drafts: { ...docRef.current.drafts, [key]: draft } }); }} onRemoveReference={active && (active.generator || !active.src) ? id => { commit(d => ({ ...d, edges: d.edges.filter(e => !(e.from === id && e.to === active.id)) })); } : undefined} references={references} selected={active} busy={active?.job?.status === 'running'} onClose={closeComposer} onGenerate={options => void generate(options)} onConnect={() => { openLibrary(true); setNotice('选中一张图片即可作为参考；按 Shift 可选择多张。'); }} /></div>}
         {notice && <div className="studio-toast" role="status"><span>{notice}</span><button onClick={() => setNotice('')} aria-label="关闭提示"><X size={15} /></button></div>}
       </div>

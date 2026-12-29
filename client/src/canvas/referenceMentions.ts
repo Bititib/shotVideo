@@ -53,8 +53,24 @@ export function cyclicReferenceIds(edges: Edge[], targetId: string) {
 export function referenceLabel(bindings: ReferenceBindings, id: string) {
   return Object.keys(bindings).find(key => bindings[key] === id)?.replace(/^(图片|视频|音频)/, kind => nativeNames[kind as keyof typeof nativeNames]);
 }
-export function insertReference(prompt: string, start: number, end: number, label: string, unbound?: number[]) {
-  const token = '@' + label.replace(/^(图片|视频|音频)/, kind => nativeNames[kind as keyof typeof nativeNames]) + ' ';
+type MediaTitle = { kind: CanvasNode['kind']; title: string };
+function titleNumber(source: MediaTitle) {
+  if (source.kind === 'text') return;
+  const match = /^(图片|视频|音频|Image|Video|Audio)([1-9]\d{0,4})$/i.exec(source.title.trim());
+  if (match && (match[1] === referenceKinds[source.kind] || match[1].toLowerCase() === MEDIA_REFERENCE_NAMES[source.kind].toLowerCase()))
+    return Number(match[2]);
+}
+
+// Preserve the Chinese spelling for editing/copying. The digits here still
+// refer to the draft binding, which may differ from both display and transport.
+export function draftMarker(source: MediaTitle, label: string) {
+  if (source.kind !== 'text' && titleNumber(source) && source.title.trim().startsWith(referenceKinds[source.kind]))
+    return label.replace(/^\D+/, referenceKinds[source.kind]);
+  return label;
+}
+export function insertReference(prompt: string, start: number, end: number, label: string, unbound?: number[], source?: CanvasNode) {
+  const native = label.replace(/^(图片|视频|音频)/, kind => nativeNames[kind as keyof typeof nativeNames]);
+  const token = '@' + (source ? draftMarker(source, native) : native) + ' ';
   const caret = start + token.length;
   const remaining = unbound?.filter(offset => offset < start || offset >= end)
     .map(offset => offset < start ? offset : caret + offset - end);
@@ -129,10 +145,41 @@ export function referencePositions(nodes: CanvasNode[], mode?: ReferenceMode) {
   return positions;
 }
 
+/** Reserve explicit titles before numbering other attachments. Never use this
+ * map to index request arrays or to infer the identity of an unbound marker. */
+export function editorReferencePositions(nodes: CanvasNode[], mode?: ReferenceMode) {
+  const positions = referencePositions(nodes, mode);
+  const reserved = { image: new Set<number>(), video: new Set<number>(), audio: new Set<number>() };
+  const next = { image: 1, video: 1, audio: 1 };
+  const preferred = new Map<string, number>();
+  for (const {node} of positions.values()) {
+    if (node.kind === 'text') continue;
+    const number = titleNumber(node);
+    if (!number || reserved[node.kind].has(number)) continue;
+    reserved[node.kind].add(number);
+    preferred.set(node.id, number);
+  }
+  // Keep unaffected labels in place. Only a genuine collision needs a free
+  // number, e.g. an ordinary second attachment alongside a node named 图片2.
+  for (const {node, ordinal} of positions.values()) {
+    if (node.kind === 'text' || preferred.has(node.id) || reserved[node.kind].has(ordinal)) continue;
+    preferred.set(node.id, ordinal);
+    reserved[node.kind].add(ordinal);
+  }
+  for (const position of positions.values()) {
+    const {id, kind} = position.node;
+    if (kind === 'text') continue;
+    while (reserved[kind].has(next[kind])) next[kind]++;
+    position.ordinal = preferred.get(id) ?? next[kind]++;
+    position.label = MEDIA_REFERENCE_NAMES[kind] + position.ordinal;
+  }
+  return positions;
+}
+
 /** Draft slots belong to node IDs, even after disconnect. Only translate numbers
  * at the editor boundary. Never renumber a saved graph or a shared text node. */
 export function editorReferenceOrder(bindings: ReferenceBindings, nodes: CanvasNode[], mode: ReferenceMode) {
-  const positions = referencePositions(nodes, mode);
+  const positions = editorReferencePositions(nodes, mode);
   const visible: ReferenceBindings = {};
   const toEditor = new Map<string, number>(), toDraft = new Map<string, number>();
   const slots = new Map<string, number>();

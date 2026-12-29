@@ -11,7 +11,6 @@ import type { ModelInputLimits } from '../../../shared/modelRouting';
 import { ttsVoices } from '../../../shared/tts';
 import ReferencePrompt from './ReferencePrompt';
 import SmartReference, { type SmartReferenceResult } from '../components/SmartReference';
-import { MEDIA_REFERENCE_NAMES } from '../../../shared/mediaReferences';
 import { candidateFilter, currentAssets, smartLimits, type CanvasSmartLimits } from './smartReferences';
 import { matchAssets, projectAssets } from '../utils/smartReferences';
 import { bindReferences, cleanInvalidMentions, unboundAfterEdit, unboundError, editorReferenceOrder, referenceLabel, insertReference, resolveReferenceMentions, type ReferenceBindings } from './referenceMentions';
@@ -33,7 +32,7 @@ import { canvasVideoSource, type CanvasDocument, type CanvasNode, type Generatio
 
 export type GenerateOptions = GenerationDraft & { inputPrompt?: string; expectedCost?: number; routingLimits?: ModelInputLimits };
 const EMPTY_MODELS: CanvasModel[] = [];
-type Props = { onPreviewReference?: (node: CanvasNode) => void; document?: CanvasDocument; projects?: CanvasDocument[]; onMentionReference?: (node: CanvasNode, draft: GenerationDraft, start: number, end: number) => {prompt: string; caret: number; bindings: ReferenceBindings; unboundReferences?: number[]} | {error: string} | undefined; onPickReferences?: (kind: GenerationDraft['kind']) => void; onFocus?: () => void; onReorderReference?: (id: string, direction: number) => void; onUploadReferences?: (kind: GenerationDraft['kind']) => void; onDropReferences?: (kind: GenerationDraft['kind'], files: File[]) => void; importing?: boolean; key?: string; draft?: GenerationDraft; onDraft?: (draft: GenerationDraft) => void; references: CanvasNode[]; selected?: CanvasNode; busy: boolean; onClose: () => void; onGenerate: (options: GenerateOptions) => void; onConnect: () => void; onRemoveReference?: (id: string) => void };
+type Props = { onPreviewReference?: (node: CanvasNode) => void; document?: CanvasDocument; projects?: CanvasDocument[]; onMentionReference?: (node: CanvasNode, draft: GenerationDraft, start: number, end: number) => {prompt: string; caret: number; bindings: ReferenceBindings; picked: CanvasNode; unboundReferences?: number[]} | {error: string} | undefined; onPickReferences?: (kind: GenerationDraft['kind']) => void; onFocus?: () => void; onReorderReference?: (id: string, direction: number) => void; onUploadReferences?: (kind: GenerationDraft['kind']) => void; onDropReferences?: (kind: GenerationDraft['kind'], files: File[]) => void; importing?: boolean; key?: string; draft?: GenerationDraft; onDraft?: (draft: GenerationDraft) => void; references: CanvasNode[]; selected?: CanvasNode; busy: boolean; onClose: () => void; onGenerate: (options: GenerateOptions) => void; onConnect: () => void; onRemoveReference?: (id: string) => void };
 type SmartProps = {
   skipInitialMatch?: boolean;
   onHighlightReference?: (id: string | null) => void;
@@ -630,18 +629,17 @@ export default function GeneratorPanel({ skipInitialMatch, onHighlightReference,
           // too, so inserting a mention mid-sentence never clips adjacent text.
           const from = order.forDraft(editorPrompt.slice(0, start), editorPending).text.length;
           const to = prompt.length - order.forDraft(editorPrompt.slice(end), editorPending?.filter(p => p >= end).map(p => p - end)).text.length;
-          let label: string;
+          let updatedOrder = order;
           let result;
           if (references.some(n => n === source || (n.id === source.id && (!source.origin || source.origin.projectId === canvasDocument?.id)))) {
-            label = order.positions.get(source.id)!.label;
-            result = {...insertReference(prompt,from,to,referenceLabel(bindings,source.id)!,unbound),bindings};
+            result = {...insertReference(prompt,from,to,referenceLabel(bindings,source.id)!,unbound,source),bindings};
           } else {
-            label = MEDIA_REFERENCE_NAMES[source.kind] + (references.filter(n => n.kind === source.kind && n.src).length + 1);
             result = onMentionReference?.(source,{mjOptions,kind,prompt,model,ratio,resolution,seconds,count,videoMode,firstFrameId,lastFrameId,voice,referenceBindings:bindings,unboundReferences:unbound},from,to);
+            if (!result || 'error' in result) return result;
+            updatedOrder = editorReferenceOrder(result.bindings, [...references, result.picked], {kind,videoMode,firstFrameId,lastFrameId});
           }
-          if (!result || 'error' in result) return result;
           setPrompt(result.prompt); setUnbound(result.unboundReferences); setBindings(result.bindings); setLiteral(undefined);
-          return start + label.length + 2;
+          return updatedOrder.forEditor(result.prompt.slice(0, result.caret), result.unboundReferences).text.length;
         }} placeholder={kind === 'image' ? '描述你想要生成的画面内容，输入 @ 引用素材…' : kind === 'audio' ? '输入希望朗读的文字…' : videoMode === 'edit' ? '描述想修改的部分，以及需要保留的主体与动作，输入 @ 引用素材…' : '描述你想要生成的画面内容，输入 @ 引用素材…'}/>
     <div className="studio-composer-tools">
       {!phone && typeSelect}

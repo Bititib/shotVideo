@@ -2,7 +2,7 @@ import type { SmartAsset, SmartReferenceResult } from '../components/SmartRefere
 import { canvasVideoReferenceLimits } from '../../../shared/canvasVideoReferences';
 import { imageReferenceLimit } from '../api/imageGen';
 import { newNode, uid, possibleWav, type CanvasDocument, type CanvasNode, type GenerationDraft, type Point } from './model';
-import { bindAdditionalReferences, cyclicReferenceIds, referenceLabel, type ReferenceBindings } from './referenceMentions';
+import { bindAdditionalReferences, cyclicReferenceIds, draftMarker, referenceLabel, type ReferenceBindings } from './referenceMentions';
 import { connectionError, frameSelection } from './videoInputs';
 import type { CanvasModel } from './useCanvasModels';
 
@@ -117,7 +117,7 @@ export function planSmartReferences(doc: CanvasDocument, selected: CanvasNode | 
   }, (map, replaced) => {
     const remaining = draft.unboundReferences?.filter(offset => !replaced.has(offset)).map(map);
     unboundReferences = remaining?.length ? remaining : undefined;
-  });
+  }, draftMarker);
   const nextDraft = { ...draft, prompt, unboundReferences, referenceBindings: bindings };
   if (draft.kind === 'video') {
     if (frames) {

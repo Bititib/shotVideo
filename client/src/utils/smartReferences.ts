@@ -30,7 +30,8 @@ export type SmartReferenceResult = {
   matched: SmartAsset[];
   /** Transform a draft offset through the actual labels assigned by render. */
   mapOffset?: (offset: number) => number;
-  render: (label: (asset: SmartAsset) => string, onOffset?: (map: (offset: number) => number, replaced: ReadonlySet<number>) => void) => string;
+  render: (label: (asset: SmartAsset) => string, onOffset?: (map: (offset: number) => number, replaced: ReadonlySet<number>) => void,
+    formatMarker?: (asset: SmartAsset, label: string) => string) => string;
   isCurrent: () => boolean;
 };
 export type MatchGroup = {
@@ -383,7 +384,7 @@ export function prepareSelection(plan: SmartPlan, choices: (SmartAsset | null | 
   });
   const additions = matched.filter(asset=>!plan.current.includes(asset));
   let mapOffset = (n: number) => n;
-  const render: SmartReferenceResult['render'] = (label, onOffset) => {
+  const render: SmartReferenceResult['render'] = (label, onOffset, formatMarker) => {
     type EditOp = { start: number; end: number; text: string };
     const ops: EditOp[] = [];
     for (const [at,assets] of positions) {
@@ -401,7 +402,8 @@ export function prepareSelection(plan: SmartPlan, choices: (SmartAsset | null | 
       if (!name || (plan.reserved.has(name) && rep.asset.label !== name)) throw new Error('已有手写编号与新素材冲突，请先核对 ' + (name ? '@'+name : '引用编号'));
       const separator = /^[A-Za-z]$/.test(plan.prompt[rep.end] ?? '') &&
         /^[@＠](?:图片|图|视频|音频)\d+$/.test(plan.prompt.slice(rep.start,rep.end)) ? ' ' : '';
-      ops.push({ start: rep.start, end: rep.end, text: '@' + name + separator });
+      const marker = formatMarker?.(rep.asset, name) ?? name;
+      ops.push({ start: rep.start, end: rep.end, text: '@' + marker + separator });
     }
     ops.sort((a, b) => a.start - b.start || a.end - b.end);
 
