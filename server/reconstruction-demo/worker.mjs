@@ -98,7 +98,8 @@ export function createWorker(store, { settings, analysisTransport, externalExecu
         : interrupted ? 'needs_review' : 'failed');
       const message = input.automatic && /Command failed|ENOENT|[A-Z]:\\/i.test(error.message)
         ? '媒体读取或转码失败，检查 FFmpeg、原片和存储空间' : redact(error.message);
-      store.sql.prepare('UPDATE tasks SET status=?,error=? WHERE id=?').run(taskStatus, message, task.id);
+      store.sql.prepare("UPDATE tasks SET status=?,error=?,input=json_set(input,'$.progressMessage',?,'$.progressPercent',null) WHERE id=?")
+        .run(taskStatus,message,taskStatus==='needs_review'?'模型请求待核实，已暂停':'处理已停止，请查看任务详情',task.id);
       console.error('[reconstruction-demo]', task.id, message);
     } finally { await fs.rm(temp, { force: true }).catch(() => {}); }
   }

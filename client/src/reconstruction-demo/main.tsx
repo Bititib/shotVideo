@@ -185,7 +185,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   const [imageSettings, setImageSettings] = useState<GenSettings>({ model: 'jimeng-image-3', count: 4 });
   const [videoSettings, setVideoSettings] = useState<GenSettings>({ model: 'kling-2-1', count: 1, resolution: '720p' });
   const [imported, setImported] = useState<Project | null>(null);
-  const [importTab, setImportTab] = useState<'video' | 'script' | 'auto'>(() => new URLSearchParams(window.location.search).get('mode')==='auto' ? 'auto' : 'video');
+  const [importTab, setImportTab] = useState<'video' | 'script' | 'auto'>(() => new URLSearchParams(window.location.search).get('mode')==='video' ? 'video' : 'auto');
   const [directScriptTitle, setDirectScriptTitle] = useState('');
   const [directScriptText, setDirectScriptText] = useState('');
   const [directScriptAspect, setDirectScriptAspect] = useState<'9:16' | '16:9' | '1:1'>('9:16');
@@ -272,7 +272,8 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
       if (cat.text?.length) {
         setAnalysisModel(prev => {
           if (prev && cat.text!.some(m => m.id === prev)) return prev;
-          const preferred = cat.text!.find(m => m.real && /gemini/i.test(m.id))
+          const preferred = cat.text!.find(m => m.real && m.id==='gemini-auto')
+            || cat.text!.find(m => m.real && /gemini/i.test(m.id))
             || cat.text!.find(m => m.real)
             || cat.text![0];
           return preferred.id;
@@ -293,6 +294,8 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
       try {
         const state = await api<Project>('/projects/' + id);
         if (live) setProject(state);
+        if (!state.plan && ['needs_review','result_error'].includes(state.analysis?.status || '')) return;
+        if ((state.plan as any)?.delivery && currentStepSlug==='script') return;
       } catch (e) {
         if (live) setError((e as Error).message);
       }
@@ -300,10 +303,10 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
     }
     void poll();
     return () => { live = false; clearTimeout(timer); };
-  }, [id]);
+  }, [id,currentStepSlug]);
 
   useEffect(() => {
-    if (!id || project?.plan || project?.analysis?.status === 'failed') {
+    if (!id || project?.plan || !isWorking(project?.analysis)) {
       setAnalysisElapsed(0);
       return;
     }
@@ -478,19 +481,19 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
           requestKey: `analysis-${projectId}${retrySuffix}`.slice(0, 90),
           expectedAnalysis: analysisConfig?.selected,
           ...(analysisModel ? { analysisModel, analysisModelName: chosenTextModel?.name || analysisModel } : {}),
+          ...(chosenTextModel?.real ? { automatic:true } : {}),
         });
       }
-      for (let i = 0; i < 600; i++) {
+      while (!current.plan) {
         await sleep(500);
         current = await api<Project>(`/projects/${projectId}`);
         setProject(current);
         if (current.plan) break;
-        if (current.analysis?.status === 'failed') {
-          throw new Error(current.analysis.error || '视频拉片拆解失败');
+        if (!isWorking(current.analysis)) {
+          throw new Error(current.analysis?.error || '任务已停止，请查看分析记录');
         }
       }
     }
-    if (!current.plan) throw new Error('视频拉片超时');
     return current;
   }
 
@@ -548,6 +551,17 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   async function startFromImport(autoMode: boolean) {
     if (!imported) return;
     const targetId = imported.id;
+    const channel = modelCatalog?.text?.find(m=>m.id===analysisModel && m.real);
+    if (channel && !window.confirm(channel.name+' 将分批接收视频与声音。音画分析、必要的画面复核（每批最多一次）、全片剧情与每段提示词分别按服务价格计费。确认开始？')) return;
+    if (channel && !autoMode) {
+      await run('启动后台分析', async () => {
+        await api('/projects/'+targetId+'/style',{style:selectedStyle});
+        await api('/projects/'+targetId+'/analysis/main/generate',{automatic:true,analysisModel,requestKey:'analysis-'+targetId});
+        setScriptViewMode('delivery');
+        navigate(projectUrl(targetId,'script')+'?view=delivery');
+      });
+      return;
+    }
     navigate(projectUrl(targetId, autoMode ? 'overview' : 'script'));
     if (autoMode) {
       void runAutoPilot(targetId, selectedStyle);
@@ -1185,7 +1199,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   ];
 
   return (
-    <div className="studio-shell recon-studio-shell">
+    <div className={'studio-shell recon-studio-shell'+(hasAuto && showScript && scriptViewMode==='delivery' && !manualDelivery?' ad-review':'')}>
       {/* Minimal Modern Top Navigation */}
       <header className="studio-topbar">
         <div className="topbar-left">
@@ -1306,14 +1320,17 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
         {/* STEP 1: Focused Commercial Import Stage                          */}
         {/* ================================================================ */}
         {!id && (
-          <section className="import-stage">
+          <section className={'import-stage'+(importTab==='auto'?' ad-stage':'')}>
             <div className="import-hero">
-              <h1>一键视频复刻</h1>
-              <p>上传原片或粘贴链接，自动拆解分镜</p>
+              <h1>{importTab==='auto'?'视频拉片工作台':importTab==='script'?'导入剧本':'视频复刻'}</h1>
+              <p>{importTab==='auto'?'原片只需上传一次。后台分析音画，按剧情生成片段与导演稿。':'选择素材，开始创作'}</p>
             </div>
 
             <fieldset disabled={Boolean(busy) || Boolean(autoStage)} className="import-single-card">
               <div className="import-mode-tabs" role="tablist" aria-label="导入方式">
+                <button type="button" role="tab" aria-selected={importTab==='auto'}
+                  className={'import-mode-tab'+(importTab==='auto'?' is-active':'')}
+                  onClick={()=>setImportTab('auto')}>自动拉片</button>
                 <button
                   type="button"
                   role="tab"
@@ -1321,11 +1338,9 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                   className={`import-mode-tab ${importTab === 'video' ? 'is-active' : ''}`}
                   onClick={() => setImportTab('video')}
                 >
-                  视频导入
+                  视频复刻
                 </button>
-                <button type="button" role="tab" aria-selected={importTab==='auto'}
-                  className={`import-mode-tab ${importTab==='auto'?'is-active':''}`}
-                  onClick={()=>setImportTab('auto')}>自动拉片与分段交付</button>
+
                 <button
                   type="button"
                   role="tab"
@@ -1343,7 +1358,6 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                     const form=new FormData();
                     form.append('file',file);
                     for (const [key,value] of Object.entries(fields)) form.append(key,value);
-                    form.append('operationId',crypto.randomUUID());
                     const body=embedded ? await videoBody(form,n=>setBusy('正在上传原片 '+n+'%')) : form;
                     const created=await api<Project>('/projects/upload',body);
                     setScriptViewMode('delivery');
@@ -1560,7 +1574,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                           onClick={() => void startFromImport(false)}
                         >
                           <Wand2 size={14} />
-                          <span>拆解分镜</span>
+                          <span>分批拆解分镜</span>
                           <ArrowRight size={14} />
                         </button>
                       </div>
@@ -1594,7 +1608,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
         {id && !plan && (
           <section className="bento-card loading-state-card">
             {project?.analysis && ['needs_review','result_error'].includes(project.analysis.status) ? (
-              <div><h2>原任务待核实</h2><p>{project.analysis.error}</p><p>保留原有任务和已完成步骤，未重新提交。</p></div>
+              <div><h2>{project.analysis.status==='result_error'?'分镜结果未通过校验':'原任务待核实'}</h2><p>{project.analysis.error}</p><p>保留原有任务和已完成步骤，未重新提交。</p></div>
             ) : project?.analysis?.status === 'failed' && project.analysis.input.automatic ? (
               <div><h2>自动拉片中断</h2><p>{project.analysis.error}</p>
                 <button type="button" className="btn-secondary" disabled={Boolean(busy)}
@@ -1624,7 +1638,11 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                     type="button"
                     className="btn-primary-action"
                     disabled={Boolean(busy)}
-                    onClick={() => void run('正在重新拆解参考视频', async () => { await ensureBreakdown(id); })}
+                    onClick={() => {
+                      if (modelCatalog?.text?.some(m=>m.real && m.id===analysisModel) &&
+                        !window.confirm('将按批次分析音画并生成分段导演稿。每批分析、必要的画面复核、全片剧情及每段导演稿分别计费。确认继续？')) return;
+                      void run('正在重新拆解参考视频', async () => { await ensureBreakdown(id); });
+                    }}
                   >
                     <RefreshCw size={14} /> 重新拆解
                   </button>
@@ -1639,7 +1657,15 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
               </div>
             ) : (
               <div className="analysis-progress-wrap">
-                <div className="analysis-progress-head">
+                {project?.analysis?.input?.automatic && <ol className="ad-progress" aria-label="处理步骤">
+                  {['检测原片','分批分析','合并与分段','生成导演稿','交付校验'].map((name,n)=>{
+                    const percent=Number(project.analysis?.input.progressPercent || 0);
+                    const step=[20,56,60,93].filter(v=>percent>=v).length;
+                    return <li key={name} aria-current={step===n?'step':undefined} className={step>n?'done':''}>
+                      <b>{step>n?<Check size={14}/>:n+1}</b>{name}</li>;
+                  })}
+                </ol>}
+                <div className="analysis-progress-head" role="status">
                   <Loader2 size={24} className="spin" />
                   <div className="analysis-progress-titles">
                     <h2>{project?.analysis?.input?.progressMessage || 'AI 正在拆解参考视频分镜与角色…'}</h2>
@@ -1655,6 +1681,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                       : '进行中'}
                   </span>
                 </div>
+                {project?.analysis?.input?.automatic && <p className="ad-background">原片已保存，可以离开页面。返回项目即可查看进度。</p>}
                 <div className="analysis-progress-track">
                   <div
                     className="analysis-progress-fill"
@@ -1663,7 +1690,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                         8,
                         Math.min(
                           100,
-                          Number(project?.analysis?.input?.progressPercent) || Math.min(70, 10 + analysisElapsed),
+                          Number(project?.analysis?.input?.progressPercent) || 0,
                         ),
                       )}%`,
                     }}
@@ -3423,7 +3450,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
 
 export default VideoReconstructionApp;
 
-const standaloneRoot = typeof document !== 'undefined' ? document.getElementById('reconstruction-demo-root') || document.getElementById('root') : null;
-if (standaloneRoot && typeof window !== 'undefined' && window.location.port === '4187') {
+const standaloneRoot = typeof document !== 'undefined' ? document.getElementById('reconstruction-demo-root') : null;
+if (standaloneRoot) {
   createRoot(standaloneRoot).render(<BrowserRouter><VideoReconstructionApp /></BrowserRouter>);
 }

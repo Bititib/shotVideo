@@ -384,6 +384,7 @@ export async function callOpenAiCompatibleAnalysis(options: {
   upstreamModel: string;
   contentParts: any[];
   videoPath?: string;
+  timeoutMs?: number;
   markSending?: () => void;
   fetchFn?: typeof fetch;
 }): Promise<{ text: string; usage?: TextUsageMetrics }> {
@@ -408,7 +409,7 @@ export async function callOpenAiCompatibleAnalysis(options: {
       ...(video ? { 'Content-Length': video.contentLength } : {}),
     },
     ...(video?.request ?? { body: JSON.stringify(payload()) }),
-    signal: AbortSignal.timeout(video ? VIDEO_TRANSFER_TIMEOUT_MS : ANALYSIS_TIMEOUT_MS),
+    signal: AbortSignal.timeout(options.timeoutMs ?? (video ? VIDEO_TRANSFER_TIMEOUT_MS : ANALYSIS_TIMEOUT_MS)),
   }).finally(() => video?.stream.destroy());
 
   if (!res.ok) throw await textSubmissionError(res, 'OpenAI-compatible', options.apiKey);
@@ -633,12 +634,17 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
   }
 
   onProgress?.({ phase: 'parsing', message: '3/4 模型已返回结果，正在解析并校验分镜时间轴…', percent: 75 });
-  const parsed = extractJsonObjectFromText(rawText);
-  const plan = {
-    ...normalizeAnalysisPlan(parsed, duration, videoTitle),
-    analysisMode: usedMode,
-    ...(fallbackReason ? { analysisFallbackReason: fallbackReason } : {}),
-  };
+  let plan;
+  try {
+    const parsed = extractJsonObjectFromText(rawText);
+    plan = {
+      ...normalizeAnalysisPlan(parsed, duration, videoTitle),
+      analysisMode: usedMode,
+      ...(fallbackReason ? { analysisFallbackReason: fallbackReason } : {}),
+    };
+  } catch (error) {
+    throw Object.assign(new Error('模型已返回，分镜解析异常 · '+(error as Error).message), {taskStatus:'result_error'});
+  }
   onProgress?.({ phase: 'parsed', message: `3/4 剧本拆解完成（共 ${plan.shots.length} 镜），准备截取原片参考帧…`, percent: 80 });
 
   return {

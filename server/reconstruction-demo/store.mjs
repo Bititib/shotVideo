@@ -235,7 +235,7 @@ export function createStore(root, { presentTask } = {}) {
         const matched = textCatalog.find(item => item.id === requestedModel && item.real);
         if (!matched) throw error(`所选文本模型「${requestedModel}」不可用，请刷新后重新选择`, 422);
         return {
-          ...delivery, mode: 'website-text',
+          ...delivery, ...(automatic ? {pipeline:2} : {}), mode: 'website-text',
           modelId: matched.id,
           model: matched.name || matched.id,
           real: true,
@@ -343,7 +343,7 @@ export function createStore(root, { presentTask } = {}) {
       const input = prepare(id, kind, slot, body);
       if (input.automatic && previous?.status === 'failed' && JSON.parse(previous.input).automatic) {
         const old = JSON.parse(previous.input);
-        if (old.modelId !== input.modelId || old.goal !== input.goal || old.limit !== input.limit) {
+        if (old.modelId !== input.modelId || old.goal !== input.goal || old.limit !== input.limit || old.language !== input.language) {
           throw error('恢复任务必须沿用原分析设置，避免重新扣费',409);
         }
         sql.prepare("UPDATE tasks SET status='queued',error=NULL WHERE id=?").run(previous.id);

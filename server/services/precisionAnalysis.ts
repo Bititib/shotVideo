@@ -4,6 +4,8 @@ import { textSubmissionError } from './reconstructionTextResponse.js';
 import { runWithTextModelBilling } from './reconstructionBilling.js';
 import { buildOpenAiChatUrl, callOpenAiCompatibleAnalysis, findActiveTextChannelsForModel } from './reconstructionTextAnalysisService.js';
 
+const BATCH_TIMEOUT_MS = 240_000;
+
 type Request = { phase:string; prompt:string; video?:string; images?:string[] };
 export async function requestPrecisionAnalysis(
   { task, input, state }: any, request: Request, mark: () => void,
@@ -19,7 +21,7 @@ export async function requestPrecisionAnalysis(
       const response = await callOpenAiCompatibleAnalysis({
         url: buildOpenAiChatUrl(channel.baseUrl, channel.type), apiKey: channel.apiKey, upstreamModel,
         contentParts: [{type:'text',text:request.prompt}, ...images.map(url=>({type:'image_url',image_url:{url}}))],
-        videoPath: request.video, markSending,
+        videoPath: request.video, markSending, timeoutMs: BATCH_TIMEOUT_MS,
       });
       return {result:response.text,usage:response.usage};
     }
@@ -38,7 +40,7 @@ export async function requestPrecisionAnalysis(
       markSending();
       const res = await fetch(url,{method:'POST',redirect:'error',body,headers:{
         'Content-Type':'application/json','x-goog-api-key':apiKey,
-      },signal:AbortSignal.timeout(300000)});
+      },signal:AbortSignal.timeout(BATCH_TIMEOUT_MS)});
       if (!res.ok) throw await textSubmissionError(res,'Gemini',apiKey);
       const json:any = await res.json();
       const text = json.candidates?.[0]?.content?.parts?.filter((p:any)=>!p.thought).map((p:any)=>p.text||'').join('');

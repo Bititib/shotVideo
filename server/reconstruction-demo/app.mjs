@@ -13,11 +13,19 @@ import { probe, detectAspectRatio } from './media.mjs';
 import { analysisSettings } from './analysis-settings.mjs';
 import { websiteAnalysisCatalog } from './website-analysis-catalog.mjs';
 
-export async function createDemo({ directory, port, frontend = true, analysisTransport, websiteDatabase }) {
+export async function createDemo({ directory, port, frontend = true, analysisTransport, websiteDatabase, previewAnalysis }) {
   const store = createStore(directory);
   const settings = analysisSettings(store, websiteAnalysisCatalog(websiteDatabase));
   store.configureAnalysis(settings);
-  const worker = createWorker(store, { settings, analysisTransport });
+  // Optional local runner. Never serialize provider options or retain credentials in project state.
+  const models = previewAnalysis ? { ...generationModels, text:[{
+    id:previewAnalysis.id, name:previewAnalysis.name, real:true, billingType:'local-provider',
+  }] } : generationModels;
+  if (previewAnalysis) store.configureModels(()=>models);
+  const authorizePreview=previewAnalysis ? model=>{
+    if(model!==previewAnalysis.id) throw store.error('本机没有配置该模型',422);
+  } : null;
+  const worker = createWorker(store, { settings, analysisTransport, requestModel:previewAnalysis?.requestModel });
   const sample = await prepareReference(directory);
   const app = express();
   app.disable('x-powered-by');
@@ -33,14 +41,15 @@ export async function createDemo({ directory, port, frontend = true, analysisTra
   app.use(express.json({ limit: '1mb' }));
   const upload = multer({ dest: directory, limits: { fileSize: 150 * 1024 * 1024, files: 1 } });
   const wrap = handler => (req, res, next) => Promise.resolve().then(() => handler(req, res)).catch(next);
-  app.get('/demo/health', (req, res) => res.json({ ok: true, mode: settings.get().selected.mode === 'real' ? 'third-party-analysis' : 'local-simulation',
-    externalCalls: store.sql.prepare('SELECT count(*) AS count FROM analysis_attempts').get().count }));
+  app.get('/demo/health', (req, res) => res.json({ ok: true, mode: previewAnalysis || settings.get().selected.mode === 'real' ? 'third-party-analysis' : 'local-simulation',
+    externalCalls: store.sql.prepare('SELECT count(*) AS count FROM analysis_attempts').get().count +
+      store.sql.prepare('SELECT count(*) AS count FROM precision_steps').get().count }));
   installDelivery(app, '/demo', store, wrap);
   app.get('/demo/analysis-configuration', wrap((req, res) => res.json(settings.get())));
   app.get('/app/video-reconstruction/settings', (_req,res) => res.redirect(303,'/app/video-reconstruction'));
   app.get('/demo/styles', (req, res) => res.json(styles));
-  app.get('/demo/generation-models', (req, res) => res.json({ ...generationModels, cameraMovements, aspectRatios, audioModes, simulated: true,
-    notice: '本地模拟：模型与运镜列表仅用于界面演示，生成结果均为本地素材，不产生费用' }));
+  app.get('/demo/generation-models', (req, res) => res.json({ ...models, cameraMovements, aspectRatios, audioModes, simulated: !previewAnalysis,
+    notice: previewAnalysis ? '仅拉片使用本机指定的外部服务，其他生成步骤为本地模拟' : '本地模拟：模型与运镜列表仅用于界面演示，生成结果均为本地素材，不产生费用' }));
   app.use('/demo/fixtures', express.static(fixtureRoot));
   app.get('/demo/sample.mp4', (req, res) => res.type('video/mp4').sendFile(sample));
   app.get('/demo/projects', (req, res) => res.json(store.sql.prepare('SELECT id,name,created FROM projects ORDER BY rowid DESC').all()));
@@ -68,11 +77,11 @@ export async function createDemo({ directory, port, frontend = true, analysisTra
       if (!info.streams.some(stream => stream.codec_type === 'video') || !Number.isFinite(duration) || duration <= 0 || duration > (real || req.body.automatic === 'true' ? 3600 : 30) || (!real && req.body.automatic !== 'true' && duration < 15)) {
         throw store.error(real || req.body.automatic === 'true' ? '本地自动模式支持 60 分钟以内的视频' : '模拟样例需上传 15–30 秒的视频，也可以使用示例视频', 422);
       }
-      if (real && req.file.size > 18 * 1024 * 1024) throw store.error('当前内联验证支持 18 MB 以内的视频，请使用较小测试视频', 422);
+      if (real && req.body.automatic!=='true' && req.file.size > 18 * 1024 * 1024) throw store.error('当前内联验证支持 18 MB 以内的视频，请使用较小测试视频', 422);
       const state=await uploadOnce(store,0,req.body,async()=>{
         const id = store.create(req.file.originalname.slice(0, 100), '', { aspectRatio: detectAspectRatio(info) });
         await fs.copyFile(req.file.path, path.join(directory, id, 'source.mp4'));
-        return autoEnqueue(store,worker,store.project(id),req.body,null);
+        return autoEnqueue(store,worker,store.project(id),req.body,authorizePreview);
       });
       res.status(201).json(state);
     } finally { await fs.rm(req.file.path, { force: true }); }
@@ -145,6 +154,9 @@ export async function createDemo({ directory, port, frontend = true, analysisTra
     res.json({ cost: 0, input, model: input.model, currency: 'CNY' });
   }));
   app.post('/demo/projects/:id/:kind/:slot/generate', wrap((req, res) => {
+    if (previewAnalysis && req.params.kind==='analysis' && req.body?.analysisModel===previewAnalysis.id && req.body?.automatic!==true) {
+      throw store.error('本机外部模型只支持自动拉片',422);
+    }
     const taskIds = store.enqueueBatch(req.params.id, req.params.kind, req.params.slot, req.body);
     res.json({ ...store.project(req.params.id), taskId: taskIds[0], taskIds });
     void worker.tick().catch(console.error);

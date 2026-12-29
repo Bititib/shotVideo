@@ -3,6 +3,7 @@ import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { compose, importWork, inspect, mergePlans, split } from '../client/src/reconstruction-demo/deliveryEngine';
+import { AutoImport } from '../client/src/reconstruction-demo/AutoDelivery';
 import { Delivery } from '../client/src/reconstruction-demo/Delivery';
 
 const batch = (n: number, offset = 0) => ({
@@ -14,6 +15,28 @@ const batch = (n: number, offset = 0) => ({
 afterEach(() => { cleanup(); sessionStorage.clear(); vi.restoreAllMocks(); });
 
 describe('segment delivery', () => {
+  it('stages the original locally, requires consent and keeps an upload id across reconnects',()=>{
+    const submit=vi.fn();
+    vi.stubGlobal('URL',Object.assign(class extends URL {},{createObjectURL:()=> 'blob:preview',revokeObjectURL:vi.fn()}));
+    try {
+      const {container}=render(<AutoImport models={[{id:'gemini-auto',name:'Gemini',real:true}]} busy={false} submit={submit}/>);
+      const file=new File(['source'],'clip.mp4',{type:'video/mp4'});
+      fireEvent.change(container.querySelector('input[type=file]')!,{target:{files:[file]}});
+      const start=screen.getByRole('button',{name:'上传并开始拉片'});
+      fireEvent.click(start);
+      expect(submit).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('checkbox'));
+      fireEvent.click(start);
+      const [source,fields]=submit.mock.calls[0];
+      expect(source).toBe(file);
+      expect(fields).toMatchObject({analysisModel:'gemini-auto',automatic:'true'});
+      expect(fields.operationId.length).toBeGreaterThan(15);
+      fireEvent.click(start);
+      expect(submit.mock.calls[1][1].operationId).toEqual(fields.operationId);
+      fireEvent.change(container.querySelector('input[type=file]')!,{target:{files:[new File(['new'],'other.mp4',{type:'video/mp4'})]}});
+      expect((start as HTMLButtonElement).disabled).toBe(true);
+    }finally{vi.unstubAllGlobals();}
+  });
   it('joins relative and absolute batches, keeps every shot and only retimes the script', () => {
     const plan = mergePlans([batch(80), batch(66)]);
     expect(mergePlans([batch(80), batch(66, 160)])).toEqual(plan);

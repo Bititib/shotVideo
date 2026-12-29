@@ -7,14 +7,14 @@ const overlap = (line,a,b) => line.start < b && line.end > a;
 const round = n => Math.round(n * 1000) / 1000;
 
 // Context overlaps. Responsibility intervals are disjoint, half-open source frame ranges.
-export function windows(m) {
+export function windows(m, seconds=48, maxCuts=22) {
   const result = [];
   let start = 0;
   while (start < m.count) {
-    const possible = m.candidates.filter(c => c.frame > start && c.time <= at(m,start)+48);
-    const end = possible.length > 22 ? possible[21].frame :
-      at(m,start)+48 >= m.duration ? m.count : possible.at(-1)?.time > at(m,start)+32 ?
-        possible.at(-1).frame : Math.max(start+1,nearest(m,at(m,start)+45));
+    const possible = m.candidates.filter(c => c.frame > start && c.time <= at(m,start)+seconds);
+    const end = possible.length > maxCuts ? possible[maxCuts-1].frame :
+      at(m,start)+seconds >= m.duration ? m.count : possible.at(-1)?.time > at(m,start)+seconds*2/3 ?
+        possible.at(-1).frame : Math.max(start+1,nearest(m,at(m,start)+seconds-3));
     result.push({ start, end, left:nearest(m,at(m,start)-1.5), right:nearest(m,at(m,end)+1.5) });
     start=end;
   }
@@ -37,6 +37,49 @@ export function validateBatch(m, range, result) {
   return '';
 }
 
+// Keep the actual words of one source; comparison keys are never rendered.
+const speechKey=text=>text.toLowerCase().replace(/[’']/g,"'").replace(/\bit's\b/g,'it is')
+  .replace(/\$(\d+)/g,'$1 dollars').replace(/\bone dollar\b/g,'1 dollars')
+  .replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+export function mergeSeamSpeech(lines,coverage) {
+  const merged=[];
+  for (let index=0;index<lines.length;index++) {
+    const line=lines[index];
+    const prev=merged.at(-1);
+    const seam=prev && coverage.find(b=>prev.start<b.start && line.start>=b.start &&
+      line.start-b.start<=1.5 && Math.abs(prev.end-b.start)<0.55);
+    if (prev && (line.speaker===prev.speaker || [prev.speaker,line.speaker].includes('待辨认'))) {
+      const x=speechKey(prev.text),y=speechKey(line.text);
+      // The same speech can appear as two shorter, slightly delayed ASR lines.
+      const next=lines[index+1];
+      if (prev.source==='音视频模型' && line.source==='Whisper' && next?.source==='Whisper' &&
+          line.start-prev.end<1 && next.start>=line.end-0.1 && next.start-line.end<0.4 && next.end-prev.end<5 &&
+          [line.speaker,prev.speaker,'待辨认'].includes(next.speaker) && y.length>=12) {
+        const z=speechKey(next.text);
+        if (z.length>=10 && (' '+x+' ').includes(' '+y+' '+z+' ')) {
+          merged[merged.length-1]={...prev,end:Math.max(prev.end,next.end),review:true,
+            seamEvidence:[prev.original,line.original,next.original]};
+          index++;
+          continue;
+        }
+      }
+      if (!seam) { merged.push(line); continue; }
+      const exact=x===y && (x.length>=8 || (line.start-prev.end<0.1 && x.length>=5 && line.text===prev.text));
+      const suffix=exact || (y.length>=8 && x.endsWith(' '+y));
+      const prefix=x && (x.length>=8 || (line.start<prev.end && prev.source!==line.source && /\?$/.test(prev.text))) && y.startsWith(x+' ');
+      if(suffix || prefix) {
+        const keep=prefix || (exact && line.source==='Whisper' && line.start>prev.end+0.5) ? line : prev;
+        merged[merged.length-1]={...keep,start:keep===line && exact ? line.start : prev.start,end:Math.max(prev.end,line.end),review:true,
+          speaker:keep.speaker==='待辨认'?(keep===line?prev:line).speaker:keep.speaker,
+          seamEvidence:[prev.original,line.original]};
+        continue;
+      }
+    }
+    merged.push(line);
+  }
+  return merged;
+}
+
 export function assembleAnalysis(m, batches, speech) {
   const shots = [], characters = [], lines = [], screenText = [], issues = [], coverage = [];
   for (const { range, data, reason, transport } of batches) {
@@ -45,13 +88,18 @@ export function assembleAnalysis(m, batches, speech) {
     const roles = new Map();
     if (valid && Array.isArray(data.characters)) for (const c of data.characters) {
       if (!clean(c?.name)) continue;
-      let role = characters.find(r=>r.name===c.name.trim());
+      const kind=c.kind==='product'?'product':'person';
+      let role = characters.find(r=>r.name===c.name.trim() && r.kind===kind && ![...roles.values()].includes(r.id));
       if (!role) {
-        role = { id:'role_'+(characters.length+1),name:c.name.trim(),appearance:clean(c.appearance),kind:c.kind==='product'?'product':'person' };
+        role = { id:'role_'+(characters.length+1),name:c.name.trim(),appearance:clean(c.appearance),kind };
         characters.push(role);
       }
-      roles.set(c.id,role.id);
+      if(c.id!=null) roles.set(c.id,role.id);
+      if(!roles.has(role.name)) roles.set(role.name,role.id);
     }
+    // Model IDs are scoped to a single batch. A later batch can reuse A for a different person.
+    const roleText=value=>clean(value).replace(/\b[A-Z]\d{0,2}\b/g,token=>
+      characters.find(r=>r.id===roles.get(token))?.name || token);
     const localCuts = m.candidates.filter(c=>c.frame>range.start && c.frame<range.end && c.score>=0.16);
     const source = valid ? data.shots : [range.start,...localCuts.map(c=>c.frame)].map((frame,i)=>({
       start:at(m,frame),end:at(m,localCuts[i]?.frame ?? range.end),
@@ -70,16 +118,18 @@ export function assembleAnalysis(m, batches, speech) {
       if (first === range.start && prev && (valid ? raw.continuesPrevious === true :
           !m.candidates.some(c=>c.frame===first && c.score>=0.16))) {
         prev.end = at(m,end); prev.endFrame = end;
-        if (clean(raw.action)) prev.action = [prev.action,clean(raw.action)].filter(Boolean).join(' ');
-        prev.stateOut = clean(raw.stateOut) || prev.stateOut;
+        if (Array.isArray(raw.characters)) prev.characters=[...new Set([...prev.characters,...raw.characters.map(k=>roles.get(k)).filter(Boolean)])];
+        if (clean(raw.audio) && prev.audio!==clean(raw.audio)) prev.audio=[prev.audio,clean(raw.audio)].filter(Boolean).join(' ');
+        if (roleText(raw.action) && prev.action!==roleText(raw.action)) prev.action = [prev.action,roleText(raw.action)].filter(Boolean).join(' ');
+        prev.stateOut = roleText(raw.stateOut) || prev.stateOut;
         continue;
       }
       const id = pad(shots.length+1);
       const s = { id,firstFrame:first,endFrame:end,start:at(m,first),end:at(m,end),
-        characters:Array.isArray(raw.characters) ? raw.characters.map(k=>roles.get(k)).filter(Boolean) : [],
-        title:clean(raw.title) || '镜头 S'+id, caption:'', speaker:'', utteranceIds:[] };
+        characters:Array.isArray(raw.characters) ? [...new Set(raw.characters.map(k=>roles.get(k)).filter(Boolean))] : [],
+        title:roleText(raw.title) || '镜头 S'+id, caption:'', speaker:'', utteranceIds:[] };
       for (const key of ['scene','angle','composition','lighting','shotSize','emotion','transition','camera','action','audio',
-        'videoPrompt','framePrompt','evidence','stateIn','stateOut','event','subject','focus','gaze']) s[key]=clean(raw[key]);
+        'videoPrompt','framePrompt','evidence','stateIn','stateOut','event','subject','focus','gaze']) s[key]=roleText(raw[key]);
       s.camera ||= 'auto';
       if (!s.audio) s.audio=(speech.effects||[]).filter(l=>l.start>=s.start && l.start<s.end).map(l=>l.text).join(' ');
       if (!valid) {
@@ -102,14 +152,25 @@ export function assembleAnalysis(m, batches, speech) {
     for (const l of local) if (!heard.some(h=>overlap(l,h.start,h.end))) chosen.push(l);
     for (const l of chosen) {
       const text=clean(l.text);
-      if (lines.some(other=>overlap(other,l.start,l.end) && other.text===text)) continue;
+      const duplicate=lines.find(other=>overlap(other,l.start,l.end) && other.text===text &&
+        (!clean(l.speaker) || other.speaker===clean(l.speaker) || other.speaker==='待辨认'));
+      if (duplicate) { duplicate.end=Math.min(m.duration,Math.max(duplicate.end,l.end)); continue; }
       lines.push({ start:Math.max(0,l.start), end:Math.min(m.duration,l.end), text, original:text,
-        speaker:clean(l.speaker)||'待辨认',kind:clean(l.kind)||'待核',language:clean(l.language)||'auto',
+        speaker:roleText(l.speaker)||'待辨认',kind:clean(l.kind)||'待核',language:clean(l.language)||'auto',
         review:!heard.includes(l) || l.review!==false || !clean(l.speaker),source:heard.includes(l)?'音视频模型':'Whisper' });
     }
     coverage.push({start:a,end:b,source:transport,speech:status,shots:source.length,lines:chosen.length,reason:reason||''});
   }
   lines.sort((a,b)=>a.start-b.start);
+  const unique=mergeSeamSpeech(lines,coverage);
+  lines.length=0;
+  for(const line of unique) lines.push(line);
+  for (const batch of coverage) {
+    const own=lines.filter(l=>l.start>=batch.start && l.start<batch.end);
+    batch.lines=own.length;
+    const asr=own.filter(l=>l.source==='Whisper').length;
+    if (asr && asr<own.length) batch.speech='模型 '+(own.length-asr)+' 句 · Whisper '+asr+' 句';
+  }
   for (const [i,l] of lines.entries()) {
     l.id='U'+pad(i+1);
     const owners=shots.filter(s=>overlap(l,s.start,s.end));
@@ -216,7 +277,10 @@ export function draftPart(analysis, group, target, settings, writing={}) {
       const speaker=line.kind==='旁白'?'旁白（不对口型）':line.speaker;
       content.push(line.shotIds[0]===s.id ? speaker+' “'+line.text+'”' : '延续 '+line.id+' '+speaker+'，不重复起句');
     }
-    if (s.audio) content.push('SFX '+s.audio);
+    const effect=speechKey(s.audio||'');
+    if (s.audio && !analysis.lines.some(l=>l.start<s.end+1 && l.end>s.start-1 && speechKey(l.text)===effect)) {
+      content.push('SFX '+s.audio);
+    }
   }
   content.push('【声音与防穿帮】',safe(writing.continuity)||'保持手部、道具、视线和空间方向连续。保留必要实物文字，无额外字幕或水印。',
     last.stateOut?'最后一帧 '+last.stateOut:'',next?'不要提前演出 '+next:'');

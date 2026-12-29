@@ -6,54 +6,82 @@ type Model = { id:string; name:string; real?:boolean; rate?:number; billingType?
 type Props = { models:Model[]; submit:(file:File, fields:Record<string,string>)=>void; busy:boolean };
 export function AutoImport({models,submit,busy}:Props) {
   const picker=useRef<HTMLInputElement>(null);
-  const [model,setModel]=useState('mock-local');
+  const [selection,setSelection]=useState('');
+  const [file,setFile]=useState<File>();
+  const operation=useRef('');
+  const [url,setUrl]=useState('');
   const [goal,setGoal]=useState('30');
   const [limit,setLimit]=useState('60');
   const [language,setLanguage]=useState('auto');
-  const [consent,setConsent]=useState(false);
-  const chosen=models.find(m=>m.id===model);
+  const [consent,setConsent]=useState('');
+  const [message,setMessage]=useState('');
+  const channels=models.filter(m=>m.real);
+  const model=selection || channels.find(m=>m.id==='gemini-auto')?.id || channels.find(m=>/gemini/i.test(m.id))?.id || 'mock-local';
+  const chosen=channels.find(m=>m.id===model);
   const paid=model!=='mock-local';
-  const valid=!busy && Number(goal)>=1 && Number(goal)<=600 && Number(limit)>=1 && Number(limit)<=600 &&
-    (!paid || !!chosen && consent);
-  const send=(file?:File)=>{
-    if (!file || !valid) return;
-    submit(file,{automatic:'true',goal,limit,analysisModel:model,language});
-  };
-  return <div className="ad-import">
-    <div className="ad-form">
-      <label>分析方式<select value={model} onChange={e=>{setModel(e.target.value);setConsent(false);}}>
-        <option value="mock-local">本机检测 · 不调用付费模型</option>
-        {models.filter(m=>m.real).map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
-      </select></label>
-      <label>原声语言<select value={language} onChange={e=>setLanguage(e.target.value)}>
-        <option value="auto">自动识别</option><option value="zh">中文</option><option value="en">英语</option><option value="ja">日语</option>
-      </select></label>
-      <label>参考段长（秒）<input type="number" min="1" max="600" value={goal} onChange={e=>setGoal(e.target.value)} /></label>
-      <label>生成上限（秒）<input type="number" min="1" max="600" value={limit} onChange={e=>setLimit(e.target.value)} /></label>
+  const times=[goal,limit].every(s=>Number(s)>=1 && Number(s)<=600);
+  const valid=!busy && !!file && times && (!paid || !!chosen && consent===model);
+  useEffect(()=>{
+    if(!file) {setUrl('');return;}
+    const preview=URL.createObjectURL(file);
+    setUrl(preview);
+    return ()=>URL.revokeObjectURL(preview);
+  },[file]);
+  function choose(next?:File){
+    if(!next || busy)return;
+    if(!next.size || (next.type && !next.type.startsWith('video/'))){setMessage('请选取非空视频文件');return;}
+    operation.current=crypto.randomUUID();
+    setFile(next);setMessage('');setConsent('');
+  }
+  return <div className="ad-import ad-launch">
+    <div className="ad-pick" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();choose(e.dataTransfer.files[0]);}}>
+      <input hidden type="file" ref={picker} accept="video/*" onChange={e=>{choose(e.target.files?.[0]);e.target.value='';}}/>
+      {file ? <>
+        {url && <video controls playsInline preload="metadata" src={url} aria-label="原片预览"/>}
+        <div className="ad-file"><b>{file.name}</b><span>{(file.size/1048576).toFixed(1)} MB</span>
+          <button type="button" onClick={()=>picker.current?.click()}>更换原片</button></div>
+      </> : <button className="ad-target" type="button" onClick={()=>picker.current?.click()}>
+        <UploadCloud size={38} strokeWidth={1.5}/>
+        <strong>拖入一条完整视频</strong>
+        <span>或点击此处选择原片</span>
+        <small>先在本机预览，确认后再上传</small>
+      </button>}
+      {message && <p role="alert">{message}</p>}
     </div>
-    {paid ? <div className="ad-bill">
-      <p>原片音画将发送到所选模型。逐批分析、必要的边界复核和独立听写、全片剧情分段、逐段导演稿会分别计费。
-        {chosen?.billingType==='per_call' ? '每次 ¥'+chosen.rate : '按网站模型用量规则结算，每次按 2 万输入、4 千输出 token 估算预扣。'}
-        总费用取决于片长、镜头和段数。</p>
-      <label><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)} /> 我确认按上述规则上传并分析</label>
-    </div> : <p>根据画面变化和原声停顿分段。有本地 Whisper 权重时提取对白。角色、镜头含义和剧情需人工复核。</p>}
-    <div className="dropzone-area" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();send(e.dataTransfer.files[0]);}}>
-      <div className="dropzone-icon"><UploadCloud size={26}/></div>
-      <h3>拖入原片，自动生成分段交付包</h3>
-      <p>逐镜定位 · 原声核对 · 原速 MP4 与提示词</p>
-       <button className="btn-primary-action" type="button" disabled={!valid} onClick={()=>picker.current?.click()}>选择视频并开始</button>
-       <input hidden type="file" ref={picker} accept="video/*" onChange={e=>{send(e.target.files?.[0]);e.target.value='';}}/>
+    <div className="ad-options">
+      <strong>分析设置</strong>
+      <div className="ad-form">
+        <label>分析模型<select value={model} onChange={e=>{setSelection(e.target.value);setConsent('');}}>
+          <option value="mock-local">本机检测 · 免费</option>
+          {channels.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
+        </select></label>
+        <label>原声语言<select value={language} onChange={e=>setLanguage(e.target.value)}>
+          <option value="auto">自动识别</option><option value="zh">中文</option><option value="en">英语</option><option value="ja">日语</option>
+        </select></label>
+        <label>参考段长（秒）<input type="number" min="1" max="600" value={goal} onChange={e=>setGoal(e.target.value)} /></label>
+        <label>生成上限（秒）<input type="number" min="1" max="600" value={limit} onChange={e=>setLimit(e.target.value)} /></label>
+      </div>
+      {!times && <p role="alert">两项时长均需在 1 到 600 秒之间</p>}
+      <p>参考段长用于选择剧情切点。生成上限只影响导演稿，原片保留原速。</p>
+      {paid ? <div className="ad-bill">
+        <p>视频与声音会分批发送。每批分析、必要的画面复核（每批最多一次）、全片分段和各段精修分别计费。
+        {chosen?.billingType==='local-provider' ? '使用本地配置的外部接口，费用以服务商为准。HTTP 链接将明文传输。' : chosen?.billingType==='per_call' ? '每次 ¥'+chosen.rate : '每次按 2 万输入、4 千输出 token 估算预扣，按实际规则结算。'}</p>
+        <label><input type="checkbox" checked={consent===model} onChange={e=>setConsent(e.target.checked?model:'')} /> 确认发送音画并按上述规则计费</label>
+      </div> : <p className="ad-bill">本机检测镜头与停顿，可用时提取对白。人物识别、剧情理解和提示词精修需选择可读取视频的模型。</p>}
+      <button className="btn-primary-action" type="button" disabled={!valid}
+        onClick={()=>{if(file && valid)submit(file,{automatic:'true',operationId:operation.current,goal,limit,analysisModel:model,language});}}>
+        {busy?<Loader2 className="spin" size={18}/>:<Scissors size={18}/>}{busy?'正在处理原片':'上传并开始拉片'}
+      </button>
     </div>
-    {!(Number(goal)>=1 && Number(goal)<=600 && Number(limit)>=1 && Number(limit)<=600) && <p role="alert">两项时长均需在 1 到 600 秒之间</p>}
   </div>;
 }
 
 type Line = {id:string;start:number;end:number;text:string;original:string;kind:string;speaker:string;source:string;review:boolean;shotIds:string[]};
-type Shot = {id:string;title:string;start:number;end:number;evidence:string;stateIn:string;stateOut:string};
+type Shot = {id:string;title:string;characters:string[];action?:string;audio?:string;start:number;end:number;evidence:string;stateIn:string;stateOut:string};
 type Part = {title:string;first:number;last:number;start:number;end:number;firstFrame:number;endFrame:number;target:number;
   method:string;reason:string;previous?:string;next?:string;errors:string[];risks:string[];text:string;bindings?:string;
   product?:string;locked?:boolean;check:{frames:number};conflict?:string};
-type Doc = { version:number;mode:string;parts:Part[];lines:Line[];shots:Shot[];settings:{limit:number};media:{duration:number;vfr:boolean;count:number};
+type Doc = { characters:{id:string;name:string;appearance:string;aliases?:string[]}[];version:number;mode:string;parts:Part[];lines:Line[];shots:Shot[];settings:{limit:number};media:{duration:number;vfr:boolean;count:number};
   coverage:{start:number;end:number;source:string;reason:string;speech:string;shots:number;lines:number}[];
   screenText:{start:number;text:string}[];stages:{phase:string;status:string}[] };
 type Action = Record<string,unknown>;
@@ -124,11 +152,12 @@ export function AutoDelivery({id,api}:{id:string;api:<T>(endpoint:string,body?:o
   const copy=async()=>{try{await navigator.clipboard.writeText(text);setNotice('已复制本段提示词');}catch{setError('复制失败，请手动选择正文');}};
   const failed=doc.parts.some(x=>x.errors.length);
   const archive='/demo'+endpoint+'/archive?version='+doc.version;
+  const gaps=doc.coverage.filter(b=>b.reason && doc.mode!=='local');
   const count=doc.parts.filter(x=>x.risks.length || x.errors.length).length;
   return <div className="delivery ad-work">
     <div className="dl-row dl-head">
       <div className="dl-grow"><strong>{doc.parts.length} 段 · {doc.shots.length} 镜</strong>
-        <span className="dl-meta">{doc.mode==='local'?'本机检测':'站内模型'} · {count?count+' 段待核':'已校验'} · {doc.media.count} 帧</span></div>
+        <span className="dl-meta">{doc.mode==='local'?'本机检测':doc.coverage.length+' 批音画'} · {count?count+' 段待核':'已校验'} · {doc.media.count} 帧</span></div>
       <input hidden ref={progress} type="file" accept=".json" aria-label="选择自动交付进度" onChange={async e=>{
         const file=e.target.files?.[0]; e.target.value='';
         if(!file)return;
@@ -141,16 +170,32 @@ export function AutoDelivery({id,api}:{id:string;api:<T>(endpoint:string,body?:o
           await edit({action:'restore',restoreVersion:saved.version});
         } catch(e){setError((e as Error).message);}
       }}/>
+      <details className="ad-history"><summary>版本与进度 · V{doc.version}</summary>
+      <div className="dl-row">
       <button type="button" disabled={busy} onClick={()=>progress.current?.click()} title="恢复本项目交付包对应的已保存版本">导入进度</button>
       <label>版本<select aria-label="历史版本" value={version} onChange={e=>setVersion(Number(e.target.value))}>
         {Array.from({length:doc.version},(_,j)=><option key={j} value={doc.version-j}>V{doc.version-j}</option>)}
       </select></label>
       <button type="button" disabled={version===doc.version || busy} onClick={()=>void edit({action:'restore',restoreVersion:version})}>恢复</button>
+      </div></details>
       {!failed && !dirty ? <a className="ad-download ad-accent" href={archive} download><FileArchive/>下载整包 ZIP</a> :
         <span className="dl-warn">请先保存草稿并修复校验问题</span>}
     </div>
+    {doc.stages.some(s=>s.status.includes('待核实')) && <div className="ad-gaps" role="status">
+      {doc.stages.find(s=>s.status.includes('待核实'))?.phase}请求待核实，已暂停模型调用。以下保留已完成的音画记录和本地草稿。
+    </div>}
+    {gaps.length>0 && <details className="ad-gaps"><summary>有 {gaps.length} 批缺少模型画面分析，已保留本机切点和原声</summary>
+      {gaps.map(b=><p key={b.start}>{stamp(b.start)} – {stamp(b.end)}　{b.reason}</p>)}</details>}
+    <div className="ad-timeline" aria-label="全片剧情时间轴">
+      <span>00:00</span>
+      <div>{doc.parts.map((s,n)=><button type="button" key={n} style={{flexGrow:s.end-s.start}}
+        aria-label={'第'+(n+1)+'段 '+s.title} title={stamp(s.start)+' '+s.title} aria-pressed={n===i} disabled={busy}
+        onClick={()=>{if(!dirty || window.confirm('提示词尚未保存，确定切换片段？'))select(doc,n);}}/>)}</div>
+      <span>{stamp(doc.media.duration).slice(0,5)}</span>
+    </div>
     <div className="dl-grid">
       <nav ref={nav} aria-label="剧情段">
+        <strong>剧情目录 · {doc.parts.length}</strong>
         {doc.parts.map((s,n)=><button type="button" key={n} aria-current={n===i?'true':undefined} disabled={busy}
           onClick={()=>{if(!dirty || window.confirm('提示词尚未保存，确定切换片段？'))select(doc,n);}}>
           <span className="dl-number">{num(n+1)}</span>
@@ -159,7 +204,7 @@ export function AutoDelivery({id,api}:{id:string;api:<T>(endpoint:string,body?:o
         </button>)}
       </nav>
       <div className="dl-source">
-        <b>原速片段 · {sec(p.end-p.start)}</b>
+        <b>第 {num(i+1)} 段 · {p.title}</b>
         <video key={clip} ref={video} src={clip} controls playsInline preload="metadata" aria-label="已生成的原速片段"
           onError={()=>setError('原速片段无法载入，请检查原片和登录状态')}/>
         <small>{stamp(p.start)} – {stamp(p.end)} · {p.check.frames} 帧</small>
@@ -169,12 +214,24 @@ export function AutoDelivery({id,api}:{id:string;api:<T>(endpoint:string,body?:o
         <div className="dl-row"><strong className="dl-grow">第 {num(i+1)} 段 · 目标 {sec(p.target)}</strong>
           <small>{p.method} · {p.locked?'文案已锁定':dirty?'未保存':'已保存'}</small>
         </div>
-        <p>{p.reason}</p>
-        <div className="ad-tabs">{['提示词','逐句对白','镜头与切点','时长与素材'].map(name=>
+        <p className="ad-reason">{p.reason}</p>
+        <div className="ad-tabs">{['提示词','逐句对白','人物','镜头与切点','时长与素材'].map(name=>
           <button type="button" key={name} aria-pressed={tab===name} onClick={()=>{setTab(name);setNotice('');setError('');}}>{name}</button>)}</div>
         <div key={i+'-'+doc.version+'-'+tab} className="ad-content">
           {tab==='提示词' && <textarea aria-label="本段导演稿" spellCheck={false} value={text} disabled={busy}
             onChange={e=>{const value=e.target.value;setText(value);setNotice('');try{sessionStorage.setItem(cache,value);}catch{setError('草稿暂存失败，请及时保存');}}}/>}
+          {tab==='人物' && <>
+            {!doc.characters?.length && <p>未提取到人物资料，请结合原片核对。</p>}
+            {doc.characters?.map(r=>{
+              const hits=doc.shots.filter(s=>s.characters?.includes(r.id));
+              const current=shots.filter(s=>s.characters?.includes(r.id));
+              return <div className="ad-line" key={r.id}><strong>{r.name} · 本段 {current.length} 镜 / 全片 {hits.length} 镜</strong>
+                {r.aliases?.length ? <small>同一主体　{r.aliases.join('、')}</small> : null}
+                <p>{r.appearance}</p>
+                <div className="dl-row">{current.map(s=><button type="button" key={s.id} onClick={()=>seek(s.start)}>S{s.id}</button>)}</div>
+              </div>;
+            })}
+          </>}
           {tab==='逐句对白' && <>
             {!lines.length && <p>本段没有已提取的对白，请核对下方原声状态。</p>}
             {lines.map(l=><form key={l.id} className="ad-line" onSubmit={e=>{
@@ -207,7 +264,7 @@ export function AutoDelivery({id,api}:{id:string;api:<T>(endpoint:string,body?:o
             </div>
             {shots.map(s=><button type="button" className="ad-shot" key={s.id} onClick={()=>seek(s.start)}>
               <img src={'/demo/projects/'+id+'/original/'+s.id} alt="" loading="lazy"/>
-              <span>S{s.id} · {s.title}<small>{stamp(s.start)} – {stamp(s.end)}　{s.evidence}</small></span>
+              <span>S{s.id} · {s.title}<small>{stamp(s.start)} – {stamp(s.end)}　{s.evidence}</small>{s.action}<small>{s.audio}</small></span>
             </button>)}
           </>}
           {tab==='时长与素材' && <form className="ad-line" onSubmit={e=>{e.preventDefault();void edit({action:'settings',...Object.fromEntries(new FormData(e.currentTarget))});}}>
@@ -219,7 +276,9 @@ export function AutoDelivery({id,api}:{id:string;api:<T>(endpoint:string,body?:o
             <button disabled={busy||p.locked} type="submit"><Scissors/>按动作与对白重排</button>
           </form>}
         </div>
-        {[...p.errors,...p.risks].length>0 && <div className="dl-warn"><AlertCircle/>{[...p.errors,...p.risks].join(' · ')}</div>}
+        {p.errors.length>0 && <div className="dl-warn" role="alert"><AlertCircle/>{p.errors.join(' · ')}</div>}
+        {p.risks.length>0 && <details className="ad-notes" key={i}><summary>需核对 {p.risks.length} 项 · {p.risks[0]}</summary>
+          {p.risks.map((risk,n)=><p key={n}>{risk}</p>)}</details>}
         {error && <p role="alert">{error}</p>}
         <div className="dl-row">
           {p.locked && <button type="button" disabled={busy} onClick={()=>void edit({action:'unlock'})}>解除锁定</button>}

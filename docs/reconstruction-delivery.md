@@ -1,5 +1,19 @@
 # 拉片分段交付
 
+## 自动拉片
+
+打开拉片模块后选择一条完整视频，先在本机预览，再选择模型和时长。点击「上传并开始拉片」后，项目在后台继续处理。大型文件沿用网站的断点分块传输，同一次操作只创建一个项目。切换回项目即可查看当前批次。
+
+- 本机模式按画面变化和原声停顿切段，可选用 FFmpeg Whisper 提取对白。真实模式在确认计费后才开始，沿用站内渠道与用量结算。
+- 新的站内自动任务按原片时间戳处理，每批主体区间最长约 30 秒，至多跨 12 个候选切点。相邻区间各带约 1.5 秒上下文。片段保留原速和原声音轨，分镜必须引用完整有序的原片镜号或通过时间校验。
+- 每批保存回执，格式异常或画面为空时最多进行一次单独的帧图复核。超时、提交状态未知或结算待核时停止后续付费请求，不自动重发。原片、任务记录和已接收结果保留在服务器。旧任务保留原切片规则，避免错用回执。
+- 对齐原片时间后合并跨批连续镜头，重叠对白只保留一次。模型漏掉的对白会标注 Whisper 来源，镜头缺失区间在分析记录中单列。全片模型根据人物、事件和对白建议合并别名和剧情切点。同框人物不自动合并，漏镜或重叠的分段建议改用本地估算并提示复核。
+- 导演稿根据合并后的分镜、对白和衔接精修。画面缺失时可附帧图作为参考。逐句对白按原镜号锁定，原速片段独立核对帧数及音画时长。整包 ZIP 包含 MP4、TXT、分镜、对白和版本记录。
+
+全片汇总只发送精简镜头表、人物表、对白和停顿。分批音画已完成后，若剧情汇总或某段导演稿请求状态不明，后台暂停后续模型调用，并继续生成本地草稿、定位图和原速切片。项目保留待核实状态，打开交付页可查看已有结果。不要重新提交状态不明的请求。
+
+## 手动分段与旧进度
+
 在「剧本定稿」或「单页全览」中选择「分段交付」。页面读取当前分镜脚本表、项目画幅、画风和镜头提示词。纯文本剧本的独立修改不会自动解析成分镜。分段编辑不会回写原剧本或触发付费模型。
 
 - 默认按 30 秒参考时长分组，保留完整镜头。分段设置可指定递增的结束镜序，末段自动补齐。单个长镜可能超过参考时长。
@@ -12,6 +26,8 @@
 
 在仓库根目录运行 `node scripts/reconstruction-preview.mjs`，打开终端打印的链接。需要项目依赖、FFmpeg 和 FFprobe。示例服务只监听 127.0.0.1:4187，使用独立的 .runtime/demo 模拟数据。15 秒示例可将每段参考秒数改为 8，查看两段之间的切换。用 Ctrl+C 结束预览。
 
+本地示例默认不调用外部模型。需要接入 Gemini2API 时，在启动进程的环境中提供 HTTPS 服务地址 `RECON_PREVIEW_GEMINI_URL` 和服务端密钥 `RECON_PREVIEW_GEMINI_KEY`，可选 `RECON_PREVIEW_GEMINI_MODEL`，默认 gemini-auto。仅用于本机预览，使用服务商自己的额度。密钥不要写进代码、前端配置或项目数据。
+
 ## 验证
 
-运行 `npm run lint`、`npm run build` 和 `npm test -- tests/reconstructionDelivery.test.tsx tests/reconstructionRepair.test.ts tests/reconstructionTextAnalysis.test.ts tests/videoReconstructionMainIntegration.test.ts`。
+运行 `npm run lint`、`npm run build` 和 `npm test -- tests/automaticDelivery.test.ts tests/reconstructionBatches.test.ts tests/reconstructionDelivery.test.tsx tests/reconstructionRepair.test.ts tests/reconstructionTextAnalysis.test.ts tests/videoReconstructionMainIntegration.test.ts`。

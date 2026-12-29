@@ -1,11 +1,16 @@
-// Local-only preview using the existing simulation server and fixture. No website database or model credentials.
+// Simulation by default. A separate, explicitly configured preview process may use Gemini2API.
+import { previewGemini } from '../server/reconstruction-demo/preview-gemini.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createDemo } from '../server/reconstruction-demo/app.mjs';
 import { mockAnalysis } from '../server/reconstruction-demo/fixtures.mjs';
 
 const directory = path.resolve('.runtime/demo');
-const app = await createDemo({ directory, port: 4187 });
+const previewAnalysis=process.env.RECON_PREVIEW_GEMINI_URL ? previewGemini({
+  baseUrl:process.env.RECON_PREVIEW_GEMINI_URL, key:process.env.RECON_PREVIEW_GEMINI_KEY,
+  model:process.env.RECON_PREVIEW_GEMINI_MODEL,
+}) : undefined;
+const app = await createDemo({ directory, port: 4187, previewAnalysis });
 try {
   const name = '本地拉片示例';
   let id = app.store.sql.prepare('SELECT id FROM projects WHERE name=? AND preset=? LIMIT 1').get(name, 'duo')?.id;
