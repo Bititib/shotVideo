@@ -25,9 +25,9 @@ function editorInput(text: string) {
 describe('smart reference order in channel-specific fields', () => {
   // Portraits and movements appear in reverse library order. Voices appear
   // in the opposite order from portraits even though the names are identical.
-  const input = editorInput('小红和张三一起转身，随后跑步，张三说：“你好”。小红说：“好”。');
+  const input = editorInput('@小红和@张三一起@转身，随后@跑步，@张三说：“你好”。@小红说：“好”。');
   const expected = {
-    prompt:'小红 @Image1 和张三 @Image2 一起转身 @Video1，随后跑步 @Video2，张三 @Audio1 说：“你好”。小红 @Audio2 说：“好”。',
+    prompt:'@Image1和@Image2一起@Video1，随后@Video2，@Audio1说：“你好”。@Audio2说：“好”。',
     images:[file('image',2),file('image',1)], videos:[file('video',2),file('video',1)], audios:[file('audio',1),file('audio',2)],
   };
 
@@ -58,11 +58,11 @@ describe('smart reference order in channel-specific fields', () => {
 
   it('keeps FunAI H3 voice and portrait arrays independent',()=>{
     const model='minimax-h3', l=funAiModelLimits(model);
-    const media=editorInput('小红和张三，张三说：“好”。小红说：“好”。');
+    const media=editorInput('@小红和@张三，@张三说：“好”。@小红说：“好”。');
     const payload=buildFunAiVideoPayload(model,{...media,firstFrame:'',lastFrame:'',body:{},publicBaseUrl:'https://app.example',
       input:{images:2,videos:0,audios:2,outputs:1,seconds:l.duration.min,resolution:l.resolutions[0],ratio:l.ratios[0],
         firstFrame:false,lastFrame:false}});
-    expect(payload).toMatchObject({prompt:'小红 @Image1 和张三 @Image2，张三 @Audio1 说：“好”。小红 @Audio2 说：“好”。',
+    expect(payload).toMatchObject({prompt:'@Image1和@Image2，@Audio1说：“好”。@Audio2说：“好”。',
       reference_images:expected.images,audio_reference:expected.audios});
   });
 });

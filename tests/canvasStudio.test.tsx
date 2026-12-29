@@ -1669,7 +1669,7 @@ describe('smart canvas references', () => {
     await waitFor(()=>expect(streamGeneration).toHaveBeenCalledOnce());
     const params = vi.mocked(streamGeneration).mock.calls[0][1] as any;
     expect(prepareMediaSubmission(params.prompt,{images:params.reference_images,videos:params.reference_videos,audios:params.audio_urls}))
-      .toEqual({ prompt:'@Image2，@Image1，@Video2，@Video1，@Audio2，@Audio1。 @Image1 @Image1 @Video1 @Audio1',
+      .toEqual({ prompt:'@Image2，@Image1，@Video2，@Video1，@Audio2，@Audio1。 参考图片1 参考图片1 参考视频1 参考音频1',
         images:['bytes:/b.png','bytes:/a.png'], videos:['/run.mp4','/walk.mp4'], audios:['/low.wav','/high.wav'] });
   });
 
@@ -1725,7 +1725,7 @@ describe('smart canvas references', () => {
     const first = {...newNode('image',{x:0,y:0}),title:'春天',src:'/spring.png'};
     const last = {...newNode('image',{x:0,y:300}),title:'冬天',src:'/winter.png'};
     const target = {...newNode('video',{x:400,y:0}),title:'首尾帧成片',generator:true};
-    const draft = { kind:'video' as const, videoMode:'frames' as const, prompt:'参考图片1 渐变到 @Image2。@1 从春天到 参考图片2。',
+    const draft = { kind:'video' as const, videoMode:'frames' as const, prompt:'@参考图片1 渐变到 @Image2。@1 从春天到 @参考图片2。',
       ratio:'16:9', model:'wan3.0th', seconds:5, resolution:'720p', firstFrameId:first.id, lastFrameId:last.id,
       referenceBindings:bindReferences({},[first,last]) };
     mount({...newDocument(),nodes:[first,last,target],drafts:{[target.id]:draft},
@@ -1765,8 +1765,8 @@ describe('smart canvas references', () => {
     await waitFor(() => expect(quickSubmit.hasAttribute('disabled')).toBe(false));
     fireEvent.click(quickSubmit);
     await waitFor(() => expect(board.current().edges).toHaveLength(4));
-    expect(input.value).toBe('背景 @Image1。@张三 @Audio1 @Image2 说：你好。动作参考@Video1，张三。');
-    expect(board.current().drafts?.[target.id]).toMatchObject({prompt:'背景 @Image2。@张三 @Audio1 @Image3 说：你好。动作参考@Video1，张三。', videoMode:'multimodal',
+    expect(input.value).toBe('背景 @Image1。@Audio1 @Image2说：你好。动作参考@Video1，张三。');
+    expect(board.current().drafts?.[target.id]).toMatchObject({prompt:'背景 @Image2。@Audio1 @Image3说：你好。动作参考@Video1，张三。', videoMode:'multimodal',
       referenceBindings: {图片1:'disconnected-node', 图片2:background.id, 图片3:portrait.id, 视频1:motion.id, 音频1:voice.id}});
     expect(board.current().nodes).toHaveLength(5);
     expect(streamGeneration).not.toHaveBeenCalled();
@@ -1775,7 +1775,7 @@ describe('smart canvas references', () => {
     await waitFor(() => expect(submit.hasAttribute('disabled')).toBe(false));
     fireEvent.click(submit);
     await waitFor(() => expect(streamGeneration).toHaveBeenCalledWith('video',expect.objectContaining({
-      prompt:'背景 @Image1。@张三 @Audio1 @Image2 说：你好。动作参考@Video1，张三。',
+      prompt:'背景 @Image1。@Audio1 @Image2说：你好。动作参考@Video1，张三。',
       reference_images:['data:image/png;base64,aGVsbG8=','data:image/png;base64,aGVsbG8='],
       reference_videos:['/motion.mp4'],audio_urls:['/voice.wav'],
     }),expect.anything(),expect.anything()));

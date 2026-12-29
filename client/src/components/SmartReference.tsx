@@ -293,8 +293,8 @@ export default function SmartReference(props: Props) {
   const run = async (automatic = false, submitted?: () => boolean, attached = false): Promise<boolean> => {
     const snapshot = latest.current;
     if (working.current || snapshot.disabled || (automatic && (snapshot.paused || !autoRef.current || composing.current))) return false;
-    if (!snapshot.prompt.trim()) {
-      if (!automatic) setNotice('先输入提示词，使用素材名称即可自动匹配');
+    if (!/[@＠]/.test(snapshot.prompt)) {
+      if (!automatic) setNotice('请在要引用的素材名前输入 @，例如 @图片2 或 @小红');
       return false;
     }
     if (!automatic) scheduled.current?.();
@@ -399,8 +399,8 @@ export default function SmartReference(props: Props) {
     }
     deferred.current = false;
     if (switched || !auto || applied || prev.current.length > props.current.length || !props.prompt.trim()) return;
-    // Do not load the library or install a submit guard for plain canvas prose.
-    if (props.mentionsOnly && !/[@＠]/.test(props.prompt)) return;
+    // Plain prose never triggers a library read or a generation guard.
+    if (!/[@＠]/.test(props.prompt)) return;
     const resumed = waiting && prev.paused && !props.paused;
     if (!edited && !enabled && !attached && !resumed && (!waiting || props.prompt !== prev.prompt)) return;
     const onlyCurrent = !edited && !enabled && (waiting ? attachmentsOnly.current : attached);
@@ -475,7 +475,7 @@ export default function SmartReference(props: Props) {
           className="smart-ref-trigger"
           onClick={() => void run()}
           disabled={disabled}
-          title="按提示词中的名称静默匹配并绑定素材（优先当前画板）"
+          title="只匹配提示词中带 @ 或 ＠ 的素材名称、文件名和编号"
           aria-label="智能引用"
         >
           {busy ? <LoaderCircle size={14} className="animate-spin" /> : <Sparkles size={14} />}智能引用
@@ -486,7 +486,7 @@ export default function SmartReference(props: Props) {
           role="switch"
           aria-label="自动匹配素材"
           aria-checked={auto}
-          title="输入后自动静默识别并引用素材，无弹窗打断"
+          title="自动匹配带 @ 或 ＠ 的素材引用"
           onClick={() => {
             enableHere.current = !auto;
             setAuto(!auto);

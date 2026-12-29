@@ -17,11 +17,11 @@ describe('HM video JSON protocol', () => {
     expect(buildHmStudioVideoPayload({ ...base, prompt }).prompt).toBe(prompt);
   });
   it('retains reference replacement without a length restriction', () => {
-    const prompt = '字'.repeat(7993) + '[ref_1.jpg]';
+    const prompt = '字'.repeat(7993) + '@[ref_1.jpg]';
     expect(buildHmStudioVideoPayload({ ...base, prompt, imageSources: ['https://example.com/a.jpg'] }).prompt).toBe('字'.repeat(7993) + '@Image1');
   });
   it('retains all 15 material names and URL ordering as an array and legacy face=true', () => {
-    const payload = buildHmStudioVideoPayload({ ...base, prompt: '[ref_9] [ref_video_3] [ref_audio_3]', face: false,
+    const payload = buildHmStudioVideoPayload({ ...base, prompt: '@[ref_9] @[ref_video_3] @[ref_audio_3]', face: false,
       imageSources: Array.from({ length: 9 }, (_, i) => `https://example.com/${i}.jpg`),
       videoSources: Array.from({ length: 3 }, (_, i) => `https://example.com/${i}.mp4`),
       audioSources: Array.from({ length: 3 }, (_, i) => `https://example.com/${i}.mp3`) });

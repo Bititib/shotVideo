@@ -8,7 +8,7 @@ import {
 describe('SudaShui video adapter', () => {
   it('maps our user-facing reference placeholders to provider placeholders', () => {
     expect(normalizeSudaShuiPrompt(
-      '[ref_0.jpg] 和 [ref_1.png] 使用 [ref_audio_1]，然后查看 [ref_video_2]',
+      '@[ref_0.jpg] 和 @[ref_1.png] 使用 @[ref_audio_1]，然后查看 @[ref_video_2]',
     )).toBe('@image1 和 @image2 使用 @audio1，然后查看 @video2');
   });
 

@@ -294,7 +294,7 @@ describe('documented async video channel', () => {
       : String(url).endsWith('/url') ? { url: 'https://cdn.example/video.mp4' } : { status: 'completed' }));
     vi.stubGlobal('fetch', upstream);
     try {
-      const res = response(); await handleSpecificationGeneration(request({ prompt: '参考图片9 与参考图片1', seconds: undefined, reference_images: images }), res, 'video');
+      const res = response(); await handleSpecificationGeneration(request({ prompt: '@参考图片9 与@参考图片1', seconds: undefined, reference_images: images }), res, 'video');
       expect(db.select().from(contents).all().at(-1), JSON.stringify(res.body)).toMatchObject({ status: 'completed', cost: 2 });
       const payload = JSON.parse((upstream.mock.calls[0] as any)[1].body);
       // Legacy canvas labels are normalized at the website submission boundary.

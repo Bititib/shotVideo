@@ -16,7 +16,7 @@ describe('MJNewAPI video adapter', () => {
   it('uses the documented JSON material fields', () => {
     const payload = buildMjNewApiVideoPayload({
       model: 'ad-seedance-2.5-480p',
-      prompt: '保持[ref_0.jpg]人物，参考[ref_video_1]和[ref_audio_1]',
+      prompt: '保持@[ref_0.jpg]人物，参考@[ref_video_1]和@[ref_audio_1]',
       duration: 5,
       aspectRatio: '16:9',
       resolution: '480p',
@@ -41,7 +41,7 @@ describe('MJNewAPI video adapter', () => {
   });
 
   it('normalizes all supported reference placeholders', () => {
-    expect(normalizeMjNewApiPrompt('[ref_1.png] [ref_video] [ref_audio_2]'))
+    expect(normalizeMjNewApiPrompt('@[ref_1.png] @[ref_video] @[ref_audio_2]'))
       .toBe('@Image2 @Video1 @Audio2');
   });
 

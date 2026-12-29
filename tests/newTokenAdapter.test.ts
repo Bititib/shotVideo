@@ -72,7 +72,7 @@ describe('NewToken video adapter', () => {
     expect(buildNewTokenVideoPayload({
       model: 'nd-seedance-2.0-720p',
       upstreamModel: 'nd-seedance-2.0 720p',
-      prompt: '[ref_0] walks with [ref_video_1] and [ref_audio_1]',
+      prompt: '@[ref_0] walks with @[ref_video_1] and @[ref_audio_1]',
       duration: 4,
       aspectRatio: '16:9',
       images: ['https://example.com/a.png'],

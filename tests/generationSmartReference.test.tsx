@@ -83,7 +83,7 @@ it.each([false, true])('matches an uploaded image and a canvas image, maintains 
   upload('image', '张三.jpg', 'image/jpeg');
   await screen.findByRole('img', { name: '参考图 1' });
   const prompt = screen.getByRole('textbox', { name: '修改要求' });
-  fireEvent.change(prompt, { target: { value: '张三走进院子，张三回头。' } });
+  fireEvent.change(prompt, { target: { value: '张三 @张三 走进院子 @院子，张三回头。' } });
   await match();
   await waitFor(() => expect(prompt).toHaveValue('张三 @Image1 走进院子 @Image2，张三回头。'));
   expect(mocks.reference).toHaveBeenCalledTimes(1);
@@ -109,7 +109,7 @@ it.each([false, true])('sends all three kinds in their exact named and numbered 
   await screen.findByRole('button', { name: '删除参考音频 1' });
   await screen.findByRole('button', { name: '删除参考视频 1' });
   const prompt = screen.getByPlaceholderText(/描述你想生成的视频/);
-  fireEvent.change(prompt, { target: { value: '张三说：“你好”。小红说：“再见”。参考跑步动作和舞蹈动作。' } });
+  fireEvent.change(prompt, { target: { value: '张三 @张三 说：“你好”。小红 @小红 说：“再见”。参考跑步 @跑步 动作和舞蹈 @舞蹈 动作。' } });
   await match();
   await waitFor(() => expect((prompt as HTMLTextAreaElement).value).toContain('@Audio2'));
   const text = (prompt as HTMLTextAreaElement).value;
@@ -134,7 +134,7 @@ it('discards a stale reference when the user edits the prompt during an image do
   mocks.reference.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   render(<MemoryRouter><ImageGenPage /></MemoryRouter>);
   const prompt = screen.getByRole('textbox', { name: '图片描述' });
-  fireEvent.change(prompt, { target: { value: '院子' } });
+  fireEvent.change(prompt, { target: { value: '院子 @院子' } });
   await match();
   await waitFor(() => expect(mocks.reference).toHaveBeenCalledOnce());
   fireEvent.change(prompt, { target: { value: '修改后' } });
@@ -147,11 +147,11 @@ it('discards a stale reference when the user edits the prompt during an image do
 it('switches to image mode for a matched library reference, deduplicates its original URL and preserves manual mentions', async () => {
   render(<MemoryRouter><ImageGenPage /></MemoryRouter>);
   const prompt = screen.getByRole('textbox', { name: '图片描述' });
-  fireEvent.change(prompt, { target: { value: '院子' } });
+  fireEvent.change(prompt, { target: { value: '院子 @院子' } });
   await match();
   await waitFor(() => expect(prompt).toHaveValue('院子 @Image1'));
   expect(screen.getByRole('button', { name: '图生图 / 改图' })).toHaveAttribute('aria-pressed','true');
-  fireEvent.change(prompt, { target: { value: '院子里的小红 @Image1' } });
+  fireEvent.change(prompt, { target: { value: '院子里的小红 @小红 @Image1' } });
   await match();
   await waitFor(() => expect(prompt).toHaveValue('院子里的小红 @Image2 @Image1'));
   expect(mocks.reference.mock.calls.map(([src]) => src)).toEqual([scene.src, portrait.src]);
@@ -162,10 +162,10 @@ it('silently caps matches to the model limit without opening any dialog or submi
   mocks.library.mockResolvedValueOnce({ entries: [scene, portrait, { ...portrait, id: 'other', title: '松树.jpg', src: '/api/media/tree' }], warning: '' });
   render(<MemoryRouter><ImageGenPage /></MemoryRouter>);
   const prompt = screen.getByRole('textbox', { name: '图片描述' });
-  fireEvent.change(prompt, { target: { value: '院子里的小红和松树' } });
+  fireEvent.change(prompt, { target: { value: '院子 @院子 里的小红 @小红 和@松树' } });
   await match();
   expect(screen.queryByRole('dialog')).toBeNull();
-  await waitFor(() => expect(prompt).toHaveValue('院子 @Image1 里的小红 @Image2 和松树'));
+  await waitFor(() => expect(prompt).toHaveValue('院子 @Image1 里的小红 @Image2 和@松树'));
   expect(mocks.reference).toHaveBeenCalledTimes(2);
   expect(mocks.images).not.toHaveBeenCalled();
 });
@@ -177,7 +177,7 @@ it('silently picks the first/newest source without opening any dialog when two l
   ], warning: '' });
   render(<MemoryRouter><ImageGenPage /></MemoryRouter>);
   const prompt = screen.getByRole('textbox', { name: '图片描述' });
-  fireEvent.change(prompt, { target: { value: '小红' } });
+  fireEvent.change(prompt, { target: { value: '小红 @小红' } });
   await match();
   expect(screen.queryByRole('dialog')).toBeNull();
   await waitFor(() => expect(prompt).toHaveValue('小红 @Image1'));
@@ -190,7 +190,7 @@ it.each([false,true])('binds an upload to existing text without opening the pick
   render(<MemoryRouter><ImageGenPage /></MemoryRouter>);
   fireEvent.click(screen.getByRole('button', { name: '图生图 / 改图' }));
   const prompt = screen.getByRole('textbox', { name: '修改要求' });
-  fireEvent.input(prompt, { target: { value: '远山变成水墨画' }, inputType: 'insertFromPaste' });
+  fireEvent.input(prompt, { target: { value: '远山 @远山 变成水墨画' }, inputType: 'insertFromPaste' });
   await waitFor(() => expect(mocks.library).toHaveBeenCalledOnce());
   upload('image', '远山.jpg', 'image/jpeg');
   await waitFor(() => expect(prompt).toHaveValue('远山 @Image1 变成水墨画'));
@@ -207,7 +207,7 @@ it.each([false,true])('recognizes all three types added after the prompt without
   render(<MemoryRouter><VideoPage /></MemoryRouter>);
   await screen.findByRole('button', { name: '上传参考音频，最多 10 段' });
   const prompt = screen.getByPlaceholderText(/描述你想生成的视频/);
-  fireEvent.input(prompt,{inputType:'insertFromPaste', target:{value:'张三说：“你好”，参考跑步动作。'}});
+  fireEvent.input(prompt,{inputType:'insertFromPaste', target:{value:'张三 @张三 说：“你好”，参考跑步 @跑步 动作。'}});
   await waitFor(()=>expect(mocks.library).toHaveBeenCalledOnce());
   upload('image', '张三.png', 'image/png');
   upload('audio', '张三.wav', 'audio/wav');
@@ -228,7 +228,7 @@ it('silently binds all matched assets on paste without blocking generation or op
   mocks.library.mockResolvedValue({ entries: [scene, { ...portrait, id: 'p2', src:'/api/media/other', projectTitle:'定稿' }, portrait], warning:'' });
   render(<MemoryRouter><ImageGenPage /></MemoryRouter>);
   const prompt = screen.getByRole('textbox', { name: '图片描述' });
-  fireEvent.input(prompt,{ target: { value: '小红走进院子' }, inputType:'insertFromPaste' });
+  fireEvent.input(prompt,{ target: { value: '小红 @小红 走进院子 @院子' }, inputType:'insertFromPaste' });
   await waitFor(() => expect(prompt).toHaveValue('小红 @Image1 走进院子 @Image2'));
   expect(screen.queryByRole('dialog', { name: '确认引用素材' })).toBeNull();
   expect(screen.getByRole('button',{name:'智能引用'})).not.toHaveTextContent('待确认');
@@ -246,10 +246,11 @@ it('enables automatic matching by default and does not submit when it matches on
   const prompt = screen.getByRole('textbox', { name: '图片描述' });
   const toggle = screen.getByRole('switch', { name: '自动匹配素材' });
   expect(toggle).toHaveAttribute('aria-checked','true');
-  fireEvent.change(prompt, { target: { value: '院子里的花开了' } });
+  fireEvent.change(prompt, { target: { value: '院子 @院子 里的花开了' } });
   expect(mocks.library).not.toHaveBeenCalled();
   prompt.focus();
-  (prompt as HTMLTextAreaElement).setSelectionRange(4,5);
+  const flower = (prompt as HTMLTextAreaElement).value.indexOf('花');
+  (prompt as HTMLTextAreaElement).setSelectionRange(flower,flower+1);
   await waitFor(() => expect(prompt).toHaveValue('院子 @Image1 里的花开了'), { timeout: 3000 });
   const editor=prompt as HTMLTextAreaElement;
   expect(editor.value.slice(editor.selectionStart, editor.selectionEnd)).toBe('花');
@@ -271,7 +272,7 @@ it('allows manual selection of unlabelled legacy assets but never lists another 
   expect(screen.queryByRole('img', { name: '私有.png' })).not.toBeInTheDocument();
   fireEvent.click(old);
   expect(prompt).toHaveValue('@Image1 ');
-  fireEvent.change(prompt, { target: { value: '老图' } });
+  fireEvent.change(prompt, { target: { value: '老图 @老图' } });
   await match();
   await waitFor(() => expect(prompt).toHaveValue('老图 @Image1'));
   expect(mocks.reference).not.toHaveBeenCalled();
@@ -299,7 +300,7 @@ async function addFrame(name: '首帧' | '尾帧') {
   return screen.findByRole('button', { name: '移除' + name });
 }
 async function selectTwoImages(prompt: HTMLElement) {
-  fireEvent.change(prompt, { target: { value: '院子里的小红' } });
+  fireEvent.change(prompt, { target: { value: '院子 @院子 里的小红 @小红' } });
   await match();
   await waitFor(() => expect(prompt).toHaveValue('院子 @Image1 里的小红 @Image2'));
 }
@@ -382,24 +383,24 @@ it.each([false, true])('does not send dangling references or unhide unrelated im
   mocks.phone = phone;
   render(<MemoryRouter><ImageGenPage /></MemoryRouter>);
   const prompt = screen.getByRole('textbox', { name: '图片描述' });
-  fireEvent.change(prompt, { target: { value: '院子' } });
+  fireEvent.change(prompt, { target: { value: '院子 @院子' } });
   await match();
   await waitFor(() => expect(prompt).toHaveValue('院子 @Image1'));
   fireEvent.click(screen.getByRole('button', { name: '文生图' }));
   fireEvent.click(screen.getByRole('button', { name: '开始生成图片' }));
   await screen.findByText(/@Image1 没有对应素材/);
   expect(mocks.images).not.toHaveBeenCalled();
-  fireEvent.change(prompt, { target: { value: '小红' } });
+  fireEvent.change(prompt, { target: { value: '小红 @小红' } });
   await match();
   await screen.findByText(/仍有暂存参考图/);
-  expect(prompt).toHaveValue('小红');
+  expect(prompt).toHaveValue('小红 @小红');
   fireEvent.click(screen.getByRole('button', { name: '图生图 / 改图' }));
   expect(screen.getByRole('img', { name: '参考图 1' })).toHaveAttribute('src', sceneData);
   expect(screen.queryByRole('img', { name: '参考图 2' })).not.toBeInTheDocument();
 });
 
 it('numbers by final bytes after resolving a library alias for an existing inline image', async () => {
-  render(<MemoryRouter><ImageGenPage initialPrompt="院子" initialImages={[sceneData]} initialModel="gpt-image-2" /></MemoryRouter>);
+  render(<MemoryRouter><ImageGenPage initialPrompt="院子 @院子" initialImages={[sceneData]} initialModel="gpt-image-2" /></MemoryRouter>);
   const prompt = screen.getByRole('textbox', { name: '修改要求' });
   await match();
   await waitFor(() => expect(prompt).toHaveValue('院子 @Image1'));
@@ -408,10 +409,10 @@ it('numbers by final bytes after resolving a library alias for an existing inlin
 });
 
 it('does not overwrite a reserved label when a library alias resolves to the same image', async () => {
-  render(<MemoryRouter><ImageGenPage initialPrompt="院子 @Image1" initialImages={[sceneData]} initialModel="gpt-image-2" /></MemoryRouter>);
+  render(<MemoryRouter><ImageGenPage initialPrompt="@院子 @Image1" initialImages={[sceneData]} initialModel="gpt-image-2" /></MemoryRouter>);
   await match();
   await screen.findByText(/已有手写编号与新素材冲突/);
-  expect(screen.getByRole('textbox', { name: '修改要求' })).toHaveValue('院子 @Image1');
+  expect(screen.getByRole('textbox', { name: '修改要求' })).toHaveValue('@院子 @Image1');
   expect(screen.queryByRole('img', { name: '参考图 2' })).not.toBeInTheDocument();
   expect(mocks.images).not.toHaveBeenCalled();
 });
@@ -466,10 +467,10 @@ it('keeps the original model and input slots when switching or slicing would exc
 it('keeps Sora V4 independent frame mode exclusive and allows switching modes after removing the frame', async () => {
   const prompt = await openVideo('sora-v4-fast');
   const remove = await addFrame('首帧');
-  fireEvent.change(prompt, { target: { value: '院子' } });
+  fireEvent.change(prompt, { target: { value: '院子 @院子' } });
   await match();
   await screen.findByText(/独立首尾帧不能和普通参考素材混用/);
-  expect(prompt).toHaveValue('院子');
+  expect(prompt).toHaveValue('院子 @院子');
   expect(mocks.reference).not.toHaveBeenCalled();
   fireEvent.click(remove);
   await match();

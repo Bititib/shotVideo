@@ -154,7 +154,7 @@ it.each([[line1, 'Lx-Seedance2.5-1'], [line2, 'Lx-Seedance2.5-2']])('uses the ad
   expect(accountBalance()).toBe(98);
 });
 it.each(['/api/video/generate','/v1/videos'])('keeps headings literal through validation, dispatch and saved payload on %s', async endpoint => {
-  const prompt = '【视频2】\n视频 2：图片1、音频3都是标题，镜头推近海面。';
+  const prompt = '【参考视频2】参考图片1 参考音频3 [ref_video_2]\n视频 2：图片1、音频3都是标题，镜头推近海面。';
   const input = {model:line1,prompt};
   if (endpoint === '/api/video/generate') expect((await call('/api/video/validate',input)).ok).toBe(true);
   const response = await call(endpoint,input);
@@ -167,7 +167,7 @@ it.each(['/api/video/generate','/v1/videos'])('keeps headings literal through va
   expect(JSON.parse(db.select().from(contents).get()!.metadata).zhiyingPayload.prompt).toBe(prompt);
 });
 it.each(['/api/video/generate','/v1/videos'])('still rejects explicit missing media alongside a heading before billing on %s', async endpoint => {
-  for (const token of ['@图片2','@视频2','@音频2','参考视频2','[ref_video_2]']) {
+  for (const token of ['@图片2','@视频2','@音频2','@参考视频2','@[ref_video_2]']) {
     const response = await call(endpoint,{model:line1,prompt:'【视频2】跟随 '+token});
     expect(response.status).toBe(400);
     expect(await response.text()).toContain('没有对应素材');
@@ -180,7 +180,7 @@ it.each(['/api/video/generate','/v1/videos'])('still rejects explicit missing me
 it.each([line1, line2].flatMap(model => ['/api/video/generate','/v1/videos'].map(endpoint => ({model,endpoint}))))('keeps two distinct audio uploads and numbered prompt through $model $endpoint', async ({model,endpoint}) => {
   const audio2 = Buffer.from('ID3second-speaker');
   const audio1 = Buffer.from('ID3first-speaker');
-  const prompt = '参考音频2用于甲的音色，参考音频1用于乙的音色';
+  const prompt = '@参考音频2用于甲的音色，@参考音频1用于乙的音色';
   const result = await call(endpoint, {model,prompt,audio_urls:[audio2,audio1].map(bytes => 'data:audio/mpeg;base64,' + bytes.toString('base64'))});
   expect(result.ok).toBe(true);
   await result.text();
@@ -210,7 +210,7 @@ it.each([line1,line2].flatMap(model => ['/api/video/generate','/v1/videos'].map(
 });
 it.each([line1, line2].flatMap(model => ['/api/video/generate','/v1/videos'].flatMap(endpoint => [0,1].map(count => ({model,endpoint,count})))))('rejects dangling audio references before charging: $model $endpoint $count audio', async ({model,endpoint,count}) => {
   const audio = 'data:audio/mpeg;base64,' + Buffer.from('ID3speaker').toString('base64');
-  const result = await call(endpoint, {model,prompt:'参考音频1用于甲，参考音频2用于乙',audio_urls:Array(count).fill(audio)});
+  const result = await call(endpoint, {model,prompt:'@参考音频1用于甲，@参考音频2用于乙',audio_urls:Array(count).fill(audio)});
   expect(result.status).toBe(400);
   expect(await result.text()).toContain('没有对应素材');
   expect(uploaded).toHaveLength(0);
@@ -219,7 +219,7 @@ it.each([line1, line2].flatMap(model => ['/api/video/generate','/v1/videos'].fla
   expect(tokenBalance()).toBe(100);
 });
 it('checks each dedicated line and rejects unsupported batch assets before reservation', async () => {
-  for (const prompt of ['参考图片1', '参考视频1', '参考音频0', '参考音频10', '音色参考参考音频2']) {
+  for (const prompt of ['@参考图片1', '@参考视频1', '@参考音频0', '@参考音频10', '音色参考@参考音频2']) {
     const response = await call('/api/video/validate', {model:line1,prompt});
     expect(response.status).toBe(400);
     expect(await response.text()).toContain('没有对应素材');
@@ -310,7 +310,7 @@ it('keeps private API materials scoped to the token owner, even when no login co
 it('dispatches every inline batch reference in its original order', async () => {
   const images = [24, 42].map(tail => Buffer.from([137,80,78,71,13,10,26,10,tail]));
   const batch = {name:'图序',model:line2,aspect_ratio:'16:9',resolution:'720p',video_length:7,autoRetry:false,maxRetries:0,
-    creatives:[{prompt:'【视频2】海岸 图片2，使用 @图片1 和 @图片2',count:1,reference_images:images.map(b=>'data:image/png;base64,' + b.toString('base64'))}]};
+    creatives:[{prompt:'【参考视频2】海岸 图片2，使用 @图片1 和 @图片2',count:1,reference_images:images.map(b=>'data:image/png;base64,' + b.toString('base64'))}]};
   const quote = await call('/api/video-batches/quote',batch);
   expect(await quote.json()).toMatchObject({unitCost:2});
   expect(uploaded).toHaveLength(0);
@@ -322,7 +322,7 @@ it('dispatches every inline batch reference in its original order', async () => 
     expect(db.select().from(contents).get()?.status).toBe('completed');
   });
   expect(uploaded).toEqual(images);
-  expect(created[0].payload).toMatchObject({duration:7,prompt:'【视频2】海岸 图片2，使用 @Image1 和 @Image2',reference_images:['file_1','file_2']});
+  expect(created[0].payload).toMatchObject({duration:7,prompt:'【参考视频2】海岸 图片2，使用 @Image1 和 @Image2',reference_images:['file_1','file_2']});
   expect(accountBalance()).toBe(98);
 });
 
@@ -335,8 +335,8 @@ function smartMedia(numberedNames = false) {
   const library = (['image', 'video', 'audio'] as const).flatMap(kind => titles[kind].map((title, i) => ({
     id: kind + i, kind, title, src: 'data:' + mime[kind] + ';base64,' + Buffer.concat([bytes[kind], Buffer.from([i + 1])]).toString('base64'),
   })));
-  const plan = matchAssets(numberedNames ? '图片2.png、图片1.png、视频2.mp4、视频1.mp4、音频2.mp3、音频1.mp3。'
-    : '小红和张三跳跃，再跑步，张三说：“好”。小红说：“行”。', [], library, { image: 9, video: 3, audio: 3 });
+  const plan = matchAssets(numberedNames ? '图片2.png @图片2.png、图片1.png @图片1.png、视频2.mp4 @视频2.mp4、视频1.mp4 @视频1.mp4、音频2.mp3 @音频2.mp3、音频1.mp3 @音频1.mp3。'
+    : '@小红和@张三@跳跃，再@跑步，@张三说：“好”。@小红说：“行”。', [], library, { image: 9, video: 3, audio: 3 });
   const result = prepareSelection(plan, plan.groups.map(g => g.candidates[0]));
   const list = (kind: string) => result.additions.filter(a => a.kind === kind).map(a => a.src);
   return { prompt: result.prompt, reference_images: list('image'), reference_videos: list('video'), audio_urls: list('audio') };
@@ -356,7 +356,7 @@ it.each([line1, line2])('keeps numbered filenames literal next to actual smart r
 
 async function startSmartBatch(model: string) {
   const media = smartMedia();
-  expect(media.prompt).toBe('小红 @Image1 和张三 @Image2 跳跃 @Video1，再跑步 @Video2，张三 @Audio1 说：“好”。小红 @Audio2 说：“行”。');
+  expect(media.prompt).toBe('@Image1和@Image2@Video1，再@Video2，@Audio1说：“好”。@Audio2说：“行”。');
   const batch = { name: '混合引用', model, aspect_ratio: '16:9', resolution: '720p', video_length: 7, autoRetry: false, maxRetries: 0,
     creatives: [{ ...media, count: 1, reference_videos: ['', ...media.reference_videos], audio_urls: [media.audio_urls[0], ' ', media.audio_urls[1]] }] };
   expect(await (await call('/api/video-batches/quote', batch)).json()).toMatchObject({ unitCost: 2, total: 1 });

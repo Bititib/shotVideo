@@ -78,7 +78,7 @@ export function insertReference(prompt: string, start: number, end: number, labe
 }
 
 function canvasMentions(prompt: string) {
-  if (!/[@＠]|参考(?:图片|视频|音频)\d/.test(prompt)) return [];
+  if (!/[@＠]/.test(prompt)) return [];
   // Historical [ref_*] placeholders keep the numbering of their own adapter.
   return parseMediaReferences(prompt, 'canvas').filter(ref => ref.syntax === 'mention' || ref.syntax === 'canvas');
 }
@@ -222,7 +222,7 @@ export function editorReferenceOrder(bindings: ReferenceBindings, nodes: CanvasN
       if (!index || index === ref.index) continue;
       moveThrough(ref.start);
       // Preserve the spelling, punctuation and surrounding text, including
-      // @1, ＠图片2, 参考视频3 and @Audio4. Never touch URLs or adapter tags.
+      // @1, ＠图片2, @参考视频3 and @Audio4. Never touch URLs or adapter tags.
       output += value.slice(start, ref.start) + ref.text.replace(/\d*$/, String(index));
       start = ref.start + ref.text.length;
     }

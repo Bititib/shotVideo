@@ -47,6 +47,25 @@ beforeEach(() => {
 });
 
 describe('smart batch references', () => {
+  it('preserves a title and a filename in both quote and submit even with an uploaded matching image', async () => {
+    vi.spyOn(window,'confirm').mockReturnValue(true);
+    render(<VideoBatchPage />);
+    await screen.findByText(model.name);
+    const text='【参考视频2】张三 张三.png 参考图片1 [ref_video_2]';
+    const prompt=screen.getByLabelText('原始提示词');
+    fireEvent.input(prompt,{inputType:'insertFromPaste',target:{value:text}});
+    fireEvent.change(screen.getByLabelText('添加参考图片'),{target:{files:[new File(['a'],'张三.png',{type:'image/png'})]}});
+    await screen.findByAltText('创意 1 参考图 1');
+    smart();
+    fireEvent.click(screen.getByRole('button',{name:/校验并预估/}));
+    const submit=await screen.findByRole('button',{name:/确认预扣/});
+    mocks.post.mockRejectedValueOnce(new Error('模拟中断'));
+    fireEvent.click(submit);
+    await screen.findByRole('alert');
+    expect(mocks.library).not.toHaveBeenCalled();
+    expect(mocks.post).toHaveBeenCalledTimes(2);
+    for(const [,payload] of mocks.post.mock.calls) expect(payload.creatives[0]).toMatchObject({prompt:text,reference_images:[data]});
+  });
   beforeEach(() => {
     mocks.models.mockResolvedValue([{ ...model, routingLimits: limits }]);
     mocks.post.mockResolvedValue(quote);
@@ -118,18 +137,18 @@ describe('smart batch references', () => {
     await screen.findByText(model.name);
     fireEvent.click(screen.getByRole('button', { name: /添加一组创意/ }));
     const [first, second] = screen.getAllByLabelText('原始提示词');
-    const text = '小红和张三，起跳动作，阿青的声音。';
+    const text = '@小红和@张三，@起跳动作，@阿青的声音。';
     for (const prompt of [first, second]) fireEvent.input(prompt, { inputType: 'insertFromPaste', target: { value: text } });
     await waitFor(() => expect(mocks.library).toHaveBeenCalled());
     const files = [new File(['a'], '张三.png', { type: 'image/png' }), new File(['b'], '小红.png', { type: 'image/png' })];
     fireEvent.change(creative(1).getByLabelText('添加参考图片'), { target: { files } });
-    await waitFor(() => expect(second).toHaveValue('小红 @Image2 和张三 @Image1，起跳动作，阿青的声音。'));
+    await waitFor(() => expect(second).toHaveValue('@Image2和@Image1，@起跳动作，@阿青的声音。'));
     const voice = 'https://example.test/' + encodeURIComponent('阿青') + '.wav?signature=x';
     const motion = 'https://example.test/起跳.mp4';
     fireEvent.input(creative(1).getByLabelText(/参考音频链接/), { inputType: 'insertFromPaste', target: { value: voice } });
-    await waitFor(() => expect(second).toHaveValue('小红 @Image2 和张三 @Image1，起跳动作，阿青 @Audio1 的声音。'));
+    await waitFor(() => expect(second).toHaveValue('@Image2和@Image1，@起跳动作，@Audio1的声音。'));
     fireEvent.input(creative(1).getByLabelText(/参考视频链接/), { inputType: 'insertFromPaste', target: { value: motion } });
-    const expected = '小红 @Image2 和张三 @Image1，起跳 @Video1 动作，阿青 @Audio1 的声音。';
+    const expected = '@Image2和@Image1，@Video1动作，@Audio1的声音。';
     await waitFor(() => expect(second).toHaveValue(expected));
     expect(first).toHaveValue(text);
     expect(mocks.readImage).not.toHaveBeenCalled();
@@ -149,7 +168,7 @@ describe('smart batch references', () => {
     render(<VideoBatchPage />);
     await screen.findByText(model.name);
     const prompt = screen.getByLabelText('原始提示词');
-    fireEvent.input(prompt, { inputType: 'insertFromPaste', target: { value: '【视频2】图片2，张三的声音。' } });
+    fireEvent.input(prompt, { inputType: 'insertFromPaste', target: { value: '【视频2】图片2，张三 @张三 的声音。' } });
     await waitFor(() => expect(mocks.library).toHaveBeenCalledOnce());
     const audios = screen.getByLabelText(/参考音频链接/);
     fireEvent.input(audios, { inputType: 'insertFromPaste', target: { value: 'https://example.test/张三.wav' } });
@@ -167,17 +186,17 @@ describe('smart batch references', () => {
     vi.useFakeTimers();
     try {
       for (const inputType of ['historyUndo', 'historyRedo']) {
-        const value = inputType + '，古城';
+        const value = inputType + '，@古城';
         fireEvent.input(prompt, { inputType, target: { value } });
         await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
         expect(prompt).toHaveValue(value);
       }
       expect(mocks.library).not.toHaveBeenCalled();
       for (const inputType of ['insertFromPaste', 'insertFromDrop']) {
-        const value = inputType + '，古城';
+        const value = inputType + '，@古城';
         fireEvent.input(prompt, { inputType, target: { value } });
         await act(async () => { await vi.advanceTimersByTimeAsync(1); });
-        expect(prompt).toHaveValue(value + ' @Image1');
+        expect(prompt).toHaveValue(inputType + '，@Image1');
       }
       expect(mocks.readImage).toHaveBeenCalledTimes(1);
       expect(mocks.post).not.toHaveBeenCalled();
@@ -214,7 +233,7 @@ describe('smart batch references', () => {
     const [turn, jump] = ['转身', '起跳'].map(s => 'https://example.test/' + s + '.mp4');
     fireEvent.change(audios, { target: { value: a + '\n \n' + b } });
     fireEvent.change(videos, { target: { value: turn + '\n' + jump } });
-    fireEvent.change(prompt, { target: { value: '小红的声音，张三的声音，起跳动作，转身动作。' } });
+    fireEvent.change(prompt, { target: { value: '小红 @小红 的声音，张三 @张三 的声音，起跳 @起跳 动作，转身 @转身 动作。' } });
     smart();
     await waitFor(() => expect(prompt).toHaveValue('小红 @Audio2 的声音，张三 @Audio1 的声音，起跳 @Video2 动作，转身 @Video1 动作。'));
     fireEvent.click(screen.getByRole('button', { name: /校验并预估/ }));
@@ -280,11 +299,11 @@ describe('smart batch references', () => {
     await screen.findByText(model.name);
     const prompt = screen.getByLabelText('原始提示词');
     const audios = screen.getByLabelText(/参考音频链接/);
-    fireEvent.change(prompt, { target: { value: '张三的声音。' } });
+    fireEvent.change(prompt, { target: { value: '张三 @张三 的声音。' } });
     smart();
     await waitFor(() => expect(prompt).toHaveValue('张三 @Audio1 的声音。'));
     fireEvent.change(audios, { target: { value: [src, src].join('\n') } });
-    fireEvent.change(prompt, { target: { value: '张三的声音。' } });
+    fireEvent.change(prompt, { target: { value: '张三 @张三 的声音。' } });
     smart();
     await waitFor(() => expect(prompt).toHaveValue('张三 @Audio1 的声音。'));
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -301,7 +320,7 @@ describe('smart batch references', () => {
     fireEvent.change(screen.getByLabelText('添加参考图片'), { target: { files } });
     await screen.findByAltText('创意 1 参考图 2');
     const prompt = screen.getByLabelText('原始提示词');
-    fireEvent.change(prompt, { target: { value: '小红，张三。' } });
+    fireEvent.change(prompt, { target: { value: '小红 @小红，张三 @张三。' } });
     smart();
     await waitFor(() => expect(prompt).toHaveValue('小红 @Image2，张三 @Image1。'));
   });
@@ -313,9 +332,9 @@ describe('smart batch references', () => {
     fireEvent.change(screen.getByLabelText('添加参考图片'), { target: { files } });
     await screen.findByAltText('创意 1 参考图 4');
     const prompt = screen.getByLabelText('原始提示词');
-    fireEvent.change(prompt, { target: { value: '古城，张三。' } });
+    fireEvent.change(prompt, { target: { value: '@古城，张三 @张三。' } });
     smart();
-    await waitFor(()=>expect(prompt).toHaveValue('古城，张三 @Image1。'));
+    await waitFor(()=>expect(prompt).toHaveValue('@古城，张三 @Image1。'));
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(creative().getByRole('status')).toHaveTextContent('超出上限');
     expect(screen.getByAltText('创意 1 参考图 4')).toBeInTheDocument();
@@ -331,7 +350,7 @@ describe('smart batch references', () => {
     fireEvent.change(screen.getByLabelText(/参考视频链接/), { target: { value: video } });
     fireEvent.change(screen.getByLabelText(/参考音频链接/), { target: { value: '\n   \n ' + audio + '  ' } });
     const prompt = screen.getByLabelText('原始提示词');
-    fireEvent.change(prompt, { target: { value: '张三说：“出发！”参考转身动作。' } });
+    fireEvent.change(prompt, { target: { value: '张三 @张三 说：“出发！”参考转身 @转身 动作。' } });
     smart();
     await waitFor(() => expect(prompt).toHaveValue('张三 @Audio1 @Image1 说：“出发！”参考转身 @Video1 动作。'));
     expect(mocks.readImage).not.toHaveBeenCalled();
@@ -357,14 +376,14 @@ describe('smart batch references', () => {
     await screen.findByText(model.name);
     fireEvent.click(screen.getByRole('switch', { name: '自动匹配素材' }));
     const prompt = screen.getByLabelText('原始提示词');
-    fireEvent.change(prompt, { target: { value: '古城，小红的声音。' } });
+    fireEvent.change(prompt, { target: { value: '古城 @古城，小红 @小红 的声音。' } });
     fireEvent.click(screen.getByRole('button', { name: /校验并预估/ }));
     await screen.findByRole('button', { name: /确认预扣/ });
     smart();
     await waitFor(() => expect(prompt).toHaveValue('古城 @Image1，小红 @Audio1 的声音。'));
     expect(screen.queryByRole('button', { name: /确认预扣/ })).toBeNull();
     expect(mocks.post).toHaveBeenCalledWith(source.slice(4) + '/link');
-    fireEvent.change(prompt, { target: { value: '古城，小红的声音。' } });
+    fireEvent.change(prompt, { target: { value: '古城 @古城，小红 @小红 的声音。' } });
     smart();
     await waitFor(() => expect(prompt).toHaveValue('古城 @Image1，小红 @Audio1 的声音。'));
     expect(mocks.readImage).toHaveBeenCalledTimes(1);
@@ -388,8 +407,8 @@ describe('smart batch references', () => {
     await screen.findByText(model.name);
     fireEvent.click(screen.getByRole('button', { name: /添加一组创意/ }));
     const [first, second] = screen.getAllByLabelText('原始提示词');
-    fireEvent.change(first, { target: { value: '古城' } });
-    fireEvent.change(second, { target: { value: '湖面' } });
+    fireEvent.change(first, { target: { value: '古城 @古城' } });
+    fireEvent.change(second, { target: { value: '湖面 @湖面' } });
     smart(0);
     await screen.findByRole('button', { name: /正在准备参考素材/ });
     smart(1);
@@ -409,11 +428,11 @@ describe('smart batch references', () => {
     render(<VideoBatchPage />);
     await screen.findByText(model.name);
     fireEvent.change(screen.getByLabelText(/参考视频链接/), { target: { value: 'https://example.test/a.mp4' } });
-    fireEvent.change(screen.getByLabelText('原始提示词'), { target: { value: '古城 @Video1' } });
+    fireEvent.change(screen.getByLabelText('原始提示词'), { target: { value: '@古城 @Video1' } });
     smart();
     await screen.findByText(/当前模式参考素材已达上限/);
     expect(mocks.readImage).not.toHaveBeenCalled();
-    expect(screen.getByLabelText('原始提示词')).toHaveValue('古城 @Video1');
+    expect(screen.getByLabelText('原始提示词')).toHaveValue('@古城 @Video1');
   });
   it('defaults to automatic, shares the saved switch across groups and invalidates a quote on re-enable', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
@@ -425,7 +444,7 @@ describe('smart batch references', () => {
     fireEvent.click(toggle);
     fireEvent.click(screen.getByRole('button', { name: /添加一组创意/ }));
     const [first, second] = screen.getAllByLabelText('原始提示词');
-    for (const prompt of [first, second]) fireEvent.change(prompt, { target: { value: '古城' } });
+    for (const prompt of [first, second]) fireEvent.change(prompt, { target: { value: '古城 @古城' } });
     fireEvent.click(screen.getByRole('button', { name: /校验并预估/ }));
     await screen.findByRole('button', { name: /确认预扣/ });
     expect(mocks.library).not.toHaveBeenCalled();
@@ -438,8 +457,8 @@ describe('smart batch references', () => {
     expect(confirm).not.toHaveBeenCalled();
     expect(mocks.post.mock.calls.map(([path]) => path)).toEqual(['/video-batches/quote']);
     // Enabling in one group must not rewrite a different untouched draft.
-    expect(first).toHaveValue('古城');
-    fireEvent.change(first, { target: { value: '进入古城' } });
+    expect(first).toHaveValue('古城 @古城');
+    fireEvent.change(first, { target: { value: '进入古城 @古城' } });
     await waitFor(() => expect(first).toHaveValue('进入古城 @Image1'), { timeout: 3000 });
     expect(screen.queryByRole('button', { name: /确认预扣/ })).toBeNull();
   });
@@ -461,8 +480,8 @@ describe('smart batch references', () => {
     fireEvent.click(screen.getByRole('button', { name: /添加一组创意/ }));
     const [first, second] = screen.getAllByLabelText('原始提示词');
     fireEvent.change(creative().getByLabelText(/参考音频链接/), { target: { value: existing + '\n ' } });
-    fireEvent.change(first, { target: { value: '湖面，古城，转身动作，小红的声音。' } });
-    fireEvent.change(second, { target: { value: '古城，湖面，小红的声音。' } });
+    fireEvent.change(first, { target: { value: '湖面 @湖面，古城 @古城，转身 @转身 动作，小红 @小红 的声音。' } });
+    fireEvent.change(second, { target: { value: '古城 @古城，湖面 @湖面，小红 @小红 的声音。' } });
     fireEvent.click(screen.getByRole('button', { name: /校验并预估/ }));
     await waitFor(() => expect(second).toHaveValue('古城 @Image1，湖面 @Image2，小红 @Audio1 的声音。'));
     expect(mocks.library).toHaveBeenCalledTimes(1);
@@ -495,7 +514,7 @@ describe('smart batch references', () => {
     await screen.findByText(model.name);
     fireEvent.click(screen.getByRole('button', { name: /添加一组创意/ }));
     const [first, second] = screen.getAllByLabelText('原始提示词');
-    fireEvent.change(first, { target: { value: '古城' } });
+    fireEvent.change(first, { target: { value: '古城 @古城' } });
     fireEvent.change(second, { target: { value: '无关词' } });
     fireEvent.click(screen.getByRole('button', { name: /校验并预估/ }));
     await waitFor(()=>expect(mocks.readImage).toHaveBeenCalledOnce());
@@ -519,7 +538,7 @@ describe('smart batch references', () => {
     fireEvent.change(screen.getByLabelText('添加参考图片'), { target: { files: [new File(['b'], '角色.png', { type: 'image/png' })] } });
     await screen.findByAltText('创意 1 参考图 1');
     const prompt = screen.getByLabelText('原始提示词');
-    fireEvent.change(prompt, { target: { value: '@Image1 进入古城' } });
+    fireEvent.change(prompt, { target: { value: '@Image1 进入古城 @古城' } });
     smart();
     await waitFor(() => expect(prompt).toHaveValue('@Image1 进入古城 @Image2'));
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -543,10 +562,10 @@ describe('smart batch references', () => {
     render(<VideoBatchPage />);
     await screen.findByText(model.name);
     const prompt = screen.getByLabelText('原始提示词');
-    fireEvent.change(prompt, { target: { value: '小红的声音，古城' } });
+    fireEvent.change(prompt, { target: { value: '@小红的声音，@古城' } });
     smart();
     await screen.findByText('素材不存在');
-    expect(prompt).toHaveValue('小红的声音，古城');
+    expect(prompt).toHaveValue('@小红的声音，@古城');
     expect(creative().queryByRole('img')).toBeNull();
     expect(screen.getByLabelText(/参考音频链接/)).toHaveValue('');
   });
@@ -558,7 +577,7 @@ describe('smart batch references', () => {
     render(<VideoBatchPage />);
     await screen.findByText(model.name);
     const prompt = screen.getByLabelText('原始提示词');
-    fireEvent.change(prompt, { target: { value: '参考转身动作。' } });
+    fireEvent.change(prompt, { target: { value: '参考转身 @转身 动作。' } });
     smart();
     await waitFor(() => expect(prompt).toHaveValue('参考转身 @Video1 动作。'));
     fireEvent.click(screen.getByRole('button', { name: /校验并预估/ }));

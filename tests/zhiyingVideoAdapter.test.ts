@@ -287,7 +287,7 @@ it('uploads sequentially, preserves order, detects video seconds from exact uplo
   vi.mocked(probeVideoBufferDuration).mockResolvedValueOnce(1.234);
   const image2 = Buffer.concat([img, Buffer.from([5])]);
   const audio = Buffer.from('ID3test');
-  const prompt = '参考图片2 与参考图片1，参考视频1，参考音频1';
+  const prompt = '@参考图片2 与@参考图片1，@参考视频1，@参考音频1';
   const payload = await prepareZhiyingVideo(channel, {model:'sd-2.5-fullblood',prompt,input:{
     images:['https://assets.example/x.png',inline('image/png',image2)],videos:[inline('video/mp4',video)],
     audios:[inline('audio/mpeg',audio)]}});

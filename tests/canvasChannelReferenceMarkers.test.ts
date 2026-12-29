@@ -33,10 +33,10 @@ describe('canvas references through channel payload construction', () => {
     const payload=buildLongxiaVideoPayload({model:LONGXIA_MODELS[0],prompt,seconds:5,ratio:'16:9',resolution:'480p',imageUrls:images,audioUrls:audios});
     expect(payload.prompt).toBe('@image2 @image1 @audio2 @audio1');
     expect(payload.assets?.map(a=>a.url)).toEqual([...images,...audios]);
-    expect(()=>buildLongxiaVideoPayload({model:LONGXIA_MODELS[0],prompt:'参考视频1',seconds:5,ratio:'16:9',resolution:'480p',videoUrls:videos})).toThrow('不支持视频参考');
+    expect(()=>buildLongxiaVideoPayload({model:LONGXIA_MODELS[0],prompt:'@参考视频1',seconds:5,ratio:'16:9',resolution:'480p',videoUrls:videos})).toThrow('不支持视频参考');
   });
   it.each([normalizeMjNewApiPrompt,normalizeSudaShuiPrompt])('does not shift canvas numbering or reinterpret old image indexes', normalize => {
-    const output=normalize('参考图片1 参考图片10 参考视频2 参考音频3 [ref_0.jpg] [ref_9.jpg] 参考音频0').toLowerCase();
-    expect(output).toBe('@image1 @image10 @video2 @audio3 @image1 @image10 参考音频0');
+    const output=normalize('@参考图片1 @参考图片10 @参考视频2 @参考音频3 @[ref_0.jpg] @[ref_9.jpg] @参考音频0').toLowerCase();
+    expect(output).toBe('@image1 @image10 @video2 @audio3 @image1 @image10 @参考音频0');
   });
 });

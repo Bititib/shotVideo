@@ -105,7 +105,7 @@ describe('LongXia application integration', () => {
     const before = db.select().from(apiTokens).where(eq(apiTokens.id, tokenId)).get()!.balance;
     const response = await realFetch(origin + '/v1/videos', {
       method: 'POST', headers: { Authorization: 'Bearer ' + tokenKey, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model, prompt: '日出'.repeat(6000) + '参考音频1', seconds: 25, ratio: '16:9', audio_urls: ['https://example.com/ref.mp3'] }),
+      body: JSON.stringify({ model, prompt: '日出'.repeat(6000) + '@参考音频1', seconds: 25, ratio: '16:9', audio_urls: ['https://example.com/ref.mp3'] }),
     });
     const result = await response.json() as any;
     expect(response.status, JSON.stringify(result)).toBe(200);

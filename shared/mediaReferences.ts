@@ -24,21 +24,27 @@ export function mediaFilenameSuffix(prompt: string, end: number) {
 }
 // The website accepts case variants and a name immediately followed by @ImageN.
 // Keep the narrower public API syntax for old clients.
-function mediaPattern(editor: boolean, canvasNames = false) {
+function mediaPattern(editor: boolean, canvasNames = false, history = false) {
     // Pasted scripts often put a Latin name immediately after a Chinese
     // numbered marker. Keep this extension out of the adapter/API grammar.
     const ordinal = canvasNames ? String.raw`(?<=[图片频])\d+(?=[A-Za-z])|\d*(?![A-Za-z0-9_])` : String.raw`\d*(?![A-Za-z0-9_])`;
-    const prefix = editor ? '(?<!@)' : '(?<![\\w@])';
-    const canvas = editor ? '(?<!@)[@＠]?参考' : '参考';
-    const shorthand = editor ? '(?<!@)[@＠]' : '(?<![\\w@])@';
+    const prefix = editor ? '(?<![@＠])' : '(?<![\\w@＠])';
+    // “参考视频2” may itself be a heading. Consume the @ together with the
+    // optional word 参考 so a second rendering pass never adds another @.
+    const canvas = prefix + '[@＠]参考';
+    const shorthand = prefix + (editor ? '[@＠]' : '@');
+    // Only the history importer can read an old unprefixed [ref_*] token.
+    const legacy = prefix + (history ? '[@＠]?' : '[@＠]');
     // Numbered headings (视频2, 图片 3) are prose. Only explicit markers identify inputs.
-    return new RegExp(String.raw`\[ref_(?:(video|audio)(?:_(\d+))?|(\d+)(?:\.[a-zA-Z0-9]+)?)\]|${canvas}(图片|视频|音频)(\d+)(?!\d)|${prefix}[@＠](Image|Video|Audio|image|video|audio|图片|图|视频|音频)(${ordinal})|${shorthand}(\d+)(?![\w])`, editor ? 'gi' : 'g');
+    return new RegExp(String.raw`${legacy}\[ref_(?:(video|audio)(?:_(\d+))?|(\d+)(?:\.[a-zA-Z0-9]+)?)\]|${canvas}(图片|视频|音频)(\d+)(?!\d)|${prefix}[@＠](Image|Video|Audio|image|video|audio|图片|图|视频|音频)(${ordinal})|${shorthand}(\d+)(?![\w])`, editor ? 'gi' : 'g');
 }
 const editorPattern = mediaPattern(true), canvasPattern = mediaPattern(true,true), apiPattern = mediaPattern(false);
+const historyPattern = mediaPattern(true,false,true);
 /** Only token parsing lives here. Channel-specific transports/states never do. */
-export function parseMediaReferences(prompt: string, syntax: 'editor' | 'canvas' | 'adapter' | 'api' = 'editor'): MediaReference[] {
+export function parseMediaReferences(prompt: string, syntax: 'editor' | 'canvas' | 'adapter' | 'api' | 'history' = 'editor'): MediaReference[] {
+    if (syntax !== 'history' && !/[@＠]/.test(prompt)) return [];
     const aliases: Record<string, MediaReferenceKind> = { Image: 'image', image: 'image', Video: 'video', video: 'video', Audio: 'audio', audio: 'audio', 图: 'image', 图片: 'image', 视频: 'video', 音频: 'audio' };
-    const tokens = syntax === 'canvas' ? canvasPattern : syntax === 'editor' ? editorPattern : apiPattern;
+    const tokens = syntax === 'history' ? historyPattern : syntax === 'canvas' ? canvasPattern : syntax === 'editor' ? editorPattern : apiPattern;
     const ranges = syntax !== 'api' ? mediaLiteralRanges(prompt) : [];
     let literal = 0;
     return Array.from(prompt.matchAll(tokens)).filter(m => {
@@ -57,7 +63,7 @@ export function parseMediaReferences(prompt: string, syntax: 'editor' | 'canvas'
     });
 }
 export function renderMediaReferences(prompt: string, options: {
-    syntax?: 'editor' | 'adapter' | 'api';
+    syntax?: 'editor' | 'adapter' | 'api' | 'history';
     names?: Record<MediaReferenceKind, string>;
     include?: (ref: MediaReference) => boolean;
     index?: (ref: MediaReference) => number;

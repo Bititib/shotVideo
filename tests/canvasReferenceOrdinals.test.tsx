@@ -260,7 +260,7 @@ it('keeps numbered headings separate from an explicit project reference in the s
   enableSmart();
   const actor = media('image','图片2','/actor.png'), clip = media('video','视频2','/clip.mp4');
   const board = openBoard(project([],videoDraft,[actor,clip]));
-  const title = '【视频2】图片2，音频 2\n';
+  const title = '【参考视频2】参考图片2，参考音频2，张三、视频2.mp4 [ref_video_2]\n';
   fireEvent.input(board.input,{inputType:'insertFromPaste',target:{value:title+'@图片2 转身。'}});
   await waitFor(()=>expect(board.current().edges.map(e=>e.from)).toEqual([actor.id]));
   expectNumbers([[actor,2]],[[actor,'@图片2']]);

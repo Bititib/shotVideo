@@ -65,7 +65,7 @@ describe('FunAI channel in website generation and billing workflows', () => {
     let posted: any;
     vi.stubGlobal('fetch', vi.fn(async (_url, init) => { posted = JSON.parse(String(init?.body)); return Response.json({id:'reference-task',status:'queued'}); }));
     await submitSpecificationVideo(selectModelRoutes(spec,routing)[0], {
-      prompt:'参考图片2 与参考图片1', input:routing, images,videos:[],audios:[],firstFrame:'',lastFrame:'',body:{},publicBaseUrl:'https://app.example',
+      prompt:'@参考图片2 与@参考图片1', input:routing, images,videos:[],audios:[],firstFrame:'',lastFrame:'',body:{},publicBaseUrl:'https://app.example',
     }, vi.fn());
     expect(posted).toMatchObject({model:'kling-o3',prompt:'@Image2 与@Image1',reference_images:images});
     expect(fetch).toHaveBeenCalledTimes(1);

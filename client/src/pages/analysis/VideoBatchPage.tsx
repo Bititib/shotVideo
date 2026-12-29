@@ -1,5 +1,6 @@
 import { directMedia } from '../../api/directMedia';
-import { remapVideoPromptReferences, removeVideoPromptReference, restoreVideoPromptRefs } from '../../utils/videoPromptRefs';
+import { remapVideoPromptReferences, removeVideoPromptReference } from '../../utils/videoPromptRefs';
+import { renderMediaReferences } from '../../../../shared/mediaReferences';
 import SmartReference, { type SmartAsset, type SmartLimits, type SmartReferenceResult } from '../../components/SmartReference';
 import { generatedImageReference } from '../../api/imageGen';
 import { fitReferenceDataUrl, isSupportedImageFile, normalizeImageFile, referenceImageOptions, REFERENCE_IMAGE_MAX_BYTES } from '../../utils/imageNormalization';
@@ -353,7 +354,7 @@ export default function VideoBatchPage() {
         images.push(remote?.url ?? fitted);
       }
       creatives.push({
-        prompt: restoreVideoPromptRefs(c.prompt), count: c.count, reference_images: images,
+        prompt: renderMediaReferences(c.prompt,{syntax:'editor'}), count: c.count, reference_images: images,
         reference_videos: cleanLinks(c.reference_videos), audio_urls: cleanLinks(c.audio_urls),
       });
     }

@@ -68,7 +68,7 @@ export function getVideoReferenceCounts(metadata: unknown): VideoReferenceCounts
 
 export function restoreVideoPromptRefs(targetPrompt: string): string {
   if (!targetPrompt) return '';
-  return renderMediaReferences(targetPrompt,{syntax:'editor'});
+  return renderMediaReferences(targetPrompt,{syntax:'history'});
 }
 
 export type VideoPromptReferenceLabel = '图' | '视频' | '音频';

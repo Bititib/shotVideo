@@ -38,7 +38,7 @@ function referenceArt(node: CanvasNode) {
 /** Never replace the real textarea value. The mirror follows the same text runs
  * and only the decoration above a valid binding is interactive. */
 function promptMentions(value: string, bindings: ReferenceBindings, available: Map<string, CanvasNode>, unbound?: number[]) {
-  if (!available.size || !/[@＠]|参考/.test(value)) return null;
+  if (!available.size || !/[@＠]/.test(value)) return null;
   const mentions = parseMediaReferences(value, 'canvas').filter(ref => ref.syntax === 'mention' || ref.syntax === 'canvas');
   if (!mentions.length) return null;
   const parts: ReactNode[] = [];

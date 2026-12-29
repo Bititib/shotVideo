@@ -5,10 +5,10 @@ import { normalizeSudaShuiPrompt } from '../server/services/sudaShuiAdapter';
 
 describe('Prompt Reference @ Syntax Test Suite', () => {
   it('remaps swaps once and never changes unrelated media, bare text or dangling slots', () => {
-    const prompt = '甲 [ref_audio_1]，乙 ＠音频2，丙 参考音频3 离开。@Audio4 @视频1 @Image2 音频1';
+    const prompt = '甲 @[ref_audio_1]，乙 ＠音频2，丙 @参考音频3 离开。@Audio4 @视频1 @Image2 音频1';
     expect(remapVideoPromptReferences(prompt, '音频', [2, 1, null]))
       .toBe('甲 @Audio2，乙 @Audio1，丙 离开。@Audio4 @视频1 @Image2 音频1');
-    expect(remapVideoPromptReferences('[ref_0.jpg] @图2 @Image10', '图', [1, 3]))
+    expect(remapVideoPromptReferences('@[ref_0.jpg] @图2 @Image10', '图', [1, 3]))
       .toBe('@Image1 @Image3 @Image10');
     expect(remapVideoPromptReferences(prompt, '音频', [1, 2, 3])).toBe(prompt);
   });
@@ -90,7 +90,7 @@ describe('Prompt Reference @ Syntax Test Suite', () => {
   });
 
   it('should correctly translate internal placeholders to SudaShui/Seedance engine tags on backend submit', () => {
-    const internalPrompt = '角色 [ref_0.jpg] 按照 [ref_video] 的节奏跳舞，说出 [ref_audio] 的词';
+    const internalPrompt = '角色 @[ref_0.jpg] 按照 @[ref_video] 的节奏跳舞，说出 @[ref_audio] 的词';
     const enginePrompt = normalizeSudaShuiPrompt(internalPrompt);
     expect(enginePrompt).toBe('角色 @image1 按照 @video1 的节奏跳舞，说出 @audio1 的词');
   });
