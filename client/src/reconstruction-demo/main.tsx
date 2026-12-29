@@ -2,7 +2,8 @@ import { usePhoneLayout } from '../hooks/usePhoneLayout';
 import { videoBody } from '../api/videoUpload';
 import { FrameChoice, resolveFrame, type FramePolicy, type SourceRequest } from './FrameReuse';
 import { SegmentStudio, canBatchSegment, type Segment } from './SegmentStudio';
-import { segmentProblem, segmentSeconds } from '../../../shared/segmentGeneration.mjs';
+import { DurationFit } from './DurationFit';
+import { durationLabel, modelSeconds as supportedSeconds, segmentProblem, segmentSeconds } from '../../../shared/segmentGeneration.mjs';
 import { AssetStudio } from './AssetStudio';
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -68,7 +69,7 @@ type Project = {
   aspectRatio?: string;
   audioMode?: string;
   hasSource?: boolean;
-  plan: { deliveryVersion?: number; title: string; hook?: string; continuity?: string; scriptText?: string; characters: Role[]; shots: Shot[]; duration: number } | null;
+  plan: { deliveryVersion?: number; segmentFit?:{model:string;resolution?:string;rule:{max:number}}; title: string; hook?: string; continuity?: string; scriptText?: string; characters: Role[]; shots: Shot[]; duration: number } | null;
   segments?: Segment[];
   assets: SlotMap;
   versions: { role: Record<string, Asset[]>; frame: Record<string, Asset[]>; video: Record<string, Asset[]> };
@@ -102,6 +103,7 @@ type StepSlug = 'script' | 'characters' | 'frames' | 'videos' | 'film' | 'overvi
 const root = '/app/video-reconstruction';
 const projectUrl = (id: string, step: StepSlug = 'script') => `${root}/project/${id}/${step}`;
 
+const segmentQuery = (part:Segment) => '?part='+((part.parentIndex??part.index)+1)+(part.piece?'&piece='+part.piece:'');
 const isWorking = (asset?: Asset | null) => asset?.status === 'queued' || asset?.status === 'running';
 
 async function api<T>(endpoint: string, body?: object | FormData, methodOverride?: string): Promise<T> {
@@ -346,14 +348,20 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   // Restore the original production choices when resuming from project history.
   const production=project?.analysis?.input?.production;
   useEffect(()=>{
-    if(!production || project?.id!==id || !modelCatalog)return;
+    if(project?.id!==id || !modelCatalog)return;
+    const fit=project?.plan?.segmentFit;
+    if(fit && modelCatalog.segments?.some(m=>m.id===fit.model)){
+      setSegmentSettings({model:fit.model,resolution:fit.resolution,count:1});
+      return;
+    }
+    if(!production)return;
     if(production.segment){
       setSegmentSettings({model:production.video,resolution:production.resolution,count:1});
       return;
     }
     if(production.image)setImageSettings({model:production.image,count:1});
     setVideoSettings({model:production.video,resolution:production.resolution,count:1});
-  },[id,project?.analysis?.id,modelCatalog]);
+  },[id,project?.analysis?.id,modelCatalog,project?.plan?.segmentFit?.model]);
 
   useEffect(() => {
     if (!project?.plan) return;
@@ -450,7 +458,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
       if(full && selectedStyle!==project.style)await api('/projects/'+id+'/style',{style:selectedStyle});
       const state=await api<Project>('/projects/'+id+'/analysis/main/generate',{
         ...input,automatic:true,requestKey:'analysis-'+id,
-        ...(full?{production:segmentModels.length
+        ...((full || (input.workflow==='adapt' && segmentModel?.real)) ? {production:segmentModels.length
           ? {segment:true,reuseFrames:true,video:segmentSettings.model,resolution:segmentSettings.resolution}
           : {...(reuseFrames?{reuseFrames:true}:{image:imageSettings.model}),video:videoSettings.model,resolution:videoSettings.resolution}}:{}),
       });
@@ -467,7 +475,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
     kind: 'role' | 'frame' | 'video' | 'film',
     slot: string,
     promptText: string,
-    options: { segment?: Segment; segmentFilm?:boolean; source?: SourceRequest; count?: number; audioMode?: string; force?: boolean; camera?: string; shot?: Shot; requestKey?: string } = {},
+    options: { expectedCost?: number; segment?: Segment; segmentFilm?:boolean; source?: SourceRequest; count?: number; audioMode?: string; force?: boolean; camera?: string; shot?: Shot; requestKey?: string } = {},
   ): Promise<Project> {
     const key = `${kind}:${slot}`;
     setSlotBusy(prev => ({ ...prev, [key]: true }));
@@ -506,7 +514,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
           ? `【${camObj.name}】${promptText}`
           : promptText;
       const shotObj = kind === 'video' ? options.shot ?? project?.plan?.shots?.find(s => s.id === slot) : undefined;
-      const body = options.segment ? segmentBody(options.segment) : {
+      const body = options.segment ? {...segmentBody(options.segment), expectedCost:options.expectedCost} : {
         prompt: effectivePrompt,
         ...(kind === 'frame' ? { allowPartialAssets:true } : {}),
         ...(kind === 'video' ? options.source || {frameSource:'generated'} : {}),
@@ -599,12 +607,12 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
     if(full){
       const preview = parts.find(p => p.asset?.confirmed && state.assets.video[p.id]?.input?.modelId === 'local-segment-preview');
       if (segmentModel.real && preview) {
-        navigate(projectUrl(state.id,'videos')+'?part='+(preview.index+1));
+        navigate(projectUrl(state.id,'videos')+segmentQuery(preview));
         throw Error('已采用的片段中包含本地节奏预演。请先选择真实视频版本，或使用本地分段预演合成预览。');
       }
       const blocked=parts.find(p=>!p.asset?.confirmed && !canBatchSegment(p));
       if(blocked){
-        navigate(projectUrl(state.id,'videos')+'?part='+(blocked.index+1));
+        navigate(projectUrl(state.id,'videos')+segmentQuery(blocked));
         throw Error(blocked.title+' · '+(blocked.problem||'请先核对已有任务或选择生成版本。'));
       }
     }
@@ -614,12 +622,14 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
     }
     const endpoint='/projects/'+state.id;
     let cost=0;
+    const quotes=new Map<string,number>();
     let seconds=0;
     for(const part of tasks){
       if(!active())return;
       if(part.problem)throw Error(part.problem);
       const quote=await api<{cost:number;input:{duration:number;real:boolean}}>(endpoint+'/video/'+part.id+'/quote',segmentBody(part));
-      if(!!quote.input.real!==!!segmentModel.real || quote.input.duration!==segmentSeconds(part,segmentModel))throw Error('视频模型规格已更新，请刷新后重新选择。');
+      if(!!quote.input.real!==!!segmentModel.real || quote.input.duration!==segmentSeconds(part,segmentModel,state.aspectRatio,segmentSettings.resolution) || !Number.isFinite(quote.cost))throw Error('视频模型规格已更新，请刷新后重新选择。');
+      if(segmentModel.real)quotes.set(part.id,quote.cost);
       cost+=quote.cost;
       seconds+=quote.input.duration;
     }
@@ -634,7 +644,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
       if(!slot && !canBatchSegment(latest))continue;
       setAutoStage({step:5*i/tasks.length,text:'分段视频 '+(i+1)+' / '+tasks.length+' · '+part.title});
       state=await generateAndAutoConfirm(initial.id,'video',part.id,'',{
-        segment:part, count:1,
+        segment:part, count:1, expectedCost:quotes.get(part.id),
         requestKey:'segment-'+part.id+'-'+part.signature.slice(0,16)+'-'+(part.versions?.at(-1)?.id || 'initial'),
       });
     }
@@ -868,7 +878,9 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   const segments = plan && project ? segmentViews(project) : [];
   const segmented = segments.length > 0;
   const requestedPart = Number(new URLSearchParams(location.search).get('part')) - 1;
-  const activePart = segments[requestedPart] || segments[0];
+  const requestedPiece=Number(new URLSearchParams(location.search).get('piece')) || 1;
+  const activePart=segments.find(p=>(p.parentIndex??p.index)===requestedPart && (p.piece||1)===requestedPiece)
+    || segments.find(p=>(p.parentIndex??p.index)===requestedPart) || segments[0];
   const videoTotal = segments.length || plan?.shots.length || 0;
   const videoDuration = segmented ? segments.reduce((sum, item) => sum + item.target, 0) : plan?.duration || 0;
   const previewCount = segments.filter(p => p.asset?.confirmed && project?.assets.video[p.id]?.input?.modelId === 'local-segment-preview').length;
@@ -1039,8 +1051,9 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
       6: 'film',
     };
     const part = new URLSearchParams(window.location.search).get('part');
-    const keepPart = segmented && part && segments[Number(part)-1] && [2,3,5].includes(stepNum);
-    navigate(projectUrl(id, slugMap[stepNum] || 'script') + (keepPart ? (stepNum===2 ? '?view=delivery&part=' : '?part=')+Number(part) : ''));
+    const keepPart = segmented && part && [2,3,5].includes(stepNum);
+    const query=keepPart ? (stepNum===2 ? '?view=delivery&part='+Number(part) : segmentQuery(activePart)) : '';
+    navigate(projectUrl(id, slugMap[stepNum] || 'script')+query);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
@@ -1422,14 +1435,17 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
         const model=segmentModels.find(m=>m.id===e.target.value);
         if(model)setSegmentSettings({model:model.id, count:1, resolution:model.resolutions?.[0]});
       }}>
-      {segmentModels.map(m=><option key={m.id} value={m.id}>{m.name}{m.real?' · 计费':''}</option>)}
+      {segmentModels.map(m=><option key={m.id} value={m.id}>{m.name}{m.real?' · '+durationLabel(m,project?.aspectRatio)+' · 计费':''}</option>)}
     </select></label>
     {segmentModel?.real && <label>分辨率 <select aria-label="分段视频分辨率" className="reuse-select" value={segmentSettings.resolution}
       disabled={Boolean(autoStage||busy)} onChange={e=>setSegmentSettings(prev=>({...prev,resolution:e.target.value}))}>
       {segmentModel.resolutions?.map(r=><option key={r} value={r}>{r}</option>)}
     </select></label>}
   </>;
-  const modelSeconds = activePart && segmentSeconds(activePart,segmentModel);
+  const modelSeconds = activePart && segmentSeconds(activePart,segmentModel,project?.aspectRatio,segmentSettings.resolution);
+  const timingLabel = durationLabel(segmentModel,project?.aspectRatio,segmentSettings.resolution);
+  const allowedTimes = supportedSeconds(segmentModel,project?.aspectRatio,segmentSettings.resolution);
+  const previewLimit=plan?.segmentFit?.rule.max;
   const productionActions = <>
           {id && plan && !filmReady && (
             <button
@@ -1584,6 +1600,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                 busy={busy||autoStage?.text||''} error={error} stage={stageSource} launch={launchVideo}
                 initialMode={new URLSearchParams(location.search).get('mode')==='video'?'replicate':'analysis'}
                 reuseFrames={!!segmentModels.length || reuseFrames} segmented={!!segmentModels.length}
+                videoTiming={segmentModel?{real:!!segmentModel.real,label:timingLabel,seconds:allowedTimes,controls:segmentControls}:undefined}
                 productionReady={segmentModels.length ? !!segmentModel : (reuseFrames||!!modelCatalog?.image.some(m=>m.id===imageSettings.model&&m.counts.includes(1)))&&!!modelCatalog?.video.some(m=>m.id===videoSettings.model&&m.counts.includes(1))}
                 productionNotice={[reuseFrames,selectedStyle,imageSettings.model,videoSettings.model,videoSettings.resolution,segmentSettings.model,segmentSettings.resolution].join('/')}
                 production={<div className="vc-generation">
@@ -2514,15 +2531,27 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
             )}
 
             {showVideos && segmented && <SegmentStudio projectId={project.id} source={project.source}
-              parts={segments} active={activePart.index} settings={segmentControls}
+              parts={segments} active={activePart.index} settings={<>
+                {segmentControls}
+                {segmentModel && <React.Fragment key={project.id+segmentModel.id+segmentSettings.resolution+(previewLimit||'')}>
+                  <DurationFit<Project>
+                  project={project.id} model={segmentModel} ratio={project.aspectRatio} resolution={segmentSettings.resolution}
+                  active={activePart.parentIndex??activePart.index} currentLimit={previewLimit}
+                  locked={!!autoStage||!!busy||unsaved||isWorking(project.film)} api={api}
+                  onChange={next=>{
+                    if(workflowRoute.current!==project.id)return;
+                    setProject(next);
+                    navigate(projectUrl(project.id,'videos')+'?part='+((activePart.parentIndex??activePart.index)+1),{replace:true});
+                  }}/></React.Fragment>}
+              </>}
               busy={!!autoStage || !!busy || unsaved || isWorking(project.film) || Object.values(slotBusy).some(Boolean)}
               progress={autoStage?.text} simulated={!segmentModel?.real}
-              modelNotice={!segmentModel?.real ? '原片按导演稿时长调速，仅预演节奏' :
-                modelSeconds && modelSeconds>activePart.target ? '本段按 '+modelSeconds+' 秒计费，合成时裁至 '+activePart.target+' 秒' : '提交前核对费用'}
-              onSelect={index=>navigate(projectUrl(project.id,'videos')+'?part='+(index+1),{replace:true})}
+              modelNotice={!segmentModel?.real ? '原片调速预演 · 可试算不同秒数' :
+                timingLabel+' · '+(modelSeconds && modelSeconds>activePart.target ? '本段按 '+modelSeconds+' 秒计费，合成时裁至 '+activePart.target+' 秒' : '提交前核对费用')}
+              onSelect={index=>navigate(projectUrl(project.id,'videos')+segmentQuery(segments[index]),{replace:true})}
               onGenerate={slot=>void startSegments(slot)} onBatch={()=>void startSegments()}
               onConfirm={(slot,taskId)=>void selectCandidate('video',slot,taskId)}
-              onEdit={index=>navigate(projectUrl(project.id,'script')+'?view=delivery&part='+(index+1)+'&tab=text')}
+              onEdit={index=>navigate(projectUrl(project.id,'script')+'?view=delivery&part='+((segments[index]?.parentIndex??index)+1)+'&tab=text')}
               onAssets={()=>jumpToStep(3)} onNext={()=>jumpToStep(6)}/>}
             {/* STEP 4 & 5: Focused Frame / Video Step or Overview Table (Single Unified Surface — Apple HIG) */}
             {showStoryboard && (

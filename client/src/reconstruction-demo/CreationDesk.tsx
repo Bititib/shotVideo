@@ -35,6 +35,7 @@ type DeskProps = {
   productionReady:boolean;
   reuseFrames?:boolean;
   segmented?:boolean;
+  videoTiming?:{label:string; seconds:number[]; real:boolean; controls:React.ReactNode};
   error?:string;
   productionNotice?:string;
   initialMode?:Workflow;
@@ -155,6 +156,7 @@ export function CreationDesk(props:DeskProps){
   const [language,setLanguage]=useState('auto');
   const [goal,setGoal]=useState('30');
   const [limit,setLimit]=useState('60');
+  const [target,setTarget]=useState<{spec:string; value:number}>();
   const [director,setDirector]=useState(emptyDirector);
   const [processing,setProcessing]=useState(false);
   const [auditAfter,setAuditAfter]=useState(false);
@@ -175,20 +177,37 @@ export function CreationDesk(props:DeskProps){
   const adapt=mode==='adapt',full=mode==='replicate';
   const choice=choices.find(c=>c.id===mode)!;
   const ready=Boolean(source)&&!change;
-  const key=[source?.id,model,mode,goal,limit,language,auditAfter,productionNotice].join('|');
+  const timing=mode==='analysis'?undefined:props.videoTiming;
+  const timed=!!timing?.real;
+  const seconds=timed?[...new Set(timing.seconds.filter(n=>Number.isFinite(n)&&n>=1&&n<=600))].sort((a,b)=>a-b):[];
+  const spec=[productionNotice,timing?.label,...seconds].join('|');
+  const upper=timed?(seconds.at(-1)??0):adapt?Number(limit):60;
+  const preferred=timed?(target?.spec===spec&&seconds.includes(target.value)?target.value:upper):Number(goal);
+  const key=[source?.id,model,mode,preferred,upper,language,auditAfter,spec].join('|');
   const mustConfirm=paid || (full&&embedded);
   const validSeconds=(value:string)=>Number(value)>=1&&Number(value)<=600;
-  const times=validSeconds(goal)&&(!adapt||validSeconds(limit));
+  const times=timed?!!seconds.length:validSeconds(goal)&&(!adapt||validSeconds(limit));
   const blocked=adapt&&!paid?'改编精修需要支持音画分析的模型，请切换分析模型。':
+    timed&&!times?'该视频模型在当前画幅和分辨率下没有可用时长，请更换模型或规格。':
+    timed&&!paid?'制作整段导演稿需要支持音画分析的模型，请切换分析模型。':
     full&&!productionReady?(props.reuseFrames?'请先配置可用的视频模型。':'请先配置可用的图像和视频模型。'):
     !times?'请在「智能分段」中填写 1 到 600 秒之间的时长。':
     paid&&!chosen?'当前分析模型不可用，请重新选择。':'';
   const valid=ready&&!busy&&!processing&&!blocked&&(!adapt||!referenceProblem(director.images))&&(!mustConfirm||consent===key);
   const submit=()=>{
     if(!valid)return;
-    launch({workflow:mode,analysisModel:model,language,goal:Number(goal),limit:adapt?Number(limit):60,
+    launch({workflow:mode,analysisModel:model,language,goal:preferred,limit:upper,
       ...(adapt?directorFields(director,auditAfter):{})});
   };
+  const durationSummary=timing&&(timed?times&&<div className="vc-video-timing">
+    <label>每段目标
+      <select aria-label="导演稿每段目标时长" value={preferred} disabled={seconds.length===1}
+        onChange={e=>setTarget({spec,value:Number(e.target.value)})}>
+        {seconds.map(n=><option key={n} value={n}>{n} 秒</option>)}
+      </select>
+    </label>
+    <span>支持 {timing.label}<small>按剧情和对白匹配可用时长，单段最长 {upper} 秒。</small></span>
+  </div>:<p>本地预演只用于查看节奏，实际可生成时长由视频模型决定。</p>);
   return <fieldset className="vc-desk" disabled={!!busy||processing} onChangeCapture={e=>{
     if((e.target as HTMLInputElement).name!=='vc-consent')setConsent('');
   }}>
@@ -219,24 +238,31 @@ export function CreationDesk(props:DeskProps){
         <label className="vc-control"><span>原声语言</span><select value={language} onChange={e=>setLanguage(e.target.value)}>
           <option value="auto">自动识别</option><option value="zh">中文</option><option value="en">英语</option><option value="ja">日语</option>
         </select></label>
-        <button className="vc-advanced" type="button" aria-expanded={advanced} aria-controls={settingsId}
+        {!timed&&<button className="vc-advanced" type="button" aria-expanded={advanced} aria-controls={settingsId}
           onClick={()=>setAdvanced(v=>!v)}>
           <SlidersHorizontal size={16}/>智能分段
-          <small>{times?'每段约 '+goal+' 秒':'请检查时长'}</small><ChevronDown size={15}/></button>
+          <small>{times?'每段约 '+goal+' 秒':'请检查时长'}</small><ChevronDown size={15}/></button>}
       </div>
-      <div className="vc-length" id={settingsId} hidden={!advanced}>
+      {mode==='analysis'?<p className="vc-note">仅拉片分析不编写导演稿。需要整段提示词时，请选择改编精修或全自动复刻。</p>:
+        chosen&&<p className="vc-note">{chosen.name} 将用于音画分析和整段导演稿编写。请选支持视频和音频输入的模型。各模型识别和写作效果有差异，请核对成稿。</p>}
+      {!timed&&<div className="vc-length" id={settingsId} hidden={!advanced}>
         <label>每段约<span><input type="number" min="1" max="600" aria-label="每段约多少秒"
           aria-invalid={!validSeconds(goal)} value={goal} onChange={e=>setGoal(e.target.value)}/>秒</span></label>
         {adapt&&<label>单段导演稿最长<span><input type="number" min="1" max="600" aria-label="单段导演稿最长多少秒"
           aria-invalid={!validSeconds(limit)} value={limit} onChange={e=>setLimit(e.target.value)}/>秒</span></label>}
         <p>系统按剧情和对白调整分段位置，不会删减或加速原片。{adapt?'时长上限只影响导演稿。':''}</p>
-      </div>
+      </div>}
+      {adapt&&timing&&<div className="vc-production"><h3>导演稿时长</h3>
+        <div className="vc-generation">{timing.controls}</div>
+        {durationSummary}
+        <p>本步只编写导演稿，不生成视频。</p>
+      </div>}
       {adapt&&paid&&<div className="vc-director">
         <DirectorInputs value={director} onChange={v=>{setDirector(v);setConsent('');}} disabled={!!busy}
           loading={processing} onLoading={setProcessing}/>
         <AuditSwitch enabled={auditAfter} disabled={!!busy||processing} onChange={setAuditAfter}/>
       </div>}
-      {full&&<div className="vc-production"><h3>成片设置</h3>{production}
+      {full&&<div className="vc-production"><h3>成片设置</h3>{production}{durationSummary}
         <p>{props.segmented ? '每段用完整导演稿和资产参考图生成一条视频。超出模型时长或图片上限时会暂停，计费前可核对总价。' : props.reuseFrames
           ? '直接用原片画面和导演稿生成视频，跳过资产生图和逐镜首帧。'+(embedded?'分镜视频按实际调用计费。':'本地使用模拟视频。')
           : embedded?'按所选模型的支持时长向上匹配，超长镜头分次生成，合成时对齐原片。资产、首帧和各段视频按实际调用计费。':'本地预览中，资产、首帧和视频使用模拟素材。'}请保持页面打开，方便自动衔接后续步骤。</p>

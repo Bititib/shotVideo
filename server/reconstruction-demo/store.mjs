@@ -1,5 +1,6 @@
+import { directorRetryTarget } from './director-duration.mjs';
 import { buildSegmentPlan } from './segment-plan.mjs';
-import { segmentProblem, segmentSeconds } from '../../shared/segmentGeneration.mjs';
+import { modelSeconds, segmentProblem, segmentSeconds } from '../../shared/segmentGeneration.mjs';
 import { productionReader } from './production.mjs';
 import { videoFrameFile } from './video-frame.mjs';
 import { remainingShots } from './director-rewrite.mjs';
@@ -425,6 +426,11 @@ export function createStore(root, { presentTask } = {}) {
       ...(kind === 'video' && Array.isArray(chosen.allowedSeconds) ? { allowedSeconds: chosen.allowedSeconds } : {}),
     };
   }
+  function videoRule(model, ratio, resolution) {
+    const values=modelSeconds(model,ratio,resolution).filter(s=>s>=1 && s<=600);
+    if(!values.length)throw error('所选视频模型未提供当前画幅、分辨率下的可用时长，请更换模型或规格',422);
+    return {mode:'options',values,min:values[0],max:values.at(-1),step:1};
+  }
   function resolveVideoFrame(state, shot, body) {
     const requested = body.frameSource === undefined ? 'generated' : body.frameSource;
     if (!['auto', 'generated', 'original', 'asset'].includes(requested)) throw error('请选择有效的视频起始画面', 422);
@@ -476,13 +482,22 @@ export function createStore(root, { presentTask } = {}) {
       if (automatic && (!(delivery.goal >= 1 && delivery.goal <= 600) || !(delivery.limit >= 1 && delivery.limit <= 600))) {
         throw error('参考时长和模型上限均需在 1–600 秒内', 422);
       }
-      if (delivery.workflow==='replicate' && body.production) {
+      if (body.production && (delivery.workflow==='replicate' || (delivery.workflow==='adapt' && body.production.segment===true))) {
         // Use only model capabilities from the server's catalog, not client limits.
         const segment=body.production.segment===true;
         const image=segment || body.production.reuseFrames===true ? null : pickModel('role',{model:body.production.image});
-        const video=pickModel('video',{segment,model:body.production.video,resolution:body.production.resolution});
+        const options={segment,model:body.production.video,resolution:body.production.resolution};
+        const videos=generationList('video',options);
+        if(segment && !options.model)throw error('请先选择视频模型',422);
+        const video=pickModel('video',options,videos);
         delivery.production={...(image ? {image:image.modelId} : {reuseFrames:true}),video:video.modelId,resolution:video.resolution,
           ...(segment ? {segment:true} : {}), allowedSeconds:!segment && video.real ? video.allowedSeconds : []};
+        if(segment && video.real){
+          const rule=videoRule(videos.find(m=>m.id===video.modelId),state.aspectRatio,video.resolution);
+          delivery.production.durationRule=rule;
+          delivery.limit=rule.max;
+          delivery.goal=Math.min(rule.max,Math.max(rule.min,delivery.goal));
+        }
       }
       if (automatic && !state.hasSource) throw error('自动拉片需要原片', 422);
       if (automatic && !body.analysisModel?.trim?.()) throw error('请选择分析模式',422);
@@ -558,8 +573,10 @@ export function createStore(root, { presentTask } = {}) {
       const model = list.find(m => m.id === picked.modelId);
       const problem = segmentProblem(part, model, state.aspectRatio, picked.resolution);
       if (problem) throw error(problem, 422);
+      if (picked.real && body.expectedCost !== undefined && (!Number.isFinite(body.expectedCost) || body.expectedCost<0)) throw error('分段报价无效，请重新核对',422);
       if (!picked.real && !state.hasSource) throw error('本地预演需要原片', 422);
-      return { ...part, ...picked, segment:true, aspectRatio:state.aspectRatio, duration:segmentSeconds(part, model),
+      return { ...part, ...picked, segment:true, aspectRatio:state.aspectRatio, duration:segmentSeconds(part, model,state.aspectRatio,picked.resolution),
+        ...(picked.real && body.expectedCost !== undefined ? {expectedCost:body.expectedCost} : {}),
         omniReference:Boolean(model.omniReference) };
     }
     let prompt = body.prompt;
@@ -671,7 +688,7 @@ export function createStore(root, { presentTask } = {}) {
       const input = prepare(id, kind, slot, body, true);
       if (input.automatic && previous?.status === 'failed' && JSON.parse(previous.input).automatic) {
         const old = JSON.parse(previous.input);
-        if (old.modelId !== input.modelId || old.goal !== input.goal || old.limit !== input.limit || old.language !== input.language ||
+        if (JSON.stringify(old.production) !== JSON.stringify(input.production) || old.modelId !== input.modelId || old.goal !== input.goal || old.limit !== input.limit || old.language !== input.language ||
             ((body.director !== undefined || Object.keys(body).some(k=>/^director\d+$/.test(k))) &&
               JSON.stringify(old.director) !== JSON.stringify(input.director))) {
           throw error('恢复任务必须沿用原分析设置，避免重新扣费',409);
@@ -693,6 +710,60 @@ export function createStore(root, { presentTask } = {}) {
   }
   function enqueue(id, kind, slot, body) {
     return enqueueBatch(id, kind, slot, body)[0];
+  }
+  // Preview and explicit application both use the persisted master draft.
+  // The profile is reversible. No new delivery, image or video task is created.
+  function fitSegments(id, body={}, authorize) {
+    return sql.transaction(()=>{
+      const state=project(id);
+      if(!state.segments.length)throw error('请先完成剧情分段',422);
+      const reset=body.restore===true;
+      const model=activeCatalog().segments?.find(m=>m.id===body.model);
+      if(!reset && !model)throw error('请选择可用的视频模型',422);
+      const plan={...state.plan};
+      delete plan.segmentFit;
+      if(!reset){
+        if(model.real)authorize?.(model.id);
+        let rule;
+        if(model.real)rule=videoRule(model,state.aspectRatio,body.resolution);
+        else {
+          if(model.id!=='local-segment-preview'||!Number.isSafeInteger(body.maxSeconds)||body.maxSeconds<1||body.maxSeconds>600) {
+            throw error('本机试算上限为 1 到 600 秒',422);
+          }
+          rule={mode:'range',min:1,max:body.maxSeconds,step:1,preview:true};
+        }
+        plan.segmentFit={model:model.id,resolution:body.resolution,rule};
+      }
+      const doc=JSON.parse(deliveryBody.get(id,plan.deliveryVersion).body);
+      const next=buildSegmentPlan(plan,doc,state.assets,{hasSource:state.hasSource,
+        styleName:state.style==='original'?undefined:styles.find(style=>style.id===state.style)?.name});
+      const summary=next.map(p=>{
+        const replan = !reset && model?.real && p.durationProblem && !p.piece &&
+          directorRetryTarget(doc,doc.parts[p.parentIndex],plan.segmentFit.rule);
+        return {parent:p.parentIndex,title:doc.parts[p.parentIndex].title,seconds:replan||p.target,
+        first:p.shotIds[0],last:p.shotIds.at(-1),images:new Set(p.references.map(r=>r.number).filter(Boolean)).size,
+        billed:!reset && model.real ? segmentSeconds(replan ? {...p,target:replan}:p,model,state.aspectRatio,body.resolution):p.target,
+        rewrite:!!replan,
+        problem:p.fitIssue || (!reset && segmentProblem(replan ? {...p,target:replan,durationProblem:'',qualityProblem:''}:p,model,state.aspectRatio,body.resolution)) || ''};
+      });
+      const token=crypto.createHash('sha256').update(JSON.stringify([id,plan.deliveryVersion,state.plan.segmentFit,
+        plan.segmentFit,state.segments.map(p=>p.signature),next.map(p=>p.signature),summary])).digest('hex');
+      if(!body.apply)return {token,parts:summary,original:doc.parts.length};
+      if(body.token!==token)throw error('稿件、资产或模型规格已更新，请重新试算');
+      const blocked=new Set(summary.filter(p=>p.problem).map(p=>p.parent));
+      if(!reset && blocked.size){
+        if(body.partial!==true || !summary.some((p,i)=>!blocked.has(p.parent) && (p.rewrite || next[i].piece))){
+          throw error('仍有无法匹配的段，请调整后再应用');
+        }
+        // If even one subclip fails, keep its entire parent uncut.
+        plan.segmentFit.skip=[...blocked];
+      }
+      if(directorBusy(id) || unresolved(state.film) || Object.values(state.versions.video).some(list=>list.some(unresolved))) {
+        throw error('当前仍有视频或导演稿任务待处理，请结束后再调整');
+      }
+      savePlan({id,plan});
+      return project(id);
+    }).immediate();
   }
   function directorStatus(id, taskId) {
     const row = sql.prepare("SELECT id,status,error,json_remove(input,'$.director') AS input, " +
@@ -737,11 +808,17 @@ export function createStore(root, { presentTask } = {}) {
       const { version, index } = old || body;
       const current = sql.prepare('SELECT version,body FROM delivery_versions WHERE project=? ORDER BY version DESC LIMIT 1').get(id);
       if (!current || current.version !== version) throw error('交付版本已变化，请重新载入后再提交');
-      const { parts, workflow } = JSON.parse(current.body);
+      const currentDoc=JSON.parse(current.body);
+      const { parts, workflow } = currentDoc;
       if (!parts?.length || (index !== undefined && (!Number.isSafeInteger(index) || !parts[index]))) {
         throw error('所选分段不存在', 422);
       }
       if ((index === undefined ? parts : [parts[index]]).every(p => p.locked)) throw error('所选分段已锁定，请先解锁');
+      const fit=parts.some(p=>p.durationProblem) ? project(id).plan?.segmentFit : undefined;
+      const replan=old ? old.replan : fit?.rule?.mode==='options' ? fit : undefined;
+      if ((index===undefined ? parts : [parts[index]]).every(p=>p.locked || (p.durationProblem && !directorRetryTarget(currentDoc,p,replan?.skip?.includes(parts.indexOf(p)) ? undefined : replan?.rule)))) {
+        throw error('所选分段超出模型时长，请先调整切点或时长',422);
+      }
       const strategy=(old?.director||body.director)?.strategy;
       if(['audit','supplement'].includes(strategy) &&
          (workflow==='analysis'||(index===undefined?parts:[parts[index]]).some(p=>p.sourceOnly&&!p.locked))) {
@@ -761,7 +838,7 @@ export function createStore(root, { presentTask } = {}) {
       } else {
         const input = {
           automatic: true, pipeline: 4, directorRevision: 2, mode: 'website-text', modelId, model: model.name || modelId, real: true,
-          version, index, director: directorSettings(body.director),
+          version, index, director: directorSettings(body.director), ...(replan?{replan}:{}),
         };
         sql.prepare("INSERT INTO tasks(id,project,kind,slot,status,request_key,input) VALUES (?,?,'director','main','queued',?,?)")
           .run(taskId, id, body.requestKey, JSON.stringify(input));
@@ -771,6 +848,7 @@ export function createStore(root, { presentTask } = {}) {
   }
   return {
     sql, root, project, latest, enqueue, enqueueBatch, error, enqueueDirector, directorStatus, directorBusy,
+    fitSegments,
     prepare(...args) {
       const input = prepare(...args);
       delete input.director;

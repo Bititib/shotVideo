@@ -18,6 +18,8 @@ type Reference = {
 export type Segment = {
   id: string; index: number; title: string; start: number; end: number; target: number;
   shotIds: string[]; cueCount: number; prompt: string; references: Reference[];
+  parentIndex?:number; piece?:number; pieces?:number; draftLabel?:string; draftModel?:string; fitIssue?:string;
+  qualityProblem?:string; durationProblem?:string;
   signature: string; problem?: string; asset?: Video; versions?: Video[];
 };
 
@@ -31,6 +33,7 @@ export type SegmentStudioProps = {
 };
 
 const pad = (n: number) => String(n).padStart(2, '0');
+const partNumber = (part:Segment) => pad((part.parentIndex??part.index)+1)+(part.piece?'.'+part.piece:'');
 const time = (seconds: number) => pad(Math.floor(seconds / 60)) + ':' + pad(Math.floor(seconds % 60));
 const kindName: Record<string, string> = { person: '人物', scene: '场景', product: '商品', prop: '道具' };
 const originalFrame = (id: string, shot: string) =>
@@ -185,7 +188,7 @@ function Directory({ parts, active, onSelect, projectId }: SegmentStudioProps) {
         aria-current={current ? 'true' : undefined} className="sv-entry" onClick={() => onSelect(part.index)}>
         {part.shotIds.length ? <img loading="lazy" src={originalFrame(projectId, part.shotIds[0])} alt=""/>
           : <Clapperboard size={22}/>}
-        <span><strong title={part.title}><b>{pad(part.index + 1)}</b>{part.title}</strong>
+        <span><strong title={part.title}><b>{partNumber(part)}</b>{part.title}</strong>
           <span>{part.target} 秒 <em data-state={state.label}>{state.label}</em></span></span>
       </button>;
     })}
@@ -227,7 +230,7 @@ function SegmentDetail({ part, studio }: { part: Segment; studio: SegmentStudioP
   const outdated = result?.outdated || label === '已过期';
   return <>
     <div className="sv-media">
-      <header><h3 title={part.title}>{pad(part.index + 1)} · {part.title}</h3>
+      <header><h3 title={part.title}>{partNumber(part)} · {part.title}</h3>
         {playable.length ? <select aria-label="预览版本" value={result?.id || 'source'}
           onChange={event => setSelected(event.target.value)}>
           <option value="source">原片片段</option>
@@ -262,11 +265,15 @@ function SegmentDetail({ part, studio }: { part: Segment; studio: SegmentStudioP
     </div>
     <section className="sv-editor">
       <header>
-        <h3>整段导演稿</h3>
+        <h3>{part.piece?'本次生成稿':'整段导演稿'}</h3>
         <button type="button" className="sv-link" onClick={copy} disabled={!part.prompt}>
           {copyState === '已复制' ? <Check size={14}/> : <Copy size={14}/>}{copyState || '复制'}</button>
         <button type="button" className="sv-link" onClick={() => onEdit(part.index)}><Pencil size={14}/>修改导演稿</button>
       </header>
+      {part.draftLabel && <div className="sv-origin" title={part.qualityProblem||''}>
+        {part.draftModel && <span>{part.draftModel}</span>}{part.draftLabel}
+        {part.piece && <span>原稿第 {(part.parentIndex??part.index)+1} 段</span>}
+      </div>}
       <Prompt value={part.prompt} pictures={pictures} preview={setPreview}/>
       <footer>
         {issue && <div className="sv-issue" role="alert">{issue}</div>}
@@ -299,7 +306,7 @@ export function SegmentStudio(props: SegmentStudioProps) {
   const complete = parts.filter(item => segmentState(item).confirmed).length;
   return <section className="segment-studio" aria-label="按剧情分段生成视频">
     <div className="sv-toolbar">
-      <h2>剧情分段 <span>· {parts.length} 段</span></h2>
+      <h2>剧情分段 <span>· {parts.some(p=>p.piece) ? new Set(parts.map(p=>p.parentIndex)).size+' 段 / '+parts.length+' 条视频' : parts.length+' 段'}</span></h2>
       <div className="sv-settings">{settings}</div>
       {complete === parts.length ? <button className="sv-btn sv-primary" type="button" disabled={busy} onClick={onNext}>
         合成成片 <ArrowRight size={16}/></button> :
@@ -308,7 +315,7 @@ export function SegmentStudio(props: SegmentStudioProps) {
     </div>
     <div className="sv-note" role="status">
       <span>{complete}/{parts.length} 段已确认</span>
-      <span>每段生成一条视频</span>
+      <span>{parts.some(p=>p.piece)?'按完整镜头切分，保留原稿':'每段生成一条视频'}</span>
       {simulated && <b>本地模拟</b>}
       {progress && <strong>{progress}</strong>}
       {modelNotice && <span>{modelNotice}</span>}

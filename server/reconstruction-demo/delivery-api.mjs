@@ -180,6 +180,11 @@ export function installDelivery(router, prefix, store, wrap, authorize, {worker,
     const {id}=open(req);
     res.json(store.directorStatus(id));
   }));
+  router.post(endpoint+'/video-fit',wrap((req,res)=>{
+    const {id}=open(req);
+    if(active.has(id))throw bad('正在修订片段，请稍后再试',409);
+    res.json(store.fitSegments(id,req.body,model=>authorizeModel?.(model,req)));
+  }));
   router.post(endpoint+'/director',wrap((req,res)=>{
     const {id}=open(req);
     if (active.has(id)) throw bad('正在修订片段，请稍后再试',409);

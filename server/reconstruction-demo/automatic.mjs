@@ -1,3 +1,4 @@
+import { directorRetryTarget, fitDirectorGroups } from './director-duration.mjs';
 import { remainingShots } from './director-rewrite.mjs';
 import { directPart, directorMetadata } from './director.mjs';
 import { auditPart } from './director-audit.mjs';
@@ -124,7 +125,7 @@ async function auditDelivery(doc,indices,director,{ask,update,stages},from) {
   let hasReceipt=false;
   for(const [j,i] of indices.entries()) {
     const part=doc.parts[i];
-    if(part.locked)continue;
+    if(part.locked || part.durationProblem)continue;
     let active='导演审校-'+pad(i+1);
     const progress=label=>update('导演审校 '+(j+1)+' / '+indices.length+' · 每次调用单独计费 · '+label,
       from+Math.round((99-from)*j/indices.length));
@@ -279,7 +280,10 @@ export async function runAutomatic(ctx, requestModel) {
   const analysis=assembleAnalysis(m,batches,speech);
   if (input.workflow) analysis.workflow=input.workflow;
   update('核对事件顺序、对白和剧情切点',56);
-  const settings={ goal:input.goal, limit:input.limit,aspectRatio:state.aspectRatio };
+  const durationRule=!analysisOnly && input.production?.segment && input.production.durationRule;
+  const settings={ goal:input.goal, limit:input.limit,aspectRatio:state.aspectRatio,
+    ...(real && input.modelId ? {analysisModel:input.modelId} : {}),
+    ...(durationRule ? {durationRule,videoModel:input.production.video} : {}) };
   let suggested,paused;
   function pauseAfterAnalysis(e,phase) {
     if (!direct || e.taskStatus!=='needs_review') throw e;
@@ -291,6 +295,10 @@ export async function runAutomatic(ctx, requestModel) {
     let active;
     const textOnly=(phase,prompt)=>{
       active=phase;
+      if (durationRule && /^(剧情窗口|段落衔接)/.test(phase)) {
+        prompt='本项目每段生成一条视频。每段尽量保持完整事件，原片时长不超过 '+settings.limit+
+          ' 秒。只在镜头之间的对白停顿或动作落点切分，不加速、不删镜。\n'+prompt;
+      }
       return ask(phase,prompt);
     };
     try {
@@ -339,13 +347,14 @@ export async function runAutomatic(ctx, requestModel) {
     }
     suggested=result?.parts;
   }
-  const groups=storyGroups(analysis,m,input.goal,suggested);
+  let groups=storyGroups(analysis,m,input.goal,suggested);
   if (real && groups[0]?.method!=='剧情模型') analysis.issues.push({start:0,end:m.duration,reason:'剧情边界未通过全覆盖校验，使用镜头与停顿估算'});
   if (editorial && !paused && groups[0]?.method==='剧情模型') {
     update('校对剧情与人物动作',60);
     try { await proofStory(analysis,groups,ask); }
     catch(e) { pauseAfterAnalysis(e,'场记终审-01'); }
   }
+  if (durationRule) groups=fitDirectorGroups(analysis,m,groups,settings);
   const parts=[];
   for (const [i,group] of groups.entries()) {
     const percent=60+Math.round((auditAfter?20:32)*i/groups.length);
@@ -360,7 +369,9 @@ export async function runAutomatic(ctx, requestModel) {
     const target=Math.round(1000*Math.min(input.limit,suggestedDuration))/1000;
     let part=draftPart(analysis,group,target,settings);
     const check=await ensureClip(file,m,part,cwd);
-    if (analysisOnly) {
+    if (group.durationProblem) {
+      stages.push({phase:'导演稿-'+pad(i+1),status:'时长冲突，保留原片记录'});
+    } else if (analysisOnly) {
       // Do not enter any of the paid director paths, including the legacy
       // fallback. The source report can be upgraded explicitly later.
       if (paused) part.risks.push('剧情分析待核实，已保留原片切点');
@@ -418,8 +429,10 @@ export async function runAutomatic(ctx, requestModel) {
       } else part=draftPart(analysis,group,target,settings,result);
     }
     if (paused && !analysisOnly) part.risks.push('模型请求待核实，保留本地提示词草稿');
+    if (real && input.modelId && part.writing?.geminiIds?.length) part.writing.modelId=input.modelId;
     part.check=check;
     part.errors=checkPart(part,analysis);
+    if (group.durationProblem) part.errors.push(group.durationProblem);
     parts.push(part);
   }
   for (const [i,s] of analysis.shots.entries()) {
@@ -441,7 +454,7 @@ export async function runAutomatic(ctx, requestModel) {
   const plan=prepareProductionPlan({title:state.title,duration:m.duration,...(input.workflow?{workflow:input.workflow}:{}),
     shots:analysis.shots,characters:analysis.characters,
     analysisMode:real?'precise':'precise_local',continuity:analysis.summary||'',delivery:true},body);
-  if(input.workflow==='replicate'&&input.production?.allowedSeconds?.length) {
+  if(input.workflow==='replicate'&&!durationRule&&input.production?.allowedSeconds?.length) {
     plan.shots=fitProductionShots(plan.shots,m,input.production.allowedSeconds);
     for(const shot of plan.shots){
       const ref=path.join(directory,'original-'+shot.id+'.png');
@@ -451,7 +464,8 @@ export async function runAutomatic(ctx, requestModel) {
   sql.transaction(()=>{
     sql.prepare('INSERT OR IGNORE INTO delivery_versions(project,version,body) VALUES(?,1,?)').run(task.project,JSON.stringify(body));
     sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify(plan),task.project);
-    update(paused?'已保存交付稿，模型请求需核实':'分段交付已就绪',100);
+    const blocked=parts.filter(p=>p.durationProblem).length;
+    update(paused?'已保存交付稿，模型请求需核实':blocked?blocked+' 段超出模型能力，保留原片并暂停生成':'分段交付已就绪',100);
   }).immediate();
   if (paused) throw paused;
 }
@@ -465,7 +479,9 @@ export async function runDirectorRewrite(ctx,requestModel) {
   const row=latest.get(task.project);
   if(!row || row.version!==input.version)throw Error('交付版本已变化，请重新载入');
   const doc=JSON.parse(row.body);
-  const targets=doc.parts.map((p,i)=>i).filter(i=>!doc.parts[i].locked && (input.index===undefined||i===input.index)
+  const retime=p=>input.replan?.skip?.includes(doc.parts.indexOf(p)) ? undefined :
+    directorRetryTarget(doc,p,input.replan?.rule);
+  const targets=doc.parts.map((p,i)=>i).filter(i=>!doc.parts[i].locked && (!doc.parts[i].durationProblem || retime(doc.parts[i])) && (input.index===undefined||i===input.index)
     && (input.director?.strategy!=='remaining'||remainingShots(doc.parts[i]).length));
   if(!targets.length)throw Error('没有可精修的分段');
   const auditOnly=input.director?.strategy==='audit';
@@ -477,6 +493,7 @@ export async function runDirectorRewrite(ctx,requestModel) {
     if(part.writing!==old.writing && part.writing?.geminiIds?.length) {
       delete part.directorReview;
       delete part.sourceOnly;
+      if (input.modelId) part.writing.modelId=input.modelId;
       rewritten.push(i);
     } else if (old.sourceOnly) {
       return; // No validated director writing for this segment. Keep the original report.
@@ -487,9 +504,15 @@ export async function runDirectorRewrite(ctx,requestModel) {
   if(!auditOnly)for(const [j,i] of targets.entries()) {
     // Only an explicit upgrade may retime the raw shot table for generation.
     const old=doc.parts[i];
-    const p=old.sourceOnly && old.target>doc.settings.limit
-      ? draftPart(doc,{...old,sourceOnly:undefined},doc.settings.limit,doc.settings)
-      : old;
+    const newTarget=retime(old);
+    if(newTarget) {
+      doc.settings={...doc.settings,limit:input.replan.rule.max,durationRule:input.replan.rule,videoModel:input.replan.model};
+    }
+    const p=newTarget ? draftPart(doc,{...old,sourceOnly:undefined,durationProblem:undefined,errors:[],
+      risks:old.risks.filter(r=>r!==old.durationProblem)},newTarget,doc.settings) :
+      old.sourceOnly && old.target>doc.settings.limit
+        ? draftPart(doc,{...old,sourceOnly:undefined},doc.settings.limit,doc.settings)
+        : old;
     const director=old.sourceOnly ? {...input.director,strategy:'compose'} : input.director;
     let active;
     try {

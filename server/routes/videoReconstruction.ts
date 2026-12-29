@@ -16,14 +16,27 @@ import { uploadAssetReference } from '../reconstruction-demo/asset-reference.mjs
 import jwt from 'jsonwebtoken';
 import { authMiddleware, type AuthRequest } from '../middleware/auth.js';
 import { getEnabledPublicModels } from '../services/modelCatalogService.js';
-import { getModelSpecification } from '../services/modelRoutingService.js';
+import { getModelSpecification, inspectModelRoutes, selectModelRoutes } from '../services/modelRoutingService.js';
+import type { ModelRoute } from '../../shared/modelRouting.js';
+import { prepareMediaSubmission } from '../../shared/mediaReferences.js';
+import { HAYA_MO_MODEL } from '../../shared/hayaMoVideo.js';
+import { ChannelService } from '../services/channelService.js';
+import { v6kManualBinding } from '../services/v6kApprovedBindings.js';
+import { HM_STUDIO_PRIMARY_VIDEO_MODEL, SI_YUE_TIAN_PRIMARY_VIDEO_MODEL } from '../services/videoFailoverService.js';
+import { findHmStudioOverflowPlan } from '../services/hmStudioOverflowChannelService.js';
+import { findSiYueTianOverflowPlan, isSiYueTianChannel } from '../services/siYueTianChannelService.js';
+import { isSnumomWanVideoModel } from '../../shared/snumomWanNsfw.js';
+import { SNUMOM_MUSE_MODEL } from '../../shared/snumomMuse.js';
+import { isSnumomWanChannel } from '../services/snumomWanAdapter.js';
+import { validateHmStudioAdditionalVideoInput } from '../../shared/hmStudioVideo.js';
+import sharp from 'sharp';
 import { filterUserModels, assertUserModelAccess } from '../services/userModelAccessService.js';
 import { PricingService } from '../services/pricingService.js';
 import { mediaUser } from './media.js';
-import { videoCapabilities } from '../services/videoCapabilities.js';
+import { normalizeVideoParameters, videoCapabilities } from '../services/videoCapabilities.js';
 import { segmentReferenceFiles } from '../reconstruction-demo/segment-media.mjs';
-import { buildSegmentVideoPayload } from '../../shared/segmentGeneration.mjs';
-import { quoteVideoRequest } from '../services/videoQuoteService.js';
+import { buildSegmentVideoPayload, modelSeconds } from '../../shared/segmentGeneration.mjs';
+import { assertExpectedVideoCost, quoteVideoRequest } from '../services/videoQuoteService.js';
 import { requestPrecisionAnalysis } from '../services/precisionAnalysis.js';
 import { runWithTextModelBilling } from '../services/reconstructionBilling.js';
 import { extractImportUrl, importVideoFromUrl } from '../services/videoUrlImportService.js';
@@ -55,11 +68,31 @@ const dataDir = path.resolve(process.cwd(), 'data/reconstruction-demo');
 mkdirSync(dataDir, { recursive: true });
 const appDbPath = path.resolve(process.cwd(), 'data/app.db');
 
+// Only publish the dimensions used by the segment planner. Never include
+// channel identities, internal models, prices paid to providers or credentials.
+function publicRouteLimits(route: ModelRoute) {
+  const { duration, minImages, maxImages, maxReferences, ratios, resolutions } = route.limits;
+  const promptMax = route.muye?.promptMaxLength ?? route.apipath?.maxPromptChars
+    ?? (route.upstreamModel === HAYA_MO_MODEL ? 45_000 : undefined);
+  return { duration, minImages, maxImages, maxReferences, ratios, resolutions, promptMax };
+}
+
+function legacyVideoAvailable(model: string, options: {resolution:string;seconds:number;imageCount:number},
+  activeChannels = ChannelService.getActiveChannels()) {
+  const channels = ChannelService.findChannelsForModel(model, activeChannels);
+  const overflow = { ...options, requestedModel: model, videoCount: 0, audioCount: 0 };
+  if (model === SI_YUE_TIAN_PRIMARY_VIDEO_MODEL)
+    return channels.some(isSiYueTianChannel) || !!findSiYueTianOverflowPlan(overflow);
+  if (model === SNUMOM_MUSE_MODEL || isSnumomWanVideoModel(model))
+    return channels.some(isSnumomWanChannel);
+  return channels.length > 0 || (model === HM_STUDIO_PRIMARY_VIDEO_MODEL && !!findHmStudioOverflowPlan(overflow, [], activeChannels));
+}
+
 function buildDynamicCatalog(userId?: number | null) {
   const realTextSource = filterUserModels(userId ?? undefined, getEnabledPublicModels('text'))
     .filter(m => findActiveTextChannelsForModel(m.modelId).length > 0);
   const realImageSource = filterUserModels(userId ?? undefined, getEnabledPublicModels('image'));
-  const realVideoSource = filterUserModels(userId ?? undefined, getEnabledPublicModels('video'));
+  const realVideoSource = filterUserModels(userId ?? undefined, getEnabledPublicModels('video', userId));
   const allIds = [
     ...realTextSource.map(m => m.modelId),
     ...realImageSource.map(m => m.modelId),
@@ -111,11 +144,13 @@ function buildDynamicCatalog(userId?: number | null) {
     };
   });
 
+  const videoSpecs = new Map(realVideoSource.map(m => [m.modelId, getModelSpecification(m.modelId)]));
+  const activeChannels = videoSpecs.size ? ChannelService.getActiveChannels() : [];
   const realVideos = realVideoSource.map(m => {
     const p = pricingMap.get(m.modelId);
     const rate = p?.unit_price ?? PricingService.calculateCost(m.modelId, 0, 0);
     const resKeys = Object.keys(p?.resolution_prices || {});
-    const spec = getModelSpecification(m.modelId);
+    const spec = videoSpecs.get(m.modelId);
     const d = spec?.limits?.duration;
     const allowedSeconds = d
       ? d.mode === 'fixed'
@@ -160,12 +195,21 @@ function buildDynamicCatalog(userId?: number | null) {
     image: [...realImages, ...mockImages],
     video: [...realVideos, ...mockVideos],
     segments: [...realVideos.map(model => {
-      const caps = videoCapabilities(model.id);
+      const spec = videoSpecs.get(model.id);
+      const caps = videoCapabilities(model.id, spec || null);
       const limits = caps.routingLimits;
       const omniReference = caps.parameterSchema.properties.function_mode?.enum?.includes('omni_reference');
+      const routes = spec ? inspectModelRoutes(spec, undefined, activeChannels)
+        .filter(item => !item.reasons.length).map(item => publicRouteLimits(item.route))
+        : limits && !legacyVideoAvailable(model.id, {
+          resolution: limits.resolutions[0], seconds: limits.duration.min, imageCount: 0,
+        }, activeChannels) ? [] : undefined;
+      const segmentLimits = limits && { ...limits, routes, promptMax: caps.promptMax };
       return { ...model, counts: [1], omniReference,
+        // The classic shot picker has a 5/10 s fallback. Do not advertise it for director drafts.
+        allowedSeconds: modelSeconds({ segmentLimits }),
         resolutions: limits?.resolutions.length ? limits.resolutions : model.resolutions,
-        segmentLimits: limits && { ...limits, promptMax: caps.promptMax } };
+        segmentLimits };
     }), ...generationModels.segments],
     cameraMovements,
     aspectRatios,
@@ -188,6 +232,69 @@ async function fileToDataUrl(filePath: string, fallbackMime = 'image/png'): Prom
   const buf = await fs.readFile(filePath);
   const mime = detectImageMime(buf, fallbackMime);
   return `data:${mime};base64,${buf.toString('base64')}`;
+}
+
+async function segmentPayload(project: string, input: any) {
+  const files = await segmentReferenceFiles(store, { project }, input);
+  const references: string[] = [];
+  for (const file of files) {
+    try {
+      // Verify the real file, without publishing or transcoding the submitted image.
+      await sharp(file, { failOn: 'error', limitInputPixels: 40_000_000 }).resize(1, 1).raw().toBuffer();
+    } catch {
+      throw store.error('第 ' + (references.length + 1) + ' 张分段参考图无法解码，请检查资产', 422);
+    }
+    references.push(await fileToDataUrl(file));
+  }
+  return buildSegmentVideoPayload(input, references);
+}
+
+// A quote must not publish user media, allocate a job or advance a round-robin
+// cursor. In particular /api/video/validate prepares public images for HM.
+async function preflightSegment(project: string, input: any, userId: number, expectedCost?: number) {
+  const unit = quoteVideoRequest({ model: input.modelId, video_length: input.duration, resolution: input.resolution }, userId);
+  assertExpectedVideoCost({ expectedCost }, unit.cost);
+  const payload = await segmentPayload(project, input);
+  const spec = getModelSpecification(unit.model);
+  normalizeVideoParameters(payload, videoCapabilities(unit.model, spec || null).parameterSchema);
+  const binding = v6kManualBinding(sqlite, unit.model);
+  if (spec) {
+    const { specificationRequest, normalizeConfiguredFunAiBody } = await import('../services/specificationGenerationService.js');
+    const { validateSpecificationVideoParameters } = await import('../services/specificationAdapters.js');
+    const body = { ...payload, model: spec.modelId, expectedCost };
+    if (spec.routes.some(route => route.funai)) normalizeConfiguredFunAiBody(body, 'video');
+    if (spec.routes.some(route => route.snumom)) {
+      const { normalizeConfiguredSnumomBody } = await import('../services/snumomConfiguredExecution.js');
+      normalizeConfiguredSnumomBody(body);
+    }
+    const { normalizeZhiyingRequest } = await import('../services/zhiyingVideoExecution.js');
+    normalizeZhiyingRequest(body, spec.limits.defaultSeconds);
+    const request = specificationRequest(body, 'video', '', !!binding);
+    const candidates = selectModelRoutes(spec, request.input);
+    if (!candidates.length) throw store.error('当前没有同时支持本段时长、画幅、分辨率和参考图数量的线路', 422);
+    if (binding && candidates.some(c => c.route.channelId !== binding.channelId || c.route.upstreamModel !== binding.upstreamModel))
+      throw store.error('当前线路与视频规格的映射不一致', 503);
+    // Selection can traverse any of the matching lines during failover.
+    for (const { route } of candidates) {
+      const max = publicRouteLimits(route).promptMax;
+      if (max && Array.from(request.prompt).length > max) throw store.error('当前匹配线路的导演稿上限为 ' + max + ' 字符', 422);
+    }
+    if (candidates.some(c => c.route.upstreamModel === SNUMOM_MUSE_MODEL) && unit.billingType !== 'per_call')
+      throw store.error('当前视频线路需要按次配置售价', 422);
+    validateSpecificationVideoParameters(request, candidates);
+  } else {
+    if (binding) throw store.error('该视频型号缺少对应的线路规格', 503);
+    const model = unit.model;
+    const refs = payload.reference_images;
+    prepareMediaSubmission(payload.prompt, { images: refs, videos: [], audios: [] }, 0, true);
+    const options = { requestedModel: model, resolution: unit.resolution, seconds: unit.seconds,
+      imageCount: refs.length, videoCount: 0, audioCount: 0 };
+    if (!legacyVideoAvailable(model, options)) throw store.error('当前视频模型没有适用的生成线路', 503);
+    const problem = validateHmStudioAdditionalVideoInput(model, { ...options, ratio: input.aspectRatio,
+      functionMode: payload.function_mode, hasFirstFrame: false, hasLastFrame: false });
+    if (problem) throw store.error(problem, 422);
+  }
+  return { cost: unit.cost, payload };
 }
 
 type LinkedAsset = { name: string; kind?: string; appearance?: string };
@@ -595,9 +702,10 @@ const worker = createWorker(store, {
     if (task.kind === 'video') {
       let videoPayload;
       if (input.segment) {
-        const files = await segmentReferenceFiles(store, task, input);
-        const references = await Promise.all(files.map((file: string) => fileToDataUrl(file)));
-        videoPayload = buildSegmentVideoPayload(input, references);
+        // The account, prices or eligible routes may have changed while queued.
+        // Do this before marking dispatch so a local failure is safe to retry.
+        const checked = await preflightSegment(task.project, input, ownerId, input.expectedCost);
+        videoPayload = { ...checked.payload, expectedCost: checked.cost };
       } else {
         const frameFile = videoFrameFile(store, task, input);
         const frameDataUrl = await fileToDataUrl(frameFile);
@@ -1064,7 +1172,7 @@ router.post('/projects/:id/audit/fix', wrap(async (req, res) => {
   });
 }));
 
-router.post('/projects/:id/:kind/:slot/quote', wrap((req, res) => {
+router.post('/projects/:id/:kind/:slot/quote', wrap(async (req, res) => {
   assertProjectAccess(store.project(req.params.id), req);
   const input = store.prepare(req.params.id, req.params.kind, req.params.slot, req.body);
   let cost = 0;
@@ -1072,6 +1180,10 @@ router.post('/projects/:id/:kind/:slot/quote', wrap((req, res) => {
     const count = req.body?.count ?? 1;
     if (!Number.isSafeInteger(count) || count < 1) throw store.error('无效的生成数量', 422);
     assertUserModelAccess(req.userId, input.modelId);
+    if (req.params.kind === 'video' && input.segment) {
+      const { cost } = await preflightSegment(req.params.id, input, req.userId!);
+      return res.json({ cost, input, model: input.model, currency: 'CNY' });
+    }
     const usage = { count: 1, seconds: input.duration, resolution: input.resolution,
       ...(req.params.kind === 'analysis' ? { promptTokens: 20_000, completionTokens: 4_000 } : {}) };
     const unit = req.params.kind === 'video'
@@ -1082,7 +1194,7 @@ router.post('/projects/:id/:kind/:slot/quote', wrap((req, res) => {
   res.json({ cost, input, model: input.model, currency: 'CNY' });
 }));
 
-router.post('/projects/:id/:kind/:slot/generate', wrap((req, res) => {
+router.post('/projects/:id/:kind/:slot/generate', wrap(async (req, res) => {
   assertProjectAccess(store.project(req.params.id), req);
   if (
     req.params.kind === 'analysis' &&
@@ -1096,9 +1208,18 @@ router.post('/projects/:id/:kind/:slot/generate', wrap((req, res) => {
   if (req.params.kind === 'analysis' && !String(req.body?.analysisModel || '').trim() && settings.get().selected.mode === 'real') {
     throw store.error('请明确选择当前账号可用的分析模型', 422);
   }
+  const production = req.body?.production;
+  if (req.params.kind === 'analysis' && production?.segment === true && production.video) {
+    const selected = buildDynamicCatalog(req.userId).segments.find(model => model.id === production.video);
+    if (!selected || (selected.real && !selected.allowedSeconds.length)) throw store.error('所选分段视频模型不可用，请重新选择', 422);
+    if (selected.real) assertUserModelAccess(req.userId, selected.id);
+  }
   if (req.params.kind === 'video' && req.body?.segment === true) {
     const input = store.prepare(req.params.id, 'video', req.params.slot, req.body);
-    if (input.real) assertUserModelAccess(req.userId, input.modelId);
+    if (input.real) {
+      assertUserModelAccess(req.userId, input.modelId);
+      await preflightSegment(req.params.id, input, req.userId!, req.body.expectedCost);
+    }
   }
   const taskIds = store.enqueueBatch(req.params.id, req.params.kind, req.params.slot, req.body);
   res.json({ ...store.project(req.params.id), taskId: taskIds[0], taskIds });
