@@ -12,7 +12,7 @@ import './creation.css';
 const choices = [
   { id:'analysis', title:'仅拉片分析', icon:ScanLine, detail:'拆解分镜、识别人物和对白，按剧情分段', action:'开始拉片分析' },
   { id:'adapt', title:'拉片改编精修', icon:WandSparkles, detail:'结合改编要求和参考图，生成导演级提示词', action:'开始改编精修' },
-  { id:'replicate', title:'全自动复刻', icon:Clapperboard, detail:'从分镜到角色、首帧和视频，自动合成成片', action:'开始全自动复刻' },
+  { id:'replicate', title:'全自动复刻', icon:Clapperboard, detail:'复用画面或重绘首帧，自动生成视频并合成', action:'开始全自动复刻' },
 ] as const;
 export type Workflow = typeof choices[number]['id'];
 export type Launch = {
@@ -33,6 +33,7 @@ type DeskProps = {
   launch:(input:Launch)=>void;
   production?:React.ReactNode;
   productionReady:boolean;
+  reuseFrames?:boolean;
   error?:string;
   productionNotice?:string;
   initialMode?:Workflow;
@@ -178,7 +179,7 @@ export function CreationDesk(props:DeskProps){
   const validSeconds=(value:string)=>Number(value)>=1&&Number(value)<=600;
   const times=validSeconds(goal)&&(!adapt||validSeconds(limit));
   const blocked=adapt&&!paid?'改编精修需要支持音画分析的模型，请切换分析模型。':
-    full&&!productionReady?'请先配置可用的图像和视频模型。':
+    full&&!productionReady?(props.reuseFrames?'请先配置可用的视频模型。':'请先配置可用的图像和视频模型。'):
     !times?'请在「智能分段」中填写 1 到 600 秒之间的时长。':
     paid&&!chosen?'当前分析模型不可用，请重新选择。':'';
   const valid=ready&&!busy&&!processing&&!blocked&&(!adapt||!referenceProblem(director.images))&&(!mustConfirm||consent===key);
@@ -235,7 +236,9 @@ export function CreationDesk(props:DeskProps){
         <AuditSwitch enabled={auditAfter} disabled={!!busy||processing} onChange={setAuditAfter}/>
       </div>}
       {full&&<div className="vc-production"><h3>成片设置</h3>{production}
-        <p>{embedded?'按所选模型的支持时长向上匹配，超长镜头分次生成，合成时对齐原片。角色、首帧和各段视频按实际调用计费。':'本地预览中，角色、首帧和视频使用模拟素材。'}请保持页面打开，方便自动衔接后续步骤。</p>
+        <p>{props.reuseFrames
+          ? '直接用原片画面和导演稿生成视频，跳过资产生图和逐镜首帧。'+(embedded?'分镜视频按实际调用计费。':'本地使用模拟视频。')
+          : embedded?'按所选模型的支持时长向上匹配，超长镜头分次生成，合成时对齐原片。资产、首帧和各段视频按实际调用计费。':'本地预览中，资产、首帧和视频使用模拟素材。'}请保持页面打开，方便自动衔接后续步骤。</p>
       </div>}
       {blocked&&<p role="alert">{blocked}</p>}
       {ready&&!paid&&<p className="vc-note">本机检测镜头和停顿，可用时提取对白。人物识别和剧情理解需要支持音画分析的模型。</p>}

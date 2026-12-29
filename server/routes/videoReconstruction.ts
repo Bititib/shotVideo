@@ -40,7 +40,7 @@ import { createStore } from '../reconstruction-demo/store.mjs';
 // @ts-ignore
 import { styles, generationModels, cameraMovements, aspectRatios, audioModes } from '../reconstruction-demo/fixtures.mjs';
 // @ts-ignore
-import { fixtureRoot, createWorker, prepareReference, taskFile } from '../reconstruction-demo/worker.mjs';
+import { fixtureRoot, createWorker, prepareReference, taskFile, videoFrameFile } from '../reconstruction-demo/worker.mjs';
 // @ts-ignore
 import { ffmpeg, probe, detectAspectRatio } from '../reconstruction-demo/media.mjs';
 // @ts-ignore
@@ -184,7 +184,7 @@ type LinkedAsset = { name: string; kind?: string; appearance?: string };
 function assetInstructions(assets?: LinkedAsset[]) {
   if (!assets?.length) return '';
   const categories: Record<string, string> = { person: '人物', scene: '场景', product: '商品', prop: '道具' };
-  return '\n【本镜已确认资产】若旧稿、原片与以下设定冲突，外观、场景和材质以这些设定和已确认的图为准。遵循镜头中的可见范围。\n' +
+  return '\n【本镜资产设定】若旧稿、原片与以下设定冲突，外观、场景和材质以这些设定和对应参考图为准。遵循镜头中的可见范围。\n' +
     assets.map(a => [categories[a.kind || 'person'], a.name, a.appearance].filter(Boolean).join(' · ')).join('\n');
 }
 
@@ -257,6 +257,7 @@ export function buildReconstructionVideoPayload(params: {
   resolution?: string;
   duration?: number;
   frameDataUrl: string;
+  sourceAssetName?: string;
   cameraName?: string;
   styleName?: string;
   style?: string;
@@ -291,6 +292,11 @@ export function buildReconstructionVideoPayload(params: {
     lines.push('参考：@图片1 作为首帧');
     lines.push(`镜头1 ｜ 0.0-${durLabel}s ｜ ${stylePrefix}${camPrefix}${basePrompt}${dialoguePart}`);
     finalPrompt = lines.join('\n');
+  }
+  if (params.sourceAssetName) {
+    const reference = '参考：@图片1 为「' + params.sourceAssetName + '」的外观参考，依据下文的场景、构图与动作生成镜头。';
+    finalPrompt = finalPrompt.includes('参考：@图片1 作为首帧')
+      ? finalPrompt.replace('参考：@图片1 作为首帧', () => reference) : reference + '\n' + finalPrompt;
   }
   return {
     model: params.modelId,
@@ -558,7 +564,7 @@ const worker = createWorker(store, {
         styleName: input.styleName,
         roleName: input.name || roleCharacter?.name,
         assetKind: input.assetKind || roleCharacter?.kind,
-        linkedAssets: input.roles,
+        linkedAssets: input.linkedAssets || input.roles,
         attachedRoleNames,
         hasOriginalFrame,
         referenceImages,
@@ -576,9 +582,7 @@ const worker = createWorker(store, {
     }
 
     if (task.kind === 'video') {
-      const frameRow = store.sql.prepare('SELECT * FROM tasks WHERE id=?').get(input.firstFrameTask);
-      if (!frameRow) throw new Error('未找到已锁定的分镜首帧文件');
-      const frameFile = taskFile(store, frameRow);
+      const frameFile = videoFrameFile(store, task, input);
       const frameDataUrl = await fileToDataUrl(frameFile);
       const shotObj = (state.plan?.shots || []).find((s: any) => s.id === String(task.slot));
       const charMap = new Map<string, any>((state.plan?.characters || []).map((c: any) => [c.id, c]));
@@ -593,6 +597,7 @@ const worker = createWorker(store, {
         resolution: input.resolution || '720p',
         duration: input.duration,
         frameDataUrl,
+        sourceAssetName: input.frameSource === 'asset' ? charMap.get(input.assetId)?.name : undefined,
         cameraName: input.cameraName,
         style: input.style,
         styleName: input.styleName,

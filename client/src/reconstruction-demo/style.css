@@ -2271,3 +2271,44 @@ dialog :is(img, video) { max-width: 84vw; max-height: 78vh; object-fit: contain;
 }
 .audit-issue-pill.is-high { background: #fdf0ed; color: #9a3426; border: 1px solid #ecc6be; }
 .audit-issue-pill.is-medium { background: #faf5e6; color: #7c5c19; border: 1px solid #e6d7ae; }
+
+/* Direct video production and optional image work. */
+.reuse-callout {
+  display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap;
+  gap:12px; padding:16px 18px; border-radius:14px; border:1px solid var(--border); background:var(--surface);
+}
+.reuse-callout>div { flex:1 1 280px; }
+.reuse-callout strong { font-size:16px; letter-spacing:-.015em; }
+.reuse-callout p { color:var(--text-secondary); font-size:13px; line-height:1.65; margin-top:4px; }
+.reuse-callout label,.reuse-inline { display:flex; align-items:center; gap:8px; font-size:13px; }
+.asset-studio .reuse-callout { margin-bottom:18px; }
+.asset-studio:has(.reuse-callout) { padding-top:2px; }
+.reuse-select {
+  appearance:auto; background:var(--surface); color:var(--text); font-size:13px; font-weight:500; line-height:1.5;
+  height:35px; padding-inline:9px; border:1px solid var(--border-strong); border-radius:8px; min-width:0; max-width:100%;
+}
+.sb-card-media-col .reuse-select,.tbl-asset-cell .reuse-select { width:100%; }
+.reuse-select:focus-visible,.reuse-check:focus-visible { outline:2px solid var(--primary); outline-offset:2px; }
+.reuse-check { width:17px; height:17px; flex:none; accent-color:var(--primary); cursor:pointer; }
+.reuse-warning { color:var(--text-secondary); font-size:12px; }
+.sb-card-media-box.reuse-image img { object-fit:contain; background:#161822; }
+@media(max-width:760px) {
+  .reuse-callout { padding:13px; gap:10px; }
+  .reuse-callout>div { flex-basis:100%; }
+  .reuse-callout>.as-btn, .reuse-callout>.btn-primary-action { width:100%; }
+  .as-head>.as-tools { flex-wrap:wrap; }
+  .as-head>.as-tools .as-btn { padding-inline:8px; font-size:12px; }
+}
+.recon-studio-shell .btn-primary-action { color:#fff; justify-content:center; }
+.recon-studio-shell .btn-primary-action:disabled { opacity:.58; }
+.sb-filter-bar .gen-seg-control { flex-wrap:wrap; max-width:100%; }
+.sb-card-media-box .sb-media-badge {
+  position:absolute; inset:auto auto 6px 6px; max-width:calc(100% - 12px); padding:3px 7px;
+  font-size:11px; color:#fff; background:#111827c9; border-radius:5px; white-space:nowrap;
+  overflow:hidden; text-overflow:ellipsis;
+}
+.sb-card-media-box img { object-fit:contain; background:#161822; }
+.sb-card-media-box:not(.is-empty) { aspect-ratio:4 / 3; }
+@media(min-width:1025px) {
+  .sb-card-media-col .sb-card-media-box:not(.is-empty) { aspect-ratio:4 / 5; }
+}

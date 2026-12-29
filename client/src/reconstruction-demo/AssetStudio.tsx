@@ -22,7 +22,7 @@ type Role = { id: string; name: string; appearance: string; kind?: string; refer
 type Shot = { id: string; title?: string; characters: string[]; start: number; end: number };
 type ImageTask = {
   id: string; status: string; confirmed?: boolean; outdated?: boolean; file?: string | null; error?: string;
-  input?: { model?: string; uploaded?: boolean; roles?: { slot: string }[] };
+  input?: { model?: string; uploaded?: boolean; allowPartialAssets?: boolean; frameSource?: string; frameShotId?: string; assetId?: string; roles?: { slot: string }[] };
 };
 type Project = {
   id: string; plan: { characters: Role[]; shots: Shot[] }; hasSource?: boolean;
@@ -34,7 +34,8 @@ export type AssetStudioProps = {
   onGenerate: (id: string, prompt: string) => Promise<void>; onGenerateAll: () => Promise<void>;
   onChange: (project: any) => void;
   api: <T>(endpoint: string, body?: object | FormData, methodOverride?: string) => Promise<T>;
-  onNext: () => void; onDirtyChange?: (dirty: boolean) => void;
+  onNext: () => void;
+  onVideos?: () => void; reusable?:number; onDirtyChange?: (dirty: boolean) => void;
 };
 type Draft = { id?: string; name: string; kind: Kind; appearance: string; shotIds: string[]; referenceShotId?: string };
 const working = (asset: ImageTask) => ['queued', 'running'].includes(asset.status);
@@ -62,7 +63,7 @@ function Dialog({ title, close, children }: { title: string; close: () => void; 
   </dialog>;
 }
 
-function Studio({ project, busy, embedded, settings, onChange, api, onGenerate, onGenerateAll, onNext, onDirtyChange }: AssetStudioProps) {
+function Studio({ project, busy, embedded, settings, onChange, api, onGenerate, onGenerateAll, onNext, onVideos, reusable=0, onDirtyChange }: AssetStudioProps) {
   const { characters, shots } = project.plan;
   const base = '/projects/' + encodeURIComponent(project.id);
   const characterUrl = (id: string) => base + '/characters/' + encodeURIComponent(id);
@@ -86,7 +87,11 @@ function Studio({ project, busy, embedded, settings, onChange, api, onGenerate, 
     for (const frame of history) {
       if (!frame || frame.status === 'failed') continue;
       lockedShots.add(s.id);
-      for (const id of s.characters) used.add(id);
+      if (frame.input?.frameSource) {
+        if (frame.input.frameSource==='asset' && frame.input.assetId) used.add(frame.input.assetId);
+        continue;
+      }
+      if (!frame.input?.allowPartialAssets) for (const id of s.characters) used.add(id);
       for (const role of frame.input?.roles ?? []) used.add(role.slot);
     }
   }
@@ -196,13 +201,19 @@ function Studio({ project, busy, embedded, settings, onChange, api, onGenerate, 
   const editable = results.some(s => !lockedShots.has(s.id));
   const message = error && <p className="as-error" role="alert">{error}</p>;
   return <section className="asset-studio" aria-label="资产制作">
+    {onVideos && <div className="reuse-callout">
+      <div><strong>{reusable ? reusable + ' 镜可直接制作视频' : '已有画面可跨镜复用'}</strong>
+        <p>同一资产只需准备一次。优先用本镜首帧或商品图，其余镜头可沿用原片。仅在需要改画面时补图。</p></div>
+      <button type="button" className="as-btn as-primary" disabled={pending} onClick={onVideos}>直接制作视频<ArrowRight/></button>
+    </div>}
     <div className="as-head">
-      <div className="as-name"><h2>资产制作</h2><span>{readyCount} / {rows.length} 已就绪</span></div>
+      <div className="as-name"><h2>资产制作</h2><span>{onVideos ? readyCount+' 项已有图片' : readyCount+' / '+rows.length+' 已就绪'}</span></div>
       <div className="as-tools">
         <button type="button" className="as-btn" disabled={pending || rows.length >= maxAssets}
           title={rows.length >= maxAssets ? '每个项目最多 ' + maxAssets + ' 个资产' : undefined}
           onClick={() => edit()}><Plus/>新增资产</button>
-        <button type="button" className="as-btn as-primary" disabled={pending || blocked || !remaining || !!missingDescriptions}
+        {onVideos && <button type="button" className="as-btn" disabled={pending} onClick={onNext}>按需补首帧</button>}
+        <button type="button" className={onVideos ? "as-btn" : "as-btn as-primary"} disabled={pending || blocked || !remaining || !!missingDescriptions}
           title="生成全项目尚未就绪的资产，已采用的图片会保留"
           onClick={() => void run('batch', onGenerateAll)}>
           {operation === 'batch' ? <Loader2 className="spin"/> : <Sparkles/>}
@@ -236,7 +247,7 @@ function Studio({ project, busy, embedded, settings, onChange, api, onGenerate, 
         const uploading = operation === 'upload-' + role.id;
         const immutable = locked || pending || generating || !!check;
         const status = check ? '待核实' : waiting ? '生成中' : uploading ? '上传中' : ready ? '已就绪' :
-          image ? '待采用' : active?.outdated ? '设定已更新' : '待制作';
+          image ? '待采用' : active?.outdated ? '设定已更新' : onVideos ? '仅设定' : '待制作';
         const sourceLabel = image ? image.input?.uploaded ? '上传图' : '生成图' : '原片 · S' + stillId;
         return <article className="as-card" aria-label={role.name} key={role.id}>
           <div className="as-image" data-kind={kind}>
@@ -295,10 +306,10 @@ function Studio({ project, busy, embedded, settings, onChange, api, onGenerate, 
         <Plus/>{filter === 'all' ? '添加第一项资产' : '添加' + kinds[filter].name}</button>
     </div>}
     <div className="as-footer">
-      <p>{remaining ? '还有 ' + remaining + ' 个资产待制作，可上传参考图或生成图片。' :
+      <p>{onVideos ? '未配图的资产会沿用文字设定。视频参考画面可以逐镜指定。' : remaining ? '还有 ' + remaining + ' 个资产待制作，可上传参考图或生成图片。' :
         rows.length ? '资产已就绪，关联镜头将使用已采用的图片。' : '无需固定资产时，可直接制作分镜首帧。'}</p>
-      <button type="button" className="as-btn as-primary" disabled={pending || blocked || !!remaining} onClick={onNext}>
-        下一步 · 分镜首帧<ArrowRight/></button>
+      <button type="button" className="as-btn as-primary" disabled={pending || (!onVideos && (blocked || !!remaining))} onClick={onVideos || onNext}>
+        {onVideos ? "前往分镜视频" : "下一步 · 分镜首帧"}<ArrowRight/></button>
     </div>
     {preview && <Dialog title={preview.title} close={() => setPreview(undefined)}>
       <img className="as-lightbox" src={preview.src} alt={preview.title}/>
@@ -334,7 +345,7 @@ function Studio({ project, busy, embedded, settings, onChange, api, onGenerate, 
               update({ shotIds: shots.filter(s => changeable.has(s.id) ? !allChecked : draft.shotIds.includes(s.id)).map(s => s.id) });
             }}>{allChecked ? '取消全选' : query ? '全选匹配镜头' : '全选'}</button>
           </div>
-          {!!lockedShots.size && <small>已制作首帧的镜头不可更改关联。{current?.locked && '当前资产的设定和图片已锁定。'}</small>}
+          {!!lockedShots.size && <small>已制作首帧或视频的镜头不可更改关联。{current?.locked && '当前资产的设定和图片已锁定。'}</small>}
           {shots.length > 8 && <input type="search" aria-label="筛选镜头" value={query} placeholder="输入镜号或镜头标题"
             onKeyDown={e => { if (e.key === 'Enter') e.preventDefault(); }} onChange={e => setQuery(e.target.value)}/>}
           <div className="as-options">
@@ -350,7 +361,7 @@ function Studio({ project, busy, embedded, settings, onChange, api, onGenerate, 
           {message}
         </fieldset>
         <div className="as-tools">
-          {current && <button type="button" className="as-btn as-remove" disabled={pending || current.locked || current.generating || !!current.check}
+          {current && <button type="button" className="as-btn as-remove" disabled={pending || current.locked || current.generating || !!current.check || current.shotIds.some(id=>lockedShots.has(id))}
             onClick={() => remove(current.role)}><Trash2/>删除资产</button>}
           <button type="button" className="as-btn" onClick={closeEditor} disabled={pending}>取消</button>
           <button type="submit" className="as-btn as-primary"

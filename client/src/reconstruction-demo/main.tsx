@@ -1,5 +1,6 @@
 import { usePhoneLayout } from '../hooks/usePhoneLayout';
 import { videoBody } from '../api/videoUpload';
+import { FrameChoice, resolveFrame, type FramePolicy, type SourceRequest } from './FrameReuse';
 import { AssetStudio } from './AssetStudio';
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -193,6 +194,15 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   const [autoStage, setAutoStage] = useState<{ step: number; text: string } | null>(null);
   const [slotBusy, setSlotBusy] = useState<Record<string, boolean>>({});
   const [editingKey, setEditingKey] = useState<string | null>(null);
+  const [reuseFrames, setReuseFrames] = useState(true);
+  const [framePolicy, setFramePolicy] = useState<FramePolicy>('reuse');
+  const [frameChoices,setFrameChoices] = useState<Record<string,string>>({});
+  const [redraw,setRedraw] = useState<string[]>([]);
+  useEffect(()=>{
+    setFrameChoices({});
+    setFramePolicy('reuse');
+    setRedraw([]);
+  },[id]);
   const [expandedCastShotId, setExpandedCastShotId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [preview, setPreview] = useState<{ file: string; video?: boolean; caption?: string } | null>(null);
@@ -218,7 +228,10 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   const [rewriteLanguage, setRewriteLanguage] = useState('中文');
   const [rewriteRebuildChars, setRewriteRebuildChars] = useState(true);
   const [rewritePanelOpen, setRewritePanelOpen] = useState(false);
-  const [shotFilter, setShotFilter] = useState<'all' | 'pending' | 'short'>('all');
+  const [shotFilter, setShotFilter] = useState<'all' | 'pending' | 'short' | 'assets'>('all');
+  useEffect(()=>{
+    setShotFilter(currentStepSlug==='videos' && new URLSearchParams(location.search).get('ref')==='assets' ? 'assets' : 'all');
+  },[id,currentStepSlug,location.search]);
   const [auditReport, setAuditReport] = useState<{
     totalShots: number;
     averageScore: number;
@@ -325,7 +338,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   const production=project?.analysis?.input?.production;
   useEffect(()=>{
     if(!production || project?.id!==id || !modelCatalog)return;
-    setImageSettings({model:production.image,count:1});
+    if(production.image)setImageSettings({model:production.image,count:1});
     setVideoSettings({model:production.video,resolution:production.resolution,count:1});
   },[id,project?.analysis?.id,modelCatalog]);
 
@@ -424,13 +437,13 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
       if(full && selectedStyle!==project.style)await api('/projects/'+id+'/style',{style:selectedStyle});
       const state=await api<Project>('/projects/'+id+'/analysis/main/generate',{
         ...input,automatic:true,requestKey:'analysis-'+id,
-        ...(full?{production:{image:imageSettings.model,video:videoSettings.model,resolution:videoSettings.resolution}}:{}),
+        ...(full?{production:{...(reuseFrames?{reuseFrames:true}:{image:imageSettings.model}),video:videoSettings.model,resolution:videoSettings.resolution}}:{}),
       });
       setAnalysisModel(input.analysisModel);
       setProject(state);
       setScriptViewMode('delivery');
       navigate(full?projectUrl(id,'overview'):projectUrl(id)+'?view=delivery',{replace:true});
-      if(full)void runAutoPilot(id);
+      if(full)void runAutoPilot(id,reuseFrames);
     });
   }
 
@@ -439,7 +452,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
     kind: 'role' | 'frame' | 'video' | 'film',
     slot: string,
     promptText: string,
-    options: { count?: number; audioMode?: string; force?: boolean; camera?: string; shot?: Shot; requestKey?: string } = {},
+    options: { source?: SourceRequest; count?: number; audioMode?: string; force?: boolean; camera?: string; shot?: Shot; requestKey?: string } = {},
   ): Promise<Project> {
     const key = `${kind}:${slot}`;
     setSlotBusy(prev => ({ ...prev, [key]: true }));
@@ -477,6 +490,8 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
       const shotObj = kind === 'video' ? options.shot ?? project?.plan?.shots?.find(s => s.id === slot) : undefined;
       const body = {
         prompt: effectivePrompt,
+        ...(kind === 'frame' ? { allowPartialAssets:true } : {}),
+        ...(kind === 'video' ? options.source || {frameSource:'generated'} : {}),
         model: settings.model,
         count,
         ...(kind === 'video' ? {
@@ -546,7 +561,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
 
   // The launch endpoint already owns analysis. Observe that job even when a partial
   // plan was saved. Reopening an unfinished project must never submit it again.
-  async function runAutoPilot(targetId:string) {
+  async function runAutoPilot(targetId:string, direct:boolean) {
     if(autoRunning.current)return;
     autoRunning.current=true;
     setError('');
@@ -568,12 +583,20 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
       }
       const script=current.plan;
       const ownEdits=project?.id===targetId && project.plan?.deliveryVersion===script.deliveryVersion;
+      if(direct){
+        for(const s of script.shots){
+          if(current.assets.video[s.id]?.confirmed)continue;
+          const source=resolveFrame(current,s,framePolicy,frameChoices[s.id]);
+          if(source.reason)throw Error('S'+s.id+' · '+source.reason);
+        }
+      }
       const steps=[
         {kind:'role',items:script.characters,step:2,title:'制作资产'},
         {kind:'frame',items:script.shots,step:3,title:'生成首帧'},
         {kind:'video',items:script.shots,step:4,title:'生成分镜视频'},
       ] as const;
       for(const {kind,items,step,title} of steps){
+        if(direct && kind!=='video')continue;
         for(const [n,item] of items.entries()){
           if(!active())return;
           const slot=item.id;
@@ -600,6 +623,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
           const selected=(kind==='video'?modelCatalog?.video:modelCatalog?.image)?.find(m=>m.id===settings.model);
           if(!selected || !selected.counts?.includes(1))throw Error('请先选择支持单次生成一份素材的模型。');
           current=await generateAndAutoConfirm(targetId,kind,slot,prompt,{
+            source:direct && kind==='video' && shot ? resolveFrame(current,shot,framePolicy,frameChoices[slot]).selected?.request : undefined,
             count:1,shot,camera:modelCatalog?.cameraMovements?.some(c=>c.id===camera)?camera:'auto',
             requestKey:'autopilot-'+kind+'-'+slot+'-'+(prior?.id||'initial'),
           });
@@ -703,12 +727,18 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
           }
         } else if (kind === 'frame') {
           for (const s of current.plan!.shots) {
+            if (!redraw.includes(s.id) || current.assets.frame[s.id]?.confirmed || lockedFrames.has(s.id)) continue;
             current = await generateAndAutoConfirm(current.id, 'frame', s.id, prompts[`frame:${s.id}`] ?? s.framePrompt);
+            setRedraw(old=>old.filter(id=>id!==s.id));
           }
         } else {
           for (const s of current.plan!.shots) {
+            if (!inFilter(s) || current.assets.video[s.id]?.confirmed || current.versions.video[s.id]?.some(v=>v.status!=='failed')) continue;
+            const source=resolveFrame(current,s,framePolicy,frameChoices[s.id]);
+            if(source.reason || !source.selected) continue;
             const camera = shotCameras[s.id] ?? current.assets?.video?.[s.id]?.input?.camera ?? s.camera ?? 'auto';
-            current = await generateAndAutoConfirm(current.id, 'video', s.id, prompts[`video:${s.id}`] ?? s.videoPrompt, { camera });
+            current = await generateAndAutoConfirm(current.id, 'video', s.id, prompts[`video:${s.id}`] ?? s.videoPrompt,
+              { camera, source:source.selected.request });
           }
         }
       },
@@ -726,6 +756,42 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   const rolesReadyCount = plan ? plan.characters.filter(r => project?.assets.role[r.id]?.confirmed).length : 0;
   const framesReadyCount = plan ? plan.shots.filter(s => project?.assets.frame[s.id]?.confirmed).length : 0;
   const videosReadyCount = plan ? plan.shots.filter(s => project?.assets.video[s.id]?.confirmed).length : 0;
+  const sources = new Map<string, ReturnType<typeof resolveFrame>>();
+  const lockedFrames = new Set<string>();
+  const lockedBindings = new Set<string>();
+  if (plan && project) for (const shot of plan.shots) {
+    sources.set(shot.id,resolveFrame(project,shot,framePolicy,frameChoices[shot.id]));
+    for(const v of project.versions.video[shot.id] || []) {
+      if (v.status==='failed') continue;
+      lockedBindings.add(shot.id);
+      if (!v.input?.frameSource || v.input.frameSource==='generated') lockedFrames.add(v.input?.frameShotId || shot.id);
+    }
+    if(project.versions.frame[shot.id]?.some(v=>v.status!=='failed'))lockedBindings.add(shot.id);
+  }
+  const available = [...sources.values()].filter(s=>!s.reason);
+  const canReuse = !!project?.hasSource || !!available.length;
+  const withAsset = new Set([...sources].filter(([,s])=>s.options.some(o=>o.request.frameSource==='asset')).map(([id])=>id));
+  const batchFrames = plan?.shots.filter(s=>redraw.includes(s.id) && !project?.assets.frame[s.id]?.confirmed && !lockedFrames.has(s.id)).length || 0;
+  function pickReference(shot:Shot,disabled:boolean){
+    return <FrameChoice shotId={shot.id} source={sources.get(shot.id)!} disabled={disabled || !!autoStage || !!busy}
+      onSelect={key=>setFrameChoices(prev=>({...prev,[shot.id]:key}))}/>;
+  }
+  function confirmBatch(kind:'video'|'frame'){
+    const count=kind==='video'?batchVideos:batchFrames;
+    if(!count)return;
+    const notice=kind==='video' ? '复用已有画面，为 '+count+' 个镜头生成最多 '+(count*videoSettings.count)+' 段视频，不调用生图模型。'
+      : '仅为选中的 '+count+' 个镜头生成最多 '+(count*imageSettings.count)+' 张图片。';
+    if(!embedded || window.confirm(notice+'按实际模型调用计费，确认继续？'))void runBatchKind(kind);
+  }
+  async function singleShot(kind:'video'|'frame', shot:Shot, prompt:string){
+    if(!id || !project)return;
+    const source=sources.get(shot.id);
+    if(kind==='video' && (!source?.selected || source.reason))return;
+    try {
+      await generateAndAutoConfirm(id,kind,shot.id,prompt,{shot,source:kind==='video'?source?.selected?.request:undefined});
+      if(kind==='frame')setRedraw(old=>old.filter(key=>key!==shot.id));
+    }catch(e){setError((e as Error).message);}
+  }
   const allVideosReady = Boolean(plan && videosReadyCount === plan.shots.length);
   const filmReady = project?.film?.status === 'completed' && Boolean(project.film.file);
   const anyAssetGenerated = Boolean(
@@ -763,6 +829,15 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
       return v && !FAILED.includes(v.status);
     }) || (project?.film && !FAILED.includes(project.film.status)),
   );
+  function inFilter(s:Shot) {
+    if (isOverview) return true;
+    if (shotFilter==='assets') return showVideos && withAsset.has(s.id);
+    if (shotFilter==='pending') return !(showVideos ? project?.assets.video[s.id]?.confirmed : project?.assets.frame[s.id]?.confirmed);
+    if (shotFilter==='short') return (s.targetDuration ?? (s.end - s.start)) < currentVideoMinSec;
+    return true;
+  }
+  const batchVideos = plan?.shots.filter(s=>inFilter(s) && !sources.get(s.id)?.reason && !project?.assets.video[s.id]?.confirmed &&
+    !project?.versions.video[s.id]?.some(v=>v.status!=='failed')).length || 0;
   const shortShotsCount = (project?.plan?.shots || []).filter(s => (s.targetDuration ?? (s.end - s.start)) < currentVideoMinSec).length;
 
   const handleSmartMergeShots = async () => {
@@ -1193,14 +1268,14 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
     {
       num: 3,
       title: '资产制作',
-      meta: plan ? `${rolesReadyCount}/${plan.characters.length} 项` : '待拆解',
+      meta: plan ? (canReuse ? rolesReadyCount+' 张图' : `${rolesReadyCount}/${plan.characters.length} 项`) : '待拆解',
       done: Boolean(plan && rolesReadyCount === plan.characters.length),
       enabled: Boolean(id && plan),
     },
     {
       num: 4,
       title: '分镜首帧',
-      meta: plan ? `${framesReadyCount}/${plan.shots.length} 镜` : '待生成',
+      meta: plan ? (canReuse ? '可选' : `${framesReadyCount}/${plan.shots.length} 镜`) : '待生成',
       done: Boolean(plan && framesReadyCount === plan.shots.length),
       enabled: Boolean(id && plan),
     },
@@ -1227,11 +1302,15 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
               type="button"
               className="ghost-btn is-accent"
               disabled={Boolean(autoStage) || Boolean(busy) || unsaved || scriptDirty}
-              onClick={() => {if(!embedded||window.confirm('将使用当前模型继续生成未完成的资产、首帧、视频和成片，按实际调用计费。确认继续？'))void runAutoPilot(id);}}
-              title="自动完成当前项目尚未生成的全部步骤"
+              onClick={() => {
+                const direct=canReuse;
+                const notice = direct ? '复用已有画面，生成全片剩余的 '+(plan.shots.length-videosReadyCount)+' 镜视频并合成。此操作覆盖所有分镜，不受当前筛选影响。' : '自动制作剩余资产、首帧、视频和成片。';
+                if(!embedded || window.confirm(notice+'按实际调用计费。确认继续？'))void runAutoPilot(id,direct);
+              }}
+              title={canReuse ? '跳过生图，生成全片剩余视频并合成' : '自动完成尚未生成的步骤'}
             >
               <Zap size={13} />
-              {rolesReadyCount === 0 && framesReadyCount === 0 ? '一键全自动出片' : '自动完成剩余步骤'}
+              {canReuse ? '复用画面自动出片' : '一键全自动出片'}
             </button>
           )}
           {id && plan && allVideosReady && (
@@ -1370,15 +1449,19 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
               <CreationDesk source={draft} models={modelCatalog?.text||[]} embedded={embedded}
                 busy={busy||autoStage?.text||''} error={error} stage={stageSource} launch={launchVideo}
                 initialMode={new URLSearchParams(location.search).get('mode')==='video'?'replicate':'analysis'}
-                productionReady={!!modelCatalog?.image.some(m=>m.id===imageSettings.model&&m.counts.includes(1))&&!!modelCatalog.video.some(m=>m.id===videoSettings.model&&m.counts.includes(1))}
-                productionNotice={[selectedStyle,imageSettings.model,videoSettings.model,videoSettings.resolution].join('/')}
+                reuseFrames={reuseFrames}
+                productionReady={(reuseFrames||!!modelCatalog?.image.some(m=>m.id===imageSettings.model&&m.counts.includes(1)))&&!!modelCatalog?.video.some(m=>m.id===videoSettings.model&&m.counts.includes(1))}
+                productionNotice={[reuseFrames,selectedStyle,imageSettings.model,videoSettings.model,videoSettings.resolution].join('/')}
                 production={<div className="vc-generation">
                   <label>画面风格<select value={selectedStyle} onChange={e=>setSelectedStyle(e.target.value)}>
                     {styles.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
                   </select></label>
-                  <label>图像模型<select value={imageSettings.model} onChange={e=>setImageSettings({model:e.target.value,count:1})}>
-                    {modelCatalog?.image.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
+                  <label>首帧处理<select value={reuseFrames?'reuse':'redraw'} onChange={e=>setReuseFrames(e.target.value==='reuse')}>
+                    <option value="reuse">复用原片，跳过生图</option><option value="redraw">重新生成资产和分镜首帧</option>
                   </select></label>
+                  {!reuseFrames && <label>图像模型<select value={imageSettings.model} onChange={e=>setImageSettings({model:e.target.value,count:1})}>
+                    {modelCatalog?.image.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
+                  </select></label>}
                   <label>视频模型<select value={videoSettings.model} onChange={e=>{
                     const m=modelCatalog?.video.find(m=>m.id===e.target.value);
                     if(m)setVideoSettings({model:m.id,count:1,resolution:m.resolutions?.[0]});
@@ -1530,7 +1613,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                   onClick={()=>void run('恢复任务',async()=>{
                     const {modelId,goal,limit,language,workflow}=project.analysis!.input;
                     await api('/projects/'+id+'/analysis/main/generate',{automatic:true,analysisModel:modelId,workflow,goal,limit,language,requestKey:crypto.randomUUID()});
-                    if(workflow==='replicate')void runAutoPilot(id);
+                    if(workflow==='replicate')void runAutoPilot(id,project.analysis?.input?.production?.reuseFrames===true);
                   })}>恢复未完成步骤</button></div>
             ) : project?.analysis?.status === 'failed' ? (
               <div style={{ width: '100%' }}>
@@ -2223,6 +2306,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                 <AssetStudio project={{...project, plan}} api={api} embedded={embedded}
                   busy={Boolean(busy || autoStage)} onDirtyChange={setAssetDirty}
                   onChange={setProject} onNext={() => jumpToStep(4)}
+                  onVideos={() => jumpToStep(5)} reusable={available.length}
                   onGenerate={async (slot, prompt) => {
                     if (!confirmAssetRun(1)) return;
                     await run('正在生成资产图', async () => {
@@ -2303,6 +2387,33 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                 </div>
               )}
 
+              {showFrames && !isOverview ? (
+                <div className="reuse-callout">
+                  <div><strong>按需补首帧</strong>
+                    <p>只勾选要改变人物、场景或构图的镜头。其余镜头直接沿用已有画面。</p>
+                  </div>
+                  <button type="button" className="btn-primary-action" onClick={()=>jumpToStep(5)}>
+                    使用现有画面做视频<ArrowRight size={15}/>
+                  </button>
+                </div>
+              ) : (
+                <div className="reuse-callout">
+                  <div><strong>{available.length} 镜已有可用画面</strong>
+                    <p>原片 {available.filter(s=>s.selected?.request.frameSource==='original').length} 镜 · 资产图 {available.filter(s=>s.selected?.request.frameSource==='asset').length} 镜 · 首帧 {available.filter(s=>s.selected?.request.frameSource==='generated').length} 镜
+                      {available.length<plan.shots.length?' · 待选画面 '+(plan.shots.length-available.length)+' 镜':''}。每镜使用一张参考图，其余资产沿用文字设定。</p>
+                  </div>
+                  <label>画面来源
+                    <select aria-label="默认画面来源" className="reuse-select" value={framePolicy} disabled={Boolean(autoStage||busy)}
+                      onChange={e=>setFramePolicy(e.target.value as FramePolicy)}>
+                      <option value="reuse">自动复用</option>
+                      {project.hasSource && <option value="original">优先原片</option>}
+                      <option value="assets">优先关联资产</option>
+                    </select>
+                  </label>
+                  {Object.keys(frameChoices).length>0 && <button type="button" className="btn-mini" disabled={!!autoStage||!!busy}
+                    onClick={()=>setFrameChoices({})}>清除单镜选择</button>}
+                </div>
+              )}
               <div className="sb-table-wrap">
                 {showFrames && renderModelBar(
                   'image',
@@ -2334,11 +2445,11 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                     <button
                       type="button"
                       className="btn-primary-action"
-                      disabled={Boolean(autoStage) || Boolean(busy) || rolesReadyCount < plan.characters.length}
-                      onClick={() => void runBatchKind('frame')}
-                      title={rolesReadyCount < plan.characters.length ? '请先在第 02 步生成并锁定全部资产图' : '批量生成全部镜头首帧'}
+                      disabled={!!autoStage || !!busy || !batchFrames}
+                      onClick={() => confirmBatch('frame')}
+                      title="仅补充已勾选的镜头，保留已确认首帧"
                     >
-                      <Sparkles size={13} /> 一键生成全部首帧
+                      <Sparkles size={13} /> 生成所选首帧{batchFrames?' · '+batchFrames:''}
                     </button>
                   </div>,
                   true,
@@ -2373,11 +2484,11 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                     <button
                       type="button"
                       className={isOverview ? 'btn-secondary' : 'btn-primary-action'}
-                      disabled={Boolean(autoStage) || Boolean(busy) || framesReadyCount < plan.shots.length}
-                      onClick={() => void runBatchKind('video')}
-                      title={framesReadyCount < plan.shots.length ? '请先在第 03 步完成全部镜头首帧' : '批量生成全部分镜视频'}
+                      disabled={!!autoStage || !!busy || !batchVideos || Boolean(project.film && project.film.status!=='failed')}
+                      onClick={() => confirmBatch('video')}
+                      title="仅生成当前筛选结果中有参考画面的待生成镜头"
                     >
-                      <Film size={13} /> 一键生成全部视频
+                      <Film size={13} /> 批量生成视频 · {batchVideos}
                     </button>
                   </div>,
                   true,
@@ -2398,8 +2509,12 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                         className={`gen-seg-btn ${shotFilter === 'pending' ? 'is-active' : ''}`}
                         onClick={() => setShotFilter('pending')}
                       >
-                        待生成 ({plan.shots.filter(s => !(showVideos ? project.assets.video[s.id]?.confirmed : project.assets.frame[s.id]?.confirmed)).length})
+                        {showFrames?'未补图':'待生成'} ({plan.shots.filter(s => !(showVideos ? project.assets.video[s.id]?.confirmed : project.assets.frame[s.id]?.confirmed)).length})
                       </button>
+                      {showVideos && (withAsset.size>0 || shotFilter==='assets') && (
+                        <button type="button" className={'gen-seg-btn '+(shotFilter==='assets'?'is-active':'')}
+                          onClick={()=>setShotFilter('assets')}>关联资产图 ({withAsset.size})</button>
+                      )}
                       {shortShotsCount > 0 && (
                         <button
                           type="button"
@@ -2411,7 +2526,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                       )}
                     </div>
                     <button type="button" className="btn-mini" onClick={() => jumpToStep(3)}>
-                      <ArrowLeft size={11} /> 返回资产制作 ({rolesReadyCount}/{plan.characters.length})
+                      <ArrowLeft size={11} /> 返回资产制作
                     </button>
                   </div>
                   {auditReport && (
@@ -2472,15 +2587,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                   <div className="sb-card-list">
                     {plan.shots
                       .map((shot, shotIdx) => ({ shot, shotIdx }))
-                      .filter(({ shot }) => {
-                        if (shotFilter === 'pending') {
-                          return !(showVideos ? project.assets.video[shot.id]?.confirmed : project.assets.frame[shot.id]?.confirmed);
-                        }
-                        if (shotFilter === 'short') {
-                          return (shot.targetDuration ?? (shot.end - shot.start)) < currentVideoMinSec;
-                        }
-                        return true;
-                      })
+                      .filter(({shot})=>inFilter(shot))
                       .map(({ shot, shotIdx }) => {
                       const frameKey = `frame:${shot.id}`;
                       const videoKey = `video:${shot.id}`;
@@ -2488,8 +2595,8 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                       const videoAsset = project.assets.video[shot.id];
                       const frameBusy = Boolean(slotBusy[frameKey]) || isWorking(frameAsset);
                       const videoBusy = Boolean(slotBusy[videoKey]) || isWorking(videoAsset);
-                      const rolesReadyForShot = shot.characters.every(cid => project.assets.role[cid]?.confirmed);
-                      const frameLocked = Boolean(videoAsset && videoAsset.status !== 'failed');
+                      const source = sources.get(shot.id)!;
+                      const frameLocked = lockedFrames.has(shot.id);
                       const videoLocked = Boolean(project.film && project.film.status !== 'failed');
                       const origUrl = `/demo/projects/${project.id}/original/${shot.id}`;
                       const framePromptText = prompts[frameKey] ?? shot.framePrompt;
@@ -2510,6 +2617,10 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                         <article key={shot.id} id={`shot-card-${shot.id}`} className="sb-card">
                           <header className="sb-card-head">
                             <div className="sb-card-head-left">
+                              {showFrames && !frameAsset?.confirmed && !frameLocked &&
+                                <input className="reuse-check" type="checkbox" aria-label={'补画 S'+shot.id}
+                                  checked={redraw.includes(shot.id)} disabled={frameBusy||!!busy||!!autoStage}
+                                  onChange={e=>setRedraw(e.target.checked ? [...redraw,shot.id] : redraw.filter(key=>key!==shot.id))}/>}
                               <span className="sb-shot-num">SHOT {shot.id}</span>
                               <strong className="sb-card-title">{shot.title}</strong>
                               <span className={`sb-card-time ${isTooShort ? 'is-warn' : ''}`}>
@@ -2564,8 +2675,8 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                                   <button
                                     type="button"
                                     className={`btn-mini ${frameAsset?.confirmed ? '' : 'is-primary'}`}
-                                    disabled={frameBusy || Boolean(autoStage) || !rolesReadyForShot}
-                                    onClick={() => void generateAndAutoConfirm(id, 'frame', shot.id, framePromptText)}
+                                    disabled={frameBusy || !!autoStage || !!busy}
+                                    onClick={() => void singleShot('frame', shot, framePromptText)}
                                   >
                                     {frameBusy ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />}
                                     {frameAsset?.file ? '重抽首帧' : '生成首帧'}
@@ -2579,8 +2690,8 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                                   <button
                                     type="button"
                                     className={`btn-mini ${videoAsset?.confirmed ? '' : 'is-primary'}`}
-                                    disabled={videoBusy || Boolean(autoStage) || !frameAsset?.confirmed}
-                                    onClick={() => void generateAndAutoConfirm(id, 'video', shot.id, videoPromptText)}
+                                    disabled={videoBusy || !!autoStage || !!busy || !!source.reason}
+                                    onClick={() => void singleShot('video', shot, videoPromptText)}
                                   >
                                     {videoBusy ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />}
                                     {videoAsset?.file ? '重抽视频' : '生成视频'}
@@ -2601,7 +2712,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                                     <button
                                       type="button"
                                       className="sb-card-media-box"
-                                      onClick={() => setPreview({ kind: 'image', url: origUrl, title: `SHOT ${shot.id} 原片首帧` })}
+                                      onClick={() => setPreview({ file: origUrl, caption: `SHOT ${shot.id} 原片首帧` })}
                                       title="点击放大查看原片帧"
                                     >
                                       <img src={origUrl} alt={`原片第 ${shot.id} 镜`} />
@@ -2613,23 +2724,15 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                                 </>
                               ) : (
                                 <>
-                                  <span className="sb-card-col-label">已锁定首帧</span>
-                                  {frameAsset?.file ? (
-                                    <button
-                                      type="button"
-                                      className="sb-card-media-box"
-                                      onClick={() => setPreview({ kind: 'image', url: frameAsset.file!, title: `SHOT ${shot.id} 锁定首帧` })}
-                                      title="点击放大查看锁定首帧"
-                                    >
-                                      <img src={frameAsset.file} alt={`锁定首帧 ${shot.id}`} />
-                                      {frameAsset.confirmed && <span className="sb-media-badge is-ok"><Check size={10} /> 首帧</span>}
+                                  <span className="sb-card-col-label">视频参考画面</span>
+                                  {source.selected ? (
+                                    <button type="button" className="sb-card-media-box reuse-image"
+                                      onClick={()=>setPreview({file:source.selected!.src,caption:source.selected!.label})}>
+                                      <img src={source.selected.src} alt={'S'+shot.id+' '+source.selected.label} loading="lazy"/>
+                                      <span className="sb-media-badge is-ref">{source.selected.label}</span>
                                     </button>
-                                  ) : (
-                                    <div className="sb-card-media-box is-empty">
-                                      <ImageIcon size={18} />
-                                      <span>待生成首帧</span>
-                                    </div>
-                                  )}
+                                  ) : <div className="sb-card-media-box is-empty"><ImageIcon size={18}/>待选画面</div>}
+                                  {pickReference(shot,videoLocked||videoBusy)}
                                 </>
                               )}
                             </div>
@@ -2653,7 +2756,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                                   ) : (
                                     <span className="sb-pill">空镜（无人）</span>
                                   )}
-                                  {!frameLocked && plan.characters.length > 0 && (
+                                  {!lockedBindings.has(shot.id) && plan.characters.length > 0 && (
                                     <button
                                       type="button"
                                       className="sb-cast-toggle"
@@ -2665,7 +2768,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                                 </div>
                               </div>
 
-                              {castExpanded && !frameLocked && (
+                              {castExpanded && !lockedBindings.has(shot.id) && (
                                 <div className="sb-cast-picker-drawer">
                                   {plan.characters.map(r => {
                                     const present = shot.characters.includes(r.id);
@@ -2748,7 +2851,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                                     <button
                                       type="button"
                                       className="sb-card-media-box"
-                                      onClick={() => setPreview({ kind: 'image', url: frameAsset.file!, title: `SHOT ${shot.id} 复刻首帧` })}
+                                      onClick={() => setPreview({ file: frameAsset.file!, caption: `SHOT ${shot.id} 复刻首帧` })}
                                     >
                                       <img src={frameAsset.file} alt={`复刻首帧 ${shot.id}`} />
                                       {frameAsset.confirmed && <span className="sb-media-badge is-ok"><Check size={10} /> 已采纳</span>}
@@ -2756,7 +2859,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                                   ) : (
                                     <div className="sb-card-media-box is-empty">
                                       {frameBusy ? <Loader2 size={18} className="spin" /> : <ImageIcon size={18} />}
-                                      <span>{frameBusy ? '生成中…' : rolesReadyForShot ? '待生成首帧' : '请先确认关联资产'}</span>
+                                      <span>{frameBusy ? '生成中…' : source.selected ? '可复用 · 无需补图' : '可按需补图'}</span>
                                     </div>
                                   )}
                                   {renderCandidateStrip('frame', shot.id, frameLocked)}
@@ -2766,12 +2869,12 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                                   <span className="sb-card-col-label">复刻动态视频 / 候选选版</span>
                                   {videoAsset?.file ? (
                                     <div className="sb-card-media-box">
-                                      <video src={videoAsset.file} poster={frameAsset?.file || undefined} controls playsInline preload="metadata" />
+                                      <video src={videoAsset.file} poster={source.selected?.src || undefined} controls playsInline preload="metadata" />
                                     </div>
                                   ) : (
                                     <div className="sb-card-media-box is-empty">
                                       {videoBusy ? <Loader2 size={18} className="spin" /> : <Film size={18} />}
-                                      <span>{videoBusy ? '生成中…' : frameAsset?.confirmed ? '待生成视频' : '需先完成首帧'}</span>
+                                      <span>{videoBusy ? '生成中…' : source.reason || '待生成视频'}</span>
                                     </div>
                                   )}
                                   {renderCandidateStrip('video', shot.id, videoLocked)}
@@ -2810,8 +2913,8 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                       const videoAsset = project.assets.video[shot.id];
                       const frameBusy = Boolean(slotBusy[frameKey]) || isWorking(frameAsset);
                       const videoBusy = Boolean(slotBusy[videoKey]) || isWorking(videoAsset);
-                      const rolesReadyForShot = shot.characters.every(cid => project.assets.role[cid]?.confirmed);
-                      const frameLocked = Boolean(videoAsset && videoAsset.status !== 'failed');
+                      const source = sources.get(shot.id)!;
+                      const frameLocked = lockedFrames.has(shot.id);
                       const videoLocked = Boolean(project.film && project.film.status !== 'failed');
                       const origUrl = `/demo/projects/${project.id}/original/${shot.id}`;
                       const framePromptText = prompts[frameKey] ?? shot.framePrompt;
@@ -2864,7 +2967,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                           <td>
                             <div className="tbl-cast-col">
                               <div className="sb-cast-group" aria-label="关联资产">
-                                {frameLocked ? (
+                                {lockedBindings.has(shot.id) ? (
                                   shot.characters.length > 0 ? (
                                     shot.characters.map(cid => {
                                       const r = plan.characters.find(item => item.id === cid);
@@ -2949,9 +3052,14 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                               ) : (
                                 <div className="tbl-media-box is-empty">
                                   {frameBusy ? <Loader2 size={18} className="spin" /> : <ImageIcon size={18} />}
-                                  <span>{frameBusy ? '生成中…' : rolesReadyForShot ? '待生成首帧' : '请先确认关联资产'}</span>
+                                  <span>{frameBusy ? '生成中…' : source.selected ? '可复用 · 无需补图' : '可按需补图'}</span>
                                 </div>
                               )}
+                              {isOverview && !frameAsset?.confirmed && !frameLocked && <label className="reuse-inline">
+                                <input type="checkbox" className="reuse-check" checked={redraw.includes(shot.id)} disabled={frameBusy||!!busy||!!autoStage}
+                                  onChange={e=>setRedraw(e.target.checked ? [...redraw,shot.id] : redraw.filter(key=>key!==shot.id))}/>补画 S{shot.id}
+                              </label>}
+                              {isOverview && pickReference(shot,videoLocked||videoBusy)}
                               {isOverview && <p className="tbl-mini-prompt" title={framePromptText}>{framePromptText}</p>}
                               {(showFrames || isOverview) && renderCandidateStrip('frame', shot.id, frameLocked || !showFrames)}
                             </div>
@@ -3006,12 +3114,12 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                               <div className="tbl-asset-cell">
                                 {videoAsset?.file ? (
                                   <div className="tbl-media-box">
-                                    <video src={videoAsset.file} poster={frameAsset?.file || undefined} controls playsInline preload="metadata" />
+                                    <video src={videoAsset.file} poster={source.selected?.src || undefined} controls playsInline preload="metadata" />
                                   </div>
                                 ) : (
                                   <div className="tbl-media-box is-empty">
                                     {videoBusy ? <Loader2 size={18} className="spin" /> : <Film size={18} />}
-                                    <span>{videoBusy ? '生成中…' : frameAsset?.confirmed ? '待生成视频' : '需先完成首帧'}</span>
+                                    <span>{videoBusy ? '生成中…' : source.reason || '待生成视频'}</span>
                                   </div>
                                 )}
                                 {isOverview && <p className="tbl-mini-prompt" title={videoPromptText}>{videoPromptText}</p>}
@@ -3028,8 +3136,8 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                                   <button
                                     type="button"
                                     className={`btn-mini ${frameAsset?.confirmed ? '' : 'is-primary'}`}
-                                    disabled={frameBusy || Boolean(autoStage) || !rolesReadyForShot}
-                                    onClick={() => void generateAndAutoConfirm(id, 'frame', shot.id, framePromptText)}
+                                    disabled={frameBusy || !!autoStage || !!busy}
+                                    onClick={() => void singleShot('frame', shot, framePromptText)}
                                   >
                                     {frameBusy ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />}
                                     {frameAsset?.file ? '重抽首帧' : '生成首帧'}
@@ -3043,8 +3151,8 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                                   <button
                                     type="button"
                                     className={`btn-mini ${videoAsset?.confirmed ? '' : 'is-primary'}`}
-                                    disabled={videoBusy || Boolean(autoStage) || !frameAsset?.confirmed}
-                                    onClick={() => void generateAndAutoConfirm(id, 'video', shot.id, videoPromptText)}
+                                    disabled={videoBusy || !!autoStage || !!busy || !!source.reason}
+                                    onClick={() => void singleShot('video', shot, videoPromptText)}
                                   >
                                     {videoBusy ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />}
                                     {videoAsset?.file ? '重抽视频' : '生成视频'}

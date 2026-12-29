@@ -4,11 +4,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import { assetFrame, matchingSources } from './asset-frame.mjs';
+import { videoFrameFile } from './video-frame.mjs';
 import { runAutomatic, runDirectorRewrite } from './automatic.mjs';
 import { styles, mockAnalysis } from './fixtures.mjs';
 import { animateFrame, assemble, ffmpeg, fixtureFrame } from './media.mjs';
 import { analyzeGemini, redact } from './gemini-analysis.mjs';
 
+export { videoFrameFile };
 export const fixtureRoot = fileURLToPath(new URL('./fixtures/', import.meta.url));
 export const taskFile = (store, task) => path.join(store.root, task.project, task.id + (['video', 'film'].includes(task.kind) ? '.mp4' : '.png'));
 
@@ -85,12 +87,13 @@ export function createWorker(store, { settings, analysisTransport, externalExecu
         // The selected role asset supplies the pixels for character shots.
         const roleTask = input.roles[0]?.taskId;
         const file = roleTask ? taskFile(store, store.sql.prepare('SELECT * FROM tasks WHERE id=?').get(roleTask))
+          : input.allowPartialAssets && state.hasSource ? videoFrameFile(store, task, { frameSource: 'original' })
           : path.join(fixtureRoot, styles.find(style => style.id === input.style).image + '.webp');
-        const crop = roleTask ? input.roleCrop : input.crop;
+        const crop = input.allowPartialAssets ? null : roleTask ? input.roleCrop : input.crop;
         await fixtureFrame(file, temp, crop ? await variantCrop(file, crop, input.variant) : crop, state.aspectRatio);
       } else if (task.kind === 'video') {
-        const frame = store.sql.prepare('SELECT * FROM tasks WHERE id=?').get(input.firstFrameTask);
-        await animateFrame(taskFile(store, frame), temp, input.duration, input.variant, input.camera, state.aspectRatio);
+        const file = videoFrameFile(store, task, input);
+        await animateFrame(file, temp, input.duration, input.variant, input.camera, state.aspectRatio);
       } else if (task.kind === 'film') {
         const files = input.clips.map(id => taskFile(store, store.sql.prepare('SELECT * FROM tasks WHERE id=?').get(id)));
         await assemble(files, temp, state.plan, {
