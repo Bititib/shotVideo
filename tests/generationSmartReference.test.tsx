@@ -98,6 +98,59 @@ it.each([false, true])('matches an uploaded image and a canvas image, maintains 
   });
 });
 
+it.each([false,true])('inserts ordinary video references at the current selection and sends the correct files (phone=%s)', async phone => {
+  mocks.phone = phone;
+  const input = await openVideo() as HTMLTextAreaElement;
+  upload('image', '角色.png', 'image/png');
+  upload('video', '慢走.mp4', 'video/mp4');
+  upload('audio', '声音.wav', 'audio/wav');
+  const image = await screen.findByRole('button', {name:'插入 @图片1'});
+  const video = await screen.findByRole('button', {name:'插入 @视频1'});
+  const audio = await screen.findByRole('button', {name:'插入 @音频1'});
+  upload('image', '背景.png', 'image/png');
+  const second = await screen.findByRole('button', {name:'插入 @图片2'});
+  input.focus();
+  const value = '开头替换继续。';
+  fireEvent.input(input, {inputType:'insertText', target:{value, selectionStart:value.length, selectionEnd:value.length}});
+  // Move the cursor without typing. A cached onChange cursor would append here.
+  input.setSelectionRange(2,4);
+  for (const button of [second, video, audio, image, video]) {
+    expect(fireEvent.mouseDown(button, {button:0})).toBe(false);
+    fireEvent.click(button);
+    expect(input).toHaveFocus();
+    expect(input.selectionStart).toBe(input.value.indexOf('继续'));
+    expect(input.selectionEnd).toBe(input.selectionStart);
+  }
+  expect(input.value).toBe('开头@图片2 @视频1 @音频1 @图片1 @视频1 继续。');
+  expect(mocks.videos).not.toHaveBeenCalled();
+  expect(screen.queryByRole('button', {name:'确认切分测试'})).toBeNull();
+  fireEvent.click(screen.getByRole('button', {name:'删除参考图片 1'}));
+  expect(input.value).toBe('开头@图片1 @视频1 @音频1 @视频1 继续。');
+  expect(await sendVideo()).toMatchObject({
+    prompt:'开头@Image1 @Video1 @Audio1 @Video1 继续。',
+    reference_images:['data:image/jpeg;base64,背景.png'],
+    reference_videos:[expect.stringMatching(/^data:video\/mp4/)],
+    audio_urls:[expect.stringMatching(/^data:audio\/wav/)],
+  });
+});
+
+it('uses the live caret for the @ picker and for direct audio clicks without a late cursor reset', async () => {
+  const input = await openVideo() as HTMLTextAreaElement;
+  upload('audio', '台词.wav', 'audio/wav');
+  const audio = await screen.findByRole('button', {name:'插入 @音频1'});
+  fireEvent.change(input, {target:{value:'起止'}});
+  fireEvent.input(input, {data:'＠', inputType:'insertText', target:{value:'起＠止',selectionStart:2,selectionEnd:2}});
+  fireEvent.click(screen.getByTitle('点击在光标处插入 @音频1'));
+  expect(input).toHaveValue('起@音频1 止');
+  expect(screen.queryByLabelText('关闭素材选择')).toBeNull();
+  input.setSelectionRange(0,0);
+  fireEvent.click(audio);
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); });
+  expect(input).toHaveValue('@音频1 起@音频1 止');
+  expect(input.selectionStart).toBe('@音频1 '.length);
+  expect(mocks.videos).not.toHaveBeenCalled();
+});
+
 it.each([false, true])('sends all three kinds in their exact named and numbered order (phone=%s)', async phone => {
   mocks.phone = phone;
   render(<MemoryRouter><VideoPage /></MemoryRouter>);
@@ -476,6 +529,21 @@ it('keeps Sora V4 independent frame mode exclusive and allows switching modes af
   await match();
   await waitFor(() => expect(prompt).toHaveValue('院子 @Image1'));
   expect(await sendVideo()).toMatchObject({ reference_images: [sceneData], first_frame: undefined });
+});
+
+it('keeps first and last frame buttons distinct from remove and numbers them after ordinary pictures', async () => {
+  const input = await openVideo('seedance_v2.5-301010') as HTMLTextAreaElement;
+  upload('image', '人物.png', 'image/png');
+  await screen.findByRole('button', {name:'插入 @图片1'});
+  await addFrame('首帧');
+  await addFrame('尾帧');
+  fireEvent.click(screen.getByRole('button', {name:'插入 @图片3'}));
+  fireEvent.click(screen.getByRole('button', {name:'插入 @图片2'}));
+  expect(input.value).toBe('@图片3 @图片2 ');
+  expect(await sendVideo()).toMatchObject({
+    prompt:'@Image3 @Image2', reference_images:['data:image/jpeg;base64,人物.png'],
+    first_frame:'data:image/jpeg;base64,首帧.png', last_frame:'data:image/jpeg;base64,尾帧.png',
+  });
 });
 
 it.each(['seedance_v2.5', 'seedance_v2.5-101010', 'seedance_v2.5-301010'])('preserves HM mixed references and all frames on reuse for %s', async id => {

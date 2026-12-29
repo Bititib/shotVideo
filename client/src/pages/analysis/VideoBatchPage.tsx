@@ -1,6 +1,6 @@
 import { directMedia } from '../../api/directMedia';
 import { remapVideoPromptReferences, removeVideoPromptReference } from '../../utils/videoPromptRefs';
-import { renderMediaReferences } from '../../../../shared/mediaReferences';
+import { MEDIA_REFERENCE_LABELS, renderMediaReferences, type MediaReferenceKind } from '../../../../shared/mediaReferences';
 import SmartReference, { type SmartAsset, type SmartLimits, type SmartReferenceResult } from '../../components/SmartReference';
 import { generatedImageReference } from '../../api/imageGen';
 import { fitReferenceDataUrl, isSupportedImageFile, normalizeImageFile, referenceImageOptions, REFERENCE_IMAGE_MAX_BYTES } from '../../utils/imageNormalization';
@@ -20,6 +20,7 @@ import CachedVideo from '../../components/CachedVideo';
 import { downloadVideoWithCache } from '../../utils/localVideoCache';
 import { useAuthGuard } from '../../hooks/useAuthGuard';
 import { promptEditKind } from '../../hooks/useDraftMatching';
+import { keepPromptSelection, useMediaInsertion } from '../../hooks/useMediaInsertion';
 import { formatBeijingTime, parseUtcTimestamp } from '../../../../shared/time';
 import type { VideoBatchInput, VideoBatchDetail, VideoBatchItem, BatchItemStatus } from '../../../../shared/videoBatch';
 import './VideoBatchPage.css';
@@ -161,6 +162,7 @@ type Summary = Pick<VideoBatchDetail, 'id' | 'name' | 'model' | 'total' | 'creat
 
 export default function VideoBatchPage() {
   const guard = useAuthGuard();
+  const insertMedia = useMediaInsertion();
   const { isAuthenticated, fetchProfile } = useAuthStore();
   const [models, setModels] = useState<VideoModel[]>([]);
   const [input, setInput] = useState<Draft>(() => ({ name: '', model: '', aspect_ratio: '9:16', video_length: 6, resolution: '720p', autoRetry: false, maxRetries: 2, creatives: [emptyCreative()] }));
@@ -262,6 +264,18 @@ export default function VideoBatchPage() {
   }
   function creativeEdit(c: Creative, patch: Partial<Creative>) {
     edit(old => ({ creatives: old.creatives.map(item => item.key === c.key ? { ...item, ...patch } : item) }));
+  }
+  function insertionProps(c: Creative, kind: MediaReferenceKind, ordinal: number, title: string) {
+    const label = '插入 @' + MEDIA_REFERENCE_LABELS[kind] + ordinal;
+    return {
+      className: 'vb-insert', 'aria-label': label, title: title ? label + ' · ' + title : label,
+      onMouseDown: keepPromptSelection,
+      onClick: () => {
+        const area = document.getElementById('vb-prompt-' + c.key);
+        // A manual choice targets this creative only and must not restart smart matching.
+        if (area instanceof HTMLTextAreaElement) insertMedia(area, kind, ordinal, prompt => creativeEdit(c, { prompt }));
+      },
+    };
   }
   function editLinks(c: Creative, field: LinkField, lines: string[], removedIndex?: number, event?: Event) {
     // Cut and paste are separate input events. Use the original bindings
@@ -469,9 +483,11 @@ export default function VideoBatchPage() {
               creativeEdit(c, { prompt: e.target.value, promptRevision: c.promptRevision + Number(kind !== 'history'), fastEdit: kind === 'immediate' });
             }} />
             <div className="vb-row"><span className="vb-help">{c.prompt.length} 字符</span><label className="vb-count">生成 <input type="number" min={1} max={100} value={c.count} onChange={e => creativeEdit(c, { count: Number(e.target.value) })} /> 条</label></div>
-            <div className="vb-images">{c.images.map(({value, asset}, i) => <div key={asset.id} title={asset.title}>
-              <img src={value} alt={`创意 ${index + 1} 参考图 ${i + 1}`} loading="lazy" decoding="async" /><span>@Image{i + 1}</span>
-              <button aria-label={`移除参考图 ${i + 1}`} onClick={() => creativeEdit(c, {
+            <div className="vb-images">{c.images.map(({value, asset}, i) => <div key={asset.id}>
+              <button type="button" {...insertionProps(c, 'image', i + 1, asset.title)}>
+                <img src={value} alt={`创意 ${index + 1} 参考图 ${i + 1}`} loading="lazy" decoding="async" /><span>@图片{i + 1}</span>
+              </button>
+              <button type="button" className="vb-remove" aria-label={`移除参考图 ${i + 1}`} onClick={() => creativeEdit(c, {
                 images: c.images.filter((_, j) => i !== j), prompt: removeVideoPromptReference(c.prompt, '图', i + 1),
               })}>×</button>
             </div>)}</div>
@@ -481,9 +497,11 @@ export default function VideoBatchPage() {
               return values.map((url, i) => {
                 const asset = linkAsset(c, video ? 'video' : 'audio', url, i);
                 return <span className="vb-link" key={field + i}>
-                  <b>@{video ? 'Video' : 'Audio'}{i + 1}</b>
-                  <span title={asset.title}>{asset.title || (video ? '参考视频' : '参考音频')}</span>
-                  <button aria-label={`移除参考${video ? '视频' : '音频'} ${i + 1}`}
+                  <button type="button" {...insertionProps(c, asset.kind, i + 1, asset.title)}>
+                    <b>@{MEDIA_REFERENCE_LABELS[asset.kind]}{i + 1}</b>
+                    <span>{asset.title || (video ? '参考视频' : '参考音频')}</span>
+                  </button>
+                  <button type="button" className="vb-remove" aria-label={`移除参考${video ? '视频' : '音频'} ${i + 1}`}
                     onClick={() => editLinks(c, field, values.filter((_, j) => i !== j), i)}>×</button>
                 </span>;
               });

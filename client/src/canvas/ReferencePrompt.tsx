@@ -5,6 +5,7 @@ import { canvasVideoSource, type CanvasDocument, type CanvasNode } from './model
 import { cyclicReferenceIds, insertionMarker, referenceKinds, referenceLabel, type ReferenceBindings } from './referenceMentions';
 import { connectionError } from './videoInputs';
 import { promptEditKind } from '../hooks/useDraftMatching';
+import { mediaInsertionRange } from '../hooks/useMediaInsertion';
 import { MEDIA_REFERENCE_NAMES, mediaLiteralRanges, parseMediaReferences } from '../../../shared/mediaReferences';
 import type { CSSProperties, ReactNode } from 'react';
 import { AudioLines, Crosshair, Eye, Maximize2, Pencil, Video, X } from 'lucide-react';
@@ -66,35 +67,6 @@ function promptMentions(value: string, bindings: ReferenceBindings, available: M
 }
 
 type Preview = { node: CanvasNode; anchor: HTMLElement; pinned: boolean; style: CSSProperties };
-
-// Work in visible coordinates. A thumbnail never searches by name or assigns
-// the other occurrences of an unresolved marker, even if the numbers match.
-function mediaInsertionRange(area: HTMLTextAreaElement, kind: keyof typeof referenceKinds, unbound?: number[]) {
-  const {value} = area;
-  let {selectionStart: start, selectionEnd: end} = area;
-  const collapsed = start === end;
-  for (const ref of parseMediaReferences(value, 'canvas')) {
-    const after = ref.start + ref.text.length;
-    if (ref.start >= end) break;
-    if (after <= start || ref.syntax === 'legacy') continue;
-    // Preserve a bound chip as a unit. Inside an unresolved placeholder,
-    // choosing a source completes just that occurrence.
-    if (collapsed && !unbound?.includes(ref.start)) {
-      const next = value[after] === ' ' ? after + 1 : after;
-      return {start: next, end: next};
-    }
-    start = Math.min(start, ref.start);
-    end = Math.max(end, after);
-  }
-  // The picker may already have closed on pointerdown. Reuse a pending @
-  // without consuming a finished marker or the surrounding sentence.
-  const prefix = /[@＠](图(?:片)?|视(?:频)?|音(?:频)?|image|video|audio)?$/i.exec(value.slice(Math.max(0, start - 6), start));
-  if (prefix && (!prefix[1] || referenceKinds[kind].startsWith(prefix[1]) ||
-    MEDIA_REFERENCE_NAMES[kind].toLowerCase() === prefix[1].toLowerCase())) start -= prefix[0].length;
-  // insertReference supplies one trailing space. Reuse the existing separator.
-  if (value[end] === ' ') end++;
-  return {start, end};
-}
 
 function previewPosition(anchor: HTMLElement): CSSProperties {
   const rect = anchor.getBoundingClientRect(), viewport = window.visualViewport;
@@ -383,7 +355,7 @@ export default function ReferencePrompt(props: Props) {
     const area = input.current;
     if (!area || area.value !== props.value || composing.current || node.kind === 'text' || !available.has(node.id)) return;
     dismissPeek();
-    const {start, end} = mediaInsertionRange(area, node.kind, props.unbound);
+    const {start, end} = mediaInsertionRange(area, node.kind, props.unbound, 'canvas');
     finishPick(props.onPick(node, start, end, 'thumbnail'));
   };
   const smartControl = props.smartAction?.();

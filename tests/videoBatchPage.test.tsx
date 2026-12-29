@@ -70,6 +70,65 @@ describe('smart batch references', () => {
     mocks.models.mockResolvedValue([{ ...model, routingLimits: limits }]);
     mocks.post.mockResolvedValue(quote);
   });
+  it('inserts clicked media only in its creative and submits the original arrays despite blank link lines and reverse clicks', async () => {
+    mocks.models.mockResolvedValue([{ ...model, routingLimits: { ...limits, maxVideos: 2 } }]);
+    mocks.post.mockResolvedValue({ ...quote, total: 20, totalCost: 30 });
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(<VideoBatchPage />);
+    await screen.findByText(model.name);
+    fireEvent.click(screen.getByRole('button', { name: /添加一组创意/ }));
+    const [first, second] = screen.getAllByLabelText('原始提示词') as HTMLTextAreaElement[];
+    fireEvent.change(first, { target: { value: '第一组原词' } });
+    fireEvent.change(second, { target: { value: '镜头替换处向前。' } });
+    const group = creative(1);
+    const files = ['a', 'b'].map(name => new File([name], name + '.png', { type: 'image/png' }));
+    fireEvent.change(group.getByLabelText('添加参考图片'), { target: { files } });
+    await group.findByAltText('创意 2 参考图 2');
+    const [walk, turn, voice] = ['walk.mp4','turn.mp4','voice.wav'].map(file => 'https://example.test/' + file);
+    fireEvent.change(group.getByLabelText(/参考视频链接/), { target: { value: '\n' + walk + '\n  \n' + turn + ' ' } });
+    fireEvent.change(group.getByLabelText(/参考音频链接/), { target: { value: '\n ' + voice + '\n' } });
+    second.setSelectionRange(2, 5);
+    first.focus();
+    for (const label of ['图片2', '视频2', '音频1', '图片1']) {
+      const button = group.getByRole('button', { name: '插入 @' + label });
+      fireEvent.mouseDown(button, { button: 0 });
+      fireEvent.click(button);
+    }
+    expect(second).toHaveFocus();
+    expect(second).toHaveValue('镜头@图片2 @视频2 @音频1 @图片1 向前。');
+    expect(second.selectionStart).toBe(second.value.indexOf('向前'));
+    expect(first).toHaveValue('第一组原词');
+    fireEvent.click(screen.getByRole('button', { name: /校验并预估/ }));
+    const submit = await screen.findByRole('button', { name: /确认预扣/ });
+    mocks.post.mockRejectedValueOnce(new Error('模拟响应中断'));
+    fireEvent.click(submit);
+    await screen.findByRole('alert');
+    expect(mocks.library).not.toHaveBeenCalled();
+    expect(mocks.post.mock.calls.map(([path]) => path)).toEqual(['/video-batches/quote', '/video-batches']);
+    for (const [, body] of mocks.post.mock.calls) expect(body.creatives).toEqual([
+      { prompt: '第一组原词', count: 10, reference_images: [], reference_videos: [], audio_urls: [] },
+      { prompt: '镜头@Image2 @Video2 @Audio1 @Image1 向前。', count: 10,
+        reference_images: [data, 'data:image/png;base64,Yg=='], reference_videos: [walk, turn], audio_urls: [voice] },
+    ]);
+  });
+  it('completes a pending audio marker with smart matching off, invalidates the quote and keeps removal separate', async () => {
+    render(<VideoBatchPage />);
+    await screen.findByText(model.name);
+    fireEvent.click(screen.getByRole('switch', { name: '自动匹配素材' }));
+    const prompt = screen.getByLabelText('原始提示词') as HTMLTextAreaElement;
+    fireEvent.change(screen.getByLabelText(/参考音频链接/), { target: { value: 'https://example.test/a.wav\n\nhttps://example.test/b.wav' } });
+    fireEvent.change(prompt, { target: { value: '听见＠音频 响起。' } });
+    fireEvent.click(screen.getByRole('button', { name: /校验并预估/ }));
+    await screen.findByRole('button', { name: /确认预扣/ });
+    prompt.setSelectionRange(5, 5);
+    fireEvent.click(screen.getByRole('button', { name: '插入 @音频2' }));
+    expect(prompt).toHaveValue('听见@音频2 响起。');
+    expect(screen.queryByRole('button', { name: /确认预扣/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '移除参考音频 2' }));
+    expect(prompt).toHaveValue('听见响起。');
+    expect(screen.queryByRole('button', { name: '插入 @音频2' })).toBeNull();
+    expect(mocks.library).not.toHaveBeenCalled();
+  });
   it('processes 500 MiB originals one by one and uses the identical fitted images for quote and submit', async () => {
     const normalize = vi.mocked(normalization.normalizeImageFile);
     const files = ['角色.png', '场景.png'].map(name => Object.defineProperty(

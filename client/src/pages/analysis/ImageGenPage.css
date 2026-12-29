@@ -73,9 +73,11 @@
 .ig-original-section { margin:9px 4px 0; }
 .ig-references { display:flex; align-items:center; gap:8px; overflow:auto; max-height:88px; padding:2px 0; scrollbar-width:thin; }
 .ig-reference { flex-shrink:0; position:relative; width:64px; height:64px; border:1px solid var(--ig-line); border-radius:9px; overflow:hidden; background:var(--ig-soft); }
-.ig-reference img { height:100%; width:100%; object-fit:cover; }
-.ig-reference-number { position:absolute; bottom:3px; left:4px; font-size:10px; padding:0 4px; background:#fffefaed; color:var(--ig-ink); border-radius:3px; }
-.image-studio .ig-reference-remove { position:absolute; top:-5px; right:-6px; display:grid; place-items:center; width:44px; height:44px; padding:0; background:transparent; border:0; color:#fff; }
+.image-studio .ig-reference-insert { display:block; width:100%; height:100%; padding:0; border:0; border-radius:inherit; background:transparent; cursor:pointer; }
+.image-studio .ig-reference-insert:is(:hover,:focus-visible) { outline:2px solid var(--ig-accent); outline-offset:-2px; }
+.ig-reference img { display:block; height:100%; width:100%; object-fit:cover; }
+.ig-reference-number { position:absolute; bottom:3px; left:4px; font-size:10px; padding:0 4px; background:#fffefaed; color:#302824; border-radius:3px; }
+.image-studio .ig-reference-remove { position:absolute; top:0; right:0; display:grid; place-items:center; width:min(44px,45%); height:min(44px,45%); padding:0; background:transparent; border:0; color:#fff; }
 .ig-reference-remove svg { padding:2px; background:#313b32a3; border-radius:50%; box-sizing:content-box; }
 .image-studio .ig-upload { flex-shrink:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px; width:64px; height:64px; min-width:64px; border:1px dashed #c9d2c0; border-radius:9px; background:#f8faf5; color:var(--ig-accent); font-size:10px; }
 .ig-upload:hover { background:var(--ig-soft); }
@@ -126,6 +128,7 @@
   .image-studio .ig-edit { min-width:44px; min-height:44px; padding:0 5px; gap:4px; font-size:11px; }
   .image-studio .ig-icon-button,.ig-card-menu summary { width:44px; min-width:44px; }
   .ig-composer { padding:10px; border-radius:15px; }
+  .ig-references { max-height:120px; }
   .image-studio textarea { font-size:16px; height:68px; min-height:68px; }
   .ig-toolbar { gap:2px; }
   .ig-toolbar > .ig-field:first-child { width:120px; max-width:35%; }

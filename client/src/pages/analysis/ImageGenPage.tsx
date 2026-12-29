@@ -1,4 +1,5 @@
 import { useDraftMatching } from '../../hooks/useDraftMatching';
+import { keepPromptSelection, useMediaInsertion } from '../../hooks/useMediaInsertion';
 import { draftAssets, resolveDraftReferences } from './smartDraftMedia';
 import { mergeDraftMedia, missingReferenceError, restoredImageSources, type ReferenceInput } from './generationDraftReferences';
 import SmartReference from '../../components/SmartReference';
@@ -381,6 +382,7 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
   const recoveringHistoryIdsRef = useRef<Set<number>>(new Set());
   const [recoveringHistoryIds, setRecoveringHistoryIds] = useState<Set<number>>(() => new Set());
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const insertMedia = useMediaInsertion();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const continueEditing = async (url: string) => {
@@ -931,7 +933,16 @@ export default function ImageGenPage({initialPrompt='',initialImages=[],initialM
           <input ref={fileInputRef} type="file" accept={MOBILE_IMAGE_ACCEPT} multiple hidden onChange={event => { void handleFileSelect(event.target.files); event.target.value = ''; }} />
           {generationMode === 'image' && <section className="ig-original-section" aria-label="原图上传">
             <div className="ig-references">
-              {referenceImages.map((image, index) => <div className="ig-reference" key={index}><img src={image} title={imageInputs[index].title} alt={'参考图 ' + (index + 1)} /><span className="ig-reference-number">{index + 1}</span><button type="button" className="ig-reference-remove" aria-label={'移除参考图 ' + (index + 1)} onClick={() => removeRefImage(index)}><X size={12} /></button></div>)}
+              {referenceImages.map((image, index) => <div className="ig-reference" key={index}>
+                <button type="button" className="ig-reference-insert" aria-label={'插入 @图片' + (index + 1)}
+                  title={'插入 @图片' + (index + 1) + (imageInputs[index].title ? ' · ' + imageInputs[index].title : '')}
+                  onMouseDown={keepPromptSelection}
+                  onClick={() => insertMedia(textareaRef.current, 'image', index + 1, setPrompt)}>
+                  <img src={image} alt={'参考图 ' + (index + 1)} draggable={false} />
+                  <span className="ig-reference-number">{index + 1}</span>
+                </button>
+                <button type="button" className="ig-reference-remove" aria-label={'移除参考图 ' + (index + 1)} onClick={() => removeRefImage(index)}><X size={12} /></button>
+              </div>)}
               <button type="button" className="ig-upload" aria-label={'上传原图 (' + referenceImages.length + '/' + maxReferenceImages + ')'} title={'最多 ' + maxReferenceImages + ' 张，单张不超过 500 MB，自动压缩'} disabled={maxReferenceImages === 0 || referenceImporting || referenceImages.length >= maxReferenceImages} onClick={() => fileInputRef.current?.click()}><Plus size={20} /><span>{referenceImporting ? '处理中' : referenceImages.length ? '添加' : '原图'}</span></button>
             </div>
             {maxReferenceImages === 0 && <p className="ig-warning" role="status">当前模型仅支持文生图{phone && models.some(m=>m.available && imageReferenceLimit(m)>0) && <button type="button" className="underline ml-2" onClick={()=>setSelectedModel(models.find(m=>m.available && imageReferenceLimit(m)>0)!.id)}>切换至可改图模型</button>}</p>}

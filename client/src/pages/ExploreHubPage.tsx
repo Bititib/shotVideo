@@ -3,7 +3,8 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { ArrowUp, ChevronDown, Cpu, Heart, Play, Plus, Sparkles, X, Zap } from 'lucide-react';
 import SmartReference from '../components/SmartReference';
 import { useDraftMatching } from '../hooks/useDraftMatching';
-import { MEDIA_REFERENCE_NAMES } from '../../../shared/mediaReferences';
+import { keepPromptSelection, useMediaInsertion } from '../hooks/useMediaInsertion';
+import { MEDIA_REFERENCE_LABELS, MEDIA_REFERENCE_NAMES } from '../../../shared/mediaReferences';
 import { removeVideoPromptReference } from '../utils/videoPromptRefs';
 import { selectionError } from '../utils/smartReferences';
 import { draftAssets, resolveDraftReferences } from './analysis/smartDraftMedia';
@@ -215,6 +216,7 @@ export default function ExploreHubPage() {
   const [previewWork, setPreviewWork] = useState<ShowcaseWork | null>(null);
   const gallerySectionRef = useRef<HTMLElement>(null);
   const promptInputRef = useRef<HTMLTextAreaElement>(null);
+  const insertMedia = useMediaInsertion();
 
   useEffect(() => {
     let active = true;
@@ -701,11 +703,17 @@ export default function ExploreHubPage() {
                 <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-h-24 overflow-auto" aria-label="已引用素材">
                   {(['image', 'video', 'audio'] as const).map(kind => media[kind].map((item, index) => {
                     const label = '@' + MEDIA_REFERENCE_NAMES[kind] + (index + 1);
-                    return <span key={label} title={item.title} className="lx-pill flex items-center shrink-0 gap-1 rounded-lg pl-1.5 text-xs">
-                      {kind === 'image' && <img className="rounded w-6 h-6 object-cover" src={item.value} alt="" />}
-                      <span>{label}</span>
-                      {item.title && <span className="truncate max-w-20 text-[var(--lx-muted)]">{item.title}</span>}
-                      <button type="button" aria-label={'移除' + label} className="p-1.5 cursor-pointer" onClick={() => {
+                    const action = '插入 @' + MEDIA_REFERENCE_LABELS[kind] + (index + 1);
+                    return <span key={label} className="lx-pill flex items-center shrink-0 rounded-lg text-xs">
+                      <button type="button" aria-label={action} title={item.title ? action + ' · ' + item.title : action}
+                        className="flex items-center gap-1 rounded-lg pl-1.5 pr-1 min-h-10 sm:min-h-8 cursor-pointer hover:bg-indigo-500/10"
+                        onMouseDown={keepPromptSelection}
+                        onClick={() => insertMedia(promptInputRef.current, kind, index + 1, setPrompt)}>
+                        {kind === 'image' && <img className="rounded w-6 h-6 object-cover" src={item.value} alt="" draggable={false} />}
+                        <span>{label}</span>
+                        {item.title && <span className="truncate max-w-20 text-[var(--lx-muted)]">{item.title}</span>}
+                      </button>
+                      <button type="button" aria-label={'移除' + label} className="p-1.5 min-h-10 sm:min-h-8 cursor-pointer" onClick={() => {
                         setPrompt(removeVideoPromptReference(prompt, kind === 'image' ? '图' : kind === 'video' ? '视频' : '音频', index + 1));
                         setMedia({ ...media, [kind]: media[kind].filter((_, i) => i !== index) });
                       }}><X size={13}/></button>

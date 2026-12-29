@@ -87,7 +87,10 @@ function rewriteReferenceIndices(
     if (next === undefined || next !== null && (!Number.isSafeInteger(next) || next < 1)) continue;
     result += prompt.slice(cursor, ref.start);
     cursor = ref.start + ref.text.length;
-    if (next !== null) result += '@' + MEDIA_REFERENCE_NAMES[ref.kind] + next;
+    // Keep inserted Chinese labels in the editor when files move or are
+    // removed. Legacy shorthand still normalizes to its canonical form.
+    if (next !== null) result += /^@(图片|视频|音频)\d+$/.test(ref.text)
+      ? ref.text.replace(/\d+$/, String(next)) : '@' + MEDIA_REFERENCE_NAMES[ref.kind] + next;
     else if (/[ \t]/.test(prompt.charAt(cursor))) cursor++;
   }
   return result + prompt.slice(cursor);

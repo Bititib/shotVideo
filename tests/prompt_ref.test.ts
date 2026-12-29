@@ -31,9 +31,11 @@ describe('Prompt Reference @ Syntax Test Suite', () => {
 
   it('removes and renumbers video and audio mentions', () => {
     expect(removeVideoPromptReference('@视频1 对照 @视频2', '视频', 1))
-      .toBe('对照 @Video1');
+      .toBe('对照 @视频1');
     expect(removeVideoPromptReference('参考＠音频2和@音频3', '音频', 2))
-      .toBe('参考和@Audio2');
+      .toBe('参考和@音频2');
+    expect(remapVideoPromptReferences('@图片1 @图片2 @Image2', '图', [2, 1])).toBe('@图片2 @图片1 @Image1');
+    expect(restoreVideoPromptRefs('对照 @视频1 参考和@音频2')).toBe('对照 @Video1 参考和@Audio2');
   });
 
   it('should correctly restore prompt tags from backend format to UI format', () => {
