@@ -122,6 +122,16 @@ export function createStore(root, { presentTask } = {}) {
     error TEXT, created TEXT NOT NULL DEFAULT (datetime('now')), UNIQUE(project,request_key)
   );
   CREATE INDEX IF NOT EXISTS tasks_slot ON tasks(project,kind,slot);
+  CREATE TABLE IF NOT EXISTS delivery_uploads (
+    owner INTEGER NOT NULL, operation TEXT NOT NULL, project TEXT NOT NULL, PRIMARY KEY(owner, operation)
+  );
+  CREATE TABLE IF NOT EXISTS precision_steps (
+    task TEXT NOT NULL, phase TEXT NOT NULL, status TEXT NOT NULL, result TEXT, PRIMARY KEY(task,phase)
+  );
+  CREATE TABLE IF NOT EXISTS delivery_versions (
+    project TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL, created TEXT DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(project,version)
+  );
   CREATE TABLE IF NOT EXISTS analysis_attempts (task_id TEXT PRIMARY KEY, phase TEXT NOT NULL, evidence TEXT);
   `);
   try { sql.exec("ALTER TABLE projects ADD COLUMN preset TEXT NOT NULL DEFAULT ''"); } catch {}
@@ -202,13 +212,21 @@ export function createStore(root, { presentTask } = {}) {
       if (state.plan) throw error('此项目已完成拉片');
       const previous = latest(id, 'analysis', slot);
       if (previous && ['needs_review', 'result_error'].includes(previous.status)) throw error('原分析已有发送记录或结果，请先核对原回执，禁止重复提交');
+      const automatic = body?.automatic === true;
+      const delivery = automatic ? { automatic, goal:Number(body.goal ?? 30), limit:Number(body.limit ?? 60),
+        language: ['auto','zh','en','ja'].includes(body.language) ? body.language : 'auto' } : {};
+      if (automatic && (!(delivery.goal >= 1 && delivery.goal <= 600) || !(delivery.limit >= 1 && delivery.limit <= 600))) {
+        throw error('参考时长和模型上限均需在 1–600 秒内', 422);
+      }
+      if (automatic && !state.hasSource) throw error('自动拉片需要原片', 422);
+      if (automatic && !body.analysisModel?.trim?.()) throw error('请选择分析模式',422);
       const requestedModel = typeof body?.analysisModel === 'string' ? body.analysisModel.trim() : '';
       if (requestedModel) {
         if (requestedModel === 'mock-local') {
           return {
-            mode: 'mock',
+            ...delivery, mode: 'mock',
             modelId: 'mock-local',
-            model: '本地模拟拆解（演示用）',
+            model: automatic ? '本机镜头检测与原声转录' : '本地模拟拆解（演示用）',
             fixture: 'rainy-letter-v1',
             source: state.source,
           };
@@ -217,7 +235,7 @@ export function createStore(root, { presentTask } = {}) {
         const matched = textCatalog.find(item => item.id === requestedModel && item.real);
         if (!matched) throw error(`所选文本模型「${requestedModel}」不可用，请刷新后重新选择`, 422);
         return {
-          mode: 'website-text',
+          ...delivery, mode: 'website-text',
           modelId: matched.id,
           model: matched.name || matched.id,
           real: true,
@@ -323,6 +341,14 @@ export function createStore(root, { presentTask } = {}) {
       const count = body.count === undefined ? 1 : body.count;
       if (!Number.isInteger(count) || !allowed.includes(count)) throw error('生成数量不受所选模型支持', 422);
       const input = prepare(id, kind, slot, body);
+      if (input.automatic && previous?.status === 'failed' && JSON.parse(previous.input).automatic) {
+        const old = JSON.parse(previous.input);
+        if (old.modelId !== input.modelId || old.goal !== input.goal || old.limit !== input.limit) {
+          throw error('恢复任务必须沿用原分析设置，避免重新扣费',409);
+        }
+        sql.prepare("UPDATE tasks SET status='queued',error=NULL WHERE id=?").run(previous.id);
+        return [previous.id];
+      }
       const existingVersions = generation ? sql.prepare('SELECT count(1) AS n FROM tasks WHERE project=? AND kind=? AND slot=?').get(id, kind, String(slot)).n : 0;
       const ids = [];
       for (let index = 0; index < count; index++) {

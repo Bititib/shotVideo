@@ -6,6 +6,7 @@ import { pipeline } from 'node:stream/promises';
 import { createWriteStream } from 'node:fs';
 import express, { Router, Request, Response, NextFunction } from 'express';
 import multer from 'multer';
+import { autoEnqueue, installDelivery, uploadOnce } from '../reconstruction-demo/delivery-api.mjs';
 import { sendPart } from '../reconstruction-demo/clip.mjs';
 import fs from 'node:fs/promises';
 import { existsSync, mkdirSync } from 'node:fs';
@@ -19,6 +20,7 @@ import { filterUserModels, assertUserModelAccess } from '../services/userModelAc
 import { PricingService } from '../services/pricingService.js';
 import { mediaUser } from './media.js';
 import { quoteVideoRequest } from '../services/videoQuoteService.js';
+import { requestPrecisionAnalysis } from '../services/precisionAnalysis.js';
 import { runWithTextModelBilling } from '../services/reconstructionBilling.js';
 import { extractImportUrl, importVideoFromUrl } from '../services/videoUrlImportService.js';
 import {
@@ -74,6 +76,7 @@ function buildDynamicCatalog(userId?: number | null) {
       counts: [1],
       defaultCount: 1,
       rate,
+      billingType: p?.billing_type,
       real: true,
     };
   });
@@ -401,6 +404,7 @@ store.configureAnalysis(settings);
 store.configureModels(() => buildDynamicCatalog(null));
 
 const worker = createWorker(store, {
+  requestModel: requestPrecisionAnalysis,
   settings,
   async externalExecutor({ task, input, state, directory, temp }: any) {
     if (input.mode === 'real' && task.kind === 'analysis') {
@@ -643,7 +647,7 @@ router.use((req: AuthRequest, res, next) => {
   res.vary('Authorization');
   res.vary('Cookie');
   if (['GET', 'HEAD'].includes(req.method) && !req.headers.authorization &&
-      /^\/(?:media\/[^/]+|projects\/[^/]+\/(?:source|original\/[^/]+))\/?$/.test(req.path)) {
+      /^\/(?:media\/[^/]+|projects\/[^/]+\/(?:source|original\/[^/]+|delivery\/(?:clip\/\d+|archive)))\/?$/.test(req.path)) {
     const userId = mediaUser(req);
     if (!userId) return res.status(401).json({ error: '请先登录' });
     req.userId = userId;
@@ -653,6 +657,7 @@ router.use((req: AuthRequest, res, next) => {
   return authMiddleware(req, res, next);
 });
 
+installDelivery(router, '', store, wrap, assertProjectAccess);
 router.get('/analysis-configuration', wrap((_req, res) => res.json(settings.get())));
 router.get('/generation-models', wrap((req, res) => res.json(buildDynamicCatalog(req.userId ?? null))));
 
@@ -749,8 +754,13 @@ router.post('/projects/import', wrap(async (req, res) => {
 router.post('/projects/upload', sourceVideo, wrap(async (req, res) => {
   if (!req.file) throw store.error('请上传视频', 422);
   try {
-    const project = await createProjectFromVideoFile(req.file.path, req.file.originalname, req.file.size, req);
-    res.status(201).json(project);
+    const file=req.file;
+    const state=await uploadOnce(store,req.userId,req.body,async()=>{
+      const project=await createProjectFromVideoFile(file.path,file.originalname,file.size,req);
+      return autoEnqueue(store,worker,project,req.body,(model:string)=>assertUserModelAccess(req.userId,model));
+    });
+    assertProjectAccess(state,req);
+    res.status(201).json(state);
   } finally {
     await fs.rm(req.file.path, { force: true });
   }

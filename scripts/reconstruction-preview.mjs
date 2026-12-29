@@ -14,6 +14,7 @@ try {
     await fs.copyFile(path.join(directory, 'sample-reference.mp4'), path.join(directory, id, 'source.mp4'));
     app.store.sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify(mockAnalysis('duo')), id);
   }
+  console.log(app.url + '/app/video-reconstruction?mode=auto');
   console.log(app.url + '/app/video-reconstruction/project/' + id + '/script?view=delivery');
   process.once('SIGINT', () => void app.close());
 } catch (error) {

@@ -58,6 +58,81 @@ beforeEach(()=>{
 const wallet = () => (sqlite.prepare('SELECT balance FROM users WHERE id=1').get() as any).balance;
 const receipt = () => sqlite.prepare('SELECT amount,actual,state FROM billing_reservations').get();
 describe('reconstruction isolation and real ledger',()=>{
+  it('uploads via the website queue, bills only logical model stages, versions edits and isolates downloads', async () => {
+    const video=path.join(mocks.store.root,'automatic-upload.mp4');
+    execFileSync('ffmpeg',['-loglevel','error','-f','lavfi','-i','testsrc2=size=128x128:rate=10:duration=2','-an',video]);
+    const channels=vi.spyOn(ChannelService,'findChannelsForModel').mockReturnValue([
+      {type:'openai',apiKey:'test',baseUrl:'https://example.invalid'}
+    ] as any);
+    const realFetch=globalThis.fetch;
+    const responses=[
+      '{"shots":[',
+      {characters:[],shots:[{start:0,end:1,title:'开头',action:'起身'},{start:1,end:2,title:'转身',action:'坐下'}],
+        utterances:[{start:0,end:1,text:'画面字幕不能成为语音'}],screenText:[{start:0,end:1,text:'招牌'}]},
+      {parts:[{firstShot:1,lastShot:2,title:'动作',cutReason:'动作落稳'}]},
+      {visual:'自然光',shots:[{id:'01',description:'起身'},{id:'02',description:'坐下'}],continuity:'停在座位前'},
+    ];
+    let calls=0;
+    const network=vi.spyOn(globalThis,'fetch').mockImplementation(async(url:any,init?:any)=>{
+      if (String(url).startsWith(origin)) return realFetch(url,init);
+      expect(String(url)).toBe('https://example.invalid/v1/chat/completions');
+      const item=responses[calls++];
+      return Response.json({choices:[{message:{content:typeof item==='string'?item:JSON.stringify(item)}}],
+        usage:{prompt_tokens:120,completion_tokens:50}});
+    });
+    const upload=async()=>{
+      const data=new FormData();
+      data.append('file',new Blob([fs.readFileSync(video)],{type:'video/mp4'}),'short.mp4');
+      data.append('automatic','true'); data.append('analysisModel','sample-text');data.append('operationId','automatic-idempotent-upload');
+      const r=await fetch(origin+'/demo/projects/upload',{method:'POST',body:data,headers:auth(1)});
+      const body=await r.json();
+      expect(r.status, JSON.stringify(body)).toBe(201);
+      return body;
+    };
+    try {
+      const count=()=>(mocks.store.sql.prepare('SELECT COUNT(*) AS n FROM projects').get() as any).n;
+      const initial=count();
+      const [project,second]=await Promise.all([upload(),upload()]);
+      expect(second.id).toBe(project.id);
+      expect((await upload()).id).toBe(project.id);
+      expect(count()).toBe(initial+1);
+      const id=project.id;
+      await vi.waitFor(()=>{
+        const state=mocks.store.project(id);
+        expect(state.analysis.status,state.analysis.error).toBe('completed');
+      },{timeout:15000});
+      expect(calls).toBe(4);
+      expect(wallet()).toBeCloseTo(8.8);
+      const base='/demo/projects/'+id+'/delivery';
+      const get=(suffix='',uid=1)=>fetch(origin+base+suffix,{headers:auth(uid)});
+      const doc=await (await get()).json();
+      expect(doc.media.audio).toBe(false);
+      expect(doc.lines).toHaveLength(0);
+      expect(doc.screenText[0].text).toBe('招牌');
+      expect(doc.parts[0].text).toContain('自然光');
+      for(const suffix of ['','/clip/1','/archive']){
+        expect((await get(suffix,2)).status).toBe(403);
+        expect((await fetch(origin+base+suffix)).status).toBe(401);
+      }
+      expect((await post(base,{index:0,version:1,action:'split',last:1},2)).status).toBe(403);
+      const split=await (await post(base,{index:0,version:1,action:'split',last:1})).json();
+      expect(split.error).toBeUndefined();
+      expect(split.parts.map((p:any)=>p.check.frames)).toEqual([10,10]);
+      expect((await post(base,{index:0,version:1,action:'split',last:1})).status).toBe(409);
+      const edit=await post(base,{index:0,version:2,action:'text',text:split.parts[0].text+'\n保留手改'});
+      expect(edit.status).toBe(200);
+      expect((await post(base,{index:0,version:3,action:'merge'})).status).toBe(422);
+      const zip=await get('/archive');
+      expect(zip.status).toBe(200);
+      const {default:JSZip}=await import('jszip');
+      const files=await JSZip.loadAsync(await zip.arrayBuffer());
+      expect(Object.keys(files.files).sort()).toEqual(['Part01.mp4','Part01.txt','Part02.mp4','Part02.txt','dialogue.json','index.json','segments.json','shots.json']);
+      expect(await files.file('Part01.txt')!.async('string')).toContain('保留手改');
+      expect((await post(base,{index:0,version:3,action:'restore',restoreVersion:1})).status).toBe(200);
+      expect((await (await get()).json()).parts.length).toBe(1);
+      expect(calls).toBe(4);
+    } finally { network.mockRestore(); channels.mockRestore(); }
+  });
   it('checks ownership before exporting an original-speed clip on either mount', async () => {
     const id = mocks.store.create('private clip', '', { userId: 1 });
     const video = path.join(mocks.store.root, id, 'source.mp4');

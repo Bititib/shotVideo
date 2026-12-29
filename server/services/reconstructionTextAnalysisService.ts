@@ -362,7 +362,7 @@ async function extractStoryboardContactSheet(sourcePath: string, duration: numbe
   }
 }
 
-function buildOpenAiChatUrl(baseUrl: string, channelType: string): string {
+export function buildOpenAiChatUrl(baseUrl: string, channelType: string): string {
   const trimmed = baseUrl.replace(/\/+$/, '');
   if (/\/chat\/completions$/i.test(trimmed)) return trimmed;
   if (channelType === 'image2pro') {
@@ -378,7 +378,7 @@ export interface TextUsageMetrics {
   completionTokens: number;
 }
 
-async function callOpenAiCompatibleAnalysis(options: {
+export async function callOpenAiCompatibleAnalysis(options: {
   url: string;
   apiKey: string;
   upstreamModel: string;

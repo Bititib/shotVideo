@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
+import { runAutomatic } from './automatic.mjs';
 import { styles, mockAnalysis } from './fixtures.mjs';
 import { animateFrame, assemble, ffmpeg, fixtureFrame } from './media.mjs';
 import { analyzeGemini, redact } from './gemini-analysis.mjs';
@@ -26,7 +27,7 @@ const variantTone = (variant = 0) => [
   { brightness: 1.02, saturation: 1.04, hue: 6 }, { brightness: 0.98, saturation: 0.95, hue: -6 }, { brightness: 1.05, saturation: 1 },
 ][(variant || 0) % 6];
 
-export function createWorker(store, { settings, analysisTransport, externalExecutor } = {}) {
+export function createWorker(store, { settings, analysisTransport, externalExecutor, requestModel } = {}) {
   const inFlight = new Set();
   const MAX_CONCURRENCY = 3;
   let timer;
@@ -37,7 +38,9 @@ export function createWorker(store, { settings, analysisTransport, externalExecu
     const temp = output.replace(/\.(png|mp4)$/, '.part.$1');
     const state = store.project(task.project);
     try {
-      if (externalExecutor && await externalExecutor({ task, input, state, directory, output, temp, store })) {
+      if (task.kind === 'analysis' && input.automatic) {
+        await runAutomatic({ task,input,state,store,directory },requestModel);
+      } else if (externalExecutor && await externalExecutor({ task, input, state, directory, output, temp, store })) {
         // Handled by real website channel executor
       } else if (task.kind === 'analysis') {
         const source = path.join(directory, 'source.mp4');
@@ -93,12 +96,14 @@ export function createWorker(store, { settings, analysisTransport, externalExecu
       const taskStatus = error.taskStatus || (sent
         ? (sent.phase === 'sending' ? 'needs_review' : 'result_error')
         : interrupted ? 'needs_review' : 'failed');
-      const message = redact(error.message);
+      const message = input.automatic && /Command failed|ENOENT|[A-Z]:\\/i.test(error.message)
+        ? '媒体读取或转码失败，检查 FFmpeg、原片和存储空间' : redact(error.message);
       store.sql.prepare('UPDATE tasks SET status=?,error=? WHERE id=?').run(taskStatus, message, task.id);
       console.error('[reconstruction-demo]', task.id, message);
     } finally { await fs.rm(temp, { force: true }).catch(() => {}); }
   }
   async function tick() {
+    if (!store.sql.open) return;
     while (inFlight.size < MAX_CONCURRENCY) {
       const task = store.sql.transaction(() => {
         const row = store.sql.prepare("SELECT * FROM tasks WHERE status='queued' ORDER BY rowid LIMIT 1").get();
@@ -120,7 +125,8 @@ export function createWorker(store, { settings, analysisTransport, externalExecu
         const input = JSON.parse(task.input);
         const sent = store.sql.prepare('SELECT phase FROM analysis_attempts WHERE task_id=?').get(task.id);
         const receipt = path.join(store.root, task.project, task.id + '.receipt.json');
-        const unknown = (input.mode === 'website-text' && sent)
+        const unknown = (input.automatic && store.sql.prepare("SELECT 1 FROM precision_steps WHERE task=? AND status='sending'").get(task.id))
+          || (input.mode === 'website-text' && sent)
           || (input.mode === 'real' && sent && !existsSync(receipt))
           || (input.real && input.dispatchStarted && !input.contentId);
         store.sql.prepare('UPDATE tasks SET status=?,error=? WHERE id=?').run(unknown ? 'needs_review' : 'queued',

@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import './style.css';
 import { Delivery } from './Delivery';
+import { AutoImport, AutoDelivery } from './AutoDelivery';
 
 type AnalysisConfiguration = { selected: { mode: string; channelId?: number; model?: string }; notice?: string };
 type Asset = { id: string; status: string; confirmed: boolean; file: string | null; error?: string; input: Record<string, any>; created?: string };
@@ -75,7 +76,7 @@ type Project = {
   taskCount: number;
 };
 type Style = { id: string; name: string; image: string; description: string };
-type GenModel = { id: string; name: string; tag: string; description: string; counts: number[]; defaultCount: number; resolutions?: string[]; allowedSeconds?: number[]; rate?: number; resolutionPrices?: Record<string, number>; real?: boolean };
+type GenModel = { id: string; name: string; tag: string; description: string; counts: number[]; defaultCount: number; resolutions?: string[]; allowedSeconds?: number[]; rate?: number; billingType?:string; resolutionPrices?: Record<string, number>; real?: boolean };
 type CameraMovement = { id: string; name: string; short: string; promptHint: string };
 type AspectRatioOption = { id: string; name: string; width: number; height: number; description: string };
 type AudioModeOption = { id: string; name: string; description: string };
@@ -184,7 +185,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   const [imageSettings, setImageSettings] = useState<GenSettings>({ model: 'jimeng-image-3', count: 4 });
   const [videoSettings, setVideoSettings] = useState<GenSettings>({ model: 'kling-2-1', count: 1, resolution: '720p' });
   const [imported, setImported] = useState<Project | null>(null);
-  const [importTab, setImportTab] = useState<'video' | 'script'>('video');
+  const [importTab, setImportTab] = useState<'video' | 'script' | 'auto'>(() => new URLSearchParams(window.location.search).get('mode')==='auto' ? 'auto' : 'video');
   const [directScriptTitle, setDirectScriptTitle] = useState('');
   const [directScriptText, setDirectScriptText] = useState('');
   const [directScriptAspect, setDirectScriptAspect] = useState<'9:16' | '16:9' | '1:1'>('9:16');
@@ -211,6 +212,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   const [scriptViewMode, setScriptViewMode] = useState<'screenplay' | 'table' | 'delivery'>(() =>
     new URLSearchParams(window.location.search).get('view') === 'delivery' ? 'delivery' : 'screenplay',
   );
+  const [manualDelivery,setManualDelivery]=useState(false);
   const [rewriteTheme, setRewriteTheme] = useState('');
   const [rewriteProductName, setRewriteProductName] = useState('');
   const [rewriteSellingPoints, setRewriteSellingPoints] = useState('');
@@ -631,6 +633,11 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   }
 
   const plan = project?.plan;
+  const hasAuto = Boolean((plan as any)?.delivery);
+  useEffect(()=>{
+    setManualDelivery(false);
+    if (hasAuto) setScriptViewMode('delivery');
+  },[project?.id,hasAuto]);
   const rolesReadyCount = plan ? plan.characters.filter(r => project?.assets.role[r.id]?.confirmed).length : 0;
   const framesReadyCount = plan ? plan.shots.filter(s => project?.assets.frame[s.id]?.confirmed).length : 0;
   const videosReadyCount = plan ? plan.shots.filter(s => project?.assets.video[s.id]?.confirmed).length : 0;
@@ -1316,6 +1323,9 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                 >
                   视频导入
                 </button>
+                <button type="button" role="tab" aria-selected={importTab==='auto'}
+                  className={`import-mode-tab ${importTab==='auto'?'is-active':''}`}
+                  onClick={()=>setImportTab('auto')}>自动拉片与分段交付</button>
                 <button
                   type="button"
                   role="tab"
@@ -1327,7 +1337,19 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                 </button>
               </div>
 
-              {importTab === 'script' ? (
+              {importTab === 'auto' ? (
+                <AutoImport models={modelCatalog?.text || []} busy={Boolean(busy)}
+                  submit={(file,fields)=>void run('正在上传原片',async()=>{
+                    const form=new FormData();
+                    form.append('file',file);
+                    for (const [key,value] of Object.entries(fields)) form.append(key,value);
+                    form.append('operationId',crypto.randomUUID());
+                    const body=embedded ? await videoBody(form,n=>setBusy('正在上传原片 '+n+'%')) : form;
+                    const created=await api<Project>('/projects/upload',body);
+                    setScriptViewMode('delivery');
+                    navigate(projectUrl(created.id)+'?view=delivery');
+                  })}/>
+              ) : importTab === 'script' ? (
                 <div className="direct-script-box">
                   <div className="direct-script-top">
                     <input
@@ -1571,7 +1593,16 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
         {/* ================================================================ */}
         {id && !plan && (
           <section className="bento-card loading-state-card">
-            {project?.analysis?.status === 'failed' ? (
+            {project?.analysis && ['needs_review','result_error'].includes(project.analysis.status) ? (
+              <div><h2>原任务待核实</h2><p>{project.analysis.error}</p><p>保留原有任务和已完成步骤，未重新提交。</p></div>
+            ) : project?.analysis?.status === 'failed' && project.analysis.input.automatic ? (
+              <div><h2>自动拉片中断</h2><p>{project.analysis.error}</p>
+                <button type="button" className="btn-secondary" disabled={Boolean(busy)}
+                  onClick={()=>void run('恢复任务',async()=>{
+                    const {modelId,goal,limit,language}=project.analysis!.input;
+                    await api('/projects/'+id+'/analysis/main/generate',{automatic:true,analysisModel:modelId,goal,limit,language,requestKey:crypto.randomUUID()});
+                  })}>恢复未完成步骤</button></div>
+            ) : project?.analysis?.status === 'failed' ? (
               <div style={{ width: '100%' }}>
                 <h2>拆解失败：{project.analysis.error || '视频拉片拆解失败'}</h2>
                 <p style={{ marginBottom: 12 }}>可切换其他文本模型后直接重试，无需重新导入原片</p>
@@ -1781,7 +1812,8 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
               <div className="analysis-summary-strip">
                 <div className="analysis-summary-left">
                   <span className={`analysis-mode-badge ${(plan as any).analysisMode === 'keyframes' ? 'is-fallback' : 'is-direct'}`}>
-                    {(plan as any).analysisMode === 'video_url'
+                    {hasAuto ? ((plan as any).analysisMode === 'precise_local' ? '本机检测 · 需复核' : '自动拉片与分段交付')
+                      : (plan as any).analysisMode === 'video_url'
                       ? '完整音视频直传分析'
                       : (plan as any).analysisMode === 'video_url_compressed'
                         ? '轻量音视频直传分析（保留人声音轨）'
@@ -1994,6 +2026,8 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                     {scriptDirty && <span className="script-status-tag is-dirty">未保存</span>}
                     {!scriptDirty && scriptSavedNotice && <span className="script-status-tag is-saved"><Check size={11} /> 已保存</span>}
                   </div>
+                  {scriptViewMode === 'delivery' && hasAuto && <button type="button" className="btn-mini"
+                    onClick={()=>setManualDelivery(v=>!v)}>{manualDelivery?'返回自动交付':'手动分段与旧进度'}</button>}
                   {scriptViewMode !== 'delivery' && <div className="plain-script-actions">
                     <button
                       type="button"
@@ -2046,7 +2080,9 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                 </div>
 
                 {scriptViewMode === 'delivery' ? (
-                  scriptDraft.projectId === project.id && <React.Fragment key={project.id}>
+                  hasAuto && !manualDelivery ? <React.Fragment key={project.id}>
+                    <AutoDelivery id={project.id} api={api}/>
+                  </React.Fragment> : scriptDraft.projectId === project.id && <React.Fragment key={project.id}>
                     <Delivery
                       projectId={project.id}
                       source={project.hasSource === false ? '' : project.source}

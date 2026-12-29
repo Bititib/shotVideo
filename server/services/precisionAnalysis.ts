@@ -1,0 +1,50 @@
+import fs from 'node:fs/promises';
+import { withGeminiKeyFailover } from './aiService.js';
+import { textSubmissionError } from './reconstructionTextResponse.js';
+import { runWithTextModelBilling } from './reconstructionBilling.js';
+import { buildOpenAiChatUrl, callOpenAiCompatibleAnalysis, findActiveTextChannelsForModel } from './reconstructionTextAnalysisService.js';
+
+type Request = { phase:string; prompt:string; video?:string; images?:string[] };
+export async function requestPrecisionAnalysis(
+  { task, input, state }: any, request: Request, mark: () => void,
+) {
+  const modelId = input.modelId;
+  const channel = findActiveTextChannelsForModel(modelId)[0];
+  if (!channel) throw new Error('所选分析模型没有可用渠道');
+  const upstreamModel = channel.modelMapping?.[modelId] || modelId;
+  const images = request.images || [];
+  return runWithTextModelBilling<string>(state.userId, modelId, '自动拉片 · '+request.phase, 20000, 4000, async submitted => {
+    const markSending = () => { mark(); submitted(); };
+    if (channel.type !== 'gemini') {
+      const response = await callOpenAiCompatibleAnalysis({
+        url: buildOpenAiChatUrl(channel.baseUrl, channel.type), apiKey: channel.apiKey, upstreamModel,
+        contentParts: [{type:'text',text:request.prompt}, ...images.map(url=>({type:'image_url',image_url:{url}}))],
+        videoPath: request.video, markSending,
+      });
+      return {result:response.text,usage:response.usage};
+    }
+    const parts: any[] = images.map(url=>({inlineData:{mimeType:'image/jpeg',data:url.split(',')[1]}}));
+    if (request.video) {
+      if ((await fs.stat(request.video)).size > 18 * 1024 ** 2) throw new Error('精确分析批次超过内联体积限制');
+      parts.push({inlineData:{mimeType:'video/mp4',data:(await fs.readFile(request.video)).toString('base64')}});
+    }
+    parts.push({text:request.prompt});
+    return withGeminiKeyFailover({modelId:upstreamModel,apiKey:channel.apiKey}, async ({baseUrl,apiKey}) => {
+      const base = (baseUrl || channel.baseUrl).replace(/\/+$/, '').replace(/\/v1beta$/i,'');
+      const url = base+'/v1beta/models/'+encodeURIComponent(upstreamModel)+':generateContent';
+      const body = JSON.stringify({contents:[{role:'user',parts}],generationConfig:{
+        temperature:0.15,responseMimeType:'application/json',maxOutputTokens:32768,
+      }});
+      markSending();
+      const res = await fetch(url,{method:'POST',redirect:'error',body,headers:{
+        'Content-Type':'application/json','x-goog-api-key':apiKey,
+      },signal:AbortSignal.timeout(300000)});
+      if (!res.ok) throw await textSubmissionError(res,'Gemini',apiKey);
+      const json:any = await res.json();
+      const text = json.candidates?.[0]?.content?.parts?.filter((p:any)=>!p.thought).map((p:any)=>p.text||'').join('');
+      if (!text) throw new Error('Gemini 未返回可核对的内容');
+      const u=json.usageMetadata;
+      return {result:text as string,usage:u ? {promptTokens:u.promptTokenCount,completionTokens:u.candidatesTokenCount}:undefined};
+    }, channel);
+  }, {taskId:task.id+':'+request.phase,projectId:task.project});
+}

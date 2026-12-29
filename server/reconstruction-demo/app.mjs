@@ -1,5 +1,6 @@
 import express from 'express';
 import multer from 'multer';
+import { autoEnqueue, installDelivery, uploadOnce } from './delivery-api.mjs';
 import { sendPart } from './clip.mjs';
 import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -34,6 +35,7 @@ export async function createDemo({ directory, port, frontend = true, analysisTra
   const wrap = handler => (req, res, next) => Promise.resolve().then(() => handler(req, res)).catch(next);
   app.get('/demo/health', (req, res) => res.json({ ok: true, mode: settings.get().selected.mode === 'real' ? 'third-party-analysis' : 'local-simulation',
     externalCalls: store.sql.prepare('SELECT count(*) AS count FROM analysis_attempts').get().count }));
+  installDelivery(app, '/demo', store, wrap);
   app.get('/demo/analysis-configuration', wrap((req, res) => res.json(settings.get())));
   app.get('/app/video-reconstruction/settings', (_req,res) => res.redirect(303,'/app/video-reconstruction'));
   app.get('/demo/styles', (req, res) => res.json(styles));
@@ -63,13 +65,16 @@ export async function createDemo({ directory, port, frontend = true, analysisTra
       const info = await probe(req.file.path);
       const duration = Number(info.format.duration);
       const real = settings.get().selected.mode === 'real';
-      if (!info.streams.some(stream => stream.codec_type === 'video') || !Number.isFinite(duration) || duration <= 0 || duration > (real ? 600 : 30) || (!real && duration < 15)) {
-        throw store.error(real ? '视频分析验证支持 10 分钟以内的视频' : '模拟样例需上传 15–30 秒的视频，也可以使用示例视频', 422);
+      if (!info.streams.some(stream => stream.codec_type === 'video') || !Number.isFinite(duration) || duration <= 0 || duration > (real || req.body.automatic === 'true' ? 3600 : 30) || (!real && req.body.automatic !== 'true' && duration < 15)) {
+        throw store.error(real || req.body.automatic === 'true' ? '本地自动模式支持 60 分钟以内的视频' : '模拟样例需上传 15–30 秒的视频，也可以使用示例视频', 422);
       }
       if (real && req.file.size > 18 * 1024 * 1024) throw store.error('当前内联验证支持 18 MB 以内的视频，请使用较小测试视频', 422);
-      const id = store.create(req.file.originalname.slice(0, 100), '', { aspectRatio: detectAspectRatio(info) });
-      await fs.copyFile(req.file.path, path.join(directory, id, 'source.mp4'));
-      res.status(201).json(store.project(id));
+      const state=await uploadOnce(store,0,req.body,async()=>{
+        const id = store.create(req.file.originalname.slice(0, 100), '', { aspectRatio: detectAspectRatio(info) });
+        await fs.copyFile(req.file.path, path.join(directory, id, 'source.mp4'));
+        return autoEnqueue(store,worker,store.project(id),req.body,null);
+      });
+      res.status(201).json(state);
     } finally { await fs.rm(req.file.path, { force: true }); }
   }));
   app.post('/demo/projects/from-script', wrap((req, res) => {
