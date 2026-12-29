@@ -1,6 +1,6 @@
-import type { CanvasDocument, CanvasNode, Edge, GenerationDraft } from './model';
+import type { CanvasDocument, CanvasNode, Edge, GenerationDraft, NamedReference } from './model';
 import { connectionError, frameSelection } from './videoInputs';
-import { MEDIA_REFERENCE_LABELS, MEDIA_REFERENCE_NAMES, mediaExtension, parseMediaReferences, type MediaReference } from '../../../shared/mediaReferences';
+import { MEDIA_REFERENCE_LABELS, MEDIA_REFERENCE_NAMES, mediaExtension, mediaFilenameSuffix, parseMediaReferences, type MediaReference } from '../../../shared/mediaReferences';
 
 export type ReferenceBindings = Record<string, string>;
 export const referenceKinds = MEDIA_REFERENCE_LABELS;
@@ -67,56 +67,104 @@ function titleNumber(source: MediaTitle) {
     return Number(match[2]);
 }
 
-// Preserve the Chinese spelling for editing/copying. The digits here still
-// refer to the draft binding, which may differ from both display and transport.
-export function draftMarker(source: MediaTitle, label: string) {
-  if (source.kind !== 'text' && titleNumber(source) && source.title.trim().startsWith(referenceKinds[source.kind]))
-    return label.replace(/^\D+/, referenceKinds[source.kind]);
-  return label;
-}
-export function insertReference(prompt: string, start: number, end: number, label: string, unbound?: number[], source?: CanvasNode,
-  spelling?: 'chinese') {
-  const native = label.replace(/^(图片|视频|音频)/, kind => nativeNames[kind as keyof typeof nativeNames]);
-  const marker = spelling === 'chinese' && source && source.kind !== 'text'
-    ? native.replace(/^\D+/, referenceKinds[source.kind])
-    : source ? draftMarker(source, native) : native;
-  const token = '@' + marker + ' ';
+// A picker click and a thumbnail click use the same spelling. A deliberately
+// typed prefix (including case and full-width ＠) wins over the default.
+export function insertReference(prompt: string, start: number, end: number, label: string, unbound?: number[], named?: NamedReference[]) {
+  const original = prompt.slice(start, end).trimEnd();
+  const kind = slotKind(label);
+  const ordinal = label.replace(/^\D+/, '');
+  const prefix = /^[@＠]/.test(original) ? original.replace(/\d+$/, '').slice(1) : '';
+  const spelling = prefix.toLowerCase() === MEDIA_REFERENCE_NAMES[kind].toLowerCase() ||
+    prefix === referenceKinds[kind] || prefix === '参考' + referenceKinds[kind] || (kind === 'image' && prefix === '图' && /\d$/.test(original))
+    ? prefix : referenceKinds[kind];
+  const token = (original.startsWith('＠') ? '＠' : '@') + spelling + ordinal + ' ';
   const caret = start + token.length;
   const remaining = unbound?.filter(offset => offset < start || offset >= end)
     .map(offset => offset < start ? offset : caret + offset - end);
-  return { prompt: prompt.slice(0, start) + token + prompt.slice(end), caret, unboundReferences: remaining?.length ? remaining : undefined };
+  return { prompt: prompt.slice(0, start) + token + prompt.slice(end), caret, unboundReferences: remaining?.length ? remaining : undefined,
+    namedReferences: moveNames(named, start, end, caret - end) };
 }
 
-function canvasMentions(prompt: string) {
+function slotKind(label: string): MediaReference['kind'] {
+  return /^(视频|Video)/.test(label) ? 'video' : /^(音频|Audio)/.test(label) ? 'audio' : 'image';
+}
+type Mention = Pick<MediaReference, 'kind' | 'index' | 'start' | 'text'> & {labels?: string[]};
+function forSlot(label: string) {
+  return {kind:slotKind(label), index:Number(label.replace(/^\D+/, ''))};
+}
+// One name may cover a whole filename (@图片2.png) or represent both voice
+// and portrait. Its occurrence wins over any numeric substring of the name.
+export function canvasMentions(prompt: string, named?: NamedReference[]): Mention[] {
   if (!/[@＠]/.test(prompt)) return [];
   // Historical [ref_*] placeholders keep the numbering of their own adapter.
-  return parseMediaReferences(prompt, 'canvas').filter(ref => ref.syntax === 'mention' || ref.syntax === 'canvas');
+  const refs = parseMediaReferences(prompt, 'canvas').filter(ref => ref.syntax === 'mention' || ref.syntax === 'canvas');
+  if (!named?.length) return refs;
+  const mentions: Mention[] = [];
+  let i = 0;
+  for (const name of named) {
+    if (!prompt.startsWith(name.text,name.start)) continue;
+    while (i < refs.length && refs[i].start < name.start) mentions.push(refs[i++]);
+    mentions.push({...name, ...forSlot(name.labels[0])});
+    while (i < refs.length && refs[i].start < name.start + name.text.length) i++;
+  }
+  return mentions.concat(refs.slice(i));
 }
 
-function boundNodeId(bindings: ReferenceBindings, { kind, index }: MediaReference) {
+function boundNodeId(bindings: ReferenceBindings, { kind, index }: Pick<Mention,'kind'|'index'>) {
   return bindings[referenceKinds[kind] + index] || bindings[MEDIA_REFERENCE_NAMES[kind] + index];
 }
 
-/** Saved labels can refer to existing bindings. Newly entered @names have no
- * source until a picker selection or an exact project match identifies one. */
-export function unboundAfterEdit(previous: string, unbound: readonly number[] | undefined, value: string,
-  visible: ReferenceBindings, caret?: number, edit?: 'paste' | 'typing'): number[] | undefined {
-  const mentions = canvasMentions(value);
-  if (!mentions.length && !unbound?.length) return;
-  // Native textarea edits replace one range. Anchor the suffix at the caret
-  // when possible so inserting identical text before a marker keeps its identity.
+function moveNames(names: NamedReference[] | undefined, from: number, to: number, delta: number) {
+  if (!names) return;
+  const next = names.flatMap(ref => ref.start >= to ? [{...ref,start:ref.start+delta}]
+    : ref.start + ref.text.length <= from ? [ref] : []);
+  return next.length ? next : undefined;
+}
+
+function editRange(previous: string, value: string, caret?: number) {
   const delta = value.length - previous.length;
   let left = 0, right = value.length;
   if (caret != null && caret >= delta && previous.slice(caret - delta) === value.slice(caret)) right = caret;
   while (left < Math.min(right, right - delta) && previous[left] === value[left]) left++;
   while (right > left && right - delta > left && previous[right - delta - 1] === value[right - 1]) right--;
+  return {left,right,delta};
+}
+
+export function namesAfterEdit(previous: string, named: NamedReference[] | undefined, value: string, caret?: number) {
+  if (!named?.length) return;
+  const {left,right,delta} = editRange(previous,value,caret);
+  const moved = moveNames(named,left,right-delta,delta)?.filter(ref => {
+    const end = ref.start + ref.text.length;
+    if (mediaFilenameSuffix(value,end)) return false;
+    if (end !== left) return true;
+    // Appending a digit or extension starts a different name. Never let a
+    // previous @图片2 binding consume the prefix of @图片23 or @图片2.png.
+    if (/[0-9_]/.test(value[end] ?? '')) return false;
+    return !/[a-z]/i.test(value[end] ?? '') || /^[@＠](?:参考)?(?:图片|图|视频|音频)\d+$/.test(ref.text);
+  });
+  return moved?.length ? moved : undefined;
+}
+
+/** Saved labels can refer to existing bindings. Newly entered @names have no
+ * source until a picker selection or an exact project match identifies one. */
+export function unboundAfterEdit(previous: string, unbound: readonly number[] | undefined, value: string,
+  visible: ReferenceBindings, caret?: number, edit?: 'paste' | 'typing', named?: NamedReference[]): number[] | undefined {
+  const mentions = canvasMentions(value,named);
+  if (!mentions.length && !unbound?.length) return;
+  // Native textarea edits replace one range. Anchor the suffix at the caret
+  // when possible so inserting identical text before a marker keeps its identity.
+  const {left,right,delta} = editRange(previous,value,caret);
   // Keep the untouched suffix even when an adjacent picker query temporarily
   // hides a marker from the parser (e.g. the second @ in "@@图片1").
   const offsets: number[] = [], pending = new Set(unbound);
   for (const ref of mentions) {
     if (ref.start >= right) break;
+    if (ref.labels) continue;
     const entered = edit === 'paste' || (edit === 'typing' && /^[@＠]/.test(ref.text));
-    const keep = ref.start + ref.text.length <= left
+    const end = ref.start + ref.text.length;
+    const shortened = right - delta > left && (end === left && /\d/.test(previous[left]) ||
+      end <= left && end + mediaFilenameSuffix(previous,end).length > left);
+    const keep = end + mediaFilenameSuffix(value,end).length <= left && !shortened
       ? pending.has(ref.start) : entered || !boundNodeId(visible, ref);
     if (keep) offsets.push(ref.start);
   }
@@ -219,17 +267,23 @@ export function editorReferenceOrder(bindings: ReferenceBindings, nodes: CanvasN
     toDraft.set(prefix + prior, displaced);
   }
 
-  function translate(value: string, numbers: Map<string, number>, unbound?: number[]) {
-    if (!numbers.size) return {text: value, unbound};
+  function translate(value: string, numbers: Map<string, number>, unbound?: number[], named?: NamedReference[]) {
+    if (!numbers.size) return {text: value, unbound, named};
     let start = 0, output = '';
     const pending = new Set(unbound);
     const moved: number[] = [];
+    const names: NamedReference[] = [];
     let i = 0;
     const moveThrough = (end: number) => {
       while (unbound && i < unbound.length && unbound[i] <= end)
         moved.push(output.length + unbound[i++] - start);
     };
-    for (const ref of canvasMentions(value)) {
+    for (const ref of canvasMentions(value, named)) {
+      if (ref.labels) {
+        names.push({start:output.length + ref.start - start, text:ref.text, labels:ref.labels.map(label =>
+          numbers.has(label) ? label.replace(/\d+$/,String(numbers.get(label))) : label)});
+        continue;
+      }
       if (pending.has(ref.start)) continue;
       const index = numbers.get(referenceKinds[ref.kind] + ref.index);
       if (!index || index === ref.index) continue;
@@ -240,42 +294,50 @@ export function editorReferenceOrder(bindings: ReferenceBindings, nodes: CanvasN
       start = ref.start + ref.text.length;
     }
     moveThrough(value.length);
-    return { text: start ? output + value.slice(start) : value, unbound: moved.length ? moved : undefined };
+    return { text: start ? output + value.slice(start) : value, unbound: moved.length ? moved : undefined, named:names.length ? names : undefined };
   }
-  return { positions, visible, forEditor: (value: string, pending?: number[]) => translate(value, toEditor, pending),
-    forDraft: (value: string, pending?: number[]) => translate(value, toDraft, pending) };
+  return { positions, visible, forEditor: (value: string, pending?: number[], named?: NamedReference[]) => translate(value, toEditor, pending, named),
+    forDraft: (value: string, pending?: number[], named?: NamedReference[]) => translate(value, toDraft, pending, named) };
 }
 
-function removeMentions(prompt: string, mentions: MediaReference[], remove: (ref: MediaReference) => boolean, preserve?: number[]) {
+function removeMentions(prompt: string, mentions: Mention[], remove: (ref: Mention) => boolean, preserve?: number[]) {
   let cursor = 0, cleaned = '';
   const pending = new Set(preserve), moved: number[] = [];
+  const names: NamedReference[] = [];
   for (const ref of mentions) {
     if (pending.has(ref.start)) {
       moved.push(cleaned.length + ref.start - cursor);
       continue;
     }
-    if (!remove(ref)) continue;
+    if (ref.labels) {
+      const labels = ref.labels.filter(label => !remove({...ref, ...forSlot(label)}));
+      if (labels.length) {
+        names.push({start:cleaned.length + ref.start - cursor, text:ref.text, labels});
+        continue;
+      }
+    } else if (!remove(ref)) continue;
     cleaned += prompt.slice(cursor, ref.start);
     cursor = ref.start + ref.text.length;
     // Drop at most one redundant separator, leaving indentation and newlines intact.
     if (prompt[cursor] === ' ' && (!cleaned || /[ \r\n]$/.test(cleaned))) cursor++;
     if ((cursor === prompt.length || /[\r\n，。、：；！？,.:;!?]/.test(prompt[cursor])) && /\S $/.test(cleaned)) cleaned = cleaned.slice(0, -1);
   }
-  return {prompt: cleaned + prompt.slice(cursor), unboundReferences: moved.length ? moved : undefined};
+  return {prompt: cleaned + prompt.slice(cursor), unboundReferences: moved.length ? moved : undefined, namedReferences:names.length ? names : undefined};
 }
 
 /** Only remove broken bindings. A connected node can still be generating its source. */
-export function cleanInvalidMentions(prompt: string, bindings: ReferenceBindings, nodes: CanvasNode[], unbound?: number[]): string {
-  const mentions = canvasMentions(prompt);
-  if (!mentions.length) return prompt;
+export function cleanInvalidReferences(prompt: string, bindings: ReferenceBindings, nodes: CanvasNode[], unbound?: number[], named?: NamedReference[]) {
   const connected = new Map(nodes.map(node => [node.id, node.kind]));
   const pending = new Set(unbound);
-  return removeMentions(prompt, mentions, ref => pending.has(ref.start) || connected.get(boundNodeId(bindings, ref)) !== ref.kind).prompt;
+  return removeMentions(prompt, canvasMentions(prompt,named), ref => pending.has(ref.start) || connected.get(boundNodeId(bindings, ref)) !== ref.kind);
+}
+export function cleanInvalidMentions(prompt: string, bindings: ReferenceBindings, nodes: CanvasNode[], unbound?: number[]) {
+  return cleanInvalidReferences(prompt, bindings, nodes, unbound).prompt;
 }
 
 /** A partial copy drops missing sources, but not unassigned text in the copied draft. */
 export function copyLinkedMentions(draft: GenerationDraft, bindings: ReferenceBindings, linked: Set<string>) {
-  return removeMentions(draft.prompt, canvasMentions(draft.prompt),
+  return removeMentions(draft.prompt, canvasMentions(draft.prompt,draft.namedReferences),
     ref => !linked.has(boundNodeId(bindings, ref)), draft.unboundReferences);
 }
 
@@ -309,18 +371,19 @@ export function detachedDrafts(before: CanvasDocument, after: CanvasDocument): D
     const { inputs, removed } = target;
     const draft = after.drafts?.[node.id];
     const original = draft?.prompt ?? node.text;
-    const mentions = canvasMentions(original);
+    const mentions = canvasMentions(original, draft?.namedReferences);
     const resetFrame = draft?.kind === 'video' && draft.videoMode === 'frames'
       && (removed.has(draft.firstFrameId || '') || removed.has(draft.lastFrameId || ''));
     if (!mentions.length && !resetFrame) continue;
     // Older drafts may have no bindings yet. Bind in the pre-removal order
     // so that removing Image1 cannot change the meaning of Image2.
     const bindings = bindReferences(draft?.referenceBindings, inputs);
-    const {prompt, unboundReferences} = removeMentions(original, mentions, ref => {
+    const {prompt, unboundReferences, namedReferences} = removeMentions(original, mentions, ref => {
       const id = boundNodeId(bindings, ref);
       return removed.has(id) && sources.get(id)?.kind === ref.kind;
     }, draft?.unboundReferences);
-    if (prompt === original && !resetFrame && bindings === draft?.referenceBindings) continue;
+    if (prompt === original && !resetFrame && bindings === draft?.referenceBindings &&
+        JSON.stringify(namedReferences) === JSON.stringify(draft.namedReferences)) continue;
     const frames = resetFrame ? frameSelection(inputs.filter(n => n.kind === 'image' && !removed.has(n.id)), {
       firstFrameId: draft.firstFrameId || '', lastFrameId: draft.lastFrameId || '',
     }) : undefined;
@@ -331,21 +394,20 @@ export function detachedDrafts(before: CanvasDocument, after: CanvasDocument): D
       resolution: node.settings?.resolution || (node.kind === 'video' ? '720p' : '1K'),
       seconds: node.settings?.seconds ?? 5, mjOptions: node.settings?.mjOptions,
     };
-    changes.push({ id: node.id, before: draft, after: { ...base, ...frames, prompt, unboundReferences, referenceBindings: bindings } });
+    changes.push({ id: node.id, before: draft, after: { ...base, ...frames, prompt, unboundReferences, namedReferences, referenceBindings: bindings } });
   }
   return changes;
 }
 
 /** Match the per-media order actually submitted by CanvasStudio, not visual position. */
-export function resolveReferenceMentions(prompt: string, bindings: ReferenceBindings, nodes: CanvasNode[], options: ReferenceMode & Pick<GenerationDraft, 'unboundReferences'>) {
+export function resolveReferenceMentions(prompt: string, bindings: ReferenceBindings, nodes: CanvasNode[], options: ReferenceMode & Pick<GenerationDraft, 'unboundReferences'|'namedReferences'>) {
   let error = unboundError(prompt, options.unboundReferences);
   if (error) return {prompt, error};
-  const mentions = canvasMentions(prompt);
+  const mentions = canvasMentions(prompt, options.namedReferences);
   if (!mentions.length) return { prompt, error };
   const positions = referencePositions(nodes, options);
-  let cursor = 0, resolved = '';
-  for (const ref of mentions) {
-    const { kind, text, start } = ref;
+  const tokenFor = (ref: Mention) => {
+    const { kind, text } = ref;
     const position = positions.get(boundNodeId(bindings, ref));
     const node = position?.node;
     let token = text;
@@ -356,8 +418,15 @@ export function resolveReferenceMentions(prompt: string, bindings: ReferenceBind
       else if (node.id === options.lastFrameId) token = '尾帧参考图片';
       else error ||= `${text} 未设为首帧或尾帧，本次不会使用，请重新选择。`;
     } else {
-      token = '@' + position.label + (/^[A-Za-z]/.test(prompt.slice(start + text.length, start + text.length + 1)) ? ' ' : '');
+      token = '@' + position.label;
     }
+    return token;
+  };
+  let cursor = 0, resolved = '';
+  for (const ref of mentions) {
+    const { start, text } = ref;
+    let token = ref.labels ? ref.labels.map(label => tokenFor({...ref, ...forSlot(label)})).join(' ') : tokenFor(ref);
+    if (token.startsWith('@') && /[A-Za-z]/.test(prompt[start + text.length] || '')) token += ' ';
     resolved += prompt.slice(cursor, start) + token;
     cursor = start + text.length;
   }

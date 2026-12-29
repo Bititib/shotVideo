@@ -14,7 +14,7 @@ import ReferencePrompt from './ReferencePrompt';
 import SmartReference, { type SmartReferenceResult } from '../components/SmartReference';
 import { candidateFilter, currentAssets, smartLimits, type CanvasSmartLimits } from './smartReferences';
 import { matchAssets, projectAssets } from '../utils/smartReferences';
-import { bindReferences, cleanInvalidMentions, unboundAfterEdit, unboundError, editorReferenceOrder, referenceLabel, insertReference, insertionMarker, resolveReferenceMentions, type ReferenceBindings } from './referenceMentions';
+import { bindReferences, cleanInvalidMentions, cleanInvalidReferences, namesAfterEdit, unboundAfterEdit, unboundError, editorReferenceOrder, referenceLabel, insertReference, insertionMarker, resolveReferenceMentions, type ReferenceBindings } from './referenceMentions';
 import type { CSSProperties } from 'react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, AudioLines, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Image as ImageIcon, Maximize2,
@@ -32,9 +32,9 @@ import { canvasVideoReferenceLimits } from '../../../shared/canvasVideoReference
 import { frameReferences, frameSelection, VIDEO_EDIT_MODEL, videoInputError } from './videoInputs';
 import { canvasVideoSource, type CanvasDocument, type CanvasNode, type GenerationDraft } from './model';
 
-export type GenerateOptions = GenerationDraft & { inputPrompt?: string; expectedCost?: number; routingLimits?: ModelInputLimits };
+export type GenerateOptions = GenerationDraft & { inputPrompt?: string; editorPrompt?: string; expectedCost?: number; routingLimits?: ModelInputLimits };
 const EMPTY_MODELS: CanvasModel[] = [];
-type Props = { onPreviewReference?: (node: CanvasNode) => void; document?: CanvasDocument; projects?: CanvasDocument[]; onMentionReference?: (node: CanvasNode, draft: GenerationDraft, start: number, end: number) => {prompt: string; caret: number; bindings: ReferenceBindings; picked: CanvasNode; unboundReferences?: number[]} | {error: string} | undefined; onPickReferences?: (kind: GenerationDraft['kind']) => void; onFocus?: () => void; onReorderReference?: (id: string, direction: number) => void; onUploadReferences?: (kind: GenerationDraft['kind']) => void; onDropReferences?: (kind: GenerationDraft['kind'], files: File[]) => void; importing?: boolean; key?: string; draft?: GenerationDraft; onDraft?: (draft: GenerationDraft) => void; references: CanvasNode[]; selected?: CanvasNode; busy: boolean; onClose: () => void; onGenerate: (options: GenerateOptions) => void; onConnect: () => void; onRemoveReference?: (id: string) => void };
+type Props = { onPreviewReference?: (node: CanvasNode) => void; document?: CanvasDocument; projects?: CanvasDocument[]; onMentionReference?: (node: CanvasNode, draft: GenerationDraft, start: number, end: number) => {prompt: string; caret: number; bindings: ReferenceBindings; picked: CanvasNode; unboundReferences?: number[]; namedReferences?: GenerationDraft["namedReferences"]} | {error: string} | undefined; onPickReferences?: (kind: GenerationDraft['kind']) => void; onFocus?: () => void; onReorderReference?: (id: string, direction: number) => void; onUploadReferences?: (kind: GenerationDraft['kind']) => void; onDropReferences?: (kind: GenerationDraft['kind'], files: File[]) => void; importing?: boolean; key?: string; draft?: GenerationDraft; onDraft?: (draft: GenerationDraft) => void; references: CanvasNode[]; selected?: CanvasNode; busy: boolean; onClose: () => void; onGenerate: (options: GenerateOptions) => void; onConnect: () => void; onRemoveReference?: (id: string) => void };
 type SmartProps = {
   onWaitingForUpload?: (draft: GenerationDraft, limits?: CanvasSmartLimits) => void;
   skipInitialMatch?: boolean;
@@ -94,23 +94,27 @@ export default function GeneratorPanel({ skipInitialMatch, onWaitingForUpload, o
   }, [menu]);
   const user = useAuthStore(s => s.user);
   const [kind, setKind] = useState<GenerationDraft['kind']>(draft?.kind ?? (selected?.kind === 'video' ? 'video' : selected?.kind === 'audio' ? 'audio' : 'image'));
-  const [prompt, setPrompt] = useState(draft?.prompt ?? selected?.text ?? '');
+  const initial = draft ?? selected?.promptDraft;
+  const [prompt, setPrompt] = useState(initial?.prompt ?? selected?.text ?? '');
+  const [named, setNamed] = useState(initial?.namedReferences);
   const [unbound, setUnbound] = useState(() => draft?.unboundReferences ??
-    unboundAfterEdit('', undefined, prompt, draft?.referenceBindings ?? bindReferences({}, references)));
+    unboundAfterEdit('', undefined, prompt, initial?.referenceBindings ?? bindReferences({}, references), undefined, undefined, named));
+  const [savedBindings, setBindings] = useState<ReferenceBindings>(initial?.referenceBindings ?? {});
   // A disconnect can edit the stored draft while this panel stays open.
   // Synchronize before onDraft runs, without treating cleanup as typed input.
-  const [previousPrompt, setPreviousPrompt] = useState(draft?.prompt);
-  if (previousPrompt !== draft?.prompt) {
-    setPreviousPrompt(draft?.prompt);
-    if (draft && prompt === previousPrompt) {
+  const [previousDraft, setPreviousDraft] = useState(draft);
+  if (previousDraft !== draft) {
+    setPreviousDraft(draft);
+    if (draft && prompt === previousDraft?.prompt) {
       setPrompt(draft.prompt);
       setUnbound(draft.unboundReferences);
+      setNamed(draft.namedReferences);
+      if (draft.referenceBindings) setBindings(draft.referenceBindings);
     }
   }
   const [smartAuto, setSmartAuto] = useSmartReferenceAuto(user?.id, 'canvas');
   const matching = useDraftMatching();
   const checking = useRef(false);
-  const [savedBindings, setBindings] = useState<ReferenceBindings>(draft?.referenceBindings ?? {});
   const bindings = useMemo(() => bindReferences(savedBindings, references), [savedBindings, references]);
   useEffect(() => { if (bindings !== savedBindings) setBindings(bindings); }, [bindings, savedBindings]);
   const [model, setModel] = useState(draft?.model ?? selected?.model ?? '');
@@ -145,26 +149,28 @@ export default function GeneratorPanel({ skipInitialMatch, onWaitingForUpload, o
     [bindings, references, kind, videoMode, firstFrameId, lastFrameId]);
   // The textarea, chips, picker and copy/paste all use the visible ordinals.
   // Keep a partially typed alias (e.g. @图片) intact until the user adds a number.
-  const projected = useMemo(() => order.forEditor(prompt, unbound), [order, prompt, unbound]);
-  const [literal, setLiteral] = useState<{ text: string; projected: string; unbound?: number[] }>();
+  const projected = useMemo(() => order.forEditor(prompt, unbound, named), [order, prompt, unbound, named]);
+  const [literal, setLiteral] = useState<typeof projected & { projected: string }>();
   const editor = literal?.projected === projected.text ? literal : projected;
   const editorPrompt = editor.text, editorPending = editor.unbound;
   const [manualStart, setManualStart] = useState<number>();
   const manualDraftStart = manualStart == null ? undefined
-    : order.forDraft(editorPrompt.slice(0, manualStart), editorPending).text.length;
+    : order.forDraft(editorPrompt.slice(0, manualStart), editorPending, editor.named).text.length;
   const manualMove = useRef<{before:string; after:string; start:number; mapped:number} | undefined>(undefined);
   const remapManualStart = (value:string, start:number) => {
     const move = manualMove.current;
     if (!move || move.before !== value || move.after !== prompt || move.start !== start) return;
-    return order.forEditor(prompt.slice(0, move.mapped), unbound).text.length;
+    return order.forEditor(prompt.slice(0, move.mapped), unbound, named).text.length;
   };
   const editPrompt = (value: string, event?: Event) => {
     const caret = event?.target instanceof HTMLTextAreaElement ? event.target.selectionEnd : undefined;
     const pasted = ['insertFromPaste', 'insertFromDrop'].includes((event as InputEvent)?.inputType);
-    const pending = unboundAfterEdit(editorPrompt, editorPending, value, order.visible, caret, pasted ? 'paste' : 'typing');
-    const stored = order.forDraft(value, pending);
-    const roundTrip = stored.text === value ? value : order.forEditor(stored.text, stored.unbound).text;
-    setLiteral(roundTrip === value ? undefined : {text:value, projected:roundTrip, unbound:pending});
+    const names = namesAfterEdit(editorPrompt,editor.named,value,caret);
+    const pending = unboundAfterEdit(editorPrompt, editorPending, value, order.visible, caret, pasted ? 'paste' : 'typing', names);
+    const stored = order.forDraft(value, pending, names);
+    const roundTrip = stored.text === value ? value : order.forEditor(stored.text, stored.unbound, stored.named).text;
+    setLiteral(roundTrip === value ? undefined : {text:value, projected:roundTrip, unbound:pending, named:names});
+    setNamed(stored.named);
     setPrompt(stored.text);
     setUnbound(stored.unbound);
     if (event && smartAuto) matching.edited(event);
@@ -181,7 +187,7 @@ export default function GeneratorPanel({ skipInitialMatch, onWaitingForUpload, o
   const [ratio, setRatio] = useState(draft?.ratio || selected?.ratio || '16:9');
   const [resolution, setResolution] = useState(draft?.resolution || selected?.settings?.resolution || (selected?.kind === 'video' ? '720p' : '1K'));
   const [seconds, setSeconds] = useState(draft?.seconds ?? selected?.settings?.seconds ?? 5);
-  useEffect(() => { onDraft?.({ mjOptions, kind, prompt, model, ratio, resolution, seconds, count, videoMode, firstFrameId, lastFrameId, voice, referenceBindings: bindings, unboundReferences: unbound }); }, [kind, prompt, unbound, model, ratio, resolution, seconds, count, videoMode, firstFrameId, lastFrameId, voice, JSON.stringify(bindings), JSON.stringify(mjOptions)]);
+  useEffect(() => { onDraft?.({ mjOptions, kind, prompt, model, ratio, resolution, seconds, count, videoMode, firstFrameId, lastFrameId, voice, referenceBindings: bindings, unboundReferences: unbound, namedReferences: named }); }, [kind, prompt, unbound, model, ratio, resolution, seconds, count, videoMode, firstFrameId, lastFrameId, voice, JSON.stringify(bindings), named, JSON.stringify(mjOptions)]);
   const models = kind === 'image' ? images : kind === 'audio' ? audios : videos.filter(m => videoMode === 'edit' ? m.id === VIDEO_EDIT_MODEL : videoMode === 'multimodal' ? Boolean(m.routingLimits ? m.routingLimits.maxVideos || m.routingLimits.maxAudios : canvasVideoReferenceLimits(m.id)) : m.id !== VIDEO_EDIT_MODEL);
   const activeModel = models.find(m => m.id === model);
   const limits = useMemo(() => smartLimits(kind, videoMode, activeModel), [kind, videoMode, activeModel]);
@@ -206,9 +212,9 @@ export default function GeneratorPanel({ skipInitialMatch, onWaitingForUpload, o
     return {projectMedia,blockedTitles};
   }, [scanNames, canvasDocument?.id, canvasDocument?.nodes, targetId, accept]);
   const canvasPlan = useMemo(() => scanNames
-    ? matchAssets(prompt, current, projectMedia, limits, {mentionsOnly:true, unboundReferences:unbound,
+    ? matchAssets(prompt, current, projectMedia, limits, {mentionsOnly:true, unboundReferences:unbound, namedReferences:named,
         canvasId:canvasDocument?.id, manualStart:manualDraftStart}) : undefined,
-    [scanNames, prompt, current, projectMedia, limits, unbound, canvasDocument?.id, manualDraftStart]);
+    [scanNames, prompt, current, projectMedia, limits, unbound, named, canvasDocument?.id, manualDraftStart]);
   // Match newly available names even if the text did not change. Repainting,
   // moving a card or saving a draft does not constitute a new candidate.
   const ready = canvasPlan?.groups.length ? JSON.stringify(canvasPlan.groups.map(g => [g.kind,g.title,g.candidates[0].id])) : '';
@@ -277,14 +283,15 @@ export default function GeneratorPanel({ skipInitialMatch, onWaitingForUpload, o
   const referenceLimits = kind === 'video' && videoMode === 'multimodal' ? managedLimits ? { images: managedLimits.maxImages, videos: managedLimits.maxVideos, audios: managedLimits.maxAudios, wavOnly: false } : canvasVideoReferenceLimits(model) : undefined;
   const textRefs = useMemo(() => references.filter(n => n.kind === 'text' && n.text.trim()), [references]);
   const combined = [...textRefs.map(n => n.text), prompt.trim()].filter(Boolean).join('\n\n');
+  const promptOffset = combined.length - prompt.trimEnd().length;
   const pendingError = useMemo(() => unboundError(editorPrompt, editorPending, order.visible), [editorPrompt, editorPending, order.visible]);
   const mentionResult = useMemo(() => pendingError ? {prompt: combined, error: pendingError} : resolveReferenceMentions(combined, bindings, references,
-    {kind, videoMode, firstFrameId, lastFrameId}),
-    [pendingError, combined, bindings, references, kind, videoMode, firstFrameId, lastFrameId]);
+    {kind, videoMode, firstFrameId, lastFrameId, namedReferences:named?.map(ref=>({...ref,start:ref.start + promptOffset}))}),
+    [pendingError, combined, bindings, references, kind, videoMode, firstFrameId, lastFrameId, named, promptOffset]);
   // A connected text node can feed several generators. Only edit this draft.
   const referenceError = mentionResult.error;
-  const cleanedPrompt = useMemo(() => referenceError ? cleanInvalidMentions(prompt, bindings, references, unbound) : prompt,
-    [referenceError, prompt, bindings, references, unbound]);
+  const cleaned = useMemo(() => referenceError ? cleanInvalidReferences(prompt, bindings, references, unbound, named) : undefined,
+    [referenceError, prompt, bindings, references, unbound, named]);
   const invalidSource = useMemo(() => !pendingError && referenceError && textRefs.find(n => cleanInvalidMentions(n.text, bindings, references) !== n.text),
     [pendingError, referenceError, textRefs, bindings, references]);
   const hasPrompt = Boolean(combined);
@@ -318,7 +325,7 @@ export default function GeneratorPanel({ skipInitialMatch, onWaitingForUpload, o
     // A click may await the pending scan. Never submit an older cost, frame
     // selection, model or set of inputs if the user changes them meanwhile.
     return () => { submissionVersion.current++; };
-  }, [user?.id, selected?.id, references, prompt, unbound, model, kind, ratio, resolution, seconds, outputCount,
+  }, [user?.id, selected?.id, references, prompt, unbound, named, model, kind, ratio, resolution, seconds, outputCount,
     videoMode, firstFrameId, lastFrameId, voice, mjOptions, videoPrice, busy, importing, smartAuto]);
   const submit = async (button: HTMLButtonElement) => {
     if (referenceError || nameError) return;
@@ -333,7 +340,7 @@ export default function GeneratorPanel({ skipInitialMatch, onWaitingForUpload, o
     }
     onGenerate({ ...(isMj ? {mjOptions:hussMjOptions(mjOptions)} : {}),
       expectedCost: kind === 'video' ? videoPrice : undefined,
-      routingLimits: managedLimits, kind, prompt: mentionResult.prompt, inputPrompt: prompt, referenceBindings: bindings, model, ratio,
+      routingLimits: managedLimits, kind, prompt: mentionResult.prompt, inputPrompt: prompt, editorPrompt, namedReferences: named, referenceBindings: bindings, model, ratio,
       resolution: kind === 'image' && managedLimits?.resolutions.length === 1 ? managedLimits.resolutions[0] : resolution,
       seconds, count: outputCount, videoMode, firstFrameId, lastFrameId, voice });
   };
@@ -611,8 +618,9 @@ export default function GeneratorPanel({ skipInitialMatch, onWaitingForUpload, o
         {invalidSource && <>请检查文本节点「{invalidSource.title}」。
           {onLocateReference && <button type="button" onClick={() => onLocateReference(invalidSource.id)}>定位文本节点</button>}
         </>}
-        {cleanedPrompt !== prompt && <button type="button" disabled={busy} title="只删除当前提示词中已失效的素材标记"
-          onClick={() => { setPrompt(cleanedPrompt); setUnbound(undefined); setLiteral(undefined); }}>清理失效引用</button>}
+        {cleaned && (cleaned.prompt !== prompt || JSON.stringify(cleaned.namedReferences) !== JSON.stringify(named)) &&
+          <button type="button" disabled={busy} title="只删除当前提示词中已失效的素材标记"
+          onClick={() => { setPrompt(cleaned.prompt); setNamed(cleaned.namedReferences); setUnbound(undefined); setLiteral(undefined); }}>清理失效引用</button>}
       </p>}
       {missingRef && <p className="studio-inline-error">此模型需要参考图，请先选中或连接一张图片。</p>}
   </div>;
@@ -622,7 +630,7 @@ export default function GeneratorPanel({ skipInitialMatch, onWaitingForUpload, o
       <ReferencePrompt onLocateReference={onLocateReference} onHighlightReference={openReference ? undefined : highlightReference}
         onManualStart={setManualStart} remapManualStart={remapManualStart}
         onRepeatPaste={() => { if (smartAuto) matching.edited(); }}
-        onPreviewReference={onPreviewReference} value={editorPrompt} unbound={editorPending} onChange={editPrompt} references={references} bindings={order.visible} document={canvasDocument} projects={projects} target={selected} kind={kind}
+        onPreviewReference={onPreviewReference} value={editorPrompt} unbound={editorPending} namedReferences={editor.named} onChange={editPrompt} references={references} bindings={order.visible} document={canvasDocument} projects={projects} target={selected} kind={kind}
         smartAction={() => kind !== 'audio' && onSmartReferences && <SmartReference headless mentionsOnly compact prompt={prompt} unboundReferences={unbound} current={current} limits={limits}
           {...matching.props} draftKey={JSON.stringify([canvasDocument?.id, selected?.id, kind])}
           modelId={model}
@@ -632,11 +640,13 @@ export default function GeneratorPanel({ skipInitialMatch, onWaitingForUpload, o
             if (busy || importing) throw new Error('正在生成或导入素材，请完成后再引用。');
             if (!activeModel || activeModel.available === false) throw new Error('请先选择可用的生成模型。');
             const next = onSmartReferences({ mjOptions, kind, prompt, model, ratio, resolution, seconds, count, videoMode,
-              firstFrameId, lastFrameId, voice, referenceBindings: bindings, unboundReferences: unbound }, result, limits);
+              firstFrameId, lastFrameId, voice, referenceBindings: bindings, unboundReferences: unbound, namedReferences: named }, result, limits);
             manualMove.current = manualStart != null && manualDraftStart != null && result.mapOffset
               ? {before:editorPrompt, after:next.prompt, start:manualStart, mapped:result.mapOffset(manualDraftStart)} : undefined;
             setPrompt(next.prompt);
             setUnbound(next.unboundReferences);
+            setNamed(next.namedReferences);
+            setLiteral(undefined);
             setBindings(next.referenceBindings ?? {});
             setVideoMode(next.videoMode ?? 'reference');
             setFrames({ firstFrameId: next.firstFrameId ?? '', lastFrameId: next.lastFrameId ?? '' });
@@ -655,22 +665,23 @@ export default function GeneratorPanel({ skipInitialMatch, onWaitingForUpload, o
           if (source.kind === 'text' || (!thumbnail && !/^[@＠][^@＠\s，。、：；！？,;:!?()（）[\]【】"“”'‘’<>《》|]{0,60}$/.test(editorPrompt.slice(start, end)))) return { error: '提示词已变化，请重新选择引用位置。' };
           // A saved @Image12 can be @Image1 on screen. Convert selection offsets
           // too, so inserting a mention mid-sentence never clips adjacent text.
-          const from = order.forDraft(editorPrompt.slice(0, start), editorPending).text.length;
-          const to = prompt.length - order.forDraft(editorPrompt.slice(end), editorPending?.filter(p => p >= end).map(p => p - end)).text.length;
+          const from = order.forDraft(editorPrompt.slice(0, start), editorPending, editor.named).text.length;
+          const to = prompt.length - order.forDraft(editorPrompt.slice(end), editorPending?.filter(p => p >= end).map(p => p - end),
+            editor.named?.filter(n=>n.start>=end).map(n=>({...n,start:n.start-end}))).text.length;
           let updatedOrder = order;
           let result;
           if (references.some(n => n === source || (n.id === source.id && (!source.origin || source.origin.projectId === canvasDocument?.id)))) {
             const label = referenceLabel(bindings, source.id);
             if (!label) return {error: '参考素材已断开，请重新选择。'};
-            result = {...insertReference(prompt,from,to,label,unbound,source,thumbnail ? 'chinese' : undefined),bindings};
+            result = {...insertReference(prompt,from,to,label,unbound,named),bindings};
           } else {
             if (thumbnail) return {error: '参考素材已断开，请重新选择。'};
-            result = onMentionReference?.(source,{mjOptions,kind,prompt,model,ratio,resolution,seconds,count,videoMode,firstFrameId,lastFrameId,voice,referenceBindings:bindings,unboundReferences:unbound},from,to);
+            result = onMentionReference?.(source,{mjOptions,kind,prompt,model,ratio,resolution,seconds,count,videoMode,firstFrameId,lastFrameId,voice,referenceBindings:bindings,unboundReferences:unbound,namedReferences:named},from,to);
             if (!result || 'error' in result) return result;
             updatedOrder = editorReferenceOrder(result.bindings, [...references, result.picked], {kind,videoMode,firstFrameId,lastFrameId});
           }
-          setPrompt(result.prompt); setUnbound(result.unboundReferences); setBindings(result.bindings); setLiteral(undefined);
-          return updatedOrder.forEditor(result.prompt.slice(0, result.caret), result.unboundReferences).text.length;
+          setPrompt(result.prompt); setUnbound(result.unboundReferences); setNamed(result.namedReferences); setBindings(result.bindings); setLiteral(undefined);
+          return updatedOrder.forEditor(result.prompt.slice(0, result.caret), result.unboundReferences, result.namedReferences).text.length;
         }} placeholder={kind === 'image' ? '描述你想要生成的画面内容，输入 @ 引用素材…' : kind === 'audio' ? '输入希望朗读的文字…' : videoMode === 'edit' ? '描述想修改的部分，以及需要保留的主体与动作，输入 @ 引用素材…' : '描述你想要生成的画面内容，输入 @ 引用素材…'}/>
     <div className="studio-composer-tools">
       {!phone && typeSelect}

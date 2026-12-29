@@ -16,11 +16,14 @@ export const SECTION_COLORS: readonly { id: SectionColor; label: string; hex: st
 ];
 const SECTION_COLOR_IDS = new Set<string>(SECTION_COLORS.map(c => c.id));
 export type CanvasSection = Point & { id: string; title: string; width: number; height: number; color: SectionColor };
-export type CanvasVersion = { mjOptions?: HussMjOptions; id: string; src: string; prompt: string; model?: string; ratio?: string; resolution?: string; createdAt: number; requestId?: string; contentId?: number };
+/** Nodes and versions show the original editor text. Store the draft spelling
+ * separately only when stable binding slots differ from the visible numbers. */
+export type CanvasPromptDraft = Pick<GenerationDraft, 'referenceBindings' | 'namedReferences' | 'videoMode' | 'firstFrameId' | 'lastFrameId'> & { prompt?: string };
+export type CanvasVersion = { mjOptions?: HussMjOptions; id: string; src: string; prompt: string; promptDraft?: CanvasPromptDraft; model?: string; ratio?: string; resolution?: string; createdAt: number; requestId?: string; contentId?: number };
 export type CanvasNode = Point & {
   id: string; kind: NodeKind; title: string; text: string; width: number; height: number;
   src?: string; assetFolder?: string; group?: string; model?: string; ratio?: string;
-  generator?: boolean; versions?: CanvasVersion[];
+  generator?: boolean; versions?: CanvasVersion[]; promptDraft?: CanvasPromptDraft;
   /** Identifies drafts inserted by the same assistant response, never an upstream job. */
   storyboardId?: string;
   settings?: { resolution: string; seconds: number; mjOptions?: HussMjOptions };
@@ -31,7 +34,25 @@ export type Edge = { id: string; from: string; to: string };
 export type GenerationDraft = { mjOptions?: HussMjOptions; kind: 'image' | 'video' | 'audio'; prompt: string; model: string; ratio: string; resolution: string; seconds: number; count?: number; videoMode?: 'text' | 'reference' | 'frames' | 'edit' | 'multimodal'; firstFrameId?: string; lastFrameId?: string; voice?: string; referenceBindings?: Record<string, string>;
   /** UTF-16 offsets of unbound markers in the stored prompt, independent of media order. */
   unboundReferences?: number[];
+  /** Exact project names as written. Each occurrence refers to stable draft slots. */
+  namedReferences?: NamedReference[];
 };
+export type NamedReference = { start: number; text: string; labels: string[] };
+
+export function parseNamedReferences(prompt: string, value: unknown): NamedReference[] | undefined {
+  if (!Array.isArray(value)) return;
+  const names: NamedReference[] = [];
+  let end = 0;
+  for (const item of value) {
+    if (!item || !Number.isSafeInteger(item.start) || item.start < end || typeof item.text !== 'string' ||
+        item.text.length > 128 || !/^[@＠][^@＠\r\n]+$/u.test(item.text) || !prompt.startsWith(item.text, item.start) ||
+        !Array.isArray(item.labels) || !item.labels.length || item.labels.length > 3 ||
+        !item.labels.every((label: unknown) => typeof label === 'string' && /^(图片|视频|音频)[1-9]\d{0,4}$/.test(label))) continue;
+    names.push({start: item.start, text: item.text, labels: [...new Set<string>(item.labels)]});
+    end = item.start + item.text.length;
+  }
+  return names.length ? names : undefined;
+}
 export type CanvasDocument = { assetFolders?: string[]; id: string; title: string; nodes: CanvasNode[]; edges: Edge[]; sections?: CanvasSection[]; view: View; updatedAt: number; drafts?: Record<string, GenerationDraft> };
 export type Workspace = { version: 2; activeId: string; projects: CanvasDocument[]; cloudRevision?: number; cloudPending?: boolean };
 export type Snapshot = Pick<CanvasDocument, 'nodes' | 'edges'> & { sections?: CanvasSection[] };
@@ -116,9 +137,26 @@ export function canConnect(edges: Edge[], from: string, to: string): boolean {
 export function duplicateSelection(doc: Snapshot, ids: string[]): { snapshot: Snapshot; ids: string[] } {
   const mapping = new Map(ids.map(id => [id, uid()]));
   const groups = new Map<string, string>();
+  // History keeps every slot, even when copying only the output. Give omitted
+  // sources fresh, disconnected IDs so new links cannot inherit their slots.
+  const omitted = new Map<string, string>();
+  const remap = (id: string) => {
+    if (!id || mapping.has(id)) return mapping.get(id) ?? id;
+    if (!omitted.has(id)) omitted.set(id, uid());
+    return omitted.get(id)!;
+  };
+  const copyDraft = (draft?: CanvasPromptDraft): CanvasPromptDraft | undefined => draft && ({
+    ...draft,
+    referenceBindings: draft.referenceBindings && Object.fromEntries(Object.entries(draft.referenceBindings)
+      .map(([label, source]) => [label, remap(source)])),
+    firstFrameId: draft.firstFrameId && remap(draft.firstFrameId),
+    lastFrameId: draft.lastFrameId && remap(draft.lastFrameId),
+  });
   const copies = doc.nodes.filter(n => mapping.has(n.id)).map(n => {
     if (n.group && !groups.has(n.group)) groups.set(n.group, uid());
     return { ...n, id: mapping.get(n.id)!, title: `${n.title} 副本`, x: n.x + 40, y: n.y + 40,
+      promptDraft: copyDraft(n.promptDraft),
+      versions: n.versions?.map(v => v.promptDraft ? { ...v, promptDraft: copyDraft(v.promptDraft) } : v),
       group: n.group ? groups.get(n.group) : undefined, job: n.job?.status === 'running' ? undefined : n.job };
   });
   const edges = doc.edges.filter(e => mapping.has(e.from) && mapping.has(e.to)).map(e => ({ id: uid(), from: mapping.get(e.from)!, to: mapping.get(e.to)! }));
@@ -145,6 +183,28 @@ export function storedHussMjOptions(value: unknown): HussMjOptions | undefined {
   const fields = value as Record<string, unknown>;
   return Object.fromEntries(hussMjFields.filter(k => ['string','number','boolean'].includes(typeof fields[k])).map(k => [k,fields[k]])) as HussMjOptions;
 }
+function parseReferenceBindings(value: unknown) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+  return Object.fromEntries(Object.entries(value)
+    .filter(([label, id]) => /^(图片|视频|音频)[1-9][0-9]{0,4}$/.test(label) && typeof id === 'string' && id)
+    .slice(0, 1000).map(([label, id]) => [label, (id as string).slice(0, 160)]));
+}
+
+function parsePromptDraft(editorPrompt: unknown, value: unknown): CanvasPromptDraft | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+  const draft = value as Record<string, unknown>;
+  const prompt = typeof draft.prompt === 'string' && draft.prompt !== editorPrompt ? draft.prompt : undefined;
+  const mode = draft.videoMode;
+  return {
+    prompt,
+    referenceBindings: parseReferenceBindings(draft.referenceBindings),
+    namedReferences: parseNamedReferences(prompt ?? (typeof editorPrompt === 'string' ? editorPrompt : ''), draft.namedReferences),
+    videoMode: mode === 'text' || mode === 'reference' || mode === 'frames' || mode === 'edit' || mode === 'multimodal' ? mode : undefined,
+    firstFrameId: typeof draft.firstFrameId === 'string' ? draft.firstFrameId.slice(0, 160) : undefined,
+    lastFrameId: typeof draft.lastFrameId === 'string' ? draft.lastFrameId.slice(0, 160) : undefined,
+  };
+}
+
 // Validate backups before they can enter the editor. Legacy drafts keep their positions and images.
 export function parseDocument(raw: any): CanvasDocument {
   if (!raw || typeof raw !== 'object') throw new Error('画布文件格式不正确');
@@ -162,10 +222,14 @@ export function parseDocument(raw: any): CanvasDocument {
       height: finite(n.height) ? clamp(n.height, 160, 1000) : kind === 'text' ? 228 : 270,
       title: typeof n.title === 'string' ? n.title.slice(0, 120) : kind === 'text' ? '灵感笔记' : '图片素材',
       text: typeof n.text === 'string' ? n.text : '', src,
+      promptDraft: parsePromptDraft(n.text, n.promptDraft),
       assetFolder: typeof n.assetFolder === 'string' && n.assetFolder.trim() ? n.assetFolder.trim().slice(0,40) : undefined,
       generator: n.generator === true || undefined,
       storyboardId: typeof n.storyboardId === 'string' && /^[\w-]{1,80}$/.test(n.storyboardId) ? n.storyboardId : undefined,
-      versions: Array.isArray(n.versions) ? n.versions.slice(-100).filter((v: any) => v && typeof v.id === 'string' && safeMedia(v.src)).map((v: any) => ({ mjOptions:storedHussMjOptions(v.mjOptions), id: v.id, src: v.src, prompt: typeof v.prompt === 'string' ? v.prompt : '', model: typeof v.model === 'string' ? normalizeHmStudioPublicModelId(normalizeMjModelId(v.model)) : undefined, ratio: typeof v.ratio === 'string' ? v.ratio : undefined, resolution: typeof v.resolution === 'string' ? v.resolution : undefined, createdAt: Number.isSafeInteger(v.createdAt) ? v.createdAt : 0, requestId: typeof v.requestId === 'string' ? v.requestId : undefined, contentId: Number.isSafeInteger(v.contentId) ? v.contentId : undefined })) : undefined,
+      versions: Array.isArray(n.versions) ? n.versions.slice(-100).filter((v: any) => v && typeof v.id === 'string' && safeMedia(v.src)).map((v: any) => ({
+        mjOptions:storedHussMjOptions(v.mjOptions), id: v.id, src: v.src, prompt: typeof v.prompt === 'string' ? v.prompt : '',
+        promptDraft: parsePromptDraft(v.prompt, v.promptDraft),
+        model: typeof v.model === 'string' ? normalizeHmStudioPublicModelId(normalizeMjModelId(v.model)) : undefined, ratio: typeof v.ratio === 'string' ? v.ratio : undefined, resolution: typeof v.resolution === 'string' ? v.resolution : undefined, createdAt: Number.isSafeInteger(v.createdAt) ? v.createdAt : 0, requestId: typeof v.requestId === 'string' ? v.requestId : undefined, contentId: Number.isSafeInteger(v.contentId) ? v.contentId : undefined })) : undefined,
       group: typeof n.group === 'string' ? n.group : undefined, model: typeof n.model === 'string' ? normalizeHmStudioPublicModelId(normalizeMjModelId(n.model)) : undefined,
       ratio: typeof n.ratio === 'string' ? n.ratio : undefined,
       settings: n.settings && typeof n.settings.resolution === 'string' && finite(n.settings.seconds) ? { resolution: n.settings.resolution.slice(0, 20), seconds: n.settings.seconds, mjOptions:storedHussMjOptions(n.settings.mjOptions) } : undefined,
@@ -209,7 +273,9 @@ export function parseDocument(raw: any): CanvasDocument {
   for (const [key, value] of Object.entries(raw.drafts && typeof raw.drafts === 'object' ? raw.drafts : {}).slice(0, 1001)) {
     const d = value as any;
     if (d && ['image', 'video', 'audio'].includes(d.kind) && ['prompt', 'model', 'ratio', 'resolution'].every(k => typeof d[k] === 'string') && finite(d.seconds)) {
-      drafts[key.slice(0, 160)] = { mjOptions:storedHussMjOptions(d.mjOptions), kind: d.kind, prompt: d.prompt, model: normalizeHmStudioPublicModelId(normalizeMjModelId(d.model.slice(0, 200))), ratio: d.ratio.slice(0, 20), resolution: d.resolution.slice(0, 20), seconds: d.seconds, count: [1, 2, 4].includes(d.count) ? d.count : 1, videoMode: ['text', 'reference', 'frames', 'edit', 'multimodal'].includes(d.videoMode) ? d.videoMode : 'reference', firstFrameId: typeof d.firstFrameId === 'string' ? d.firstFrameId : '', lastFrameId: typeof d.lastFrameId === 'string' ? d.lastFrameId : '', voice: typeof d.voice === 'string' ? d.voice.slice(0, 40) : 'Zephyr', referenceBindings: d.referenceBindings && typeof d.referenceBindings === 'object' ? Object.fromEntries(Object.entries(d.referenceBindings).filter(([label, id]) => /^(图片|视频|音频)[1-9][0-9]{0,4}$/.test(label) && typeof id === 'string').slice(0, 1000).map(([label, id]) => [label, (id as string).slice(0, 160)])) : undefined };
+      drafts[key.slice(0, 160)] = { mjOptions:storedHussMjOptions(d.mjOptions), kind: d.kind, prompt: d.prompt, model: normalizeHmStudioPublicModelId(normalizeMjModelId(d.model.slice(0, 200))), ratio: d.ratio.slice(0, 20), resolution: d.resolution.slice(0, 20), seconds: d.seconds, count: [1, 2, 4].includes(d.count) ? d.count : 1, videoMode: ['text', 'reference', 'frames', 'edit', 'multimodal'].includes(d.videoMode) ? d.videoMode : 'reference', firstFrameId: typeof d.firstFrameId === 'string' ? d.firstFrameId : '', lastFrameId: typeof d.lastFrameId === 'string' ? d.lastFrameId : '', voice: typeof d.voice === 'string' ? d.voice.slice(0, 40) : 'Zephyr', referenceBindings: parseReferenceBindings(d.referenceBindings) };
+      const names = parseNamedReferences(d.prompt, d.namedReferences);
+      if (names) drafts[key.slice(0, 160)].namedReferences = names;
       if (Array.isArray(d.unboundReferences)) {
         const offsets = d.unboundReferences.filter((n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 && n < d.prompt.length);
         if (offsets.length) drafts[key.slice(0, 160)].unboundReferences = [...new Set<number>(offsets)].sort((a,b) => a - b);

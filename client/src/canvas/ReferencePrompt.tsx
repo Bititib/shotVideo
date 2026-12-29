@@ -1,8 +1,8 @@
 import { ImageThumbnail, VideoPoster } from '../components/MediaPreview';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { canvasVideoSource, type CanvasDocument, type CanvasNode } from './model';
-import { cyclicReferenceIds, insertionMarker, referenceKinds, referenceLabel, type ReferenceBindings } from './referenceMentions';
+import { canvasVideoSource, type CanvasDocument, type CanvasNode, type NamedReference } from './model';
+import { canvasMentions, cyclicReferenceIds, insertionMarker, referenceKinds, referenceLabel, type ReferenceBindings } from './referenceMentions';
 import { connectionError } from './videoInputs';
 import { promptEditKind } from '../hooks/useDraftMatching';
 import { mediaInsertionRange } from '../hooks/useMediaInsertion';
@@ -13,6 +13,7 @@ import { AudioLines, Crosshair, Eye, Maximize2, Pencil, Video, X } from 'lucide-
 type Props = {
   value: string; onChange: (value: string, event?: Event) => void; placeholder: string;
   references: CanvasNode[]; bindings: ReferenceBindings; document?: CanvasDocument; unbound?: number[];
+  namedReferences?: NamedReference[];
   projects?: CanvasDocument[]; target?: CanvasNode; kind: 'image' | 'video' | 'audio';
   onPick: (node: CanvasNode, start: number, end: number, origin?: 'thumbnail') => number | {error: string} | undefined;
   toolbar?: ReactNode;
@@ -38,9 +39,9 @@ function referenceArt(node: CanvasNode) {
 
 /** Never replace the real textarea value. The mirror follows the same text runs
  * and only the decoration above a valid binding is interactive. */
-function promptMentions(value: string, bindings: ReferenceBindings, available: Map<string, CanvasNode>, unbound?: number[]) {
+function promptMentions(value: string, bindings: ReferenceBindings, available: Map<string, CanvasNode>, unbound?: number[], named?: NamedReference[]) {
   if (!available.size || !/[@＠]/.test(value)) return null;
-  const mentions = parseMediaReferences(value, 'canvas').filter(ref => ref.syntax === 'mention' || ref.syntax === 'canvas');
+  const mentions = canvasMentions(value,named);
   if (!mentions.length) return null;
   const parts: ReactNode[] = [];
   const pending = new Set(unbound);
@@ -55,7 +56,7 @@ function promptMentions(value: string, bindings: ReferenceBindings, available: M
     // sentence, even if the connected voice or portrait has the same name.
     parts.push(value.slice(cursor, start));
     parts.push(<span key={start} className="studio-prompt-mention" data-reference={label} data-node={id} data-kind={kind} data-start={start}>
-      {text}<span className="studio-chip-bounds"><span className="studio-chip-mask"><span className="studio-prompt-chip" data-token={'@' + referenceKinds[kind] + index}>
+      {text}<span className="studio-chip-bounds"><span className="studio-chip-mask"><span className="studio-prompt-chip" data-token={text}>
         {referenceArt(node)}
       </span></span></span>
     </span>);
@@ -91,8 +92,8 @@ export default function ReferencePrompt(props: Props) {
     .filter(node => node.kind !== 'text' && node.src && node.job?.status !== 'running')
     .map(node => [node.id, node])), [props.references]);
   const marks = useMemo(() => props.kind === 'audio' ? null :
-    promptMentions(props.value, props.bindings, available, props.unbound),
-    [props.kind, props.value, props.bindings, available, props.unbound]);
+    promptMentions(props.value, props.bindings, available, props.unbound, props.namedReferences),
+    [props.kind, props.value, props.bindings, available, props.unbound, props.namedReferences]);
   const composing = useRef(false);
   // Some browser/IME pairs dispatch key 229 around compositionend without
   // isComposing. Leave those keystrokes to the native candidate window.
@@ -282,6 +283,7 @@ export default function ReferencePrompt(props: Props) {
     const match = /[@＠]([^@＠\s，。、：；！？,;:!?()（）[\]【】"“”'‘’<>《》|]{0,60})$/.exec(value.slice(Math.max(0, caret - 61), caret));
     if (!match || props.kind === 'audio') {setQuery(null); return;}
     const start = caret - match[0].length;
+    if (props.namedReferences?.some(name => name.start === start && value.startsWith(name.text,start))) {setQuery(null); return;}
     // A pasted or completed @Image2 followed by Chinese prose is a bound
     // marker, not a still-open picker query consuming the rest of the line.
     const marker = parseMediaReferences(match[0], 'canvas')[0];
@@ -355,7 +357,7 @@ export default function ReferencePrompt(props: Props) {
     const area = input.current;
     if (!area || area.value !== props.value || composing.current || node.kind === 'text' || !available.has(node.id)) return;
     dismissPeek();
-    const {start, end} = mediaInsertionRange(area, node.kind, props.unbound, 'canvas');
+    const {start, end} = mediaInsertionRange(area, node.kind, props.unbound, 'canvas', marks?.mentions);
     finishPick(props.onPick(node, start, end, 'thumbnail'));
   };
   const smartControl = props.smartAction?.();

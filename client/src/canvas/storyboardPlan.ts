@@ -55,7 +55,8 @@ export function storyboardContext(doc: CanvasDocument, selected: string[]): Stor
   const text = [...notes, draft?.prompt ?? active?.text].filter(Boolean).join('\n\n');
   // Frame roles were sorted above, so number them explicitly rather than losing
   // their identity in the descriptive frame-mode output used for video submission.
-  const resolved = resolveReferenceMentions(text, bindings, media, {kind: 'video', videoMode: 'multimodal'});
+  const resolved = resolveReferenceMentions(text, bindings, media, {kind: 'video', videoMode: 'multimodal',
+    namedReferences: draft?.namedReferences?.map(ref=>({...ref,start:ref.start + text.length - draft.prompt.length}))});
   if (resolved.error) throw new Error('当前镜头的' + resolved.error);
   const current = selected.length ? {
     title: active?.title ?? '所选素材',

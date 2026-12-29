@@ -33,7 +33,7 @@ describe('canvas smart reference planning', () => {
     const local = {...doc,edges:refs.map(node=>({id:'edge-'+node.id,from:node.id,to:target.id}))};
     const d = {...draft, prompt:'春天 @春天。', firstFrameId:first.id, lastFrameId:''};
     const planned = planSmartReferences(local,target,refs,d,match(local,d),limits,at);
-    expect(planned.draft).toMatchObject({firstFrameId:first.id,lastFrameId:'',prompt:'春天 @Image2。'});
+    expect(planned.draft).toMatchObject({firstFrameId:first.id,lastFrameId:'',prompt:d.prompt,namedReferences:[{labels:['图片2']}]});
     expect(planned.next.edges).toBe(local.edges);
     const unused = {...d,prompt:'冬天 @冬天。'};
     expect(()=>planSmartReferences(local,target,refs,unused,match(local,unused),limits,at)).toThrow('首帧或尾帧');
@@ -80,7 +80,8 @@ describe('canvas smart reference planning', () => {
     const repeat = prepareSelection(nextPlan,[nextPlan.groups[0].candidates[0]]);
     const repeated = planSmartReferences(planned.next,target,[copy],d,repeat,limits,at);
     expect(repeated.next.edges).toEqual(planned.next.edges);
-    expect(repeated.draft.prompt).toBe('春天 @Image1。');
+    expect(repeated.draft.prompt).toBe(d.prompt);
+    expect(repeated.draft.namedReferences).toEqual([{start:3,text:'@春天',labels:['图片1']}]);
   });
   it('reuses the exact unedited local import after cloud sync changes its URL, never a changed copy', () => {
     const asset = {...first,id:'local-image',src:'data:image/png;base64,AA=='};
@@ -121,10 +122,10 @@ describe('canvas smart reference planning', () => {
     const m = matchAssets(d.prompt,current,projectAssets([],local,target.id),limits);
     const selection = prepareSelection(m,m.groups.map(g => g.candidates[0]));
     const result = planSmartReferences(local,target,refs,d,selection,limits,at);
-    expect(result.draft.prompt).toBe('冬天 @Image2 雪景');
+    expect(result.draft.prompt).toBe(d.prompt);
     expect(result.next.edges).toEqual(local.edges);
     const replaced = {...copy,src:'/changed.png'};
-    expect(resolveReferenceMentions(result.draft.prompt, result.draft.referenceBindings!, [replaced,first], d))
+    expect(resolveReferenceMentions(result.draft.prompt, result.draft.referenceBindings!, [replaced,first], result.draft))
       .toEqual({prompt:'冬天 @Image1 雪景',error:''});
   });
   it.each([false,true])('connects the named local node even when its URL is shared with another node, linked=%s', linked => {
@@ -138,7 +139,8 @@ describe('canvas smart reference planning', () => {
     expect(selected.additions.map(asset=>asset.id)).toEqual([copy.id]);
     const planned = planSmartReferences(local,target,refs,d,selected,limits,at);
     expect(planned.next.edges.map(edge=>edge.from)).toEqual(linked ? [first.id,copy.id] : [copy.id]);
-    expect(planned.draft.prompt).toBe(linked ? '冬天 @Image2。' : '冬天 @Image1。');
+    expect(planned.draft.prompt).toBe(d.prompt);
+    expect(planned.draft.namedReferences?.[0].labels).toEqual([linked ? '图片2' : '图片1']);
     expect(planned.draft.referenceBindings?.[linked ? '图片2' : '图片1']).toBe(copy.id);
   });
   it('rejects even an explicit foreign candidate in the automatic planner without mutating the graph', () => {
@@ -163,7 +165,7 @@ describe('canvas smart reference planning', () => {
     expect(planned.draft.referenceBindings).toEqual({图片2:first.id});
     expect(planned.next.edges.map(e=>e.from)).toEqual([text.id,first.id]);
     expect(resolveReferenceMentions(text.text,planned.draft.referenceBindings!,[text,first],d).error).toContain(token);
-    expect(resolveReferenceMentions(planned.draft.prompt,planned.draft.referenceBindings!,[text,first],d))
+    expect(resolveReferenceMentions(planned.draft.prompt,planned.draft.referenceBindings!,[text,first],planned.draft))
       .toEqual({prompt:'春天 @Image1。',error:''});
     expect(local.edges).toHaveLength(1);
     expect(text.text).toBe('继续使用 '+token+' 的人物');
@@ -183,8 +185,10 @@ describe('canvas smart reference planning', () => {
       { from: actor.id, to: target.id },
       { from: scene.id, to: target.id },
     ]);
-    // Explicit @names are replaced in place.
-    expect(planned.draft.prompt).toBe('人物：@Image1、场景：@Image2。');
+    // Keep the exact name in the editable draft. Only the request uses ordinals.
+    expect(planned.draft.prompt).toBe(d.prompt);
+    expect(resolveReferenceMentions(d.prompt, planned.draft.referenceBindings!, [actor,scene], planned.draft).prompt)
+      .toBe('人物：@Image1、场景：@Image2。');
     expect(planned.draft.referenceBindings).toEqual({ 图片1:actor.id, 图片2:scene.id });
   });
   it('only links the marked occurrence, even next to plain text and existing numbered references', () => {

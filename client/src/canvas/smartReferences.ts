@@ -2,7 +2,7 @@ import { matchAssets, prepareSelection, projectAssets, resolveSilentChoices, sel
 import { canvasVideoReferenceLimits } from '../../../shared/canvasVideoReferences';
 import { imageReferenceLimit } from '../api/imageGen';
 import { newNode, uid, possibleWav, type CanvasDocument, type CanvasNode, type GenerationDraft, type Point } from './model';
-import { bindAdditionalReferences, bindReferences, cyclicReferenceIds, draftMarker, referenceLabel, type ReferenceBindings } from './referenceMentions';
+import { bindAdditionalReferences, bindReferences, cyclicReferenceIds, referenceKinds, referenceLabel, type ReferenceBindings } from './referenceMentions';
 import { connectionError, frameReferences, frameSelection } from './videoInputs';
 import type { CanvasModel } from './useCanvasModels';
 
@@ -65,7 +65,7 @@ export function matchClosedDraftUpload(doc: CanvasDocument, target: CanvasNode, 
   const accept = candidateFilter(doc.id, doc.edges, target.id, limits.wavOnly);
   const assets = projectAssets([], doc, target.id).filter(accept);
   const plan = matchAssets(draft.prompt, current, assets, limits, {
-    canvasId:doc.id, mentionsOnly:true, unboundReferences:draft.unboundReferences,
+    canvasId:doc.id, mentionsOnly:true, unboundReferences:draft.unboundReferences, namedReferences:draft.namedReferences,
   });
   plan.groups = plan.groups.filter(group => group.candidates.length === 1 && uploaded.has(group.candidates[0].id));
   if (!plan.groups.length) return;
@@ -133,6 +133,7 @@ export function planSmartReferences(doc: CanvasDocument, selected: CanvasNode | 
   const bindings = bindAdditionalReferences(draft.referenceBindings, priorInputs, nodes);
   if (Object.keys(bindings).length > 1000) throw new Error('此节点引用编号已满，请新建节点。');
   let unboundReferences = draft.unboundReferences;
+  const names = new Map(draft.namedReferences?.map(ref => [ref.start, ref]));
   const prompt = result.render(asset => {
     const id = localIds.get(asset.id);
     if (id && unused.has(id)) throw new Error('请先将「' + asset.title + '」设为首帧或尾帧。');
@@ -142,8 +143,13 @@ export function planSmartReferences(doc: CanvasDocument, selected: CanvasNode | 
   }, (map, replaced) => {
     const remaining = draft.unboundReferences?.filter(offset => !replaced.has(offset)).map(map);
     unboundReferences = remaining?.length ? remaining : undefined;
-  }, draftMarker);
-  const nextDraft = { ...draft, prompt, unboundReferences, referenceBindings: bindings };
+  }, (asset, label, start, text) => {
+    const slot = label.replace(/^\D+/, referenceKinds[asset.kind]);
+    const labels = names.get(start)?.labels ?? [];
+    if (!labels.includes(slot)) names.set(start, {start, text, labels:[...labels, slot]});
+  });
+  const namedReferences = names.size ? [...names.values()].sort((a,b) => a.start - b.start) : undefined;
+  const nextDraft = { ...draft, prompt, unboundReferences, namedReferences, referenceBindings: bindings };
   if (draft.kind === 'video') {
     if (frames) {
       nextDraft.firstFrameId = frames.firstFrameId || images.find(n => n.id !== frames.lastFrameId)?.id;

@@ -50,7 +50,7 @@ import ImageTools from './ImageTools';
 import { VIDEO_EDIT_MODEL, videoInputError, readVideoDuration, frameReferences } from './videoInputs';
 import { canvasVideoReferenceLimits } from '../../../shared/canvasVideoReferences';
 import type { GenerateOptions } from './GeneratorPanel';
-import { canvasImageParameters, applyGenerationEvent, applyPendingGeneration, referenceDataUrl, streamGeneration } from './generation';
+import { canvasImageParameters, canvasVersion, applyGenerationEvent, applyPendingGeneration, referenceDataUrl, streamGeneration } from './generation';
 import { bounds, canConnect, canvasMediaPath, canvasVideoSource as playable, checkpoint, clamp, duplicateSelection, fitView, intersects, newDocument, newNode, newSection, nodesInSection, parseDocument, safeMedia, screenToWorld, SECTION_COLORS, stepHistory, templateNodes, uid, zoomAround } from './model';
 import type { CanvasDocument, CanvasNode, CanvasSection, CanvasVersion, GenerationDraft, History, NodeKind, Point, Snapshot } from './model';
 import { formatBeijingTime } from '../../../shared/time';
@@ -64,6 +64,14 @@ type Gesture = { kind: 'pan' | 'move' | 'box' | 'resize' | 'section-draw' | 'sec
 const isEditing = (target: EventTarget | null) => target instanceof Element && Boolean(target.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="textbox"]'));
 const CLIPBOARD_TYPE = 'application/x-lingxu-canvas-selection';
 const EDGE_HINT = '已选中连线，按 Delete 或 Backspace 断开。';
+function restorePrompt(version: CanvasVersion) {
+  return {
+    ...version.promptDraft,
+    prompt: version.promptDraft?.prompt ?? version.prompt,
+    namedReferences: version.promptDraft?.namedReferences,
+    unboundReferences: undefined,
+  };
+}
 const LARGE_BOARD_SIZE = 60;
 type LinkPort = { id: string; side: 'in' | 'out'; sourceIds?: ReadonlySet<string>; selectionOnly?: false };
 // A selection handle never falls back to connecting just one member.
@@ -377,15 +385,32 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
     const entry = record();
     update(applyDetachments(entry, transform(docRef.current)));
   };
+  const restoreVersion = (node: CanvasNode, version: CanvasVersion) => {
+    const resolution = version.resolution || '1K', seconds = node.settings?.seconds || 5;
+    commit(current => ({
+      ...current,
+      nodes: current.nodes.map(item => item.id === node.id ? {
+        ...item, src: version.src, text: version.prompt, promptDraft: version.promptDraft,
+        model: version.model, ratio: version.ratio, settings: { resolution, seconds, mjOptions: version.mjOptions },
+        job: { status: 'done', contentId: version.contentId, message: '已恢复历史版本' },
+      } : item),
+      drafts: { ...current.drafts, [node.id]: {
+        kind: node.kind === 'text' ? 'image' : node.kind, ...restorePrompt(version),
+        model: version.model || '', ratio: version.ratio || '16:9', resolution, seconds, mjOptions: version.mjOptions,
+      } },
+    }));
+    setNodeHistory(null);
+    setPanel(false);
+  };
   const selectImageVersion = (nodeId: string, version: CanvasVersion) => {
     const node = docRef.current.nodes.find(item => item.id === nodeId);
     if (!node || node.job?.status === 'running' || node.src === version.src) return;
     commit(current => ({ ...current, nodes: current.nodes.map(item => item.id === nodeId ? {
-      ...item, src: version.src, text: version.prompt, model: version.model || item.model, ratio: version.ratio || item.ratio,
+      ...item, src: version.src, text: version.prompt, promptDraft: version.promptDraft, model: version.model || item.model, ratio: version.ratio || item.ratio,
       settings: { resolution: version.resolution || item.settings?.resolution || '1K', seconds: item.settings?.seconds || 5, mjOptions: version.mjOptions || item.settings?.mjOptions },
       job: { ...item.job, status: 'done', contentId: version.contentId ?? item.job?.contentId, message: '已设为当前版本' },
     } : item), drafts: { ...current.drafts, [nodeId]: {
-      ...current.drafts?.[nodeId], kind: 'image', prompt: version.prompt, unboundReferences: undefined, model: version.model || node.model || '',
+      ...current.drafts?.[nodeId], kind: 'image', ...restorePrompt(version), model: version.model || node.model || '',
       ratio: version.ratio || node.ratio || '1:1', resolution: version.resolution || node.settings?.resolution || '1K',
       seconds: node.settings?.seconds || 5, count: 4, mjOptions: version.mjOptions || node.settings?.mjOptions,
     } } }));
@@ -442,6 +467,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
           if (latest.prompt === after.prompt) {
             draft.prompt = before?.prompt ?? latestNodes.get(id)?.text ?? latest.prompt;
             draft.unboundReferences = before?.unboundReferences;
+            draft.namedReferences = before?.namedReferences;
           }
           if (before?.videoMode === 'frames' && latest.firstFrameId === after.firstFrameId && latest.lastFrameId === after.lastFrameId) {
             draft.firstFrameId = before.firstFrameId;
@@ -1090,7 +1116,7 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
     const attached: CanvasNode[] = [];
     if (intent.mode === 'fill') {
       const source=eligible[0];if(source.kind !== target.kind){setNotice('请选择与当前节点相同类型的素材');return;}
-      const versions=[...(target.versions || [])];if(target.src && !versions.some(v=>v.src === target.src))versions.push({id:uid(),src:target.src,prompt:target.text,createdAt:Date.now(),model:target.model});
+      const versions=[...(target.versions || [])];if(target.src && !versions.some(v=>v.src === target.src))versions.push(canvasVersion(target, target.src));
       commit(d=>({...d,nodes:d.nodes.map(n=>n.id === target.id ? {...n,src:source.src,text:source.kind === 'text' ? source.text : n.text,origin:source.origin,versions,job:undefined} : n)}));
     } else {
       const next = { ...current, nodes: [...current.nodes], edges: [...current.edges] };
@@ -1780,14 +1806,22 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
     if (imageRefs.length > imageLimit) { setNotice(`当前模式最多使用 ${imageLimit} 张参考图片，请移除多余连线。`); return; }
     if (options.kind === 'video' && options.videoMode === 'frames' && !(options.routingLimits ? options.routingLimits.firstFrame : /^(veo|wan3\.0)/i.test(options.model))) { setNotice('请选择支持首尾帧的模型。'); return; }
     const versions = [...(target.versions || [])];
-    if (target.src && !versions.some(v => v.src === target.src)) versions.push({ id: uid(), src: target.src, prompt: target.text, model: target.model, ratio: target.ratio, resolution:target.settings?.resolution, mjOptions:target.settings?.mjOptions, createdAt: Date.now() });
-    const result: CanvasNode = { ...target, versions, src: undefined, generator: true, text: options.prompt, model: options.model, ratio: options.ratio, settings: { resolution: options.resolution, seconds: options.seconds, mjOptions:options.model === HUSS_MJ_MODEL ? options.mjOptions : undefined },
+    if (target.src && !versions.some(v => v.src === target.src)) versions.push(canvasVersion(target, target.src));
+    // The request includes connected text and transport numbering. Keep both
+    // out of history so restoring a version never prepends the text twice.
+    const { inputPrompt = options.prompt, editorPrompt = inputPrompt, expectedCost, routingLimits, ...draft } = options;
+    const promptDraft = {
+      prompt: inputPrompt === editorPrompt ? undefined : inputPrompt,
+      referenceBindings: draft.referenceBindings, namedReferences: draft.namedReferences,
+      videoMode: draft.videoMode, firstFrameId: draft.firstFrameId, lastFrameId: draft.lastFrameId,
+    };
+    const result: CanvasNode = { ...target, versions, src: undefined, generator: true, text: editorPrompt, promptDraft, model: options.model, ratio: options.ratio, settings: { resolution: options.resolution, seconds: options.seconds, mjOptions:options.model === HUSS_MJ_MODEL ? options.mjOptions : undefined },
       title: source?.id === target.id ? target.title : options.kind === 'image' ? 'AI 图像' : options.kind === 'audio' ? 'AI 配音' : 'AI 视频', job: { status: 'running', requestId: options.kind === 'audio' ? undefined : uid(), expectedCount: options.kind === 'image' ? options.count || 1 : 1, message: '正在准备参考素材…' } };
     const exists = docRef.current.nodes.some(n => n.id === result.id);
     // Switching generation types creates a new output. Keep the exact sources
     // and order used by this request rather than linking the old generator.
     const sources = usesIncoming ? capturedRefs : selection;
-    commit(d => ({ ...d, drafts: { ...d.drafts, [result.id]: { ...options, prompt: options.inputPrompt ?? options.prompt } }, nodes: exists ? d.nodes.map(n => n.id === result.id ? result : n) : [...d.nodes, result],
+    commit(d => ({ ...d, drafts: { ...d.drafts, [result.id]: { ...draft, prompt: inputPrompt } }, nodes: exists ? d.nodes.map(n => n.id === result.id ? result : n) : [...d.nodes, result],
       edges: exists ? d.edges : [...d.edges, ...sources.filter(n => n.id !== result.id).map(n => ({ id: uid(), from: n.id, to: result.id }))] }));
     setSelected([result.id]);
     const controller = new AbortController(); controllers.current.set(result.id, controller);
@@ -2553,8 +2587,8 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
         const picked=nodes?.at(-1);
         if(!picked) return;
         const bindings=bindAdditionalReferences(draft.referenceBindings,references,nodes);
-        const result=insertReference(draft.prompt,start,end,referenceLabel(bindings,picked.id)!,draft.unboundReferences,picked);
-        update({...docRef.current,drafts:{...docRef.current.drafts,[intent.id]:{...draft,prompt:result.prompt,unboundReferences:result.unboundReferences,referenceBindings:bindings}}});
+        const result=insertReference(draft.prompt,start,end,referenceLabel(bindings,picked.id)!,draft.unboundReferences,draft.namedReferences);
+        update({...docRef.current,drafts:{...docRef.current.drafts,[intent.id]:{...draft,prompt:result.prompt,unboundReferences:result.unboundReferences,namedReferences:result.namedReferences,referenceBindings:bindings}}});
         return {...result,bindings,picked};
       }} onPickReferences={kind => openAssets(referenceIntent(kind))} onFocus={active ? () => focusActive() : undefined} onReorderReference={active ? (id, direction) => { const incoming = docRef.current.edges.filter(e => e.to === active.id); const index = incoming.findIndex(e => e.from === id); const next = index + direction; if (index < 0 || next < 0 || next >= incoming.length) return; [incoming[index], incoming[next]] = [incoming[next], incoming[index]]; commit(d => ({...d, edges:[...d.edges.filter(e => e.to !== active.id), ...incoming]})); } : undefined} importing={importing} onUploadReferences={kind => uploadReferences(kind)} onDropReferences={(kind, files) => uploadReferences(kind, files)} key={composerKey} draft={doc.drafts?.[active?.id || "general"]} onDraft={draft => { const key = active?.id || "general"; if (JSON.stringify(docRef.current.drafts?.[key]) !== JSON.stringify(draft)) update({ ...docRef.current, drafts: { ...docRef.current.drafts, [key]: draft } }); }} onRemoveReference={active && (active.generator || !active.src) ? id => { commit(d => ({ ...d, edges: d.edges.filter(e => !(e.from === id && e.to === active.id)) })); } : undefined} references={references} selected={active} busy={active?.job?.status === 'running'} onClose={closeComposer} onGenerate={options => void generate(options)} onConnect={() => { openLibrary(true); setNotice('选中一张图片即可作为参考；按 Shift 可选择多张。'); }} /></div>}
         {frameBusy && !preview ? <div className="studio-toast" role="status"><span>正在截取画面…</span>
@@ -2569,7 +2603,11 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
     {assetBrowser && <div className="studio-overlay" onClick={() => {setAssetBrowser(false);setAssetIntent(null);}}><div onClick={e => e.stopPropagation()}><AssetPicker document={doc} projects={projects} target={assetIntent?.pending?.target ?? doc.nodes.find(n=>n.id === assetIntent?.id)} mode={assetIntent?.mode || 'add'} onClose={()=>{setAssetBrowser(false);setAssetIntent(null);}} onChoose={nodes=>applyAssets(nodes)} onFiles={files=>{const intent=assetIntent;setAssetBrowser(false);setAssetIntent(null);void importFiles(files,center(),intent);}}/></div></div>}
     {imageTools && <div className="studio-overlay"><ImageTools node={imageTools} onClose={() => setImageTools(null)} onApply={src => { const source = imageTools; const node = { ...newNode('image', { x: source.x + source.width + 100, y: source.y }), src, title: `${source.title} · 编辑`, origin: { projectId: doc.id, nodeId: source.id, title: source.title } }; commit(d => ({ ...d, nodes: [...d.nodes, node], edges: [...d.edges, { id: uid(), from: source.id, to: node.id }] })); setImageTools(null); setSelected([node.id]); }}/></div>}
     {batch && <div className="studio-overlay"><section className="studio-batch-dialog" role="dialog" aria-modal="true" aria-label="批量创建生成节点"><header><h2>批量创建生成节点</h2><button onClick={() => setBatch(false)} aria-label="关闭批量节点">✕</button></header><p>每行一个提示词，最多 20 个。先创建草稿，再按节点设置模型与参考图。</p><label>节点类型<select value={batchKind} onChange={e => setBatchKind(e.target.value as 'image' | 'video')}><option value="image">图片生成</option><option value="video">视频生成</option></select></label><textarea aria-label="批量节点提示词" value={batchText} onChange={e => setBatchText(e.target.value)} placeholder={'远景：晨雾中的山间湖泊\n近景：人物沿湖边小路前行\n特写：阳光透过树叶落在水面'} /><button className="studio-primary-action" onClick={createBatch}>创建节点 · 不产生生成费用</button></section></div>}
-    {historyNode && <div className="studio-overlay"><section className="studio-node-history" role="dialog" aria-modal="true" aria-label="节点生成历史"><header><div><h2>{historyNode.title} · 生成历史</h2><p>每次生成的结果都保留在节点中</p></div><button onClick={() => setNodeHistory(null)} aria-label="关闭节点历史">✕</button></header><div className="studio-version-grid">{[...(historyNode.versions || [])].reverse().map(v => <article key={v.id}>{historyNode.kind === 'image' ? <img src={v.src} alt="历史生成结果"/> : historyNode.kind === 'audio' ? <audio src={v.src} controls/> : <video src={playable(v.src)} controls preload="metadata"/>}<small title="北京时间">{formatBeijingTime(new Date(v.createdAt))} · {zhiyingVideoDisplayName(v.model) || v.model || '生成结果'}</small><p>{v.prompt}</p><div><button disabled={historyNode.job?.status === 'running'} onClick={() => { commit(d => ({ ...d, nodes: d.nodes.map(n => n.id === historyNode.id ? { ...n, src: v.src, text: v.prompt, model: v.model, ratio: v.ratio, settings:{resolution:v.resolution || '1K',seconds:historyNode.settings?.seconds || 5,mjOptions:v.mjOptions}, job: { status: 'done', contentId: v.contentId, message: '已恢复历史版本' } } : n), drafts: { ...d.drafts, [historyNode.id]: { kind: historyNode.kind === 'text' ? 'image' : historyNode.kind, prompt: v.prompt, mjOptions:v.mjOptions, model: v.model || '', ratio: v.ratio || '16:9', resolution: v.resolution || '1K', seconds: historyNode.settings?.seconds || 5 } } })); setNodeHistory(null); setPanel(false); }}>设为当前版本</button><button onClick={() => { addAssets([{ ...newNode(historyNode.kind, center()), src: v.src, text: v.prompt, model: v.model, settings:{resolution:v.resolution || '1K',seconds:5,mjOptions:v.mjOptions}, title: `${historyNode.title} · 历史版本` }]); setNodeHistory(null); }}>复制到画布</button></div></article>)}</div>{!historyNode.versions?.length && <p>此节点还没有生成结果。生成后可以在这里比较、恢复或复制各个版本。</p>}</section></div>}
+    {historyNode && <div className="studio-overlay"><section className="studio-node-history" role="dialog" aria-modal="true" aria-label="节点生成历史"><header><div><h2>{historyNode.title} · 生成历史</h2><p>每次生成的结果都保留在节点中</p></div><button onClick={() => setNodeHistory(null)} aria-label="关闭节点历史">✕</button></header><div className="studio-version-grid">{[...(historyNode.versions || [])].reverse().map(v => <article key={v.id}>{historyNode.kind === 'image' ? <img src={v.src} alt="历史生成结果"/> : historyNode.kind === 'audio' ? <audio src={v.src} controls/> : <video src={playable(v.src)} controls preload="metadata"/>}<small title="北京时间">{formatBeijingTime(new Date(v.createdAt))} · {zhiyingVideoDisplayName(v.model) || v.model || '生成结果'}</small><p>{v.prompt}</p><div><button disabled={historyNode.job?.status === 'running'} onClick={() => restoreVersion(historyNode, v)}>设为当前版本</button><button onClick={() => {
+      addAssets([{ ...newNode(historyNode.kind, center()), src: v.src, text: v.prompt, promptDraft: v.promptDraft, model: v.model,
+        settings: { resolution: v.resolution || '1K', seconds: 5, mjOptions: v.mjOptions }, title: `${historyNode.title} · 历史版本` }]);
+      setNodeHistory(null);
+    }}>复制到画布</button></div></article>)}</div>{!historyNode.versions?.length && <p>此节点还没有生成结果。生成后可以在这里比较、恢复或复制各个版本。</p>}</section></div>}
     {projectMenu && <div className="studio-overlay" onClick={() => setProjectMenu(false)}><section className="studio-project-menu" role="dialog" aria-modal="true" aria-label="画布项目" onClick={e => e.stopPropagation()}><header><h2>我的创作空间</h2><button className="studio-icon" onClick={() => setProjectMenu(false)} aria-label="关闭项目列表"><X size={18} /></button></header><label className="studio-field">当前画布名称<input value={doc.title} maxLength={80} onChange={e => update({ ...docRef.current, title: e.target.value })} /></label><div className="studio-project-list">{projects.map(p => <button key={p.id} onClick={() => { onSwitch(p.id); setProjectMenu(false); }}><Layers3 size={18} /><span><strong>{p.title || '未命名画布'}</strong><small>{p.nodes.length} 个素材</small></span>{p.id === doc.id && <Check size={15} />}</button>)}</div><div className="studio-project-actions"><button onClick={() => onCreate(newDocument(`新画布 ${projects.length + 1}`))}><Plus size={16} /> 新建画布</button><button onClick={() => backupInput.current?.click()}><Upload size={16} /> 导入备份</button></div><p>{status}</p>{onImportGuest && <button className="studio-import-guest" onClick={() => void onImportGuest()}>导入此浏览器的访客作品</button>}<p>访客保存在此浏览器；登录后自动同步到账户。云端暂不可用时可继续编辑，导出备份可独立保存作品。</p></section></div>}
     {help && <CanvasShortcutHelp phone={phone} close={() => setHelp(false)}/>}
     {compare && <div className="studio-overlay" onClick={() => setCompare(null)}><section className="studio-compare" role="dialog" aria-modal="true" aria-label="版本对比" onClick={e => e.stopPropagation()}><header><h2>并排对比 · 保留每次探索</h2><button onClick={() => setCompare(null)} aria-label="关闭对比"><X size={20} /></button></header><div>{compare.map(n => <figure key={n.id}><img src={n.src} alt={n.title} /><figcaption><strong>{n.title}</strong><small>{[n.model, n.ratio, n.settings?.resolution].filter(Boolean).join(' · ') || '原始素材'}</small><p>{n.text || '未填写提示词'}</p><button onClick={() => { focusNode(n); setCompare(null); setPanel(true); }}>使用这个版本继续创作</button></figcaption></figure>)}</div></section></div>}

@@ -27,7 +27,7 @@ describe('canvas reference identity',()=>{
     expect(resolveReferenceMentions('@图片1',bindings,[first,second],mode).error).toContain('未设为');
   });
   it('inserts at the caret and retains following text',()=>{
-    expect(insertReference('使用@猫 做背景',2,4,'图片2')).toEqual({prompt:'使用@Image2  做背景',caret:10});
+    expect(insertReference('使用@猫 做背景',2,4,'图片2')).toEqual({prompt:'使用@图片2  做背景',caret:7});
   });
   it('keeps duplicate names, independent media numbering and repeated hand-written mentions after reordering', () => {
     const audio = {...newNode('audio',{x:0,y:0}),title:first.title,src:'/a.wav'};

@@ -31,7 +31,7 @@ export type SmartReferenceResult = {
   /** Transform a draft offset through the actual labels assigned by render. */
   mapOffset?: (offset: number) => number;
   render: (label: (asset: SmartAsset) => string, onOffset?: (map: (offset: number) => number, replaced: ReadonlySet<number>) => void,
-    formatMarker?: (asset: SmartAsset, label: string) => string) => string;
+    bindOriginal?: (asset: SmartAsset, label: string, start: number, text: string) => void) => string;
   isCurrent: () => boolean;
 };
 export type MatchGroup = {
@@ -106,8 +106,9 @@ function canvasTitleMatches(assets: SmartAsset[], title: string, suffix: string)
 // Index titles, never media bytes. Shared prefixes are traversed only as far
 // as the prompt matches. No regular expression is built from user filenames.
 export function matchAssets(prompt: string, current: SmartAsset[], library: SmartAsset[], limits: SmartLimits,
-  { mentionsOnly = false, unboundReferences, canvasId, manualStart }: {
+  { mentionsOnly = false, unboundReferences, canvasId, manualStart, namedReferences }: {
     mentionsOnly?: boolean; unboundReferences?: number[]; canvasId?: string; manualStart?: number;
+    namedReferences?: readonly {start: number; text: string}[];
   } = {}): SmartPlan {
   if (!/[@＠]/.test(prompt)) return {prompt,current,groups:[],reserved:new Set(),already:0,unsupported:new Set(),missing:[],ambiguous:[]};
   const root = branch();
@@ -198,7 +199,9 @@ export function matchAssets(prompt: string, current: SmartAsset[], library: Smar
   const reserved = new Set<string>();
   const pending = new Set(unboundReferences);
   const protectedText = new Uint8Array(prompt.length);
+  for (const ref of namedReferences ?? []) protectedText.fill(1,ref.start,ref.start + ref.text.length);
   for (const ref of parseMediaReferences(prompt, canvasId ? 'canvas' : 'editor')) {
+    if (protectedText[ref.start]) continue;
     // A filename such as @视频2.mp4 is a single name, not a number followed
     // by a literal extension. The canvas resolves its pending names below.
     if (!canvasId && mediaFilenameSuffix(prompt, ref.start + ref.text.length)) continue;
@@ -438,7 +441,7 @@ export function prepareSelection(plan: SmartPlan, choices: (SmartAsset | null | 
   });
   const additions = matched.filter(asset=>!plan.current.includes(asset));
   let mapOffset = (n: number) => n;
-  const render: SmartReferenceResult['render'] = (label, onOffset, formatMarker) => {
+  const render: SmartReferenceResult['render'] = (label, onOffset, bindOriginal) => {
     type EditOp = { start: number; end: number; text: string };
     const ops: EditOp[] = [];
     for (const [at,assets] of positions) {
@@ -456,13 +459,18 @@ export function prepareSelection(plan: SmartPlan, choices: (SmartAsset | null | 
     for (const rep of replacements) {
       const name = label(rep.asset);
       if (!name || (plan.reserved.has(name) && existingLabels.get(rep.asset) !== name)) throw new Error('已有手写编号与新素材冲突，请先核对 ' + (name ? '@'+name : '引用编号'));
+      // Canvas keeps exact names, punctuation and spelling in the textarea.
+      // A spoken name can bind both a portrait and a voice at the same offset.
+      if (bindOriginal) {
+        bindOriginal(rep.asset, name, rep.start, plan.prompt.slice(rep.start, rep.end));
+        continue;
+      }
       const separator = /^[A-Za-z]$/.test(plan.prompt[rep.end] ?? '') &&
         /^[@＠](?:图片|图|视频|音频)\d+$/.test(plan.prompt.slice(rep.start,rep.end)) ? ' ' : '';
-      const marker = formatMarker?.(rep.asset, name) ?? name;
       // A single explicit speaker may select both a voice and a portrait.
       const previous = byStart.get(rep.start);
-      if (previous) previous.text += ' @' + marker;
-      else byStart.set(rep.start,{ start: rep.start, end: rep.end, text: '@' + marker + separator });
+      if (previous) previous.text += ' @' + name;
+      else byStart.set(rep.start,{ start: rep.start, end: rep.end, text: '@' + name + separator });
     }
     ops.push(...byStart.values());
     ops.sort((a, b) => a.start - b.start || a.end - b.end);

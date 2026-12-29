@@ -2,7 +2,7 @@ import { notifyUndo } from '../api/generationUndo';
 import { generatedImageReference } from '../api/imageGen';
 import { HUSS_MJ_MODEL, hussMjOptions, type HussMjOptions } from '../../../shared/hussMidjourney';
 import { publicGenerationEvent, publicGenerationError } from '../../../shared/generationMessages';
-import { uid, type CanvasNode } from './model';
+import { uid, type CanvasNode, type CanvasVersion } from './model';
 export type GenerationEvent = { type: string; undone?: boolean; position?: number; message?: string; contentId?: number; progress?: number; imageUrl?: string; imageUrls?: string[]; videoUrl?: string };
 export function parseEvent(line: string): GenerationEvent | null {
   if (!line.startsWith('data:')) return null;
@@ -31,6 +31,15 @@ export async function streamGeneration(kind: 'image' | 'video', params: Record<s
     }
   } finally { reader.releaseLock(); }
 }
+/** Keep the prompt and its bindings as captured at submit time. The active
+ * draft may have been edited while the job was running. */
+export function canvasVersion(node: CanvasNode, src: string): CanvasVersion {
+  return {
+    id: uid(), src, createdAt: Date.now(), prompt: node.text, promptDraft: node.promptDraft,
+    model: node.model, ratio: node.ratio, resolution: node.settings?.resolution, mjOptions: node.settings?.mjOptions,
+  };
+}
+
 export function applyGenerationEvent(node: CanvasNode, event: GenerationEvent): CanvasNode {
   if (!node.job) return node;
   event = publicGenerationEvent(event);
@@ -39,7 +48,8 @@ export function applyGenerationEvent(node: CanvasNode, event: GenerationEvent): 
   const urls = [...new Set([event.imageUrl, ...(event.imageUrls || []), event.videoUrl].filter(Boolean))] as string[];
   if (urls.length) {
     const versions = (node.versions || []).map(v => v.requestId === job.requestId && job.contentId ? { ...v, contentId: job.contentId } : v);
-    for (const src of urls) if (!versions.some(v => v.src === src && v.requestId === job.requestId)) versions.push({ id: uid(), src, prompt: node.text, model: node.model, ratio: node.ratio, resolution: node.settings?.resolution, mjOptions:node.settings?.mjOptions, createdAt: Date.now(), requestId: job.requestId, contentId: job.contentId });
+    for (const src of urls) if (!versions.some(v => v.src === src && v.requestId === job.requestId))
+      versions.push({ ...canvasVersion(node, src), requestId: job.requestId, contentId: job.contentId });
     const received = versions.filter(v => v.requestId === job.requestId).length;
     const complete = event.type === 'complete' || node.model !== HUSS_MJ_MODEL && received >= (job.expectedCount || 1);
     return { ...node, src: node.src || urls[0], versions: versions.slice(-100), job: { ...job, status: complete ? 'done' : 'running', message: complete ? '已完成' : node.model === HUSS_MJ_MODEL ? `已保存 ${received} 张，等待整批完成` : `已生成 ${received} / ${job.expectedCount} 张`, progress: complete ? 100 : job.progress } };

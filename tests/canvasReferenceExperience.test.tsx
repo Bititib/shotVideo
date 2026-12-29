@@ -58,7 +58,7 @@ it.each([false,true])('shows per-type ordinals in the prompt and keeps asset nam
   expect([...view.container.querySelectorAll('.studio-chip-name')].map(e => e.textContent))
     .toEqual(['@Image1','@Video1','@Audio1']);
   const tokens = view.container.querySelectorAll('.studio-prompt-chip');
-  expect([...tokens].map(e=>e.getAttribute('data-token'))).toEqual(['@图片1','@视频1','@音频1']);
+  expect([...tokens].map(e=>e.getAttribute('data-token'))).toEqual(['@Image1','@Video1','@Audio1']);
   const imageMarker = tokens[0].closest('.studio-prompt-mention')!;
   expect(imageMarker.textContent).toBe('@Image1');
   expect(imageMarker.previousSibling?.textContent).toBe('林夏 ');
@@ -175,8 +175,8 @@ it.each([false,true])('keeps the canvas switch off by default and allows manual 
   const input = screen.getByLabelText('你想创作什么？');
   fireEvent.change(input, {target:{value:'林夏看海。@林夏'}});
   fireEvent.click(screen.getByRole('option', {name:/林夏/}));
-  expect(input).toHaveValue('林夏看海。@Image1 ');
-  fireEvent.input(input, {target:{value:'林夏看海。@Image1 海浪声'}, inputType:'insertFromPaste'});
+  expect(input).toHaveValue('林夏看海。@图片1 ');
+  fireEvent.input(input, {target:{value:'林夏看海。@图片1 海浪声'}, inputType:'insertFromPaste'});
   fireEvent.click(screen.getByRole('button', {name:'生成视频'}));
   expect(view.onGenerate).toHaveBeenCalledWith(expect.objectContaining({prompt:'林夏看海。@Image1 海浪声'}));
   expect(library).not.toHaveBeenCalled();

@@ -8,11 +8,11 @@ export function keepPromptSelection(event: MouseEvent) {
 // Work in visible coordinates. A thumbnail never searches by name or assigns
 // the other occurrences of an unresolved marker, even if the numbers match.
 export function mediaInsertionRange(area: HTMLTextAreaElement, kind: MediaReferenceKind, unbound?: number[],
-  syntax: 'canvas' | 'editor' = 'editor') {
+  syntax: 'canvas' | 'editor' = 'editor', mentions?: readonly {start:number; text:string; syntax?:string}[]) {
   const {value} = area;
   let {selectionStart: start, selectionEnd: end} = area;
   const collapsed = start === end;
-  for (const ref of parseMediaReferences(value, syntax)) {
+  for (const ref of mentions ?? parseMediaReferences(value, syntax)) {
     const after = ref.start + ref.text.length;
     if (ref.start >= end) break;
     if (after <= start || ref.syntax === 'legacy') continue;
