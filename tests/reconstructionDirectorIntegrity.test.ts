@@ -21,6 +21,24 @@ function issues(body:string,id='02',end=1.5){
   return integrityIssues(doc,part(body,id,end));
 }
 describe('导演稿全片检查',()=>{
+  it('同侧脸同时受光与入暗需复核，转头后的明暗变化允许',()=>{
+    expect(integrityIssues(doc,part('窗光照亮他右侧脸颊，右侧面部处于暗部。'),1)).toEqual([]);
+    expect(issues('窗光照亮他右侧脸颊与木桌，右侧面部处于自然柔和暗部。')).toMatchObject([{category:'运镜'}]);
+    expect(issues('窗光照亮他右侧脸颊，随后转头，右侧面部处于暗部。')).toEqual([]);
+    expect(issues('窗光照亮她右侧脸颊，左侧面部处于暗部。')).toEqual([]);
+  });
+  it('追踪同一件书写道具，不把屏幕网址、补写或预先写好的网址误报为新增字迹',()=>{
+    const inspect=(end:string,begin='名片上补完店名，抬笔。')=>integrityIssues(doc,{
+      timeline:[{id:'01',start:0,end:2},{id:'02',start:2,end:4}],
+      text:'0–2｜S01\n'+begin+'\n2–4｜S02\n'+end});
+    const end='拿出店里带回的名片，纸面可见手写网址。';
+    expect(inspect(end)).toMatchObject([{id:'02',category:'道具'}]);
+    expect(inspect(end,'名片上已有网址，只补完店名，抬笔。')).toEqual([]);
+    expect(inspect('带回的名片写有店名。店员在电脑上输入网址。')).toEqual([]);
+    expect(inspect('带回的名片上补写了手写网址。')).toEqual([]);
+    expect(inspect('拿出另一张名片，纸面可见手写网址。')).toEqual([]);
+  });
+
   it('按当前批次提供已复核事实和跨段线索，不混入旧版正文、其他镜头的手工改编',()=>{
     const p=part('旧稿','02b');
     const prompt=integrityInstructions(doc,p);

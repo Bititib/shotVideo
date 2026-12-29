@@ -304,7 +304,10 @@ export async function auditPart(doc,part,index,input={},ask,progress=()=>{}) {
     unreviewedIds:part.timeline?.map(t=>t.id)??[],changes:[],
     flags:[{id:'',category:'待核实',reason:'审校前请检查原稿 · '+errors.join('、')}]}};
   const windows=reviewWindows(doc,part,index,input);
-  const signals=input.quality?integrityIssues(doc,part):[];
+  // A resumed verification must keep the original shot set. Adding
+  // candidates to a saved receipt would make it look malformed.
+  const revision=input.integrityRevision??1;
+  const signals=input.quality?integrityIssues(doc,part,revision):[];
   if(input.quality)for(const id of part.writing?.localIds||[]){
     signals.push({id,reason:'本镜由本地原片记录重排，尚未根据简报改编。核对每条原片动作、音轨发言人与已改编台词、前后姿态的矛盾。用逐项短句修正，保留实见动作、固定机位和原声切点。'});
   }
@@ -334,16 +337,16 @@ export async function auditPart(doc,part,index,input={},ask,progress=()=>{}) {
       receipts.push(mergeReview(window,reply,check,second));
     }catch(e){
       if(pending)receipts.push(pending);
-      e.partialPart=input.quality?guardReview(doc,part,receipts,signals):applyReview(doc,part,receipts);
+      e.partialPart=input.quality?guardReview(doc,part,receipts,signals,revision):applyReview(doc,part,receipts);
       throw e;
     }
   }
-  return input.quality?guardReview(doc,part,receipts,signals):applyReview(doc,part,receipts);
+  return input.quality?guardReview(doc,part,receipts,signals,revision):applyReview(doc,part,receipts);
 }
 
-function guardReview(doc,part,receipts,signals){
+function guardReview(doc,part,receipts,signals,revision){
   const result=applyReview(doc,part,receipts);
-  const novel=integrityIssues(doc,result).filter(s=>!signals.some(t=>s.id===t.id&&s.reason===t.reason));
+  const novel=integrityIssues(doc,result,revision).filter(s=>!signals.some(t=>s.id===t.id&&s.reason===t.reason));
   if(!novel.length)return result;
   const rejected=new Set(novel.map(s=>s.id));
   const safe=applyReview(doc,part,receipts.map(r=>({...r,reply:Array.isArray(r.reply?.issues)?

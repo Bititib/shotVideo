@@ -48,7 +48,7 @@ export function integrityInstructions(doc,part,timeline=part.timeline||[]) {
   }
   if(omitIndicators(intent))guards.push('禁用诊断指标的要求也适用于特写、对照和回忆。测量仪、袖带和读数前后统一换为符合简报的日常物件及动作，避免暗示产品疗效。');
   if(rows.some(({s})=>writing.test(record(s)))){
-    guards.push('书写长字串、网址或地址时，短镜切入纸上已有前缀，只补末笔或最后一两个字符，停住给观众看完整结果。原片已落笔时保留进度，旧字样按简报替换。不要在短拍内从空白逐字写完。');
+    guards.push('先对照剧情计划和后续特写，实物上的文字应有来源。后镜会用到的内容须提前写好或在镜内交代，不得在同一纸面上凭空多出新内容。书写长字串、网址或地址时，短镜切入纸上已有前缀，只补末笔或最后一两个字符，停住给观众看完整结果。原片已落笔时保留进度，旧字样按简报替换。不要在短拍内从空白逐字写完。');
   }
   const locks=rows.filter(({s})=>verified(s)).map(({id,s})=>({
     id,构图:short(s.composition),起势:short(s.stateIn),动作:short(s.action),光影:short(s.lighting,88),收势:short(s.stateOut)
@@ -59,11 +59,11 @@ export function integrityInstructions(doc,part,timeline=part.timeline||[]) {
 
 // Read the shot as actually rendered, including any accepted review edits.
 // A missing or stale marker is reported by the existing timeline validator.
-export function integrityIssues(doc,part) {
+export function integrityIssues(doc,part,revision=2) {
   if(part.locked||part.directorGuide?.text||!part.text||!part.timeline?.length)return [];
   let marks;
   try{marks=checkedMarkers(part);}catch{return [];}
-  const rows=sourceRows(doc,part.timeline),issues=[];
+  const rows=sourceRows(doc,part.timeline),issues=[],inscriptions=new Map();
   const intent=briefFor(doc,part);
   for(const [i,{id,s}] of rows.entries()){
     const m=marks[i];
@@ -73,6 +73,30 @@ export function integrityIssues(doc,part) {
     if(!body)continue;
     const t=part.timeline[i];
     for(const reason of timingIssues(body,t))note('动作',reason);
+    if(revision>=2)for(const sentence of positiveClauses(body)){
+      const lit=/照亮(?:了)?(?:他|她|人物)?(?:的)?([左右])侧?(?:脸颊|脸庞|面部|脸)/.exec(sentence);
+      if(!lit)continue;
+      const line=body.split(/[。；\n]/).find(line=>line.includes(sentence));
+      if(line && !/随后|低头|转头|移入|转入|转向|渐暗|遮挡|逐渐|一部分|局部|下部|上部/.test(line) &&
+          new RegExp(lit[1]+'侧?(?:脸颊|脸庞|面部|脸)(?:处于|位于|陷入|留在|保持|是|为).{0,7}(?:暗部|阴影|背光面)').test(line)){
+        note('运镜','同一句将同侧面部同时写为亮面与暗部。无法确认人物左右时改用近光面与背光面，不推断左右。');
+        break;
+      }
+    }
+    const paper=revision>=2 && body.match(/餐巾纸|明信片|纸条|便签|名片|信封|卡片/);
+    if(paper){
+      const item=paper[0],previous=inscriptions.get(item);
+      const hasURL=/网址|域名|https?:|[a-z0-9-]{2,}\.[a-z]{2,}/i;
+      const inscription=body.split(/[。；\n]/).find(line=>/(?:手写|写有|字迹|写着)/.test(line)&&hasURL.test(line));
+      const another=/新[的一张只份]*|另[一张只份]+/.test(body.slice(Math.max(0,paper.index-6),paper.index));
+      if(another)inscriptions.delete(item);
+      if(!another && previous && inscription && /(?:带回|刚才|先前|原先|同一张|上镜|那张|刚写|此前)/.test(body) &&
+          !/补写|另写|加写|翻面|背面|展开|新写|预印|原有|露出.{0,4}(?:遮挡|覆盖)/.test(body)){
+        note('道具','S'+previous+' 完成书写时未交代网址，带回的'+item+'上出现网址。核对是否预先写好或中间有补写，不要让字迹凭空出现。');
+      }
+      if(inscription)inscriptions.delete(item);
+      else if(writing.test(body)&&/抬笔|停笔|收笔|补完|写完/.test(body)&&!hasURL.test(body))inscriptions.set(item,id);
+    }
     if(fixedAndMoving(body))note('运镜','固定机位与摄影机推进同时出现。区分主体移动和镜头移动，按本镜证据保留一种轨迹。');
     if(!s)continue;
     const brief=intent+'\n'+text(s.manualPrompt);
