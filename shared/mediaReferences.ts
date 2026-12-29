@@ -24,17 +24,20 @@ export function mediaFilenameSuffix(prompt: string, end: number) {
 }
 // The website accepts case variants and a name immediately followed by @ImageN.
 // Keep the narrower public API syntax for old clients.
-function mediaPattern(editor: boolean) {
+function mediaPattern(editor: boolean, canvasNames = false) {
+    // Pasted scripts often put a Latin name immediately after a Chinese
+    // numbered marker. Keep this extension out of the adapter/API grammar.
+    const ordinal = canvasNames ? String.raw`(?<=[图片频])\d+(?=[A-Za-z])|\d*(?![A-Za-z0-9_])` : String.raw`\d*(?![A-Za-z0-9_])`;
     const prefix = editor ? '(?<!@)' : '(?<![\\w@])';
     const canvas = editor ? '(?<!@)[@＠]?参考' : '参考';
     const shorthand = editor ? '(?<!@)[@＠]' : '(?<![\\w@])@';
-    return new RegExp(String.raw`\[ref_(?:(video|audio)(?:_(\d+))?|(\d+)(?:\.[a-zA-Z0-9]+)?)\]|${canvas}(图片|视频|音频)(\d+)(?!\d)|${prefix}[@＠](Image|Video|Audio|image|video|audio|图片|图|视频|音频)(\d*)(?![A-Za-z0-9_])|${shorthand}(\d+)(?![\w])|(图片|视频|音频)[ \t]*(\d+)(?!\d)`, editor ? 'gi' : 'g');
+    return new RegExp(String.raw`\[ref_(?:(video|audio)(?:_(\d+))?|(\d+)(?:\.[a-zA-Z0-9]+)?)\]|${canvas}(图片|视频|音频)(\d+)(?!\d)|${prefix}[@＠](Image|Video|Audio|image|video|audio|图片|图|视频|音频)(${ordinal})|${shorthand}(\d+)(?![\w])|(图片|视频|音频)[ \t]*(\d+)(?!\d)`, editor ? 'gi' : 'g');
 }
-const editorPattern = mediaPattern(true), apiPattern = mediaPattern(false);
+const editorPattern = mediaPattern(true), canvasPattern = mediaPattern(true,true), apiPattern = mediaPattern(false);
 /** Only token parsing lives here. Channel-specific transports/states never do. */
-export function parseMediaReferences(prompt: string, syntax: 'editor' | 'adapter' | 'api' = 'editor'): MediaReference[] {
+export function parseMediaReferences(prompt: string, syntax: 'editor' | 'canvas' | 'adapter' | 'api' = 'editor'): MediaReference[] {
     const aliases: Record<string, MediaReferenceKind> = { Image: 'image', image: 'image', Video: 'video', video: 'video', Audio: 'audio', audio: 'audio', 图: 'image', 图片: 'image', 视频: 'video', 音频: 'audio' };
-    const tokens = syntax === 'editor' ? editorPattern : apiPattern;
+    const tokens = syntax === 'canvas' ? canvasPattern : syntax === 'editor' ? editorPattern : apiPattern;
     const ranges = syntax !== 'api' ? mediaLiteralRanges(prompt) : [];
     let literal = 0;
     return Array.from(prompt.matchAll(tokens)).filter(m => {

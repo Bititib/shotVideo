@@ -35,12 +35,13 @@ export type GenerateOptions = GenerationDraft & { inputPrompt?: string; expected
 const EMPTY_MODELS: CanvasModel[] = [];
 type Props = { onPreviewReference?: (node: CanvasNode) => void; document?: CanvasDocument; projects?: CanvasDocument[]; onMentionReference?: (node: CanvasNode, draft: GenerationDraft, start: number, end: number) => {prompt: string; caret: number; bindings: ReferenceBindings; unboundReferences?: number[]} | {error: string} | undefined; onPickReferences?: (kind: GenerationDraft['kind']) => void; onFocus?: () => void; onReorderReference?: (id: string, direction: number) => void; onUploadReferences?: (kind: GenerationDraft['kind']) => void; onDropReferences?: (kind: GenerationDraft['kind'], files: File[]) => void; importing?: boolean; key?: string; draft?: GenerationDraft; onDraft?: (draft: GenerationDraft) => void; references: CanvasNode[]; selected?: CanvasNode; busy: boolean; onClose: () => void; onGenerate: (options: GenerateOptions) => void; onConnect: () => void; onRemoveReference?: (id: string) => void };
 type SmartProps = {
+  skipInitialMatch?: boolean;
   onHighlightReference?: (id: string | null) => void;
   onLocateReference?: (id: string) => void;
   onSmartReferences?: (draft: GenerationDraft, result: SmartReferenceResult, limits: CanvasSmartLimits) => GenerationDraft;
   takeManualLinks?: (target: string) => Set<string> | undefined;
 };
-export default function GeneratorPanel({ onHighlightReference, onLocateReference, onSmartReferences, takeManualLinks, onPreviewReference, document: canvasDocument, projects, onMentionReference, onPickReferences, onFocus, onReorderReference, draft, onDraft, references, selected, busy, onClose, onGenerate, onRemoveReference, onUploadReferences, onDropReferences, importing }: Props & SmartProps) {
+export default function GeneratorPanel({ skipInitialMatch, onHighlightReference, onLocateReference, onSmartReferences, takeManualLinks, onPreviewReference, document: canvasDocument, projects, onMentionReference, onPickReferences, onFocus, onReorderReference, draft, onDraft, references, selected, busy, onClose, onGenerate, onRemoveReference, onUploadReferences, onDropReferences, importing }: Props & SmartProps) {
   const [menu, setMenu] = useState<'models' | 'params' | null>(null);
   const [search, setSearch] = useState('');
   const modelTrigger = useRef<HTMLButtonElement>(null);
@@ -146,6 +147,15 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
   const [literal, setLiteral] = useState<{ text: string; projected: string; unbound?: number[] }>();
   const editor = literal?.projected === projected.text ? literal : projected;
   const editorPrompt = editor.text, editorPending = editor.unbound;
+  const [manualStart, setManualStart] = useState<number>();
+  const manualDraftStart = manualStart == null ? undefined
+    : order.forDraft(editorPrompt.slice(0, manualStart), editorPending).text.length;
+  const manualMove = useRef<{before:string; after:string; start:number; mapped:number} | undefined>(undefined);
+  const remapManualStart = (value:string, start:number) => {
+    const move = manualMove.current;
+    if (!move || move.before !== value || move.after !== prompt || move.start !== start) return;
+    return order.forEditor(prompt.slice(0, move.mapped), unbound).text.length;
+  };
   const editPrompt = (value: string, event?: Event) => {
     const caret = event?.target instanceof HTMLTextAreaElement ? event.target.selectionEnd : undefined;
     const pasted = ['insertFromPaste', 'insertFromDrop'].includes((event as InputEvent)?.inputType);
@@ -182,15 +192,38 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
   // Check names and make automatic links from the same project snapshot. The
   // manual picker alone receives the other projects. Plain prose skips both.
   const scanNames = smartAuto && kind !== 'audio' && !!onSmartReferences && /[@＠]/.test(prompt);
-  const projectMedia = useMemo(() => scanNames && canvasDocument
-    ? projectAssets([], canvasDocument, targetId).filter(accept) : [],
-    [scanNames, canvasDocument?.id, canvasDocument?.nodes, targetId, accept]);
+  const {projectMedia, blockedTitles} = useMemo(() => {
+    const blockedTitles = new Set<string>();
+    const assets = scanNames && canvasDocument ? projectAssets([], canvasDocument, targetId) : [];
+    const projectMedia = assets.filter(asset => {
+      if (accept(asset)) return true;
+      blockedTitles.add(asset.title.trim());
+      return false;
+    });
+    return {projectMedia,blockedTitles};
+  }, [scanNames, canvasDocument?.id, canvasDocument?.nodes, targetId, accept]);
   const canvasPlan = useMemo(() => scanNames
-    ? matchAssets(prompt, current, projectMedia, limits, {mentionsOnly:true, unboundReferences:unbound, canvasId:canvasDocument?.id}) : undefined,
-    [scanNames, prompt, current, projectMedia, limits, unbound, canvasDocument?.id]);
-  const missingNames = canvasPlan?.missing.join('、');
+    ? matchAssets(prompt, current, projectMedia, limits, {mentionsOnly:true, unboundReferences:unbound,
+        canvasId:canvasDocument?.id, manualStart:manualDraftStart}) : undefined,
+    [scanNames, prompt, current, projectMedia, limits, unbound, canvasDocument?.id, manualDraftStart]);
+  // Match newly available names even if the text did not change. Repainting,
+  // moving a card or saving a draft does not constitute a new candidate.
+  const ready = canvasPlan?.groups.length ? JSON.stringify(canvasPlan.groups.map(g => [g.kind,g.title,g.candidates[0].id])) : '';
+  const lastMatch = useRef<{prompt:string; ready:string; manual?:number} | undefined>(undefined);
+  useLayoutEffect(() => {
+    const previous = lastMatch.current;
+    lastMatch.current = {prompt, ready, manual:manualStart};
+    if (!ready || !smartAuto) return;
+    const retry = previous
+      ? (previous.prompt === prompt && previous.ready !== ready) || (previous.manual != null && manualStart == null)
+      : !skipInitialMatch;
+    if (retry) matching.edited();
+  }, [ready, prompt, smartAuto, manualStart, skipInitialMatch, matching.edited]);
+  const missingNames = canvasPlan?.missing.filter(name => !blockedTitles.has(name)).join('、');
+  const blockedNames = canvasPlan?.missing.filter(name => blockedTitles.has(name)).join('、');
   const duplicateNames = canvasPlan?.ambiguous.join('、');
   const nameError = [missingNames && '本项目缺少素材「' + missingNames + '」。',
+    blockedNames && '本项目的「' + blockedNames + '」会形成循环连线或格式不受支持，无法引用。',
     duplicateNames && '本项目有多个同名素材「' + duplicateNames + '」，请手动选择。'].filter(Boolean).join('');
   useLayoutEffect(() => {
     // The target can have just been created by the upload. Signal only once
@@ -419,7 +452,7 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
     title="开启后仅匹配本项目唯一同名的素材。@图片2 按素材名称匹配，关闭后可输入 @ 手动选择"
     onClick={() => {
       setSmartAuto(!smartAuto);
-      // Scan on an explicit opt-in here, never just because a draft was opened.
+      // Explicit opt-in also retries unresolved names in an unchanged draft.
       if (!smartAuto) matching.edited();
     }}>智能引用<span aria-hidden="true"/></button>;
   const addReferences = <section className="studio-attachments" ref={files} aria-label={`已连接 ${references.length} 项`}
@@ -561,10 +594,12 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
       {phone && <div aria-hidden="true" className="studio-editor-grip"/>}
       <div className="studio-prompt-label"><label htmlFor="canvas-prompt">你想创作什么？</label></div>
       <ReferencePrompt onLocateReference={onLocateReference} onHighlightReference={openReference ? undefined : highlightReference}
+        onManualStart={setManualStart} remapManualStart={remapManualStart}
+        onRepeatPaste={() => { if (smartAuto) matching.edited(); }}
         onPreviewReference={onPreviewReference} value={editorPrompt} unbound={editorPending} onChange={editPrompt} references={references} bindings={order.visible} document={canvasDocument} projects={projects} target={selected} kind={kind}
-        smartAction={choosingManually => kind !== 'audio' && onSmartReferences && <SmartReference headless mentionsOnly compact prompt={prompt} unboundReferences={unbound} current={current} limits={limits}
+        smartAction={() => kind !== 'audio' && onSmartReferences && <SmartReference headless mentionsOnly compact prompt={prompt} unboundReferences={unbound} current={current} limits={limits}
           {...matching.props} draftKey={JSON.stringify([canvasDocument?.id, selected?.id, kind])}
-          modelId={model} paused={choosingManually}
+          modelId={model}
           document={canvasDocument} canvasPlan={canvasPlan} excludeNodeId={targetId}
           disabled={busy || importing || loading || !activeModel || activeModel.available === false}
           onApply={result => {
@@ -572,6 +607,8 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
             if (!activeModel || activeModel.available === false) throw new Error('请先选择可用的生成模型。');
             const next = onSmartReferences({ mjOptions, kind, prompt, model, ratio, resolution, seconds, count, videoMode,
               firstFrameId, lastFrameId, voice, referenceBindings: bindings, unboundReferences: unbound }, result, limits);
+            manualMove.current = manualStart != null && manualDraftStart != null && result.mapOffset
+              ? {before:editorPrompt, after:next.prompt, start:manualStart, mapped:result.mapOffset(manualDraftStart)} : undefined;
             setPrompt(next.prompt);
             setUnbound(next.unboundReferences);
             setBindings(next.referenceBindings ?? {});
@@ -579,9 +616,10 @@ export default function GeneratorPanel({ onHighlightReference, onLocateReference
             setFrames({ firstFrameId: next.firstFrameId ?? '', lastFrameId: next.lastFrameId ?? '' });
           }} />}
         toolbar={toolbar} attachments={addReferences} expandedAction={smartSwitch} notices={notices}
-        expandedNotices={(missingAssets || pendingError) && <div className="studio-inspector-scroll">
+        expandedNotices={(missingAssets || pendingError || invalidSource) && <div className="studio-inspector-scroll">
           {missingAssets}
           {pendingError && <p className="studio-inline-error" role="alert">{nameError}{pendingError}</p>}
+          {invalidSource && <p className="studio-inline-error" role="alert">上级文字节点「{invalidSource.title}」{mentionResult.error}</p>}
         </div>}
         counter={<div className="studio-prompt-count" aria-label="提示词字数">{activeModel?.promptMax ?
           editorPrompt.length.toLocaleString('zh-CN') + ' / ' + activeModel.promptMax.toLocaleString('zh-CN') : editorPrompt.length + ' 字符'}</div>}

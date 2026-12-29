@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import CanvasStudio from '../client/src/canvas/CanvasStudio';
 import { streamGeneration } from '../client/src/canvas/generation';
@@ -63,7 +63,7 @@ function openBoard(doc: CanvasDocument, projects = [doc]) {
 }
 
 // Compare each visible number with the underlying node, including repeated mentions.
-function expectNumbers(attachments: [CanvasNode, number][], mentions: [CanvasNode, string][]) {
+function expectNumbers(attachments: [CanvasNode, number | '文'][], mentions: [CanvasNode, string][]) {
   expect.soft(Array.from(document.querySelectorAll('.studio-attachment'), chip => [
     chip.getAttribute('data-source'), chip.querySelector('.studio-chip-number')?.textContent,
   ])).toEqual(attachments.map(([node, number]) => [node.id, String(number)]));
@@ -248,6 +248,101 @@ it('keeps a missing name pending even when an unrelated link fills its number an
   expectNumbers([[actor,1],[second,2]],[[actor,'@图片1'],[actor,'@图片1'],[second,'@图片2']]);
   expect(current().edges.map(e=>e.from)).toEqual([actor.id,second.id]);
   expect(screen.getByRole('alert').textContent).toContain('本项目缺少素材「图片2」');
+});
+
+const enableSmart = () => localStorage.setItem('lx.canvas.smart-reference.auto.user-1','true');
+const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve,480)); });
+
+it('retries a restored pending number, honors undo, and handles an identical repaste with no change event', async () => {
+  enableSmart();
+  const actor = media('image','图片2','/actor.png');
+  const doc = project([],{...videoDraft,prompt:'@图片2',unboundReferences:[0]},[actor]);
+  const {input,current} = openBoard(doc);
+  await waitFor(()=>expect(input.value).toBe('@Image1'));
+  expect(current().edges.map(e=>e.from)).toEqual([actor.id]);
+  fireEvent.click(screen.getByRole('button',{name:'撤销',exact:true}));
+  fireEvent.doubleClick(screen.getByRole('article',{name:'创作节点'}));
+  await settle();
+  const restored = screen.getByLabelText('你想创作什么？') as HTMLTextAreaElement;
+  expect(restored.value).toBe('@图片2');
+  expect(current().edges).toHaveLength(0);
+  restored.select();
+  fireEvent.paste(restored,{clipboardData:{getData:()=>'@图片2',files:[]}});
+  await waitFor(()=>expect(restored.value).toBe('@Image1'));
+  expect(current().edges.map(e=>e.from)).toEqual([actor.id]);
+});
+
+it('rechecks the actual title when a missing asset becomes available without a prompt edit', async () => {
+  enableSmart();
+  const actor = media('image','待改名','/actor.png');
+  const {input,current} = openBoard(project([],videoDraft,[actor]));
+  fireEvent.input(input,{inputType:'insertFromPaste',target:{value:'@图片2Charles，@图片2（Charles）'}});
+  await settle();
+  expect(screen.getByRole('alert').textContent).toContain('缺少素材「图片2」');
+  fireEvent.change(within(screen.getByRole('article',{name:'待改名'})).getByLabelText('素材名称'),{target:{value:'图片2'}});
+  await waitFor(()=>expect(input.value).toBe('@Image1 Charles，@Image1（Charles）'));
+  expect(current().edges.map(e=>e.from)).toEqual([actor.id]);
+  expect(await submit('video')).toMatchObject({prompt:'@Image1 Charles，@Image1（Charles）',reference_images:['bytes:/actor.png']});
+});
+
+it.each([false,true])('keeps an invalid upstream slot empty while allowing local selections (manual=%s)', async manual => {
+  const text = {...newNode('text',{x:0,y:500},'失效 @图片1。'),title:'上游脚本'};
+  const actor = media('image','图片2','/actor.png');
+  const doc = project([text],videoDraft,[actor]);
+  if (!manual) enableSmart();
+  const {input,current} = openBoard(doc);
+  if (manual) pickAt(input,'图片2',0);
+  else fireEvent.input(input,{inputType:'insertFromPaste',target:{value:'@图片2'}});
+  await waitFor(()=>expect(current().edges.map(e=>e.from)).toEqual([text.id,actor.id]));
+  expect(current().drafts?.[doc.edges[0].to].referenceBindings).toEqual({图片2:actor.id});
+  expectNumbers([[text,'文'],[actor,1]],[[actor,'@图片1']]);
+  expect(screen.getByRole('alert').textContent).toContain('上游脚本');
+  expect(screen.getByRole('button',{name:'生成视频'}).hasAttribute('disabled')).toBe(true);
+  fireEvent.click(screen.getByRole('button',{name:'展开编辑'}));
+  expect(within(screen.getByRole('dialog',{name:'长文提示词编辑器'})).getByRole('alert').textContent).toContain('上游脚本');
+  expect(current().nodes[0].text).toBe(text.text);
+  expect(streamGeneration).not.toHaveBeenCalled();
+});
+
+it('keeps an exact manual query open while matching only the other numbered mention', async () => {
+  enableSmart();
+  const actor = media('image','图片2','/actor.png');
+  const first = media('image','人物','/first.png'), chosen = media('image','人物B','/chosen.png');
+  const {input,current} = openBoard(project([],videoDraft,[actor,first,chosen]));
+  const value = '@图片2，@人物';
+  input.focus();
+  fireEvent.input(input,{inputType:'insertText',target:{value,selectionStart:value.length,selectionEnd:value.length}});
+  await waitFor(()=>expect(input.value).toBe('@Image1，@人物'));
+  expect(current().edges.map(e=>e.from)).toEqual([actor.id]);
+  fireEvent.click(screen.getByRole('option',{name:/人物B/}));
+  await settle();
+  expect(input.value).toBe('@Image1，@Image2 ');
+  expect(current().edges.map(e=>e.from)).toEqual([actor.id,chosen.id]);
+  expect(await submit('video')).toMatchObject({reference_images:['bytes:/actor.png','bytes:/chosen.png']});
+});
+
+it('binds repeated named mentions without taking over an existing manual marker or duplicating its edge', async () => {
+  enableSmart();
+  const actor = media('image','场景4','/scene.png');
+  const {input,current} = openBoard(project([actor],{...videoDraft,prompt:'原图 @Image1。'}));
+  fireEvent.input(input,{inputType:'insertFromPaste',target:{value:input.value+'@场景4，@场景4。'}});
+  await waitFor(()=>expect(input.value).toBe('原图 @Image1。@Image1，@Image1。'));
+  expect(current().edges.map(e=>e.from)).toEqual([actor.id]);
+  expect(await submit('video')).toMatchObject({reference_images:['bytes:/scene.png']});
+});
+
+it('explains a blocked descendant without preventing another valid local match', async () => {
+  enableSmart();
+  const actor = media('image','图片2','/actor.png'), scene = media('image','场景4','/scene.png');
+  const doc = project([],videoDraft,[actor,scene]);
+  const target = doc.nodes.at(-1)!;
+  doc.edges.push({id:'downstream',from:target.id,to:actor.id});
+  const {input,current} = openBoard(doc);
+  fireEvent.input(input,{inputType:'insertFromPaste',target:{value:'@图片2，@场景4。'}});
+  await waitFor(()=>expect(input.value).toBe('@图片2，@Image1。'));
+  expect(current().edges.map(e=>e.from)).toEqual([target.id,scene.id]);
+  expect(screen.getByRole('alert').textContent).toContain('循环连线');
+  expect(screen.getByRole('alert').textContent).not.toContain('缺少素材');
 });
 
 it('does not treat a file stem as an exact numbered title and tracks an edit before it', async () => {

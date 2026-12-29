@@ -5,7 +5,7 @@ import { getCachedVideoModels } from '../api/video';
 import { isZhiyingVideoModel, zhiyingVideoDisplayName } from '../../../shared/zhiyingVideo';
 import { HUSS_MJ_MODEL } from '../../../shared/hussMidjourney';
 import { publicGenerationError } from '../../../shared/generationMessages';
-import { bindReferences, cyclicReferenceIds, detachedDrafts, referenceLabel, referencePositions, insertReference, type DetachedDraft } from './referenceMentions';
+import { bindAdditionalReferences, bindReferences, cyclicReferenceIds, detachedDrafts, referenceLabel, referencePositions, insertReference, type DetachedDraft } from './referenceMentions';
 import { planSmartReferences } from './smartReferences';
 import CanvasWelcome from './CanvasWelcome';
 import CanvasEditMenu from './CanvasEditMenu';
@@ -201,8 +201,14 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
   const active = selection.length === 1 ? selection[0] : undefined;
+  // Promoting a general draft into a real generator is still the same edit.
+  // Keep the textarea and its open picker mounted only for this transition.
+  const [promoted, setPromoted] = useState<{id:string; previousKey:string}>();
+  const composerKey = promoted && active?.id === promoted.id
+    ? promoted.previousKey : JSON.stringify([promoted?.id, active?.id]);
   const running = useMemo(() => doc.nodes.some(n => n.job?.status === 'running'), [doc.nodes]);
   const smartEdits = useRef(new WeakMap<Snapshot, { id: string; before?: GenerationDraft; prompt: string }>());
+  const undoneMatches = useRef(new WeakSet<GenerationDraft>());
   const detachEdits = useRef(new WeakMap<Snapshot, DetachedDraft[]>());
   // A new connection may target a closed panel. Remember only explicit user
   // additions until that panel first sees them, never in the saved document.
@@ -429,6 +435,10 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
       for (const id of removedDrafts) delete restored.drafts[id];
     }
     const smart = smartEdits.current.get(result.snapshot);
+    if (smart && direction === 'undo') {
+      const draft = smart.before ?? restored.drafts?.general;
+      if (draft) undoneMatches.current.add(draft);
+    }
     if (smart && restored.drafts?.[smart.id]?.prompt === smart.prompt) {
       restored.drafts = { ...restored.drafts };
       if (smart.before) restored.drafts[smart.id] = smart.before;
@@ -2377,13 +2387,17 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
           if (target) focusNode(target);
         }} document={doc} projects={projects}
       takeManualLinks={takeManualLinks}
+      skipInitialMatch={undoneMatches.current.has(doc.drafts?.[active?.id || 'general']!)}
       onSmartReferences={(draft, result, limits) => {
         const current = docRef.current;
         const plan = planSmartReferences(current, active, references, draft, result, limits, center());
         const entry = record();
         smartEdits.current.set(entry, { id: plan.target.id, before: active?.id === plan.target.id ? draft : undefined, prompt: plan.draft.prompt });
         update(plan.next);
-        if (active?.id !== plan.target.id) setSelected([plan.target.id]);
+        if (active?.id !== plan.target.id) {
+          setPromoted({id:plan.target.id,previousKey:composerKey});
+          setSelected([plan.target.id]);
+        }
         return plan.draft;
       }}
       onMentionReference={(source,draft,start,end) => {
@@ -2391,11 +2405,11 @@ export default function CanvasStudio({ signedIn, initial, projects, status, onSy
         const nodes = applyAssets([source], { ...intent, viaMention: true });
         const picked=nodes?.at(-1);
         if(!picked) return;
-        const bindings=bindReferences(draft.referenceBindings,nodes);
+        const bindings=bindAdditionalReferences(draft.referenceBindings,references,nodes);
         const result=insertReference(draft.prompt,start,end,referenceLabel(bindings,picked.id)!,draft.unboundReferences);
         update({...docRef.current,drafts:{...docRef.current.drafts,[intent.id]:{...draft,prompt:result.prompt,unboundReferences:result.unboundReferences,referenceBindings:bindings}}});
         return {...result,bindings};
-      }} onPickReferences={kind => openAssets(referenceIntent(kind))} onFocus={active ? () => focusActive() : undefined} onReorderReference={active ? (id, direction) => { const incoming = docRef.current.edges.filter(e => e.to === active.id); const index = incoming.findIndex(e => e.from === id); const next = index + direction; if (index < 0 || next < 0 || next >= incoming.length) return; [incoming[index], incoming[next]] = [incoming[next], incoming[index]]; commit(d => ({...d, edges:[...d.edges.filter(e => e.to !== active.id), ...incoming]})); } : undefined} importing={importing} onUploadReferences={kind => uploadReferences(kind)} onDropReferences={(kind, files) => uploadReferences(kind, files)} key={active?.id || "general"} draft={doc.drafts?.[active?.id || "general"]} onDraft={draft => { const key = active?.id || "general"; if (JSON.stringify(docRef.current.drafts?.[key]) !== JSON.stringify(draft)) update({ ...docRef.current, drafts: { ...docRef.current.drafts, [key]: draft } }); }} onRemoveReference={active && (active.generator || !active.src) ? id => { commit(d => ({ ...d, edges: d.edges.filter(e => !(e.from === id && e.to === active.id)) })); } : undefined} references={references} selected={active} busy={active?.job?.status === 'running'} onClose={closeComposer} onGenerate={options => void generate(options)} onConnect={() => { openLibrary(true); setNotice('选中一张图片即可作为参考；按 Shift 可选择多张。'); }} /></div>}
+      }} onPickReferences={kind => openAssets(referenceIntent(kind))} onFocus={active ? () => focusActive() : undefined} onReorderReference={active ? (id, direction) => { const incoming = docRef.current.edges.filter(e => e.to === active.id); const index = incoming.findIndex(e => e.from === id); const next = index + direction; if (index < 0 || next < 0 || next >= incoming.length) return; [incoming[index], incoming[next]] = [incoming[next], incoming[index]]; commit(d => ({...d, edges:[...d.edges.filter(e => e.to !== active.id), ...incoming]})); } : undefined} importing={importing} onUploadReferences={kind => uploadReferences(kind)} onDropReferences={(kind, files) => uploadReferences(kind, files)} key={composerKey} draft={doc.drafts?.[active?.id || "general"]} onDraft={draft => { const key = active?.id || "general"; if (JSON.stringify(docRef.current.drafts?.[key]) !== JSON.stringify(draft)) update({ ...docRef.current, drafts: { ...docRef.current.drafts, [key]: draft } }); }} onRemoveReference={active && (active.generator || !active.src) ? id => { commit(d => ({ ...d, edges: d.edges.filter(e => !(e.from === id && e.to === active.id)) })); } : undefined} references={references} selected={active} busy={active?.job?.status === 'running'} onClose={closeComposer} onGenerate={options => void generate(options)} onConnect={() => { openLibrary(true); setNotice('选中一张图片即可作为参考；按 Shift 可选择多张。'); }} /></div>}
         {notice && <div className="studio-toast" role="status"><span>{notice}</span><button onClick={() => setNotice('')} aria-label="关闭提示"><X size={15} /></button></div>}
       </div>
 

@@ -21,7 +21,10 @@ type Props = {
   expandedNotices?: ReactNode;
   counter?: ReactNode;
   panelActions?: ReactNode;
-  smartAction?: (choosingManually: boolean) => ReactNode;
+  smartAction?: () => ReactNode;
+  onManualStart?: (start: number | undefined) => void;
+  remapManualStart?: (value: string, start: number) => number | undefined;
+  onRepeatPaste?: () => void;
   onHighlightReference?: (id: string | null) => void;
   onLocateReference?: (id: string) => void;
   onPreviewReference?: (node: CanvasNode) => void;
@@ -36,7 +39,7 @@ function referenceArt(node: CanvasNode) {
  * and only the decoration above a valid binding is interactive. */
 function promptMentions(value: string, bindings: ReferenceBindings, available: Map<string, CanvasNode>, unbound?: number[]) {
   if (!available.size || !/[@＠]|参考/.test(value)) return null;
-  const mentions = parseMediaReferences(value).filter(ref => ref.syntax === 'mention' || ref.syntax === 'canvas');
+  const mentions = parseMediaReferences(value, 'canvas').filter(ref => ref.syntax === 'mention' || ref.syntax === 'canvas');
   if (!mentions.length) return null;
   const parts: ReactNode[] = [];
   const pending = new Set(unbound);
@@ -280,20 +283,28 @@ export default function ReferencePrompt(props: Props) {
     const start = caret - match[0].length;
     // A pasted or completed @Image2 followed by Chinese prose is a bound
     // marker, not a still-open picker query consuming the rest of the line.
-    const marker = parseMediaReferences(match[0])[0];
+    const marker = parseMediaReferences(match[0], 'canvas')[0];
     if (marker?.start === 0 && marker.numbered) { setQuery(null); return; }
     if (mediaLiteralRanges(value).some(range => start >= range.start && start < range.end)) { setQuery(null); return; }
     if (!query || query.start !== start) setScope('canvas');
     // Selecting a candidate with the caret inside @图片|2 replaces the full
     // marker, including the digits to the right of the caret.
-    const token = props.unbound?.includes(start) && parseMediaReferences(value.slice(start))[0];
+    const token = props.unbound?.includes(start) && parseMediaReferences(value.slice(start), 'canvas')[0];
     const end = token && token.start === 0 && token.numbered ? Math.max(caret, start + token.text.length) : caret;
     setQuery({start, end, text: match[1], value}); setIndex(0);
   };
-  // A programmatic edit can move the caret range captured by the open menu.
+  // Keep the menu anchored to its own occurrence when another mention
+  // resolves. A different draft or any unrelated mutation closes it.
   useLayoutEffect(() => {
-    if (query && props.value !== query.value) setQuery(null);
+    if (!query || props.value === query.value) return;
+    const start = props.remapManualStart?.(query.value, query.start);
+    const token = query.value.slice(query.start, query.end);
+    if (start == null || !props.value.startsWith(token, start)) { setQuery(null); return; }
+    setQuery({...query, start, end:start + token.length, value:props.value});
+    const caret = start + 1 + query.text.length;
+    input.current?.setSelectionRange(caret, caret);
   }, [props.value]);
+  useLayoutEffect(() => { props.onManualStart?.(query?.start); }, [query?.start,props.onManualStart]);
   const candidates = useMemo(() => {
     // Normal typing must not scan all projects or traverse the connection graph.
     if (!query) return [];
@@ -330,7 +341,7 @@ export default function ReferencePrompt(props: Props) {
     setQuery(null);
     requestAnimationFrame(() => {input.current?.focus(); input.current?.setSelectionRange(caret,caret);});
   };
-  const smartControl = props.smartAction?.(Boolean(query));
+  const smartControl = props.smartAction?.();
   // Use the editor's visible bindings, including first/last frame order. The
   // strip stays usable when a selection or line break reveals a raw marker.
   const sources = expanded && props.kind !== 'audio' ? Object.entries(props.bindings).flatMap(([label, id]) => {
@@ -383,6 +394,15 @@ export default function ReferencePrompt(props: Props) {
       onCompositionStart={() => { composing.current = true; if (mirror.current) mirror.current.hidden = true; }}
       aria-autocomplete="list" aria-controls={query ? 'reference-mention-list' : undefined}
       aria-activedescendant={query && nodes[activeIndex] ? `reference-mention-${activeIndex}` : undefined}
+      onPaste={e => {
+        const {value,selectionStart,selectionEnd} = e.currentTarget;
+        const pasted = e.clipboardData?.getData('text/plain')?.replace(/\r\n?/g,'\n');
+        // Replacing a selection with identical text doesn't fire React onChange.
+        if (pasted && value.slice(selectionStart,selectionEnd) === pasted) {
+          setQuery(null);
+          props.onRepeatPaste?.();
+        }
+      }}
       onChange={e => {
         props.onChange(e.target.value, e.nativeEvent);
         // A pasted script may end with “@小红走路”. Only direct typing

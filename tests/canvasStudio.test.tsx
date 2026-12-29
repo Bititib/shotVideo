@@ -1673,27 +1673,28 @@ describe('smart canvas references', () => {
         images:['bytes:/b.png','bytes:/a.png'], videos:['/run.mp4','/walk.mp4'], audios:['/low.wav','/high.wav'] });
   });
 
-  it('pauses automatic insertion until a manual choice finishes and does not repeat the result', async () => {
+  it.each([false,true])('matches outside an open manual picker and preserves its anchor, general=%s', async general => {
     enableCanvasSmartReferences();
     const first = {...newNode('image',{x:0,y:0}),title:'甲',src:'/a.png'};
     const second = {...newNode('image',{x:0,y:300}),title:'乙',src:'/b.png'};
     const target = {...newNode('video',{x:400,y:0}),title:'目标',generator:true};
-    const board = mount({...newDocument(),nodes:[first,second,target]});
-    fireEvent.doubleClick(screen.getByRole('article',{name:target.title}));
+    const board = mount({...newDocument(),nodes:general ? [first,second] : [first,second,target]});
+    if (general) fireEvent.click(screen.getByRole('button',{name:'创作',exact:true}));
+    else fireEvent.doubleClick(screen.getByRole('article',{name:target.title}));
     await waitFor(()=>expect(screen.getByRole('button',{name:'生成模型'}).hasAttribute('disabled')).toBe(false));
     const input=screen.getByLabelText('你想创作什么？') as HTMLTextAreaElement;
     input.focus();
     fireEvent.change(input,{target:{value:'@甲经过@',selectionStart:5}});
     await act(async()=>{await new Promise(r=>setTimeout(r,1050));});
-    expect(input.value).toBe('@甲经过@');
-    expect(board.current().edges).toHaveLength(0);
+    expect(input.value).toBe('@Image1经过@');
+    expect(input.selectionStart).toBe(input.value.length);
+    expect(board.current().edges.map(e=>e.from)).toEqual([first.id]);
     fireEvent.click(screen.getByRole('option',{name:/乙/}));
-    expect(input.value).toBe('@甲经过@Image1 ');
-    await waitFor(()=>expect(input.value).toBe('@Image2经过@Image1 '),{timeout:3000});
+    expect(input.value).toBe('@Image1经过@Image2 ');
     const edits = board.onChange.mock.calls.length;
     await act(async()=>{await new Promise(r=>setTimeout(r,1050));});
     expect(board.onChange.mock.calls.length).toBe(edits);
-    expect(board.current().edges.map(e=>e.from)).toEqual([second.id,first.id]);
+    expect(board.current().edges.map(e=>e.from)).toEqual([first.id,second.id]);
     expect(streamGeneration).not.toHaveBeenCalled();
   });
 

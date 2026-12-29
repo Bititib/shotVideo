@@ -2,6 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { parseMediaReferences, prepareMediaSubmission, renderMediaReferences } from '../shared/mediaReferences';
 
 describe('shared media submission references', () => {
+  it('separates Latin words after numbered Chinese canvas markers without changing English or API identifiers', () => {
+    const value = '@图片2Charles ＠视频14Intro @音频1Voice @图3Action @Image2Charles https://example.com/@图片7abc';
+    expect(parseMediaReferences(value,'canvas').map(ref=>ref.text)).toEqual(['@图片2','＠视频14','@音频1','@图3']);
+    expect(parseMediaReferences('@Image2Charles','api')).toEqual([]);
+    for (const syntax of ['editor','api'] as const)
+      expect(parseMediaReferences('@视频14Intro',syntax)).toMatchObject([{syntax:'bare',text:'视频14',start:1}]);
+  });
   it('normalizes mixed historical spellings without changing roles or dialogue', () => {
     const prompt = '参考图片1 是张三，张三使用 ＠音频1。@图片2 是小红，参考 @video1 的动作。@Image3 是李四，使用 @audio2。三人说：欢迎。';
     expect(renderMediaReferences(prompt)).toBe('@Image1 是张三，张三使用 @Audio1。@Image2 是小红，参考 @Video1 的动作。@Image3 是李四，使用 @Audio2。三人说：欢迎。');

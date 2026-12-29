@@ -159,7 +159,12 @@ describe('canvas smart reference planning', () => {
     const text = {...newNode('text',at),text:'继续使用 '+token+' 的人物'};
     const local = {...doc,nodes:[target,text,first],edges:[{id:'in',from:text.id,to:target.id}]};
     const d: GenerationDraft = {...draft,prompt:'春天。',videoMode:'reference'};
-    expect(() => planSmartReferences(local,target,[text],d,match(local,d),limits,at)).toThrow('上级文字节点');
+    const planned = planSmartReferences(local,target,[text],d,match(local,d),limits,at);
+    expect(planned.draft.referenceBindings).toEqual({图片2:first.id});
+    expect(planned.next.edges.map(e=>e.from)).toEqual([text.id,first.id]);
+    expect(resolveReferenceMentions(text.text,planned.draft.referenceBindings!,[text,first],d).error).toContain(token);
+    expect(resolveReferenceMentions(planned.draft.prompt,planned.draft.referenceBindings!,[text,first],d))
+      .toEqual({prompt:'春天 @Image1。',error:''});
     expect(local.edges).toHaveLength(1);
     expect(text.text).toBe('继续使用 '+token+' 的人物');
   });

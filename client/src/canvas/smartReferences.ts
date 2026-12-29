@@ -2,7 +2,7 @@ import type { SmartAsset, SmartReferenceResult } from '../components/SmartRefere
 import { canvasVideoReferenceLimits } from '../../../shared/canvasVideoReferences';
 import { imageReferenceLimit } from '../api/imageGen';
 import { newNode, uid, possibleWav, type CanvasDocument, type CanvasNode, type GenerationDraft, type Point } from './model';
-import { bindReferences, cyclicReferenceIds, referenceLabel, resolveReferenceMentions, type ReferenceBindings } from './referenceMentions';
+import { bindAdditionalReferences, cyclicReferenceIds, referenceLabel, type ReferenceBindings } from './referenceMentions';
 import { connectionError, frameSelection } from './videoInputs';
 import type { CanvasModel } from './useCanvasModels';
 
@@ -85,12 +85,6 @@ export function planSmartReferences(doc: CanvasDocument, selected: CanvasNode | 
       }) : undefined;
   const unused = new Set(frames ? priorInputs.filter(node => node.kind === 'image'
     && node.id !== frames.firstFrameId && node.id !== frames.lastFrameId).map(node => node.id) : []);
-  const linkedText = priorInputs.filter(n => n.kind === 'text').map(n => n.text).join('\n\n');
-  if (linkedText) {
-    const { error } = resolveReferenceMentions(linkedText, bindReferences(draft.referenceBindings, priorInputs),
-      priorInputs, { ...draft, unboundReferences: undefined, firstFrameId: draft.firstFrameId || priorInputs.find(n => n.kind === 'image' && n.src)?.id });
-    if (error) throw new Error('上级文字节点中的 ' + error);
-  }
   for (const asset of result.additions) {
     if (asset.projectId !== doc.id || asset.canvasId !== doc.id)
       throw new Error('本项目缺少素材「' + asset.title + '」，请手动选择。');
@@ -111,7 +105,7 @@ export function planSmartReferences(doc: CanvasDocument, selected: CanvasNode | 
   if (images.length > limits.image || videos.length > limits.video || audios.length > limits.audio
     || images.length + videos.length + audios.length > (limits.total ?? Infinity))
     throw new Error('参考素材超过当前模型或模式上限，请减少素材后重试。');
-  const bindings = bindReferences(draft.referenceBindings, nodes);
+  const bindings = bindAdditionalReferences(draft.referenceBindings, priorInputs, nodes);
   if (Object.keys(bindings).length > 1000) throw new Error('此节点引用编号已满，请新建节点。');
   let unboundReferences = draft.unboundReferences;
   const prompt = result.render(asset => {

@@ -28,6 +28,8 @@ export type SmartReferenceResult = {
   prompt: string;
   additions: SmartAsset[];
   matched: SmartAsset[];
+  /** Transform a draft offset through the actual labels assigned by render. */
+  mapOffset?: (offset: number) => number;
   render: (label: (asset: SmartAsset) => string, onOffset?: (map: (offset: number) => number, replaced: ReadonlySet<number>) => void) => string;
   isCurrent: () => boolean;
 };
@@ -94,7 +96,9 @@ function lookupExactTitle(root: Branch, folded: string): Map<Kind, SmartAsset[]>
 // Index titles, never media bytes. Shared prefixes are traversed only as far
 // as the prompt matches. No regular expression is built from user filenames.
 export function matchAssets(prompt: string, current: SmartAsset[], library: SmartAsset[], limits: SmartLimits,
-  { mentionsOnly = false, unboundReferences, canvasId }: { mentionsOnly?: boolean; unboundReferences?: number[]; canvasId?: string } = {}): SmartPlan {
+  { mentionsOnly = false, unboundReferences, canvasId, manualStart }: {
+    mentionsOnly?: boolean; unboundReferences?: number[]; canvasId?: string; manualStart?: number;
+  } = {}): SmartPlan {
   const root = branch();
   const ambiguous = new Set<string>();
   const filenames = new Map<string,Map<Kind,SmartAsset[]>>();
@@ -184,10 +188,11 @@ export function matchAssets(prompt: string, current: SmartAsset[], library: Smar
   const reserved = new Set<string>();
   const pending = new Set(unboundReferences);
   const protectedText = new Uint8Array(prompt.length);
-  for (const ref of parseMediaReferences(prompt)) {
+  for (const ref of parseMediaReferences(prompt, canvasId ? 'canvas' : 'editor')) {
     if (ref.syntax === 'bare') continue;
     const canonical = names[ref.kind] + ref.index;
     protectedText.fill(1,ref.start,ref.start+ref.text.length);
+    if (ref.start === manualStart) continue;
     if (pending.has(ref.start)) {
       if (!canvasId || ref.syntax !== 'mention' || !ref.numbered || !startsMention(prompt, ref.start)) continue;
       const suffix = mediaFilenameSuffix(prompt, ref.start + ref.text.length);
@@ -251,7 +256,7 @@ export function matchAssets(prompt: string, current: SmartAsset[], library: Smar
   for (let i=0;i<lower.length;) {
     // Check each occurrence before matching or deduplicating. A plain name
     // must not consume a later explicit mention of the same asset.
-    if (mentionsOnly && (!startsMention(prompt, i - 1) || protectedText[i - 1])) { i++; continue; }
+    if (mentionsOnly && (i - 1 === manualStart || !startsMention(prompt, i - 1) || protectedText[i - 1])) { i++; continue; }
     if (protectedText[i] || (i>0 && /\w/.test(lower[i-1]) && /\w/.test(lower[i]))) { i++; continue; }
     let cursor: Branch | undefined = root;
     let end = i;
@@ -301,6 +306,21 @@ export function matchAssets(prompt: string, current: SmartAsset[], library: Smar
       available = true;
       const key = kind + ':' + fold(title + (exact ? suffix : ''));
       if (canvasId && candidates.length !== 1) { ambiguous.add(title + suffix); continue; }
+      if (canvasId && hasAtPrefix && wanted.length === 1) {
+        // One selected asset can appear at several explicit positions, even
+        // if it already has a manually inserted chip elsewhere in the draft.
+        if (!(Number(limits[kind]) > 0)) { unsupported.add(kind); continue; }
+        const assetKey = 'node:' + candidates[0].id;
+        const range = {start:i - 1, end};
+        const existing = directMentionGroups.get(assetKey);
+        if (existing) existing.replaceRanges!.push(range);
+        else {
+          const group = { title, kind, candidates, at:end, replaceRanges:[range] };
+          directMentionGroups.set(assetKey, group);
+          groups.push(group);
+        }
+        continue;
+      }
       if (found.has(key)) continue;
       found.add(key);
       if (candidates.some(asset => reserved.has(linked.get(asset) || '') || used.has(asset))) { already++; continue; }
@@ -362,6 +382,7 @@ export function prepareSelection(plan: SmartPlan, choices: (SmartAsset | null | 
     positions.set(group.at,[...positions.get(group.at) || [],asset]);
   });
   const additions = matched.filter(asset=>!plan.current.includes(asset));
+  let mapOffset = (n: number) => n;
   const render: SmartReferenceResult['render'] = (label, onOffset) => {
     type EditOp = { start: number; end: number; text: string };
     const ops: EditOp[] = [];
@@ -378,7 +399,9 @@ export function prepareSelection(plan: SmartPlan, choices: (SmartAsset | null | 
     for (const rep of replacements) {
       const name = label(rep.asset);
       if (!name || (plan.reserved.has(name) && rep.asset.label !== name)) throw new Error('已有手写编号与新素材冲突，请先核对 ' + (name ? '@'+name : '引用编号'));
-      ops.push({ start: rep.start, end: rep.end, text: '@' + name });
+      const separator = /^[A-Za-z]$/.test(plan.prompt[rep.end] ?? '') &&
+        /^[@＠](?:图片|图|视频|音频)\d+$/.test(plan.prompt.slice(rep.start,rep.end)) ? ' ' : '';
+      ops.push({ start: rep.start, end: rep.end, text: '@' + name + separator });
     }
     ops.sort((a, b) => a.start - b.start || a.end - b.end);
 
@@ -392,6 +415,7 @@ export function prepareSelection(plan: SmartPlan, choices: (SmartAsset | null | 
     }
     const prompt = output + plan.prompt.slice(cursor);
     const newOffset = (offset: number) => deltas.reduce((n, edit) => edit.end <= offset ? n + edit.delta : n, offset);
+    mapOffset = newOffset;
     onRender?.(prompt, newOffset);
     onOffset?.(newOffset, new Set(replacements.map(rep => rep.start)));
     return prompt;
@@ -399,6 +423,6 @@ export function prepareSelection(plan: SmartPlan, choices: (SmartAsset | null | 
   const result = { get prompt() {
     const numbered = orderedLabels([...plan.current,...additions]);
     return render(asset=>numbered.get(asset)!);
-  }, additions, matched, render, isCurrent };
+  }, additions, matched, render, isCurrent, mapOffset: (n:number) => mapOffset(n) };
   return result;
 }

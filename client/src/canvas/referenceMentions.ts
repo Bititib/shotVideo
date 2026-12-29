@@ -5,7 +5,7 @@ import { MEDIA_REFERENCE_LABELS, MEDIA_REFERENCE_NAMES, parseMediaReferences, ty
 export type ReferenceBindings = Record<string, string>;
 export const referenceKinds = MEDIA_REFERENCE_LABELS;
 const nativeNames = { 图片: 'Image', 视频: 'Video', 音频: 'Audio' } as const;
-export function bindReferences(previous: ReferenceBindings = {}, nodes: CanvasNode[]): ReferenceBindings {
+export function bindReferences(previous: ReferenceBindings = {}, nodes: CanvasNode[], reserved?: ReadonlySet<string>): ReferenceBindings {
   const next = { ...previous };
   const bound = new Set(Object.values(previous));
   const originalSize = bound.size;
@@ -13,12 +13,24 @@ export function bindReferences(previous: ReferenceBindings = {}, nodes: CanvasNo
   for (const node of nodes) {
     if (node.kind === 'text' || !node.src || bound.has(node.id)) continue;
     const prefix = referenceKinds[node.kind];
-    while (next[prefix + counters[prefix]] || next[nativeNames[prefix] + counters[prefix]]) counters[prefix]++;
+    while (next[prefix + counters[prefix]] || next[nativeNames[prefix] + counters[prefix]] || reserved?.has(prefix + counters[prefix])) counters[prefix]++;
     next[prefix + counters[prefix]] = node.id;
     counters[prefix]++;
     bound.add(node.id);
   }
   return bound.size === originalSize ? previous : next;
+}
+
+// Unresolved slots in shared text must stay unresolved when this generator
+// gains a new input. Leave their validation to the submission boundary.
+export function bindAdditionalReferences(previous: ReferenceBindings | undefined, existing: CanvasNode[], additions: CanvasNode[]) {
+  const bound = bindReferences(previous, existing);
+  const reserved = new Set<string>();
+  for (const node of existing) {
+    if (node.kind !== 'text') continue;
+    for (const ref of canvasMentions(node.text)) reserved.add(referenceKinds[ref.kind] + ref.index);
+  }
+  return bindReferences(bound, additions, reserved);
 }
 
 /** Adding a reference from the target or any of its descendants would form a cycle. */
@@ -52,7 +64,7 @@ export function insertReference(prompt: string, start: number, end: number, labe
 function canvasMentions(prompt: string) {
   if (!/[@＠]|参考(?:图片|视频|音频)\d/.test(prompt)) return [];
   // Historical [ref_*] placeholders keep the numbering of their own adapter.
-  return parseMediaReferences(prompt).filter(ref => ref.syntax === 'mention' || ref.syntax === 'canvas');
+  return parseMediaReferences(prompt, 'canvas').filter(ref => ref.syntax === 'mention' || ref.syntax === 'canvas');
 }
 
 function boundNodeId(bindings: ReferenceBindings, { kind, index }: MediaReference) {
@@ -284,7 +296,7 @@ export function resolveReferenceMentions(prompt: string, bindings: ReferenceBind
       else if (node.id === options.lastFrameId) token = '尾帧参考图片';
       else error ||= `${text} 未设为首帧或尾帧，本次不会使用，请重新选择。`;
     } else {
-      token = '@' + position.label;
+      token = '@' + position.label + (/^[A-Za-z]/.test(prompt.slice(start + text.length, start + text.length + 1)) ? ' ' : '');
     }
     resolved += prompt.slice(cursor, start) + token;
     cursor = start + text.length;
