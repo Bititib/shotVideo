@@ -24,7 +24,7 @@ export function isMjNewApiChannel(channel: MjNewApiChannelLike | null | undefine
 }
 
 export function normalizeMjNewApiPrompt(prompt:string):string {
-  return renderMediaReferences(prompt,{include:ref=>ref.syntax!=='bare'});
+  return renderMediaReferences(prompt);
 }
 
 export function buildMjNewApiVideoPayload(input: MjNewApiVideoPayloadInput): Record<string, unknown> {

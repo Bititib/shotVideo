@@ -63,7 +63,7 @@ function asset(category: 'image' | 'audio', source: string): Record<string, stri
 
 /** Translate the application's reference labels and append any missing references. */
 function referencePrompt(prompt: string, counts: Record<string, number>): string {
-  let result = renderMediaReferences(prompt,{names:{image:'image',video:'video',audio:'audio'},include:ref=>ref.syntax!=='bare'});
+  let result = renderMediaReferences(prompt,{names:{image:'image',video:'video',audio:'audio'}});
   const seen = new Set<string>();
   for (const match of result.matchAll(/@(image|video|audio)(\d+)\b/g)) {
     const index = Number(match[2]);

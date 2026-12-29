@@ -555,7 +555,7 @@ export default function VideoPage() {
     return true;
   };
   const hasExplicitFrameMention = frameCount > 0 && parseMediaReferences(prompt)
-    .some(ref => ref.kind === 'image' && ref.syntax !== 'bare' && ref.index > referenceImages.length && ref.index <= referenceImages.length + frameCount);
+    .some(ref => ref.kind === 'image' && ref.index > referenceImages.length && ref.index <= referenceImages.length + frameCount);
   const frameShiftError = '新参考图片会改变已标注的首尾帧序号，请先移除对应的图片标记';
   const firstFrameInputRef = useRef<HTMLInputElement>(null);
   const lastFrameInputRef = useRef<HTMLInputElement>(null);

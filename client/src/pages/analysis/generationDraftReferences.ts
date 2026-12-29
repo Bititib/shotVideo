@@ -5,7 +5,7 @@ export type ReferenceInput = { value: string; src?: string; title?: string };
 export type DraftMedia = Record<MediaReferenceKind, ReferenceInput[]>;
 
 export function missingReferenceError(prompt: string, image: number, video = 0, audio = 0) {
-  const [missing] = missingMediaReferences(prompt, { image, video, audio }, ref => ref.syntax !== 'bare');
+  const [missing] = missingMediaReferences(prompt, { image, video, audio });
   return missing ? `提示词中的 ${missing.text} 没有对应素材，请补齐参考素材或修改编号` : '';
 }
 

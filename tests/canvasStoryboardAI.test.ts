@@ -32,6 +32,11 @@ const fetchMock = vi.fn<typeof fetch>();
 afterEach(() => { vi.unstubAllGlobals(); fetchMock.mockReset(); });
 
 describe('canvas storyboard references', () => {
+  it('keeps numbered headings on shots with no reference assets', () => {
+    const empty = {...shot,prompt:'【视频2】图片1：海面。音频 3：海浪声。',assetIds:[]};
+    expect(parseStoryboard(JSON.stringify({shots:[empty]}),[])).toEqual([empty]);
+    expect(()=>parseStoryboard(JSON.stringify({shots:[{...empty,prompt:'视频2：@视频2'}]}),[])).toThrow('素材引用编号');
+  });
   it('translates local codes into per-shot media order and retains explicitly selected audio without a body marker', () => {
     const [one, two] = parseStoryboard('这里是草稿：\n' + answer, assets);
     expect(one.assetIds).toEqual([assets[1].id, assets[0].id, assets[2].id, assets[4].id, assets[3].id]);

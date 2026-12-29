@@ -174,6 +174,14 @@ export default function SmartReference(props: Props) {
   const [auto, setAuto] = useSmartReferenceAuto(owner, props.headless ? 'canvas' : 'generation');
   const [phase, setPhase] = useState<'auto' | 'manual' | 'apply'>();
   const busy = !!phase;
+  // Batch quotes must not snapshot the old prompt while a matched file is
+  // being fetched. Changing or removing the draft releases only its own lock.
+  useLayoutEffect(() => {
+    if (phase !== 'apply' || !props.onPendingChange) return;
+    const notify = props.onPendingChange;
+    notify(true);
+    return () => notify(false);
+  }, [phase, props.onPendingChange]);
   const [notice, setNotice] = useState('');
   const root = useRef<HTMLSpanElement>(null);
   const live = useRef(true);

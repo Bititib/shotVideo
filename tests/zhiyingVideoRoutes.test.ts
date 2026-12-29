@@ -153,6 +153,30 @@ it.each([[line1, 'Lx-Seedance2.5-1'], [line2, 'Lx-Seedance2.5-2']])('uses the ad
   expect(created[0].key?.length).toBeGreaterThanOrEqual(8);
   expect(accountBalance()).toBe(98);
 });
+it.each(['/api/video/generate','/v1/videos'])('keeps headings literal through validation, dispatch and saved payload on %s', async endpoint => {
+  const prompt = '【视频2】\n视频 2：图片1、音频3都是标题，镜头推近海面。';
+  const input = {model:line1,prompt};
+  if (endpoint === '/api/video/generate') expect((await call('/api/video/validate',input)).ok).toBe(true);
+  const response = await call(endpoint,input);
+  expect(response.ok).toBe(true);
+  await response.text();
+  await vi.waitFor(()=>expect(db.select().from(contents).get()?.status).toBe('completed'));
+  expect(uploaded).toEqual([]);
+  expect(created).toHaveLength(1);
+  expect(created[0].payload.prompt).toBe(prompt);
+  expect(JSON.parse(db.select().from(contents).get()!.metadata).zhiyingPayload.prompt).toBe(prompt);
+});
+it.each(['/api/video/generate','/v1/videos'])('still rejects explicit missing media alongside a heading before billing on %s', async endpoint => {
+  for (const token of ['@图片2','@视频2','@音频2','参考视频2','[ref_video_2]']) {
+    const response = await call(endpoint,{model:line1,prompt:'【视频2】跟随 '+token});
+    expect(response.status).toBe(400);
+    expect(await response.text()).toContain('没有对应素材');
+  }
+  expect(created).toEqual([]);
+  expect(uploaded).toEqual([]);
+  expect(accountBalance()).toBe(100);
+  expect(tokenBalance()).toBe(100);
+});
 it.each([line1, line2].flatMap(model => ['/api/video/generate','/v1/videos'].map(endpoint => ({model,endpoint}))))('keeps two distinct audio uploads and numbered prompt through $model $endpoint', async ({model,endpoint}) => {
   const audio2 = Buffer.from('ID3second-speaker');
   const audio1 = Buffer.from('ID3first-speaker');
@@ -286,7 +310,7 @@ it('keeps private API materials scoped to the token owner, even when no login co
 it('dispatches every inline batch reference in its original order', async () => {
   const images = [24, 42].map(tail => Buffer.from([137,80,78,71,13,10,26,10,tail]));
   const batch = {name:'图序',model:line2,aspect_ratio:'16:9',resolution:'720p',video_length:7,autoRetry:false,maxRetries:0,
-    creatives:[{prompt:'海岸',count:1,reference_images:images.map(b=>'data:image/png;base64,' + b.toString('base64'))}]};
+    creatives:[{prompt:'【视频2】海岸 图片2，使用 @图片1 和 @图片2',count:1,reference_images:images.map(b=>'data:image/png;base64,' + b.toString('base64'))}]};
   const quote = await call('/api/video-batches/quote',batch);
   expect(await quote.json()).toMatchObject({unitCost:2});
   expect(uploaded).toHaveLength(0);
@@ -298,7 +322,7 @@ it('dispatches every inline batch reference in its original order', async () => 
     expect(db.select().from(contents).get()?.status).toBe('completed');
   });
   expect(uploaded).toEqual(images);
-  expect(created[0].payload).toMatchObject({duration:7,reference_images:['file_1','file_2']});
+  expect(created[0].payload).toMatchObject({duration:7,prompt:'【视频2】海岸 图片2，使用 @Image1 和 @Image2',reference_images:['file_1','file_2']});
   expect(accountBalance()).toBe(98);
 });
 
@@ -404,7 +428,8 @@ it('uses the original credential for a legacy API download without a route snaps
   localize.mockClear();
   localize.mockRejectedValueOnce(new Error('test original task refresh'));
   expect((await call('/v1/videos/' + result.id + '/content')).status).toBe(502);
-  expect(localize).toHaveBeenCalledWith('', 'video_task_abcdefghijklmn', line2,meta.channelId,meta.channelApiKeyId,undefined,meta.zhiyingCredential);
+  expect(localize).toHaveBeenCalledWith('', 'video_task_abcdefghijklmn', line2,meta.channelId,meta.channelApiKeyId,undefined,meta.zhiyingCredential,
+    undefined,undefined,undefined,undefined,undefined,{deliveryOnly:true});
   expect(created).toHaveLength(1);
   expect(tokenBalance()).toBe(98);
 });

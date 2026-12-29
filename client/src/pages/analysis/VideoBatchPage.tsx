@@ -502,7 +502,7 @@ export default function VideoBatchPage() {
           <div className="vb-retry"><label className="vb-check"><input type="checkbox" checked={input.autoRetry} onChange={e => edit({ autoRetry: e.target.checked })} /> 确认失败后自动重新生成</label><p className="vb-help">同提示词、同素材、同参数，不重复扣费。审核或参数错误不重试；查询异常只查原任务。</p>{input.autoRetry && <label>每条最多重试<select value={input.maxRetries} onChange={e => edit({ maxRetries: Number(e.target.value) })}>{[1, 2, 3].map(n => <option value={n} key={n}>{n} 次</option>)}</select></label>}</div>
           <div className="vb-checkout"><div className="vb-row"><span>{input.creatives.length} 组创意 · 共 {total} 条</span><strong>{quote ? money(quote.totalCost) : '待预估'}</strong></div><p className="vb-help">单批最多 100 条。整批预扣，最终失败或取消未开始任务时原路退款。预扣尚未结算的任务会单独列出。</p>
             {uploading.current || pendingKeys.length > 0 || checking === input ? <>
-              {pendingKeys.length > 0 && <p className="vb-help" role="status">请查看创意 {input.creatives.flatMap((c, i) => pendingKeys.includes(c.key) ? [String(i + 1).padStart(2, '0')] : []).join('、')} 的智能引用，标有「待确认」时请点击选择或取消。</p>}
+              {pendingKeys.length > 0 && <p className="vb-help" role="status">正在读取创意 {input.creatives.flatMap((c, i) => pendingKeys.includes(c.key) ? [String(i + 1).padStart(2, '0')] : []).join('、')} 的参考素材，请稍候。</p>}
               <button className="vb-primary" disabled>正在准备参考素材</button>
             </> : quote ? <button className="vb-primary" onClick={checkout}>确认预扣 {money(quote.totalCost)} 并开始</button> : <button className="vb-primary" disabled={!input.model || total < 1 || total > 100} onClick={checkout}>{busy ? <Loader2 size={17} className="animate-spin" /> : null} 校验并预估费用</button>}
           </div>

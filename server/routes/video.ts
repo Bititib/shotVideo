@@ -2628,7 +2628,7 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
         if (url) audioRefUrls.push(url);
       }
 
-      const finalPrompt = renderMediaReferences(prompt.trim(),{include:ref=>ref.syntax!=='bare' && (ref.syntax!=='legacy' || !ref.numbered || ref.kind==='image' || ref.index <= (ref.kind==='video'?videoRefUrls.length:audioRefUrls.length))});
+      const finalPrompt = renderMediaReferences(prompt.trim(),{include:ref=>ref.syntax!=='legacy' || !ref.numbered || ref.kind==='image' || ref.index <= (ref.kind==='video'?videoRefUrls.length:audioRefUrls.length)});
 
       const payload: Record<string, any> = {
         model: upstreamModel,

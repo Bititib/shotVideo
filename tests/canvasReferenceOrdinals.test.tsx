@@ -256,6 +256,17 @@ it('keeps a missing name pending even when an unrelated link fills its number an
 const enableSmart = () => localStorage.setItem('lx.canvas.smart-reference.auto.user-1','true');
 const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve,480)); });
 
+it('keeps numbered headings separate from an explicit project reference in the same prompt', async () => {
+  enableSmart();
+  const actor = media('image','图片2','/actor.png'), clip = media('video','视频2','/clip.mp4');
+  const board = openBoard(project([],videoDraft,[actor,clip]));
+  const title = '【视频2】图片2，音频 2\n';
+  fireEvent.input(board.input,{inputType:'insertFromPaste',target:{value:title+'@图片2 转身。'}});
+  await waitFor(()=>expect(board.current().edges.map(e=>e.from)).toEqual([actor.id]));
+  expectNumbers([[actor,2]],[[actor,'@图片2']]);
+  expect(await submit('video')).toMatchObject({prompt:title+'@Image1 转身。',reference_images:['bytes:/actor.png']});
+});
+
 it('keeps 图片2 in both editors and the saved board while the sole request image is Image1', async () => {
   enableSmart();
   const actor = media('image','图片2','/actor.png');

@@ -8,7 +8,7 @@ export type MediaReference = {
     kind: MediaReferenceKind;
     index: number;
     rawIndex: string;
-    syntax: 'legacy' | 'canvas' | 'mention' | 'bare';
+    syntax: 'legacy' | 'canvas' | 'mention';
     numbered: boolean;
 };
 // Start an email match only at the start of a word. Retrying a greedy local
@@ -31,7 +31,8 @@ function mediaPattern(editor: boolean, canvasNames = false) {
     const prefix = editor ? '(?<!@)' : '(?<![\\w@])';
     const canvas = editor ? '(?<!@)[@＠]?参考' : '参考';
     const shorthand = editor ? '(?<!@)[@＠]' : '(?<![\\w@])@';
-    return new RegExp(String.raw`\[ref_(?:(video|audio)(?:_(\d+))?|(\d+)(?:\.[a-zA-Z0-9]+)?)\]|${canvas}(图片|视频|音频)(\d+)(?!\d)|${prefix}[@＠](Image|Video|Audio|image|video|audio|图片|图|视频|音频)(${ordinal})|${shorthand}(\d+)(?![\w])|(图片|视频|音频)[ \t]*(\d+)(?!\d)`, editor ? 'gi' : 'g');
+    // Numbered headings (视频2, 图片 3) are prose. Only explicit markers identify inputs.
+    return new RegExp(String.raw`\[ref_(?:(video|audio)(?:_(\d+))?|(\d+)(?:\.[a-zA-Z0-9]+)?)\]|${canvas}(图片|视频|音频)(\d+)(?!\d)|${prefix}[@＠](Image|Video|Audio|image|video|audio|图片|图|视频|音频)(${ordinal})|${shorthand}(\d+)(?![\w])`, editor ? 'gi' : 'g');
 }
 const editorPattern = mediaPattern(true), canvasPattern = mediaPattern(true,true), apiPattern = mediaPattern(false);
 /** Only token parsing lives here. Channel-specific transports/states never do. */
@@ -44,18 +45,15 @@ export function parseMediaReferences(prompt: string, syntax: 'editor' | 'canvas'
         while (ranges[literal]?.end <= m.index!) literal++;
         if (ranges[literal]?.start <= m.index!) return false;
         const end = m.index! + m[0].length;
-        if (syntax !== 'api' && (m[4] || m[9]) && mediaFilenameSuffix(prompt, end)) return false;
-        // A numbered asset title immediately preceding its explicit reference
-        // is literal text, even on channels accepting bare Chinese aliases.
-        if (syntax !== 'api' && m[9] && /^[ \t]+[@＠](?:image|video|audio|图|图片|视频|音频)\d/i.test(prompt.slice(end,end+40))) return false;
+        if (syntax !== 'api' && m[4] && mediaFilenameSuffix(prompt, end)) return false;
         return !m[6] || Boolean(m[7]) || !/^[A-Za-z]+$/.test(m[6]);
     }).map(m => {
         if (m[1] || m[3] !== undefined)
             return { start: m.index!, text: m[0], kind: (m[1] || 'image').toLowerCase() as MediaReferenceKind,
                 index: m[3] !== undefined ? Number(m[3]) + 1 : Number(m[2] ?? 1), rawIndex: m[3] ?? m[2] ?? '1', syntax: 'legacy' as const, numbered: m[3] !== undefined || m[2] !== undefined };
-        const kind = aliases[(m[4] || m[6] || m[9] || '').toLowerCase()] || 'image', raw = m[5] ?? m[7] ?? m[8] ?? m[10];
+        const kind = aliases[(m[4] || m[6] || '').toLowerCase()] || 'image', raw = m[5] ?? m[7] ?? m[8];
         return { start: m.index!, text: m[0], kind, index: Number(raw || 1), rawIndex: raw || '1',
-            syntax: m[4] ? 'canvas' as const : m[9] ? 'bare' as const : 'mention' as const, numbered: Boolean(raw) };
+            syntax: m[4] ? 'canvas' as const : 'mention' as const, numbered: Boolean(raw) };
     });
 }
 export function renderMediaReferences(prompt: string, options: {

@@ -11,6 +11,16 @@ function select(prompt:string,assets=library,current:SmartAsset[]=[]){
 }
 
 describe('smart reference matching',()=>{
+  it('leaves numbered headings unbound even with matching filenames in the library',()=>{
+    const files = [media('图片2.png'), media('视频2.mp4','video'), media('音频2.wav','audio')];
+    const title = '【视频2】\n图片2：室外，音频2：对白。';
+    expect(select(title,files)).toMatchObject({prompt:title,additions:[]});
+    expect(select('视频 2：视频2', [media('视频','video')]).matched).toEqual([]);
+    expect(select(title + ' @图片2 @视频2 @音频2',files)).toMatchObject({
+      prompt:title + ' @Image1 @Video1 @Audio1', additions:files,
+    });
+    expect(select('视频2.mp4',files).additions).toEqual([files[1]]);
+  });
   it('links a voice at its own cue, indexes by first mention per kind, and does not repeat uploads',()=>{
     const result=select('张三和小红在古代客栈相遇，张三使用自己的声音说话，小红参考打斗动作。');
     expect(result.prompt).toBe('张三 @Image1 和小红 @Image2 在古代客栈 @Image3 相遇，张三 @Audio1 使用自己的声音说话，小红参考打斗动作 @Video1。');

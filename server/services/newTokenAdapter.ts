@@ -25,7 +25,7 @@ export function newTokenVideoCreateUrl(baseUrl: string): string {
 }
 
 function mapReferencePrompt(prompt: string, videoCount: number, audioCount: number): string {
-  return renderMediaReferences(prompt,{include:ref=>ref.syntax!=='bare' && (ref.syntax!=='legacy' || !ref.numbered || ref.kind==='image' || ref.index <= (ref.kind==='video'?videoCount:audioCount))});
+  return renderMediaReferences(prompt,{include:ref=>ref.syntax!=='legacy' || !ref.numbered || ref.kind==='image' || ref.index <= (ref.kind==='video'?videoCount:audioCount)});
 }
 
 export function buildNewTokenVideoPayload(input: {

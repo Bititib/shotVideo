@@ -68,7 +68,7 @@ export function getVideoReferenceCounts(metadata: unknown): VideoReferenceCounts
 
 export function restoreVideoPromptRefs(targetPrompt: string): string {
   if (!targetPrompt) return '';
-  return renderMediaReferences(targetPrompt,{syntax:'editor',include:ref=>ref.syntax!=='bare'});
+  return renderMediaReferences(targetPrompt,{syntax:'editor'});
 }
 
 export type VideoPromptReferenceLabel = '图' | '视频' | '音频';
@@ -81,7 +81,7 @@ function rewriteReferenceIndices(
 ): string {
   let result = '', cursor = 0;
   for (const ref of parseMediaReferences(prompt)) {
-    if (ref.kind !== referenceKinds[label] || ref.syntax === 'bare' || !Number.isSafeInteger(ref.index) || ref.index < 1) continue;
+    if (ref.kind !== referenceKinds[label] || !Number.isSafeInteger(ref.index) || ref.index < 1) continue;
     const next = resolve(ref.index);
     // An out-of-range handwritten reference is not an asset to silently discard.
     if (next === undefined || next !== null && (!Number.isSafeInteger(next) || next < 1)) continue;
@@ -113,7 +113,7 @@ export function removeVideoPromptReference(
 
 export function buildReplicatedVideoPrompt(rawPrompt: string, counts: VideoReferenceCounts): string {
   const restored = restoreVideoPromptRefs(rawPrompt);
-  const present = new Set(parseMediaReferences(restored).filter(ref => ref.syntax !== 'bare')
+  const present = new Set(parseMediaReferences(restored)
     .map(ref => MEDIA_REFERENCE_NAMES[ref.kind] + ref.index));
   const missing: string[] = [];
   for (const [kind, count] of [['Image',counts.images],['Video',counts.videos],['Audio',counts.audios]] as const) {

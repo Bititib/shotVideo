@@ -7,7 +7,7 @@ import SmartReference from '../client/src/components/SmartReference';
 import { useAuthStore } from '../client/src/stores/authStore';
 import { newDocument, newNode } from '../client/src/canvas/model';
 import { loadSmartLibrary } from '../client/src/utils/smartAssetLibrary';
-import type { SmartReferenceResult } from '../client/src/utils/smartReferences';
+import { matchAssets, projectAssets, type SmartReferenceResult } from '../client/src/utils/smartReferences';
 
 vi.mock('../client/src/utils/smartAssetLibrary', () => ({
   loadSmartLibrary: vi.fn(),
@@ -83,26 +83,27 @@ it('continues to remember a setting in memory when persistent storage is unavail
 
 it('waits for an edit, respects IME, and does not rescan a restored prompt, history, or camera move', async () => {
   const { props, apply, guard } = fixture();
-  const board = {...newDocument(),nodes:[{...newNode('image',{x:40,y:20}),src:portrait.src,title:portrait.title}]};
+  const board = {...newDocument(),nodes:[{...newNode('image',{x:40,y:20}),src:portrait.src,title:'小红'}]};
   const view = (p:string, edits:number, x=0) => <StrictMode><SmartReference {...props}
+    mentionsOnly canvasPlan={matchAssets(p,[],projectAssets([],board),props.limits,{canvasId:board.id,mentionsOnly:true})}
     autoEditKey={edits} prompt={p} document={{...board,view:{...board.view,x}}}/></StrictMode>;
-  const page=render(view('小红',0));
+  const page=render(view('视频2：@小红',0));
   await tick();
   const reads=vi.spyOn(Storage.prototype,'getItem');
-  for (let i=1;i<=15;i++) page.rerender(view('小红',0,i));
-  page.rerender(view('小红回头',0));
+  for (let i=1;i<=15;i++) page.rerender(view('视频2：@小红',0,i));
+  page.rerender(view('视频2：@小红 回头',0));
   expect(guard.current).toBeNull();
   await tick();
   expect(reads).not.toHaveBeenCalled();
   fireEvent.compositionStart(document);
-  page.rerender(view('小红回头走',1));
+  page.rerender(view('视频2：@小红 回头走',1));
   await tick(1200);
   expect(apply).not.toHaveBeenCalled();
   expect(await guard.current!()).toBe(false);
   fireEvent.compositionEnd(document);
   await tick();
   expect(apply).toHaveBeenCalledTimes(1);
-  expect(apply.mock.calls[0][0].prompt).toContain('@Image1');
+  expect(apply.mock.calls[0][0].prompt).toBe('视频2：@Image1 回头走');
   expect(library).not.toHaveBeenCalled();
   expect(guard.current).toBeNull();
 });

@@ -141,21 +141,21 @@ describe('smart batch references', () => {
       { prompt: expected, count: 10, reference_images: [data, 'data:image/png;base64,Yg=='], reference_videos: [motion], audio_urls: [voice] },
     ]);
   });
-  it('keeps unresolved library names blocking checkout after a new named audio URL is attached', async () => {
+  it('keeps duplicate numbered titles literal while attaching a named audio URL', async () => {
     mocks.library.mockResolvedValue({ entries: [
-      { kind: 'image', id: 'day', title: '古城', src: '/uploads/day.png' },
-      { kind: 'image', id: 'night', title: '古城', src: '/uploads/night.png' },
+      { kind: 'image', id: 'day', title: '图片2', src: '/uploads/day.png' },
+      { kind: 'image', id: 'night', title: '图片2', src: '/uploads/night.png' },
     ], warning: '' });
     render(<VideoBatchPage />);
     await screen.findByText(model.name);
     const prompt = screen.getByLabelText('原始提示词');
-    fireEvent.input(prompt, { inputType: 'insertFromPaste', target: { value: '古城，张三的声音。' } });
-    await creative().findByText('待确认');
+    fireEvent.input(prompt, { inputType: 'insertFromPaste', target: { value: '【视频2】图片2，张三的声音。' } });
+    await waitFor(() => expect(mocks.library).toHaveBeenCalledOnce());
     const audios = screen.getByLabelText(/参考音频链接/);
     fireEvent.input(audios, { inputType: 'insertFromPaste', target: { value: 'https://example.test/张三.wav' } });
-    await waitFor(() => expect(prompt).toHaveValue('古城，张三 @Audio1 的声音。'));
-    expect(creative().getByText('待确认')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /正在准备参考素材/ })).toBeDisabled();
+    await waitFor(() => expect(prompt).toHaveValue('【视频2】图片2，张三 @Audio1 的声音。'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByRole('button', { name: /校验并预估/ })).toBeEnabled();
     expect(mocks.readImage).not.toHaveBeenCalled();
     expect(mocks.post).not.toHaveBeenCalled();
   });
@@ -273,7 +273,7 @@ describe('smart batch references', () => {
     fireEvent.change(audios, { target: { value: '\n  ' + a + '\n' } });
     expect(prompt).toHaveValue('甲 ，乙 @Audio1，丙 。');
   });
-  it('allows the two slots of a duplicated library link to be chosen independently', async () => {
+  it('keeps duplicate URL slots separate and permits explicitly choosing the second without a dialog', async () => {
     const src = 'https://example.test/voice.wav';
     mocks.library.mockResolvedValue({ entries: [{ kind: 'audio', id: 'voice', title: '张三.wav', src }], warning: '' });
     render(<VideoBatchPage />);
@@ -286,11 +286,11 @@ describe('smart batch references', () => {
     fireEvent.change(audios, { target: { value: [src, src].join('\n') } });
     fireEvent.change(prompt, { target: { value: '张三的声音。' } });
     smart();
-    const picker = within(await screen.findByRole('dialog'));
-    const choices = picker.getAllByRole('button', { name: /张三/ });
-    expect(choices).toHaveLength(2);
-    fireEvent.click(choices[1]);
-    fireEvent.click(picker.getByRole('button', { name: '确认引用' }));
+    await waitFor(() => expect(prompt).toHaveValue('张三 @Audio1 的声音。'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.change(prompt,{target:{value:'张三 @Audio2 的声音。'}});
+    smart();
+    await waitFor(()=>expect(creative().getByRole('button',{name:'智能引用'})).toBeEnabled());
     await waitFor(() => expect(prompt).toHaveValue('张三 @Audio2 的声音。'));
     expect(audios).toHaveValue([src, src].join('\n'));
   });
@@ -315,10 +315,10 @@ describe('smart batch references', () => {
     const prompt = screen.getByLabelText('原始提示词');
     fireEvent.change(prompt, { target: { value: '古城，张三。' } });
     smart();
-    const picker = within(await screen.findByRole('dialog'));
-    expect(picker.getByRole('alert')).toHaveTextContent(/Kling O3/);
-    expect(picker.getByRole('button', { name: '确认引用' })).toBeDisabled();
-    expect(prompt).toHaveValue('古城，张三。');
+    await waitFor(()=>expect(prompt).toHaveValue('古城，张三 @Image1。'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(creative().getByRole('status')).toHaveTextContent('超出上限');
+    expect(screen.getByAltText('创意 1 参考图 4')).toBeInTheDocument();
   });
   it('uses uploaded filenames and decoded URL basenames with the same numbering in quote and submit', async () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true);
@@ -411,7 +411,7 @@ describe('smart batch references', () => {
     fireEvent.change(screen.getByLabelText(/参考视频链接/), { target: { value: 'https://example.test/a.mp4' } });
     fireEvent.change(screen.getByLabelText('原始提示词'), { target: { value: '古城 @Video1' } });
     smart();
-    await screen.findByText(/参考素材合计最多/);
+    await screen.findByText(/当前模式参考素材已达上限/);
     expect(mocks.readImage).not.toHaveBeenCalled();
     expect(screen.getByLabelText('原始提示词')).toHaveValue('古城 @Video1');
   });
@@ -484,7 +484,9 @@ describe('smart batch references', () => {
       { count: 10, prompt: (second as HTMLTextAreaElement).value, reference_images: [data, lake], reference_videos: [], audio_urls: [voice] },
     ]);
   });
-  it('does not quote unresolved names or leave checkout locked after deleting the affected creative', async () => {
+  it('does not quote while downloading a match or leave checkout locked after deleting the affected creative', async () => {
+    let finish!: (value: string) => void;
+    mocks.readImage.mockImplementationOnce(()=>new Promise<string>(resolve=>{finish=resolve;}));
     mocks.library.mockResolvedValue({ entries: [
       { kind: 'image', id: 'city', title: '古城', src: '/uploads/city.png' },
       { kind: 'image', id: 'night', title: '古城', src: '/uploads/night.png' },
@@ -496,17 +498,18 @@ describe('smart batch references', () => {
     fireEvent.change(first, { target: { value: '古城' } });
     fireEvent.change(second, { target: { value: '无关词' } });
     fireEvent.click(screen.getByRole('button', { name: /校验并预估/ }));
-    await creative().findByText('待确认');
+    await waitFor(()=>expect(mocks.readImage).toHaveBeenCalledOnce());
     expect(screen.getByRole('button', { name: /正在准备参考素材/ })).toBeDisabled();
     expect(mocks.post).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: /删除创意 1/ }));
+    await act(async()=>finish(data));
     fireEvent.click(await screen.findByRole('button', { name: /校验并预估/ }));
     await screen.findByRole('button', { name: /确认预扣/ });
     expect(mocks.post.mock.calls[0][1].creatives).toEqual([
       { count: 10, prompt: '无关词', reference_images: [], reference_videos: [], audio_urls: [] },
     ]);
   });
-  it('requires a same-name choice, appends after the hand-written reference and renumbers on removal', async () => {
+  it('uses the first library match without a dialog, appends after the hand-written reference and renumbers on removal', async () => {
     mocks.library.mockResolvedValue({ entries: [
       { kind: 'image', id: 'a', title: '古城', src: '/uploads/a.png', projectTitle: '日景' },
       { kind: 'image', id: 'b', title: '古城', src: '/uploads/b.png', projectTitle: '夜景' },
@@ -518,13 +521,10 @@ describe('smart batch references', () => {
     const prompt = screen.getByLabelText('原始提示词');
     fireEvent.change(prompt, { target: { value: '@Image1 进入古城' } });
     smart();
-    const picker = within(await screen.findByRole('dialog'));
-    expect(picker.getByRole('button', { name: '确认引用' })).toBeDisabled();
-    expect(mocks.readImage).not.toHaveBeenCalled();
-    fireEvent.click(picker.getByRole('button', { name: /夜景/ }));
-    fireEvent.click(picker.getByRole('button', { name: '确认引用' }));
     await waitFor(() => expect(prompt).toHaveValue('@Image1 进入古城 @Image2'));
-    expect(mocks.readImage).toHaveBeenCalledWith('/uploads/b.png', model.id, 14 * 1024 ** 2);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(mocks.readImage).toHaveBeenCalledOnce();
+    expect(mocks.readImage).toHaveBeenCalledWith('/uploads/a.png', model.id, 14 * 1024 ** 2);
     fireEvent.click(screen.getByRole('button', { name: '移除参考图 1' }));
     expect(prompt).toHaveValue('进入古城 @Image1');
     expect(screen.getByAltText('创意 1 参考图 1')).toHaveAttribute('src', data);

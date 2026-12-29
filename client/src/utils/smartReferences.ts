@@ -190,7 +190,6 @@ export function matchAssets(prompt: string, current: SmartAsset[], library: Smar
   const pending = new Set(unboundReferences);
   const protectedText = new Uint8Array(prompt.length);
   for (const ref of parseMediaReferences(prompt, canvasId ? 'canvas' : 'editor')) {
-    if (ref.syntax === 'bare') continue;
     const canonical = names[ref.kind] + ref.index;
     protectedText.fill(1,ref.start,ref.start+ref.text.length);
     if (ref.start === manualStart) continue;
@@ -253,6 +252,12 @@ export function matchAssets(prompt: string, current: SmartAsset[], library: Smar
     reserved.add(canonical);
   }
   for (const literal of mediaLiteralRanges(prompt)) protectedText.fill(1,literal.start,literal.end);
+  // A library entry named 视频 or 视频2.mp4 must not capture a heading
+  // like 【视频2】 or 视频 2. Keep explicit mentions and filenames selectable.
+  if (!mentionsOnly) for (const heading of prompt.matchAll(/(?<![@＠])(?:图片|视频|音频)[ \t]*\d+/g)) {
+    const end = heading.index + heading[0].length;
+    if (!mediaFilenameSuffix(prompt,end)) protectedText.fill(1,heading.index,end);
+  }
   const lower = fold(prompt);
   for (let i=0;i<lower.length;) {
     // Check each occurrence before matching or deduplicating. A plain name
