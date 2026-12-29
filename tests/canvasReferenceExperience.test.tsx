@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import GeneratorPanel from '../client/src/canvas/GeneratorPanel';
-import { newNode } from '../client/src/canvas/model';
+import { canvasVideoSource, newNode } from '../client/src/canvas/model';
 import { useAuthStore } from '../client/src/stores/authStore';
 import { defaultRoutingLimits } from '../shared/modelRouting';
 
@@ -83,6 +83,51 @@ it.each([false,true])('shows per-type ordinals in the prompt and keeps asset nam
   expect(view.onGenerate).not.toHaveBeenCalled();
   expect(view.onClose).not.toHaveBeenCalled();
 });
+it.each([false,true])('keeps video and audio thumbnail insertion separate from playback, locate and removal (phone=%s)', phone => {
+  const view = mount(phone);
+  const onRemoveReference = vi.fn();
+  view.rerender(<MemoryRouter><GeneratorPanel {...view.props} onRemoveReference={onRemoveReference}/></MemoryRouter>);
+  const input = screen.getByLabelText('你想创作什么？') as HTMLTextAreaElement;
+  const start = prompt.indexOf('背景');
+  input.focus();
+  input.setSelectionRange(start, start);
+  let text = prompt;
+  for (const [source, label, action] of [[video, '视频1', '预览'], [audio, '音频1', '试听']] as const) {
+    const insert = screen.getByRole('button', {name:'插入 @' + label + ' ' + source.title});
+    const row = within(insert.parentElement!);
+    const options = row.getByRole('button', {name:/^参考素材 /});
+    fireEvent.pointerDown(insert, {pointerType:phone ? 'touch' : 'mouse'});
+    fireEvent.mouseDown(insert, {button:0});
+    fireEvent.click(insert);
+    text = text.replace('背景', '@' + label + ' 背景');
+    expect(input).toHaveValue(text);
+    expect(input).toHaveFocus();
+    expect(input.selectionStart).toBe(text.indexOf('背景'));
+    expect(options).toHaveAttribute('aria-expanded', 'false');
+    expect(onRemoveReference).not.toHaveBeenCalled();
+    fireEvent.click(options);
+    expect(row.getByLabelText(action + ' ' + source.title)).toHaveAttribute('src',
+      source.kind === 'video' ? canvasVideoSource(source.src) : source.src);
+    fireEvent.click(row.getByRole('button', {name:'定位节点 ' + source.title}));
+    expect(view.onLocateReference).toHaveBeenLastCalledWith(source.id);
+    expect(input).toHaveValue(text);
+  }
+  fireEvent.click(screen.getByRole('button', {name:'移除参考 ' + audio.title}));
+  expect(onRemoveReference).toHaveBeenCalledExactlyOnceWith(audio.id);
+  expect(view.onSmartReferences).not.toHaveBeenCalled();
+  expect(view.onGenerate).not.toHaveBeenCalled();
+});
+
+it('does not offer insertion for unfinished video, empty audio or text attachments', () => {
+  const view = mount();
+  const references = [image, {...video, job:{status:'running' as const}}, {...audio, src:''}, newNode('text',{x:0,y:0})];
+  view.rerender(<MemoryRouter><GeneratorPanel {...view.props} references={references}/></MemoryRouter>);
+  expect(screen.getAllByRole('button',{name:/^插入 @/})).toHaveLength(1);
+  fireEvent.click(screen.getByRole('button', {name:'展开编辑'}));
+  expect(screen.getAllByRole('button',{name:/^插入 @/})).toHaveLength(1);
+  expect(screen.getByRole('button',{name:'插入 @图片1 林夏.png'})).toBeEnabled();
+});
+
 it.each([false,true])('keeps a character name visible outside a same-name voice chip in an existing draft (phone=%s)', phone => {
   const view = mount(phone);
   const voice = {...audio, title:'露西.wav · 引用'};

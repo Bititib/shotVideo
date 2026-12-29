@@ -2,7 +2,7 @@ import { ImageThumbnail, VideoPoster } from '../components/MediaPreview';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { canvasVideoSource, type CanvasDocument, type CanvasNode } from './model';
-import { cyclicReferenceIds, referenceKinds, referenceLabel, type ReferenceBindings } from './referenceMentions';
+import { cyclicReferenceIds, insertionMarker, referenceKinds, referenceLabel, type ReferenceBindings } from './referenceMentions';
 import { connectionError } from './videoInputs';
 import { promptEditKind } from '../hooks/useDraftMatching';
 import { MEDIA_REFERENCE_NAMES, mediaLiteralRanges, parseMediaReferences } from '../../../shared/mediaReferences';
@@ -15,7 +15,7 @@ type Props = {
   projects?: CanvasDocument[]; target?: CanvasNode; kind: 'image' | 'video' | 'audio';
   onPick: (node: CanvasNode, start: number, end: number, origin?: 'thumbnail') => number | {error: string} | undefined;
   toolbar?: ReactNode;
-  attachments?: (insertImage: (node: CanvasNode) => void) => ReactNode;
+  attachments?: (insertMedia: (node: CanvasNode) => void) => ReactNode;
   expandedAction?: ReactNode;
   notices?: ReactNode;
   expandedNotices?: ReactNode;
@@ -69,7 +69,7 @@ type Preview = { node: CanvasNode; anchor: HTMLElement; pinned: boolean; style: 
 
 // Work in visible coordinates. A thumbnail never searches by name or assigns
 // the other occurrences of an unresolved marker, even if the numbers match.
-function imageInsertionRange(area: HTMLTextAreaElement, unbound?: number[]) {
+function mediaInsertionRange(area: HTMLTextAreaElement, kind: keyof typeof referenceKinds, unbound?: number[]) {
   const {value} = area;
   let {selectionStart: start, selectionEnd: end} = area;
   const collapsed = start === end;
@@ -78,7 +78,7 @@ function imageInsertionRange(area: HTMLTextAreaElement, unbound?: number[]) {
     if (ref.start >= end) break;
     if (after <= start || ref.syntax === 'legacy') continue;
     // Preserve a bound chip as a unit. Inside an unresolved placeholder,
-    // choosing a picture completes just that occurrence.
+    // choosing a source completes just that occurrence.
     if (collapsed && !unbound?.includes(ref.start)) {
       const next = value[after] === ' ' ? after + 1 : after;
       return {start: next, end: next};
@@ -88,8 +88,9 @@ function imageInsertionRange(area: HTMLTextAreaElement, unbound?: number[]) {
   }
   // The picker may already have closed on pointerdown. Reuse a pending @
   // without consuming a finished marker or the surrounding sentence.
-  const prefix = /[@＠](?:图(?:片)?|image)?$/i.exec(value.slice(Math.max(0, start - 6), start));
-  if (prefix) start -= prefix[0].length;
+  const prefix = /[@＠](图(?:片)?|视(?:频)?|音(?:频)?|image|video|audio)?$/i.exec(value.slice(Math.max(0, start - 6), start));
+  if (prefix && (!prefix[1] || referenceKinds[kind].startsWith(prefix[1]) ||
+    MEDIA_REFERENCE_NAMES[kind].toLowerCase() === prefix[1].toLowerCase())) start -= prefix[0].length;
   // insertReference supplies one trailing space. Reuse the existing separator.
   if (value[end] === ' ') end++;
   return {start, end};
@@ -378,11 +379,11 @@ export default function ReferencePrompt(props: Props) {
   const pick = (node: CanvasNode) => {
     if (query) finishPick(props.onPick(node, query.start, query.end));
   };
-  const insertImage = (node: CanvasNode) => {
+  const insertMedia = (node: CanvasNode) => {
     const area = input.current;
-    if (!area || area.value !== props.value || composing.current || node.kind !== 'image' || !available.has(node.id)) return;
+    if (!area || area.value !== props.value || composing.current || node.kind === 'text' || !available.has(node.id)) return;
     dismissPeek();
-    const {start, end} = imageInsertionRange(area, props.unbound);
+    const {start, end} = mediaInsertionRange(area, node.kind, props.unbound);
     finishPick(props.onPick(node, start, end, 'thumbnail'));
   };
   const smartControl = props.smartAction?.();
@@ -391,21 +392,20 @@ export default function ReferencePrompt(props: Props) {
   const sources = expanded && props.kind !== 'audio' ? Object.entries(props.bindings).flatMap(([label, id]) => {
     const node = available.get(id);
     if (!node) return [];
-    const image = node.kind === 'image';
-    const marker = '@' + label.replace(/^Image/, '图片');
-    const preview = <button type="button" className={image ? 'studio-source-preview' : 'studio-prompt-source'} data-node={id}
-      title={'@' + label + ' · ' + node.title} aria-label={'预览 @' + label + ' ' + node.title}
+    const marker = insertionMarker(node, label, props.kind);
+    const preview = <button type="button" className={marker ? 'studio-source-preview' : 'studio-prompt-source'} data-node={id}
+      title={(node.kind === 'audio' ? '试听 ' : '预览 ') + node.title} aria-label={'预览 @' + label + ' ' + node.title}
       aria-pressed={Boolean(peek?.pinned && previewNode?.id === id)}
       onPointerEnter={event => { if (event.pointerType === 'mouse' && !event.buttons) inspectChip(event.currentTarget, false); }}
       onPointerLeave={delayDismiss} onClick={event => inspectChip(event.currentTarget, true)}>
-      {image ? <Eye size={15}/> : <>{referenceArt(node)}@{label}</>}
+      {marker ? <Eye size={15}/> : <>{referenceArt(node)}@{label}</>}
     </button>;
     return [<span key={label} className="studio-source-group">
-      {image && <button type="button" className="studio-prompt-source" data-node={id}
+      {marker && <button type="button" className="studio-prompt-source" data-node={id}
         title={'插入 ' + marker + ' · ' + node.title} aria-label={'插入 ' + marker + ' ' + node.title}
         onMouseDown={event => { if (event.button === 0) event.preventDefault(); }}
         onPointerEnter={event => { if (event.pointerType === 'mouse' && !event.buttons) inspectChip(event.currentTarget, false); }}
-        onPointerLeave={delayDismiss} onClick={() => insertImage(node)}>
+        onPointerLeave={delayDismiss} onClick={() => insertMedia(node)}>
         {referenceArt(node)}{marker}
       </button>}
       {preview}
@@ -444,7 +444,7 @@ export default function ReferencePrompt(props: Props) {
         {props.panelActions}
       </>}
     </div>
-    {!expanded && props.attachments && <div className="studio-top-attachments">{props.attachments(insertImage)}</div>}
+    {!expanded && props.attachments && <div className="studio-top-attachments">{props.attachments(insertMedia)}</div>}
     <div className="studio-prompt-field">
     <textarea ref={input} id="canvas-prompt" className="studio-prompt" spellCheck={false} value={props.value}
       onScroll={syncMirror} onSelect={syncMirror} onFocus={syncMirror}

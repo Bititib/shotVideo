@@ -14,7 +14,7 @@ import ReferencePrompt from './ReferencePrompt';
 import SmartReference, { type SmartReferenceResult } from '../components/SmartReference';
 import { candidateFilter, currentAssets, smartLimits, type CanvasSmartLimits } from './smartReferences';
 import { matchAssets, projectAssets } from '../utils/smartReferences';
-import { bindReferences, cleanInvalidMentions, unboundAfterEdit, unboundError, editorReferenceOrder, referenceLabel, insertReference, resolveReferenceMentions, type ReferenceBindings } from './referenceMentions';
+import { bindReferences, cleanInvalidMentions, unboundAfterEdit, unboundError, editorReferenceOrder, referenceLabel, insertReference, insertionMarker, resolveReferenceMentions, type ReferenceBindings } from './referenceMentions';
 import type { CSSProperties } from 'react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, AudioLines, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Image as ImageIcon, Maximize2,
@@ -469,7 +469,7 @@ export default function GeneratorPanel({ skipInitialMatch, onWaitingForUpload, o
       // Explicit opt-in also retries unresolved names in an unchanged draft.
       if (!smartAuto) matching.edited();
     }}>智能引用<span aria-hidden="true"/></button>;
-  const addReferences = (insertImage: (node: CanvasNode) => void) => <section className="studio-attachments" ref={files} aria-label={`已连接 ${references.length} 项`}
+  const addReferences = (insertMedia: (node: CanvasNode) => void) => <section className="studio-attachments" ref={files} aria-label={`已连接 ${references.length} 项`}
     onDragOver={e => { e.preventDefault(); e.stopPropagation(); }}
     onDrop={e => { e.preventDefault(); e.stopPropagation(); onDropReferences?.(kind, Array.from(e.dataTransfer.files)); }}>
     {!!references.length && <div className="studio-linked-media">{references.map((node, index) => {
@@ -478,8 +478,8 @@ export default function GeneratorPanel({ skipInitialMatch, onWaitingForUpload, o
       const title = node.title + ((node.kind === 'text' ? !node.text.trim() : !node.src) ? ' · 待添加内容' : node.job?.status === 'running' ? ' · 生成中' : '');
       const open = openReference === node.id;
       const badgeNum = position?.ordinal ?? (node.kind === 'text' ? '文' : '…');
-      const insertLabel = kind !== 'audio' && node.kind === 'image' && node.src && position && node.job?.status !== 'running'
-        ? '插入 @图片' + position.ordinal : undefined;
+      const marker = insertionMarker(node, label, kind);
+      const compact = node.kind === 'image' || !!marker;
       const options = {
         'aria-label': '参考素材 ' + title + (label ? ' @' + label : ''),
         'aria-expanded': open,
@@ -487,7 +487,7 @@ export default function GeneratorPanel({ skipInitialMatch, onWaitingForUpload, o
       };
       const role = inFrames ? firstFrameId === node.id ? 'first'
         : lastFrameId === node.id ? 'last' : 'unused' : 'reference';
-      return <div className="studio-attachment" key={node.id} data-source={node.id} data-kind={node.kind} data-open={open || undefined}
+      return <div className="studio-attachment" key={node.id} data-source={node.id} data-kind={node.kind} data-open={open || undefined} data-compact={compact || undefined}
         onPointerEnter={e => {
           if (e.pointerType !== 'mouse') return;
           if (!openReference) highlightReference(node.id);
@@ -514,11 +514,11 @@ export default function GeneratorPanel({ skipInitialMatch, onWaitingForUpload, o
           setHoverPreview(cur => (cur?.node.id === node.id ? null : cur));
           if (!openReference) highlightReference(null);
         }}>
-        <button type="button" className="studio-asset-chip" title={insertLabel ? insertLabel + ' · ' + title : (label ? '@' + label + ' · ' : '') + title}
-          {...(insertLabel ? {
-            'aria-label': insertLabel + ' ' + title,
+        <button type="button" className="studio-asset-chip" title={marker ? '插入 ' + marker + ' · ' + title : (label ? '@' + label + ' · ' : '') + title}
+          {...(marker ? {
+            'aria-label': '插入 ' + marker + ' ' + title,
             onMouseDown: (event) => { if (event.button === 0) event.preventDefault(); },
-            onClick: () => { setHoverPreview(null); setOpenReference(''); insertImage(node); },
+            onClick: () => { setHoverPreview(null); setOpenReference(''); insertMedia(node); },
           } : options)}>
           <span className="studio-chip-art">
             {node.kind === 'image' && node.src ? <ImageThumbnail src={node.src} alt=""/> :
@@ -529,10 +529,10 @@ export default function GeneratorPanel({ skipInitialMatch, onWaitingForUpload, o
           <span className="studio-chip-name">{label ? '@' + label : title}</span>
           <span className="studio-chip-alias" aria-hidden="true">{node.title}</span>
         </button>
-        {insertLabel && <button type="button" className="studio-chip-options" title="参考图操作"
+        {marker && <button type="button" className="studio-chip-options" title={node.kind === 'audio' ? '试听和音频操作' : node.kind === 'video' ? '预览和视频操作' : '参考图操作'}
           {...options}><Ellipsis size={14}/></button>}
         <div className="studio-asset-options" ref={open ? referenceMenu : undefined}>
-          {open && <div className="studio-asset-identity">{label && <b className="studio-reference-label">@{label}</b>} {title}</div>}
+          {open && <div className="studio-asset-identity">{label && <b className="studio-reference-label">{marker ?? '@' + label}</b>} {title}</div>}
           <div className="studio-attachment-preview">
             {node.kind === 'image' && node.src ? open && <ImageThumbnail src={node.src} alt={node.title}/> :
               node.kind === 'audio' && node.src ? <audio controls preload="none" src={open ? node.src : undefined} aria-label={'试听 ' + node.title}/> :
@@ -554,14 +554,14 @@ export default function GeneratorPanel({ skipInitialMatch, onWaitingForUpload, o
                 if (next === 'reference') { setVideoMode('reference'); return; }
                 if (next === 'first' || next === 'last') chooseFrame(next, node.id);
               }}><option value="reference">普通参考</option><option value="first">首帧</option><option value="last" disabled={!canSetLast}>尾帧</option><option value="unused" disabled>本次不使用</option></select>}
-            {phone && node.kind !== 'image' && onRemoveReference && <button type="button" disabled={busy} aria-label={'移除参考 ' + node.title}
+            {phone && !compact && onRemoveReference && <button type="button" disabled={busy} aria-label={'移除参考 ' + node.title}
               onClick={() => { setOpenReference(''); onRemoveReference(node.id); }}>移除</button>}
           </div>
         </div>
-        {!phone && node.kind !== 'image' && onLocateReference && <button type="button" className="studio-chip-locate"
+        {!phone && !compact && onLocateReference && <button type="button" className="studio-chip-locate"
           onClick={() => { setHoverPreview(null); setOpenReference(''); onLocateReference(node.id); }}
           aria-label={'画布定位 ' + node.title} title="定位到画布节点"><Crosshair size={12}/></button>}
-        {(!phone || node.kind === 'image') && onRemoveReference && <button type="button" className="studio-chip-remove" title="移除参考" disabled={busy}
+        {(!phone || compact) && onRemoveReference && <button type="button" className="studio-chip-remove" title="移除参考" disabled={busy}
           onClick={() => { setHoverPreview(null); setOpenReference(''); onRemoveReference(node.id); }} aria-label={'移除参考 ' + node.title}><X size={13}/></button>}
       </div>;
     })}</div>}
@@ -664,7 +664,7 @@ export default function GeneratorPanel({ skipInitialMatch, onWaitingForUpload, o
             if (!label) return {error: '参考素材已断开，请重新选择。'};
             result = {...insertReference(prompt,from,to,label,unbound,source,thumbnail ? 'chinese' : undefined),bindings};
           } else {
-            if (thumbnail) return {error: '参考图已断开，请重新选择。'};
+            if (thumbnail) return {error: '参考素材已断开，请重新选择。'};
             result = onMentionReference?.(source,{mjOptions,kind,prompt,model,ratio,resolution,seconds,count,videoMode,firstFrameId,lastFrameId,voice,referenceBindings:bindings,unboundReferences:unbound},from,to);
             if (!result || 'error' in result) return result;
             updatedOrder = editorReferenceOrder(result.bindings, [...references, result.picked], {kind,videoMode,firstFrameId,lastFrameId});

@@ -1,5 +1,5 @@
 import type { CanvasDocument, CanvasNode, Edge, GenerationDraft } from './model';
-import { frameSelection } from './videoInputs';
+import { connectionError, frameSelection } from './videoInputs';
 import { MEDIA_REFERENCE_LABELS, MEDIA_REFERENCE_NAMES, mediaExtension, parseMediaReferences, type MediaReference } from '../../../shared/mediaReferences';
 
 export type ReferenceBindings = Record<string, string>;
@@ -52,6 +52,12 @@ export function cyclicReferenceIds(edges: Edge[], targetId: string) {
 }
 export function referenceLabel(bindings: ReferenceBindings, id: string) {
   return Object.keys(bindings).find(key => bindings[key] === id)?.replace(/^(图片|视频|音频)/, kind => nativeNames[kind as keyof typeof nativeNames]);
+}
+// Both attachment strips show the visible number. The actual insertion uses
+// the connected node's draft slot, never this display number as an array index.
+export function insertionMarker(node: CanvasNode, label: string | undefined, kind: GenerationDraft['kind']) {
+  if (!label || node.kind === 'text' || !node.src || node.job?.status === 'running' || connectionError(node, {kind})) return;
+  return '@' + label.replace(/^\D+/, referenceKinds[node.kind]);
 }
 type MediaTitle = { kind: CanvasNode['kind']; title: string };
 function titleNumber(source: MediaTitle) {

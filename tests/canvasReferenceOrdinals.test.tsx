@@ -123,6 +123,54 @@ it('inserts connected thumbnails at the visible caret in click order without reo
     reference_images: ['bytes:/hero.png','bytes:/room.png']});
 });
 
+it('inserts video and audio in both editors, preserving mixed source order and sparse labels across save and submit', async () => {
+  const walk = media('video','慢走','/walk.mp4'), turn = media('video','视频12.mp4','/turn.mp4');
+  const wind = media('audio','风声','/wind.wav'), voice = media('audio','音频9.wav','/voice.wav');
+  const sky = media('image','天空','/sky.png');
+  const board = openBoard(project([walk,wind,sky,turn,voice], {...videoDraft, videoMode:'multimodal',
+    prompt:'背景 @图片1 切换镜头。',
+    referenceBindings:{视频11:walk.id, 音频10:wind.id, 图片1:sky.id, 视频3:turn.id, 音频4:voice.id}}));
+  const {input} = board;
+  const start = input.value.indexOf('切换');
+  input.setSelectionRange(start,start);
+  fireEvent.click(screen.getByRole('button', {name:'插入 @音频9 音频9.wav'}));
+  fireEvent.click(screen.getByRole('button', {name:'插入 @视频12 视频12.mp4'}));
+  expect(input.value).toBe('背景 @图片1 @音频9 @视频12 切换镜头。');
+  fireEvent.click(screen.getByRole('button', {name:'展开编辑'}));
+  input.setSelectionRange(input.value.indexOf('切换'),input.value.indexOf('镜头'));
+  fireEvent.click(screen.getByRole('button', {name:'插入 @视频1 慢走'}));
+  fireEvent.click(screen.getByRole('button', {name:'插入 @音频1 风声'}));
+  expect(input.selectionStart).toBe(input.value.indexOf('镜头'));
+  fireEvent.click(screen.getByRole('button', {name:'完成编辑'}));
+  const saved = parseDocument(JSON.parse(JSON.stringify(board.current())));
+  board.unmount();
+  expect(openBoard(saved).input.value).toBe('背景 @图片1 @音频9 @视频12 @视频1 @音频1 镜头。');
+  expectNumbers([[walk,1],[wind,1],[sky,1],[turn,12],[voice,9]], [
+    [sky,'@图片1'],[voice,'@音频9'],[turn,'@视频12'],[walk,'@视频1'],[wind,'@音频1'],
+  ]);
+  expect(await submit('video')).toMatchObject({prompt:'背景 @Image1 @Audio2 @Video2 @Video1 @Audio1 镜头。',
+    reference_images:['bytes:/sky.png'], reference_videos:['/walk.mp4','/turn.mp4'], audio_urls:['/wind.wav','/voice.wav']});
+});
+
+it('completes @视频 and ＠音频 at the caret without binding matching pasted numbers elsewhere', () => {
+  const turn = media('video','转身','/turn.mp4'), voice = media('audio','旁白','/voice.wav');
+  const board = openBoard(project([turn,voice], {...videoDraft, videoMode:'multimodal'}));
+  const {input} = board;
+  fireEvent.input(input, {inputType:'insertFromPaste', target:{value:'@视频 跟拍，＠音频 配音。待确认 @视频1、@音频1。'}});
+  for (const [prefix,name] of [['@视频','插入 @视频1 转身'],['＠音频','插入 @音频1 旁白']]) {
+    const caret = input.value.indexOf(prefix) + prefix.length;
+    input.setSelectionRange(caret,caret);
+    const button = screen.getByRole('button', {name});
+    fireEvent.pointerDown(button);
+    fireEvent.click(button);
+  }
+  expect(input.value).toBe('@视频1 跟拍，@音频1 配音。待确认 @视频1、@音频1。');
+  expectNumbers([[turn,1],[voice,1]], [[turn,'@视频1'],[voice,'@音频1']]);
+  expect(board.current().drafts![board.current().edges[0].to].unboundReferences)
+    .toEqual([input.value.lastIndexOf('@视频1'),input.value.lastIndexOf('@音频1')]);
+  expect(screen.getByRole('button', {name:'生成视频'}).hasAttribute('disabled')).toBe(true);
+});
+
 it('keeps pasted duplicates unresolved except the one being completed and shares the caret with the expanded editor', async () => {
   const image = media('image', '图片2.png', '/two.png');
   const board = openBoard(project([image], {kind:'image', model:'test-image', ratio:'16:9', resolution:'1K', seconds:5, prompt:''}));

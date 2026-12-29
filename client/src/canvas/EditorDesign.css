@@ -521,7 +521,7 @@
     color: var(--editor-title) !important;
   }
   & .studio-attachment .studio-asset-chip { height: 44px; gap: 6px; padding: 2px; }
-  & .studio-attachment:not([data-kind="image"]):is(:hover, [data-open], [data-highlight]) .studio-asset-chip { padding: 2px 4px 2px 2px; }
+  & .studio-attachment:not([data-compact]):is(:hover, [data-open], [data-highlight]) .studio-asset-chip { padding: 2px 4px 2px 2px; }
   & .studio-attachment .studio-chip-locate,
   & .studio-attachment .studio-chip-remove {
     align-self: center;
@@ -543,7 +543,7 @@
     color: var(--editor-title) !important;
   }
   /* Keep the thumbnail stationary when hovering or moving focus. */
-  & .studio-attachment[data-kind="image"] {
+  & .studio-attachment[data-compact] {
     & .studio-chip-options {
       position: absolute;
       right: 1px;
@@ -607,7 +607,7 @@
     text-overflow: ellipsis;
     color: var(--editor-title);
   }
-  & .studio-attachment:where(:not([data-kind="image"])):is(:hover, [data-open], [data-highlight]) .studio-chip-alias {
+  & .studio-attachment:where(:not([data-compact])):is(:hover, [data-open], [data-highlight]) .studio-chip-alias {
     display: inline-block;
   }
   & .studio-chip-art {
@@ -708,6 +708,8 @@
     object-fit: contain;
     border-radius: 7px;
   }
+  /* A native audio player has no intrinsic height for the auto-sized grid row. */
+  & .studio-attachment-preview > audio { display: block; height: 54px; }
   & .studio-asset-controls { display: flex; flex-wrap: wrap; gap: 5px; }
   & .studio-asset-controls :is(button, select) {
     display: flex;
