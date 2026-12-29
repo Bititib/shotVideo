@@ -158,7 +158,7 @@ type Cue={id:string;sourceId?:string;start?:number;end?:number};
 type AuthoredCue=Cue & {origin:Origin};
 type AuditIssue={id:string;category:string;reason:string};
 type DirectorReview={
-  baseVersion:number;checkedIds:string[];unreviewedIds:string[];
+  baseVersion:number;checkedIds:string[];unreviewedIds:string[];handoffCheckedIds?:string[];
   changes:(AuditIssue & {before:string;after:string})[];flags:AuditIssue[];
 };
 type Part = {title:string;first:number;last:number;start:number;end:number;firstFrame:number;endFrame:number;target:number;
@@ -848,6 +848,7 @@ export function AutoDelivery({id,api,models=[],onDirtyChange,onVersionChange}:{
   const unconfirmed=doc.stages.filter(s=>s.status.includes('待核实'));
   const isolated=unconfirmed.filter(s=>s.status.includes('原请求未重发'));
   const held=unconfirmed.find(s=>!isolated.includes(s));
+  const handoff=doc.parts.flatMap(s=>s.directorReview?.handoffCheckedIds||[]);
   const conformed=doc.parts.flatMap(s=>s.writing?.recoveredIds||[]);
   const sourceCues=allCues.filter(c=>c.origin==='local');
   const missingCues=allCues.filter(c=>c.origin==='pending');
@@ -943,7 +944,8 @@ export function AutoDelivery({id,api,models=[],onDirtyChange,onVersionChange}:{
         {!!missingCues.length && ' · 缺稿 '+missingCues.length+' 镜'}</summary>
       <p>已保留其他批次。以下请求受理情况待核实，未重复提交。{isolated.map(s=>s.phase).join('、')}</p>
       {!!conformed.length&&<p>已用原片记录、对白切点和前后镜头完成模型合稿　{conformed.map(id=>'S'+id).join('、')}</p>}
-      {!!doc.directorPlan?.synchronizedIds?.length&&<p>{doc.directorPlan.synchronizedIds.length} 句对白已随首次分镜编排完成。</p>}
+      {!!handoff.length&&<p>其中 {handoff.length} 镜按声画切点和相邻镜头核对交接，未重新提交整批审校。{handoff.map(id=>'S'+id).join('、')}</p>}
+      {!!doc.directorPlan?.synchronizedIds?.length&&<p>{doc.directorPlan.synchronizedIds.length} 句对白已随分镜编排或合稿完成。</p>}
       {gapsByPart.map(({index,cues})=><button type="button" key={index} disabled={busy||!!dirty}
         onClick={()=>{choosePart(index);showEditor();setTab('提示词');}}>
         查看第 {num(index+1)} 段 · {cues.map(c=>'S'+c.id).join('、')}

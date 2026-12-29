@@ -56,7 +56,7 @@ describe('导演稿输入和交付',()=>{
     init(api);
     expect(await screen.findByText(/1 批超时已隔离 · 模型初写 1 镜 · 原片重排 1 镜/)).toBeTruthy();
     expect(screen.queryByText(/已暂停模型调用/)).toBeNull();
-    expect(screen.getByText(/1 句对白已随首次分镜编排完成/)).toBeTruthy();
+    expect(screen.getByText(/1 句对白已随分镜编排或合稿完成/)).toBeTruthy();
     expect(screen.getByText(/查看第 01 段 · S01/)).toBeTruthy();
   });
   it('未填改编材料也能启用自动审校，切回本机仅拉片不携带付费设置',()=>{

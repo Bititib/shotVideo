@@ -85,6 +85,16 @@ export function unavailableAccount(status, data) {
       (error[k]===null || ['string','number'].includes(typeof error[k])));
 }
 
+// This specific Gemini2API rejection has a top-level error and no receipt.
+// A nested error, a different code list or any extra field remains ambiguous.
+export function rejectedTextRequest(status, data) {
+  const error=data?.error;
+  return status===503 && Object.keys(data||{}).length===1 &&
+    error?.message==='HTTP 503: Gemini rejected the request inside a 200 body (BardErrorInfo codes [8, 1095], category=unknown); usual causes: session expired, rate limit, context too long, or CAPTCHA' &&
+    typeof error.type==='string' && /^[a-z][a-z0-9_]*_error$/.test(error.type) &&
+    Object.keys(error).length===2;
+}
+
 // Never retry an accepted, unacknowledged or billed request. Local transient
 // failures can resume the same task at its first unsent step.
 export function scheduleLocalRecovery(sql,task,input,error) {

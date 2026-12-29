@@ -1,7 +1,7 @@
 import { directorPhase, editorialPhase, readGeminiStream, streamLimits } from './gemini-stream.mjs';
 import fs from 'node:fs/promises';
 import { setTimeout as wait } from 'node:timers/promises';
-import { emptyStop, qualityPhase, unavailableAccount, gatewayTimeout } from './director-recovery.mjs';
+import { emptyStop, qualityPhase, unavailableAccount, rejectedTextRequest, gatewayTimeout } from './director-recovery.mjs';
 
 // Local Gemini2API preview only. Production always uses the site's channel and ledger.
 export function previewGemini({ baseUrl, key, model='gemini-auto', allowHttp=false, fetchFn=fetch, sleep=wait }) {
@@ -52,17 +52,20 @@ export function previewGemini({ baseUrl, key, model='gemini-auto', allowHttp=fal
         if(response.ok && !data?.error && !data?.detail?.error)break;
         const detail=data?.detail?.error || data?.error;
         const unavailable=unavailableAccount(response.status,data);
-        const confirmedRejection=unavailable || (response.status===401 && detail?.type==='auth_error' &&
+        const rejected=quality && input.director?.integrityRevision===4 && !input.director.images?.length &&
+          !request.images?.length && rejectedTextRequest(response.status,data);
+        const confirmedRejection=unavailable || rejected || (response.status===401 && detail?.type==='auth_error' &&
           !data?.id && !data?.task_id && !data?.taskId && !data?.data && !data?.usageMetadata && !data?.candidates && !data?.usage);
         const reason=String(detail?.message || detail?.type || '服务未返回有效结果').replaceAll(key.trim(),'***')
           .replace(/(?:https?:\/\/|data:image\/|bearer\s+|cookie:\s*)\S+/gi,'***').slice(0,240);
         const attempt=hold?.attempt??0;
-        if(quality && unavailable && request.onDeferred && attempt<backoff.length){
+        if(quality && (unavailable || rejected) && request.onDeferred && attempt<backoff.length){
           const delay=response.headers.get('retry-after')?.trim();
           const retryMs=!delay?0:/^\d+$/.test(delay)?Number(delay)*1000:Math.max(0,Date.parse(delay)-Date.now());
           if(!Number.isFinite(retryMs)||retryMs>180000)
             throw Object.assign(Error('Gemini2API HTTP 503 · '+reason),{httpStatus:503,confirmedRejection});
-          hold={attempt:attempt+1,resumeAt:Date.now()+Math.max(retryMs,backoff[attempt]),reason:'HTTP 503 · '+reason};
+          hold={attempt:attempt+1,resumeAt:Date.now()+Math.max(retryMs,backoff[attempt]),reason:'HTTP 503 · '+reason,
+            ...(rejected?{rejected:true}:{})};
           request.onDeferred(hold);
           continue;
         }

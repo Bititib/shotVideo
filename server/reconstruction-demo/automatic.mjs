@@ -68,7 +68,7 @@ function openSession(ctx,requestModel) {
   const modern=real && input.pipeline===4;
   const editorial=modern || (real && input.pipeline===3);
   const direct=real && (input.pipeline===2 || editorial);
-  const concurrency=input.director?.quality===true && requestModel?.localQualityParallel===true ? 3 : 1;
+  const concurrency=input.director?.quality===true && requestModel?.localQualityParallel===true ? (input.director.integrityRevision>=4?2:3) : 1;
   const claim=sql.prepare("INSERT OR IGNORE INTO precision_steps(task,phase,status) VALUES(?,?,'sending')");
   const defer=sql.prepare("UPDATE precision_steps SET status='deferred', result=? WHERE task=? AND phase=? AND status='sending'");
   const restart=sql.prepare("UPDATE precision_steps SET status='sending', result=NULL WHERE task=? AND phase=? AND status='deferred' AND result=?");
@@ -122,7 +122,7 @@ function openSession(ctx,requestModel) {
           resume=JSON.stringify({...hold,fingerprint});
           if(!defer.run(resume,task.id,phase).changes)throw Error('原请求状态已变更，停止自动恢复 '+phase);
           const limit=input.director?.integrityRevision>=3?5:3;
-          const message=phase+(hold.connect?' · 尚未连接渠道':' · 渠道明确未分配账号')+'，等待自动恢复（'+hold.attempt+'/'+limit+'）';
+          const message=phase+(hold.connect?' · 尚未连接渠道':hold.rejected?' · 上游明确拒绝请求':' · 渠道明确未分配账号')+'，等待自动恢复（'+hold.attempt+'/'+limit+'）';
           stages.push({phase,status:message+' · '+hold.reason});
           sql.prepare("UPDATE tasks SET input=json_set(input,'$.progressMessage',?) WHERE id=?").run(message,task.id);
         };

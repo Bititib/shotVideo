@@ -22,6 +22,92 @@ const issue={id:'01b',category:'道具',reason:'绑定表规定红箱，镜内�
 const receipt=(issues:any[],checked=ids)=>({checked,issues});
 const edit=(p:any,d:any,items:any[])=>applyReview(d,p,[{ids,reply:receipt(items)}]);
 
+describe('隔离首轮超时后的跨镜交接检查',()=>{
+  const options={quality:true,integrityRevision:4};
+  const isolated={isolated:true,emptyResponse:true,finishReason:'GATEWAY_TIMEOUT'};
+  const first='导演审校-01-01',handoff=first+'-交接',verify=first+'-复核';
+  it('仅一次提取切点和实见事实，候选必须用完整镜头另行复核',async()=>{
+    const {d,p}=fixture();
+    Object.assign(d.shots[0],{composition:'旅客居中',lighting:'窗光从右侧照入',stateOut:'提箱',
+      evidence:'原片画格复核',videoPrompt:'不应传给交接检查'});
+    p.text=p.text.replace('50mm','背面墙上挂着窗帘。'.repeat(70)+'窗光从右侧照入，50mm');
+    const ask=vi.fn().mockResolvedValueOnce(isolated)
+      .mockResolvedValueOnce(receipt([{...issue,before:'',after:''}]))
+      .mockResolvedValueOnce(receipt([issue],['01b']));
+    const result=await auditPart(d,p,0,options,ask);
+    expect(ask.mock.calls.map(c=>c[0])).toEqual([first,handoff,verify]);
+    const [,prompt,media]=ask.mock.calls[1];
+    expect(media).toEqual({images:[]});
+    expect(prompt.length).toBeLessThan(ask.mock.calls[0][1].length);
+    expect(prompt).not.toMatch(/旧底稿|PRIVATE|不应传给交接检查/);
+    const data=JSON.parse(prompt.split('\n输入数据\n').at(-1));
+    expect(data.shots).toBeUndefined();
+    expect(data.ids).toEqual(ids);
+    expect(data.cuts.map((c:any)=>c.id)).toEqual(ids);
+    expect(data.cuts[0].dialogue).toEqual(['旅客 “At the gate.”']);
+    expect(data.cuts[1]).toMatchObject({id:'01b',start:1,end:2,entry:'1–2秒 旅客抬手。',
+      light:'窗光从右侧照入',source:{composition:'旅客居中',lighting:'窗光从右侧照入',stateOut:'提箱'}});
+    expect(ask.mock.calls[2][1]).toContain('背面墙上挂着窗帘。');
+    expect(result.text).toBe(p.text.replace(issue.before,issue.after));
+    expect(result.directorReview).toMatchObject({checkedIds:ids,handoffCheckedIds:ids,changes:[issue],unreviewedIds:[]});
+  });
+
+  it('空表、范围错误、非完整登记或交接本身也隔离时不补发、不记作已审',async()=>{
+    for(const invalid of [null,isolated,receipt([],ids.slice(1)),receipt([{...issue,id:'05'}]),receipt([{id:'01a'}])]){
+      const {d,p}=fixture();
+      const ask=vi.fn().mockResolvedValueOnce(isolated).mockResolvedValueOnce(invalid);
+      const result=await auditPart(d,p,0,options,ask);
+      expect(ask.mock.calls.map(c=>c[0])).toEqual([first,handoff]);
+      expect(result.text).toBe(p.text);
+      expect(result.directorReview).toMatchObject({checkedIds:[],unreviewedIds:ids,changes:[]});
+      expect(result.directorReview.handoffCheckedIds).toBeUndefined();
+    }
+  });
+
+  it('候选复核超时不能以交接结果替代，也不重复核对候选',async()=>{
+    const {d,p}=fixture();
+    for(const useHandoff of [true,false]){
+      const ask=vi.fn();
+      if(useHandoff)ask.mockResolvedValueOnce(isolated);
+      ask.mockResolvedValueOnce(receipt([issue])).mockResolvedValueOnce(isolated);
+      const result=await auditPart(d,p,0,options,ask);
+      expect(ask.mock.calls.map(c=>c[0])).toEqual(useHandoff?[first,handoff,verify]:[first,verify]);
+      expect(result.text).toBe(p.text);
+      expect(result.directorReview.checkedIds).toEqual(['01a','02']);
+      expect(result.directorReview.unreviewedIds).toEqual(['01b']);
+      expect(result.directorReview.handoffCheckedIds).toEqual(useHandoff?['01a','02']:undefined);
+    }
+  });
+
+  it('旧版本、图像任务、非质量模式、首轮校正超时均不走交接请求',async()=>{
+    const {d,p}=fixture();
+    for(const mode of [{...options,quality:false},{...options,integrityRevision:3},
+      {...options,images:[{tag:'@图1',dataUrl:'private-bytes'}]}]){
+      const ask=vi.fn().mockResolvedValueOnce(isolated);
+      const result=await auditPart(d,p,0,mode,ask);
+      expect(ask.mock.calls.map(c=>c[0])).toEqual([first]);
+      expect(result.directorReview.unreviewedIds).toEqual(ids);
+    }
+    const ask=vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(isolated);
+    expect((await auditPart(d,p,0,options,ask)).directorReview.unreviewedIds).toEqual(ids);
+    expect(ask.mock.calls.map(c=>c[0])).toEqual([first,first+'-校正1']);
+  });
+
+  it('只核对超时窗口，边缘取邻镜交接，不把前后镜重复计入',async()=>{
+    const {d,p}=fixture();
+    p.text=p.text.replace('50mm','站台'.repeat(4400)+'50mm');
+    const ask=vi.fn().mockResolvedValueOnce(receipt([],['01a'])).mockResolvedValueOnce(isolated)
+      .mockResolvedValueOnce(receipt([],['01b'])).mockResolvedValueOnce(receipt([],['02']));
+    const result=await auditPart(d,p,0,options,ask);
+    expect(ask.mock.calls.map(c=>c[0])).toEqual([first,'导演审校-01-02','导演审校-01-02-交接','导演审校-01-03']);
+    const data=JSON.parse(ask.mock.calls[2][1].split('\n输入数据\n').at(-1));
+    expect(data.ids).toEqual(['01b']);
+    expect(data.previous.id).toBe('01a');
+    expect(data.next.id).toBe('02');
+    expect(result.directorReview).toMatchObject({checkedIds:ids,handoffCheckedIds:['01b'],changes:[]});
+  });
+});
+
 describe('director second pass',()=>{
   it('preserves every unflagged block, sends only current text and limits confirmation to flagged takes',async()=>{
     const {d,p}=fixture(),initial=structuredClone(d);

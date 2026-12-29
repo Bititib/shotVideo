@@ -63,7 +63,8 @@ function load(version:number){
 
 // Replace the transport, not the queue, session, batcher, review or version store.
 function fixture({skipShot=false,conflicts=false,initial=false,stopAt='',badPart=0,
-  isolatedAt='',syncSpeech=false,separateReceipt=false,restartText=false,conform=false}={}){
+  isolatedAt='',syncSpeech=false,separateReceipt=false,restartText=false,conform=false,
+  story=plan,omitOpening=false,parallel=false}={}){
   const calls:Array<{phase:string,prompt:string,data:any,video:boolean,modelId:string}>=[];
   const requestModel=async (ctx:any,r:any,mark:()=>void)=>{
     mark();
@@ -71,7 +72,7 @@ function fixture({skipShot=false,conflicts=false,initial=false,stopAt='',badPart
     const data=JSON.parse(r.prompt.split('\n输入数据\n').at(-1));
     calls.push({phase,prompt:r.prompt,data,video:!!r.video,modelId:ctx.input.modelId});
     if(phase===stopAt)throw Error('模拟已发出请求，尚未收到模型回复');
-    if(phase===isolatedAt){
+    if(phase===isolatedAt || isolatedAt==='dual'&&['改编台词-01-1','导演编排-01-01'].includes(phase)){
       if(separateReceipt)return JSON.stringify({isolated:true,emptyResponse:true,finishReason:'GATEWAY_TIMEOUT'});
       // Let the real local session isolate the phase, retain the original error
       // and expose its empty receipt only to the independent remaining stages.
@@ -79,13 +80,13 @@ function fixture({skipShot=false,conflicts=false,initial=false,stopAt='',badPart
     }
     if(initial&&r.video)return JSON.stringify({characters:[],shots:[{start:0,end:2,title:'出站',scene:'站台',action:'乘客离开',characters:[]}]});
     if(initial&&phase.startsWith('剧情窗口'))return JSON.stringify({parts:[{lastShot:data.last,title:'出站',cutReason:'乘客离开'}]});
-    if(phase.startsWith('全片统筹'))return JSON.stringify(initial?{...plan,scenes:['乘客离开']}:plan);
+    if(phase.startsWith('全片统筹'))return JSON.stringify(initial?{...plan,scenes:['乘客离开']}:story);
     if(phase.startsWith('改编台词'))return JSON.stringify({lines:data.lines.map(([line]:string[])=>[line,'陌生人','My gift.'])});
     if(/^导演(编排|补写)/.test(phase)){
       if(data.part===badPart)return JSON.stringify({shots:[]});
       const rows=data.batch.filter((t:any)=>!skipShot||phase.startsWith('导演补写')||t.id!=='02');
       const spoken=syncSpeech?[{id:'U01',text:'Here you go.'},{id:'U02',text:'Do not apply.'}]:undefined;
-      return (restartText?'{"visual":"写到一半\n':'')+JSON.stringify({visual:'阳光透过站台玻璃窗。',continuity:'车灯亮起。',spoken,shots:rows.map((t:any)=>({
+      return (restartText?'{"visual":"写到一半\n':'')+JSON.stringify({visual:omitOpening&&data.part===1?'':'阳光透过站台玻璃窗。',continuity:'车灯亮起。',spoken,shots:rows.map((t:any)=>({
         id:t.id,description:t.id==='01'?'50mm 平视中景，Milo居中偏左，机位固定。':'35mm 中景，焦点跟随手部。',
         sound:'保留脚步声。',beats:t.id==='02'&&conflicts?
           [{end:t.start+0.6,action:'用笔写下完整网址。'},{end:t.end,action:'抬笔。'}]:
@@ -93,7 +94,8 @@ function fixture({skipShot=false,conflicts=false,initial=false,stopAt='',badPart
       }))});
     }
     if(phase.startsWith('场记合稿')){
-      return JSON.stringify({opening:'暖光下两人隔桌相望。',out:'停在车灯亮起前。',patches:data.cuts.map((q:any)=>({
+      return JSON.stringify({opening:'暖光下两人隔桌相望。',out:'停在车灯亮起前。',
+        ...(syncSpeech?{spoken:[{id:'U01',text:'Your ticket.'},{id:'U02',text:'Never use.'}]}:{}),patches:data.cuts.map((q:any)=>({
         id:q.id,camera:'50mm 固定机位，平视中近景，前景留出车窗边缘。',audio:'车门轻声合上。',
         actions:conform?q.grid.map((_:any,j:number)=>j?'目光移向车门。':'抬眼望向出口。'):[],
       }))});
@@ -104,7 +106,7 @@ function fixture({skipShot=false,conflicts=false,initial=false,stopAt='',badPart
     }
     throw Error('未预期的请求 '+phase);
   };
-  if(isolatedAt&&!separateReceipt)Object.assign(requestModel,{localQualityParallel:true,localPreviewModel:model,localPreviewName:model});
+  if(parallel||isolatedAt&&!separateReceipt)Object.assign(requestModel,{localQualityParallel:true,localPreviewModel:model,localPreviewName:model});
   const run=async()=>{
     const worker=createWorker(db,{requestModel});
     try{await worker.tick();await worker.idle();}finally{worker.stop();}
@@ -117,6 +119,80 @@ function fixture({skipShot=false,conflicts=false,initial=false,stopAt='',badPart
 }
 
 describe('站内导演稿全片统筹队列',()=>{
+  const quoted={continuity:'司机把“纪念品”交给“乘客”。',scenes:['司机递出“车票”','乘客离开']};
+
+  it('只在统筹里接受成对引号，改编、编排与审校共用首份回执，正文只保留实际对白',async()=>{
+    savedSource();
+    const {calls,run}=fixture({story:quoted});
+    const task=db.enqueueDirector(id,{...defaults,director:{quality:true,adaptDialogue:true}},authorize);
+    const input=JSON.parse(db.sql.prepare('SELECT input FROM tasks WHERE id=?').get(task.id).input);
+    expect(input.director.integrityRevision).toBe(4);
+    const doc=await run();
+    expect(calls.filter(c=>c.phase.startsWith('全片统筹'))).toHaveLength(1);
+    expect(doc.directorPlan).toMatchObject(quoted);
+    expect(calls.find(c=>c.phase==='改编台词-01-1')?.data.story).toMatchObject(quoted);
+    expect(calls.find(c=>c.phase==='导演编排-01-01')?.data.story).toMatchObject(quoted);
+    expect(calls.find(c=>c.phase==='导演审校-01-01')?.data.ledger).toMatchObject(quoted);
+    expect(doc.parts.map((p:any)=>p.text).join('\n').match(/“[^”]*”/g)).toEqual(['“My gift.”','“Wait here.”']);
+    expect(doc.parts.every((p:any)=>!p.errors.length)).toBe(true);
+  });
+
+  it('缺少开场调度时不把带引号的统筹摘要插入局部恢复的正文',async()=>{
+    savedSource();
+    const {run}=fixture({story:quoted,omitOpening:true,skipShot:true,isolatedAt:'导演补写-01-01-1-1'});
+    db.enqueueDirector(id,{...defaults,director:{quality:true}},authorize);
+    const doc=await run(),p=doc.parts[0];
+    expect(doc.directorPlan).toMatchObject(quoted);
+    expect(p.writing.localIds).toEqual(['02']);
+    expect(p.text).not.toContain(quoted.scenes[0]);
+    expect(p.text.match(/“[^”]*”/g)).toEqual(['“Old offer.”']);
+    expect(p.errors).toEqual([]);
+  });
+
+  it.each([
+    '“未闭合','错误”','“外“内”层”','“ ”','“@图片1”','“【连续分镜】”','“换\n行”','“data:image/png”',
+    '甲'.repeat(198)+'“乙”',
+  ])('统筹拒绝非法或截断的场次引号 %#',async scene=>{
+    savedSource();
+    const {calls,run}=fixture({story:{...plan,scenes:[scene,'离开']}});
+    db.enqueueDirector(id,{...defaults,director:{quality:true}},authorize);
+    const doc=await run();
+    expect(calls.filter(c=>c.phase.startsWith('全片统筹'))).toHaveLength(2);
+    expect(doc.directorPlan.fallback).toBe(true);
+  });
+
+  it('统筹总纲在 1200 字处截断不能留下单侧引号',async()=>{
+    savedSource();
+    const {run}=fixture({story:{...plan,continuity:'甲'.repeat(1198)+'“乙”'}});
+    db.enqueueDirector(id,{...defaults,director:{quality:true}},authorize);
+    expect((await run()).directorPlan.fallback).toBe(true);
+  });
+
+  it('v3 重启仍采用第二份统筹回执，复用原先延迟的台词请求指纹',async()=>{
+    savedSource();
+    const task=db.enqueueDirector(id,{...defaults,director:{quality:true,adaptDialogue:true}},authorize);
+    db.sql.prepare("UPDATE tasks SET input=json_set(input,'$.director.integrityRevision',3) WHERE id=?").run(task.id);
+    const cache=db.sql.prepare("INSERT INTO precision_steps(task,phase,status,result) VALUES(?,?,'received',?)");
+    cache.run(task.id,'全片统筹-01',JSON.stringify(quoted));
+    cache.run(task.id,'全片统筹-02',JSON.stringify(plan));
+    let original='';
+    const pause=Object.assign(async (_ctx:any,r:any,mark:()=>void)=>{
+      mark();
+      original=r.prompt;
+      r.onDeferred({attempt:1,resumeAt:0,reason:'渠道未分配账号'});
+      throw Error('模拟等待时进程退出');
+    },{localQualityParallel:true,localPreviewModel:model,localPreviewName:model});
+    const worker=createWorker(db,{requestModel:pause});
+    try{await worker.tick();await worker.idle();}finally{worker.stop();}
+    expect(db.sql.prepare("SELECT status FROM precision_steps WHERE task=? AND phase='改编台词-01-1'").get(task.id).status).toBe('deferred');
+    db.sql.prepare("UPDATE tasks SET status='queued',error=NULL WHERE id=?").run(task.id);
+    const {calls,run}=fixture({parallel:true});
+    const doc=await run();
+    expect(doc.directorPlan).toMatchObject(plan);
+    expect(calls.filter(c=>c.phase.startsWith('全片统筹'))).toHaveLength(0);
+    expect(calls.filter(c=>c.phase.startsWith('改编台词')).map(c=>c.prompt)).toEqual([original]);
+  });
+
   it('同一回执中途重新开始且末尾完整时复用末稿，不重复补写，保留原始响应',async()=>{
     savedSource();
     const {calls,run}=fixture({restartText:true});
@@ -272,12 +348,28 @@ describe('站内导演稿全片统筹队列',()=>{
       expect(doc.parts[0].sourceOnly).toBe(true);
       expect(calls.some(c=>c.phase.startsWith('导演审校-01-'))).toBe(false);
     }else{
-      expect(doc.parts[0].directorReview.unreviewedIds).toEqual(['01','02']);
+      expect(calls.filter(c=>c.phase===isolatedAt+'-交接')).toHaveLength(1);
+      expect(doc.parts[0].directorReview.checkedIds).toEqual(['01','02']);
+      expect(doc.parts[0].directorReview.unreviewedIds).toEqual([]);
       expect(doc.parts[0].directorReview.beforeText).toBe(doc.parts[0].text);
       expect(doc.parts[0].text).toContain('50mm');
     }
     expect(doc.parts[1].directorReview.checkedIds).toEqual(['03']);
     expect(doc.parts[1].errors).toEqual([]);
+  });
+
+  it.each([true,false])('对白与起句镜头均隔离时，合稿只能同步改编未锁定的起句，拒收半套结果 (%s)',async syncSpeech=>{
+    const old=savedSource();
+    const {calls,run}=fixture({isolatedAt:'dual',conform:true,syncSpeech});
+    db.enqueueDirector(id,{...defaults,director:{quality:true,adaptDialogue:true}},authorize);
+    const doc=await run();
+    expect(calls.find(c=>c.phase==='场记合稿-01-01')?.data.dub.map((l:string[])=>l[0])).toEqual(['U01']);
+    expect(doc.parts[0].writing.recoveredIds).toEqual(syncSpeech?['01','02']:['02']);
+    expect(doc.directorPlan.unresolved).toEqual(syncSpeech?[]:['U01']);
+    expect(doc.lines[0].text).toBe(syncSpeech?'Your ticket.':'Old offer.');
+    expect(doc.lines[1]).toEqual(old.lines[1]);
+    expect(doc.parts.every((p:any)=>!p.errors.length)).toBe(true);
+    expect(load(1)).toEqual(old);
   });
 
   it.each([true,false])('声画衔接只处理孤立缺口，不重发超时编排，合稿须通过真实时轴验证，保留来源 (部分=%s)',async partial=>{

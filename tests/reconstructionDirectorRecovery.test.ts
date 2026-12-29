@@ -26,11 +26,72 @@ const phase='导演补写-01-01-1-1';
 const message='No healthy account (session expired, cookie refresh required)';
 const expired='Generation timed out after 60.0s (budget 60s): Failed to perform, curl: (28) Operation timed out after 60000 milliseconds with 2511 bytes received. See *** first for more details.';
 const unavailable=()=>Response.json({detail:{error:{message,type:'server_error'}}},{status:503});
+const rejection={message:'HTTP 503: Gemini rejected the request inside a 200 body (BardErrorInfo codes [8, 1095], category=unknown); usual causes: session expired, rate limit, context too long, or CAPTCHA',type:'server_error'};
+const rejected=(delay='75')=>Response.json({error:rejection},{status:503,headers:{'retry-after':delay}});
+const v4={...context,input:{...context.input,director:{quality:true,integrityRevision:4}}};
 const reply=(text='')=>Response.json({candidates:[{content:{parts:[{text}]},finishReason:'STOP'}],
   usageMetadata:{promptTokenCount:45,candidatesTokenCount:0,totalTokenCount:45}});
 const config={baseUrl:transport.channel.baseUrl,key:transport.channel.apiKey};
 
 describe('quality mode receipt handling',()=>{
+  it('defers an exact v4 text rejection with Retry-After on the same local channel',async()=>{
+    const fetchFn=vi.fn().mockResolvedValueOnce(rejected()).mockResolvedValueOnce(reply('{"ok":true}'));
+    const sleep=vi.fn(async(_ms:number)=>{}),onDeferred=vi.fn();
+    const api=previewGemini({...config,fetchFn,sleep});
+    await expect(api.requestModel(v4,{phase,prompt:'test',onDeferred},vi.fn())).resolves.toEqual('{"ok":true}');
+    expect(onDeferred).toHaveBeenCalledTimes(1);
+    expect(onDeferred).toHaveBeenCalledWith(expect.objectContaining({rejected:true,attempt:1,reason:'HTTP 503 · '+rejection.message}));
+    expect(sleep.mock.calls[0][0]).toBeGreaterThan(74000);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    const sends=fetchFn.mock.calls.map(([url,init])=>[String(url),init.body,init.headers]);
+    expect(sends[1]).toEqual(sends[0]);
+  });
+  it('shares the remaining recovery budget with no-account holds and preserves the refusal kind',async()=>{
+    const fetchFn=vi.fn().mockResolvedValueOnce(rejected()).mockResolvedValueOnce(unavailable()).mockResolvedValueOnce(rejected());
+    const onDeferred=vi.fn(),api=previewGemini({...config,fetchFn,sleep:async()=>{}});
+    const deferred={attempt:3,resumeAt:0,reason:'connection',connect:true};
+    await expect(api.requestModel(v4,{phase,prompt:'test',onDeferred,deferred},vi.fn())).rejects.toMatchObject({confirmedRejection:true,httpStatus:503});
+    expect(onDeferred.mock.calls.map(([h])=>[h.attempt,h.rejected,h.connect])).toEqual([[4,true,undefined],[5,undefined,undefined]]);
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+  });
+  it.each(['181','invalid'])('does not shorten or ignore an unsupported Retry-After value %s',async delay=>{
+    const fetchFn=vi.fn(async()=>rejected(delay)),onDeferred=vi.fn();
+    const api=previewGemini({...config,fetchFn,sleep:async()=>{}});
+    await expect(api.requestModel(v4,{phase,prompt:'test',onDeferred},vi.fn())).rejects.toMatchObject({confirmedRejection:true});
+    expect(onDeferred).not.toHaveBeenCalled();
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    [503,{detail:{error:rejection}}],
+    [503,{error:rejection,usageMetadata:{}}],
+    [503,{error:rejection,task_id:'pending'}],
+    [503,{error:rejection,candidates:[]}],
+    [503,{error:{...rejection,id:'pending'}}],
+    [503,{error:{...rejection,usage:null}}],
+    [503,{error:{...rejection,message:rejection.message.replace('1095','1096')}}],
+    [503,{error:{...rejection,message:rejection.message+' '}}],
+    [503,{error:{...rejection,type:'accepted'}}],
+    [503,{error:{...rejection,type:''}}],
+    [503,{error:{message:rejection.message}}],
+    [504,{error:rejection}],
+    [200,{error:rejection}],
+  ] as const)('keeps unconfirmed Gemini2API responses unresolved (%#)',async(status,data)=>{
+    const fetchFn=vi.fn(async()=>Response.json(data,{status})),onDeferred=vi.fn();
+    const api=previewGemini({...config,fetchFn,sleep:async()=>{}});
+    await expect(api.requestModel(v4,{phase,prompt:'test',onDeferred},vi.fn())).rejects.toMatchObject({confirmedRejection:false});
+    expect(onDeferred).not.toHaveBeenCalled();
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    [3,phase,[],[]],[4,'剧情窗口-01',[],[]],[4,phase,['data:image/jpeg;base64,AAAA'],[]],[4,phase,[],[{}]],
+  ] as const)('does not broaden the new rejection rule to older jobs or media (%#)',async(revision,name,images,references)=>{
+    const job={...context,input:{...context.input,director:{quality:true,integrityRevision:revision,images:references}}};
+    const fetchFn=vi.fn(async()=>rejected()),onDeferred=vi.fn();
+    const api=previewGemini({...config,fetchFn,sleep:async()=>{}});
+    await expect(api.requestModel(job,{phase:name,prompt:'test',images,onDeferred},vi.fn())).rejects.toMatchObject({confirmedRejection:false});
+    expect(onDeferred).not.toHaveBeenCalled();
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
   it.each([
     [{syscall:'connect',code:'ETIMEDOUT'},true],
     [{code:'UND_ERR_CONNECT_TIMEOUT',name:'ConnectTimeoutError'},true],
@@ -178,15 +239,16 @@ describe('persistent recovery through the user queue',()=>{
       }
     }finally{close()}
   });
-  it('claims the same deferred step on restart and stops after an unknown submission',async()=>{
+  it.each([false,true])('claims the same deferred step on restart and stops after an unknown submission (explicit rejection %s)',async explicit=>{
     const {run,task,db,id,close}=queued();
     try{
       const row=()=>db.sql.prepare('SELECT * FROM precision_steps WHERE task=?').get(task.id);
       const crash=vi.fn(async()=>{throw Error('stop before dispatch')});
-      const refuse=vi.fn(async()=>unavailable());
+      const refuse=vi.fn(async()=>explicit?rejected():unavailable());
       await run(previewGemini({...config,fetchFn:refuse,sleep:crash}).requestModel);
       expect(row().status).toBe('deferred');
       expect(JSON.parse(row().result).attempt).toBe(1);
+      expect(JSON.parse(row().result).rejected).toBe(explicit?true:undefined);
       expect(refuse).toHaveBeenCalledTimes(1);
       const resume=()=>db.sql.prepare("UPDATE tasks SET status='running' WHERE id=?").run(task.id);
       resume();
@@ -237,13 +299,13 @@ describe('production ledger with an isolated queue',()=>{
     expect(wallet()).toBeCloseTo(9.9955,5);
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
-  it.each([401,504])('restores a completed planning step and handles HTTP %i once',async status=>{
+  it.each([401,503,504])('restores a completed planning step and handles HTTP %i once',async status=>{
     const {run,db,id,task,close}=queued();
     try{
       const previous=JSON.stringify({continuity:'司机在车外',scenes:['打开车门']});
       db.sql.prepare("INSERT INTO precision_steps VALUES(?,?,'received',?)").run(task.id,'全片统筹-01',previous);
       db.sql.prepare("UPDATE tasks SET status='running' WHERE id=?").run(task.id);
-      const fetchFn=vi.fn().mockResolvedValueOnce(Response.json({error:{message:'private fixture-secret'}},{status}));
+      const fetchFn=vi.fn().mockResolvedValueOnce(status===503?rejected():Response.json({error:{message:'private fixture-secret'}},{status}));
       vi.stubGlobal('fetch',fetchFn);
       await run(requestPrecisionAnalysis);
       const result=db.directorStatus(id);

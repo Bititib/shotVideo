@@ -193,7 +193,12 @@ async function composeBatch(doc,part,ctx,phase,media,ask,progress,revision) {
       const pending=ctx.dialogue.filter(l=>doc.directorPlan?.unresolved?.includes(l.id)&&
         !l.approved&&!l.locked&&!l.synchronized&&ids.has(l.shotIds[0]));
       const sync=pending.length?'\n本批的拍摄节拍还需同步安排以下原片台词的改编。只对这些编号另外在返回 JSON 顶层添加 spoken 数组，格式 [{"id":"原编号","text":"实际要说的简短台词"}]，每条都要返回。沿用原语种、人物与旁白身份，按 brief 和 story 删除旧商品、功效及简报禁止的叙述，配合时长与动作。台词仅写入 spoken，绝不可写入 description、beats 或 sound。编号 '+pending.map(l=>l.id).join('、'):'';
-      const reply=await ask(next,instruction+sync+'\n'+directorRequest(data),media);
+      const request=directorRequest(data);
+      // Keep the required beat array inside the JSON example as well as
+      // the timing instructions. Some channels copy only the first schema.
+      const prompt=revision>=4?request.replace('"description":"可直接照拍的镜头调度","sound"',
+        '"description":"数字焦段mm、机位与构图、光影、焦点和运镜","beats":[{"end":数字,"action":"具体表演与动作落点"}],"sound"'):request;
+      const reply=await ask(next,instruction+sync+'\n'+prompt,media);
       if(reply?.isolated){
         for(const t of group)isolated.add(t.id);
         continue;
@@ -328,7 +333,7 @@ export async function directPart(a,part,index,settings,input={},ask,progress=()=
   if(isolated.size&&input.quality&&input.integrityRevision>=3&&!input.images?.length&&!ctx.guide&&
       !original.locked && !remaining && !sourceShots.some(s=>s.manualPrompt) && (original.sourceOnly||!original.writing?.shots?.length)){
     try{
-      await conformScene({doc:a,part:p,ctx,index,writing,isolated,ask,progress,validate:verifyShot,read:usableText});
+      await conformScene({doc:a,part:p,ctx,index,writing,isolated,ask,progress,validate:verifyShot,read:usableText,revision:input.integrityRevision});
     }catch(e){
       if(writing.shots.length)e.partialPart=finish(true);
       throw e;

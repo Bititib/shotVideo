@@ -32,7 +32,7 @@ export function directorSettings(value = {}) {
   return {
     brief: field(brief, 12000), bindings,
     ...(['compose','supplement','remaining','audit'].includes(value.strategy)?{strategy:value.strategy}:{}),
-    ...(quality?{quality:true,integrityRevision:3,strategy:'compose',auditAfter:true,...(value.adaptDialogue?{adaptDialogue:true}:{})}:
+    ...(quality?{quality:true,integrityRevision:4,strategy:'compose',auditAfter:true,...(value.adaptDialogue?{adaptDialogue:true}:{})}:
       value.auditAfter===true && value.strategy!=='audit'?{auditAfter:true}:{}),
     images: images.map(image => {
       const tag = field(image?.tag, 32);
