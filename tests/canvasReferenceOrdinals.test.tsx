@@ -99,6 +99,81 @@ function pickAt(input: HTMLTextAreaElement, title: string, start: number, end = 
 const videoDraft: GenerationDraft = {kind: 'video', model: 'ad-seedance-2.5-480p', ratio: '16:9',
   seconds: 5, resolution: '480p', videoMode: 'reference', prompt: ''};
 
+it('inserts connected thumbnails at the visible caret in click order without reordering or duplicating request images', async () => {
+  enableSmart();
+  const hero = media('image', 'Charles', '/hero.png'), room = media('image', '图片12.png', '/room.png');
+  const board = openBoard(project([hero, room], {...videoDraft, prompt: '背景 @图片2 中，向前走。',
+    referenceBindings: {图片21: hero.id, 图片2: room.id}}));
+  const {input} = board;
+  expect(input.value).toBe('背景 @图片12 中，向前走。');
+  const start = input.value.indexOf('向');
+  input.setSelectionRange(start, start);
+  const roomButton = screen.getByRole('button', {name: '插入 @图片12 图片12.png'});
+  fireEvent.click(roomButton);
+  fireEvent.click(screen.getByRole('button', {name: '插入 @图片1 Charles'}));
+  expect(input.value).toBe('背景 @图片12 中，@图片12 @图片1 向前走。');
+  expect(input.selectionStart).toBe(input.value.indexOf('向'));
+  expectNumbers([[hero,1],[room,12]], [[room,'@图片12'],[room,'@图片12'],[hero,'@图片1']]);
+  expect(board.current().edges.map(e => e.from)).toEqual([hero.id,room.id]);
+  const saved = parseDocument(JSON.parse(JSON.stringify(board.current())));
+  board.unmount();
+  const reopened = openBoard(saved);
+  expect(reopened.input.value).toBe('背景 @图片12 中，@图片12 @图片1 向前走。');
+  expect(await submit('video')).toMatchObject({prompt: '背景 @Image2 中，@Image2 @Image1 向前走。',
+    reference_images: ['bytes:/hero.png','bytes:/room.png']});
+});
+
+it('keeps pasted duplicates unresolved except the one being completed and shares the caret with the expanded editor', async () => {
+  const image = media('image', '图片2.png', '/two.png');
+  const board = openBoard(project([image], {kind:'image', model:'test-image', ratio:'16:9', resolution:'1K', seconds:5, prompt:''}));
+  const {input} = board;
+  fireEvent.input(input, {inputType:'insertFromPaste', target:{value:'@图片2甲，@图片2乙。'}});
+  input.setSelectionRange(3,3);
+  fireEvent.click(screen.getByRole('button', {name:'插入 @图片2 图片2.png'}));
+  expect(input.value).toBe('@图片2 甲，@图片2乙。');
+  expectNumbers([[image,2]], [[image,'@图片2']]);
+  expect(board.current().drafts![board.current().edges[0].to].unboundReferences).toEqual([input.value.lastIndexOf('@')]);
+  expect(screen.getByRole('button', {name:'生成图像'}).hasAttribute('disabled')).toBe(true);
+  fireEvent.click(screen.getByRole('button', {name:'展开编辑'}));
+  const second = input.value.lastIndexOf('@');
+  input.setSelectionRange(second, second + 4);
+  fireEvent.click(screen.getByRole('button', {name:'插入 @图片2 图片2.png'}));
+  expect(input.value).toBe('@图片2 甲，@图片2 乙。');
+  expect(document.activeElement).toBe(input);
+  expect(input.selectionStart).toBe(input.value.indexOf('乙'));
+  fireEvent.click(screen.getByRole('button', {name:'完成编辑'}));
+  expectNumbers([[image,2]], [[image,'@图片2'],[image,'@图片2']]);
+  expect(await submit('image')).toMatchObject({prompt:'@Image1 甲，@Image1 乙。', reference_images:['bytes:/two.png']});
+});
+
+it.each(['@','＠','@图片'])('uses the unfinished %s before the caret once, even if pointerdown dismissed the picker', prefix => {
+  const image = media('image','人物','/hero.png');
+  const {input} = openBoard(project([image], videoDraft));
+  const value = '看向' + prefix + ' 远处';
+  const caret = 2 + prefix.length;
+  fireEvent.input(input, {inputType:'insertText',target:{value,selectionStart:caret,selectionEnd:caret}});
+  expect(screen.getByRole('listbox', {name:'可引用素材'})).toBeTruthy();
+  const button = screen.getByRole('button', {name:'插入 @图片1 人物'});
+  fireEvent.pointerDown(button);
+  fireEvent.click(button);
+  expect(input.value).toBe('看向@图片1 远处');
+  expect(input.selectionStart).toBe('看向@图片1 '.length);
+  expect(screen.queryByRole('listbox', {name:'可引用素材'})).toBeNull();
+  expectNumbers([[image,1]], [[image,'@图片1']]);
+});
+
+it('does not split a bound chip or bind a matching pasted number later in the sentence', () => {
+  const a = media('image', '主角', '/a.png'), b = media('image','场景','/b.png');
+  const board = openBoard(project([a,b], {...videoDraft, prompt:'@图片1 出场，@图片2 待确认。', unboundReferences:[8]}));
+  const {input} = board;
+  input.setSelectionRange(2,2);
+  fireEvent.click(screen.getByRole('button', {name:'插入 @图片2 场景'}));
+  expect(input.value).toBe('@图片1 @图片2 出场，@图片2 待确认。');
+  expectNumbers([[a,1],[b,2]], [[a,'@图片1'],[b,'@图片2']]);
+  expect(input.selectionStart).toBe(input.value.indexOf('出场'));
+  expect(board.current().drafts![board.current().edges[0].to].unboundReferences).toEqual([input.value.lastIndexOf('@')]);
+});
+
 it('keeps a pasted placeholder unbound when another character is picked first, including after saving', async () => {
   const charles = media('image', 'Charles', '/charles.png');
   const sato = media('image', 'Sato', '/sato.png');

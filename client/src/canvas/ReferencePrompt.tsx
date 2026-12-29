@@ -7,15 +7,15 @@ import { connectionError } from './videoInputs';
 import { promptEditKind } from '../hooks/useDraftMatching';
 import { MEDIA_REFERENCE_NAMES, mediaLiteralRanges, parseMediaReferences } from '../../../shared/mediaReferences';
 import type { CSSProperties, ReactNode } from 'react';
-import { AudioLines, Crosshair, Maximize2, Pencil, Video, X } from 'lucide-react';
+import { AudioLines, Crosshair, Eye, Maximize2, Pencil, Video, X } from 'lucide-react';
 
 type Props = {
   value: string; onChange: (value: string, event?: Event) => void; placeholder: string;
   references: CanvasNode[]; bindings: ReferenceBindings; document?: CanvasDocument; unbound?: number[];
   projects?: CanvasDocument[]; target?: CanvasNode; kind: 'image' | 'video' | 'audio';
-  onPick: (node: CanvasNode, start: number, end: number) => number | {error: string} | undefined;
+  onPick: (node: CanvasNode, start: number, end: number, origin?: 'thumbnail') => number | {error: string} | undefined;
   toolbar?: ReactNode;
-  attachments?: ReactNode;
+  attachments?: (insertImage: (node: CanvasNode) => void) => ReactNode;
   expandedAction?: ReactNode;
   notices?: ReactNode;
   expandedNotices?: ReactNode;
@@ -66,6 +66,34 @@ function promptMentions(value: string, bindings: ReferenceBindings, available: M
 }
 
 type Preview = { node: CanvasNode; anchor: HTMLElement; pinned: boolean; style: CSSProperties };
+
+// Work in visible coordinates. A thumbnail never searches by name or assigns
+// the other occurrences of an unresolved marker, even if the numbers match.
+function imageInsertionRange(area: HTMLTextAreaElement, unbound?: number[]) {
+  const {value} = area;
+  let {selectionStart: start, selectionEnd: end} = area;
+  const collapsed = start === end;
+  for (const ref of parseMediaReferences(value, 'canvas')) {
+    const after = ref.start + ref.text.length;
+    if (ref.start >= end) break;
+    if (after <= start || ref.syntax === 'legacy') continue;
+    // Preserve a bound chip as a unit. Inside an unresolved placeholder,
+    // choosing a picture completes just that occurrence.
+    if (collapsed && !unbound?.includes(ref.start)) {
+      const next = value[after] === ' ' ? after + 1 : after;
+      return {start: next, end: next};
+    }
+    start = Math.min(start, ref.start);
+    end = Math.max(end, after);
+  }
+  // The picker may already have closed on pointerdown. Reuse a pending @
+  // without consuming a finished marker or the surrounding sentence.
+  const prefix = /[@＠](?:图(?:片)?|image)?$/i.exec(value.slice(Math.max(0, start - 6), start));
+  if (prefix) start -= prefix[0].length;
+  // insertReference supplies one trailing space. Reuse the existing separator.
+  if (value[end] === ' ') end++;
+  return {start, end};
+}
 
 function previewPosition(anchor: HTMLElement): CSSProperties {
   const rect = anchor.getBoundingClientRect(), viewport = window.visualViewport;
@@ -127,7 +155,7 @@ export default function ReferencePrompt(props: Props) {
   };
   const inspectChip = (target: EventTarget, pinned: boolean) => {
     if (composing.current || query || (peek?.pinned && !pinned)) return;
-    const anchor = (target as HTMLElement).closest<HTMLElement>('.studio-prompt-chip, .studio-prompt-source');
+    const anchor = (target as HTMLElement).closest<HTMLElement>('.studio-prompt-chip, .studio-prompt-source, .studio-source-preview');
     const node = anchor && available.get(anchor.closest<HTMLElement>('[data-node]')?.dataset.node ?? '');
     if (!anchor || !node) return;
     clearTimeout(leave.current);
@@ -333,26 +361,55 @@ export default function ReferencePrompt(props: Props) {
   useLayoutEffect(() => {
     if (query && activeNode) document.getElementById(`reference-mention-${activeIndex}`)?.scrollIntoView?.({block:'nearest'});
   }, [Boolean(query), activeIndex, activeNode?.id, activeNode?.origin?.projectId, scope, search]);
-  const pick = (node: CanvasNode) => {
-    if (!query) return;
-    const caret = props.onPick(node, query.start, query.end);
+  const [restore, setRestore] = useState<{caret: number}>();
+  useLayoutEffect(() => {
+    if (!restore || !input.current) return;
+    input.current.focus({preventScroll: true});
+    input.current.setSelectionRange(restore.caret, restore.caret);
+    syncMirror();
+  }, [restore]);
+  const finishPick = (caret: ReturnType<Props['onPick']>) => {
     menuPointer.current = false;
     if (typeof caret !== 'number') {setPickError(caret?.error || '未能引用该素材，请检查素材状态后重试。'); return;}
+    setPickError('');
     setQuery(null);
-    requestAnimationFrame(() => {input.current?.focus(); input.current?.setSelectionRange(caret,caret);});
+    setRestore({caret});
+  };
+  const pick = (node: CanvasNode) => {
+    if (query) finishPick(props.onPick(node, query.start, query.end));
+  };
+  const insertImage = (node: CanvasNode) => {
+    const area = input.current;
+    if (!area || area.value !== props.value || composing.current || node.kind !== 'image' || !available.has(node.id)) return;
+    dismissPeek();
+    const {start, end} = imageInsertionRange(area, props.unbound);
+    finishPick(props.onPick(node, start, end, 'thumbnail'));
   };
   const smartControl = props.smartAction?.();
   // Use the editor's visible bindings, including first/last frame order. The
   // strip stays usable when a selection or line break reveals a raw marker.
   const sources = expanded && props.kind !== 'audio' ? Object.entries(props.bindings).flatMap(([label, id]) => {
     const node = available.get(id);
-    return node ? [<button type="button" key={label} className="studio-prompt-source" data-node={id}
+    if (!node) return [];
+    const image = node.kind === 'image';
+    const marker = '@' + label.replace(/^Image/, '图片');
+    const preview = <button type="button" className={image ? 'studio-source-preview' : 'studio-prompt-source'} data-node={id}
       title={'@' + label + ' · ' + node.title} aria-label={'预览 @' + label + ' ' + node.title}
       aria-pressed={Boolean(peek?.pinned && previewNode?.id === id)}
       onPointerEnter={event => { if (event.pointerType === 'mouse' && !event.buttons) inspectChip(event.currentTarget, false); }}
       onPointerLeave={delayDismiss} onClick={event => inspectChip(event.currentTarget, true)}>
-      {referenceArt(node)}@{label}
-    </button>] : [];
+      {image ? <Eye size={15}/> : <>{referenceArt(node)}@{label}</>}
+    </button>;
+    return [<span key={label} className="studio-source-group">
+      {image && <button type="button" className="studio-prompt-source" data-node={id}
+        title={'插入 ' + marker + ' · ' + node.title} aria-label={'插入 ' + marker + ' ' + node.title}
+        onMouseDown={event => { if (event.button === 0) event.preventDefault(); }}
+        onPointerEnter={event => { if (event.pointerType === 'mouse' && !event.buttons) inspectChip(event.currentTarget, false); }}
+        onPointerLeave={delayDismiss} onClick={() => insertImage(node)}>
+        {referenceArt(node)}{marker}
+      </button>}
+      {preview}
+    </span>];
   }) : [];
   return <div ref={editor} className={`studio-prompt-editor${expanded ? ' is-expanded' : ''}`} role={expanded ? 'dialog' : undefined} aria-modal={expanded ? true : undefined} aria-label={expanded ? '长文提示词编辑器' : undefined}
     data-long-prompt={props.value.length >= 160 || props.value.split('\n', 4).length === 4 || undefined}
@@ -387,7 +444,7 @@ export default function ReferencePrompt(props: Props) {
         {props.panelActions}
       </>}
     </div>
-    {!expanded && props.attachments && <div className="studio-top-attachments">{props.attachments}</div>}
+    {!expanded && props.attachments && <div className="studio-top-attachments">{props.attachments(insertImage)}</div>}
     <div className="studio-prompt-field">
     <textarea ref={input} id="canvas-prompt" className="studio-prompt" spellCheck={false} value={props.value}
       onScroll={syncMirror} onSelect={syncMirror} onFocus={syncMirror}
@@ -431,6 +488,7 @@ export default function ReferencePrompt(props: Props) {
       onClick={event => inspectChip(event.target, true)}
       onWheel={event => { if (input.current) input.current.scrollTop += event.deltaY; }}>{marks.parts}</div>}
     </div>
+    {!query && pickError && <p role="alert" className="studio-inline-error">{pickError}</p>}
     {expanded && props.expandedNotices}
     <div className="studio-prompt-editor-bottom">
       {!expanded && props.notices}

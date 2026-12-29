@@ -61,6 +61,31 @@ it.each([false, true])('shows the estimate on the submit control without changin
   expect(view.onGenerate.mock.calls[0][0]).toMatchObject({ ...draft, expectedCost: 1, inputPrompt: draft.prompt });
 });
 
+it.each([false, true])('inserts an attached image once at the selection and keeps the other thumbnail actions separate (phone=%s)', phone => {
+  const view = mount(phone);
+  const input = screen.getByLabelText('你想创作什么？') as HTMLTextAreaElement;
+  const insert = screen.getByRole('button', {name: '插入 @图片2 海岸远景'});
+  const options = screen.getByRole('button', {name: /参考素材 海岸远景/});
+  const start = draft.prompt.indexOf('女孩');
+  input.focus();
+  input.setSelectionRange(start, start + 2);
+  fireEvent.pointerDown(insert, {pointerType: phone ? 'touch' : 'mouse'});
+  expect(fireEvent.mouseDown(insert, {button: 0})).toBe(false);
+  fireEvent.click(insert);
+  expect(input.value).toBe(draft.prompt.replace('女孩', '@图片2 '));
+  expect(input).toHaveFocus();
+  expect(input.selectionStart).toBe(start + '@图片2 '.length);
+  expect(input.selectionEnd).toBe(input.selectionStart);
+  expect(options).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(options);
+  expect(options).toHaveAttribute('aria-expanded', 'true');
+  fireEvent.click(screen.getByRole('button', {name: '放大参考图 海岸远景'}));
+  expect(view.onPreviewReference).toHaveBeenCalledWith(shore);
+  expect(input.value).toBe(draft.prompt.replace('女孩', '@图片2 '));
+  expect(view.onRemoveReference).not.toHaveBeenCalled();
+  expect(view.onGenerate).not.toHaveBeenCalled();
+});
+
 it.each([false, true])('keeps add, preview, reorder, and remove actions on the original node (phone=%s)', phone => {
   const view = mount(phone);
   fireEvent.click(screen.getByRole('button', { name: '从素材库引用' }));

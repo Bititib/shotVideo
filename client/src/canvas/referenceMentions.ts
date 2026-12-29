@@ -68,9 +68,13 @@ export function draftMarker(source: MediaTitle, label: string) {
     return label.replace(/^\D+/, referenceKinds[source.kind]);
   return label;
 }
-export function insertReference(prompt: string, start: number, end: number, label: string, unbound?: number[], source?: CanvasNode) {
+export function insertReference(prompt: string, start: number, end: number, label: string, unbound?: number[], source?: CanvasNode,
+  spelling?: 'chinese') {
   const native = label.replace(/^(图片|视频|音频)/, kind => nativeNames[kind as keyof typeof nativeNames]);
-  const token = '@' + (source ? draftMarker(source, native) : native) + ' ';
+  const marker = spelling === 'chinese' && source && source.kind !== 'text'
+    ? native.replace(/^\D+/, referenceKinds[source.kind])
+    : source ? draftMarker(source, native) : native;
+  const token = '@' + marker + ' ';
   const caret = start + token.length;
   const remaining = unbound?.filter(offset => offset < start || offset >= end)
     .map(offset => offset < start ? offset : caret + offset - end);
