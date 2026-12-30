@@ -47,6 +47,21 @@ describe('canvas editing invariants', () => {
     expect(copies[0].group).toBe(copies[1].group); expect(copies[0].group).not.toBe('original');
     expect(a.x).toBe(0);
   });
+  it('remaps history bindings on duplicate and reserves omitted slots without linking the original sources', () => {
+    const image = newNode('image', {x:0,y:0});
+    const prompt = '@图片1，@图片2';
+    const promptDraft = {referenceBindings:{图片1:image.id,图片2:'omitted'},firstFrameId:image.id,lastFrameId:'omitted'};
+    const node = {...newNode('video',{x:400,y:0},prompt),promptDraft,
+      versions:[{id:'old',src:'/old.mp4',prompt,createdAt:123,promptDraft}]};
+    const {snapshot,ids} = duplicateSelection({nodes:[image,node],edges:[]},[image.id,node.id]);
+    const copy = snapshot.nodes.at(-1)!;
+    const missing = copy.promptDraft?.referenceBindings?.图片2;
+    expect(missing).toBeTruthy();
+    expect(missing).not.toBe('omitted');
+    expect(copy.promptDraft).toMatchObject({referenceBindings:{图片1:ids[0],图片2:missing},firstFrameId:ids[0],lastFrameId:missing});
+    expect(copy.versions?.[0].promptDraft).toEqual(copy.promptDraft);
+    expect(node.promptDraft.referenceBindings).toEqual({图片1:image.id,图片2:'omitted'});
+  });
   it('arranges selected cards without overlap or moving unselected content', () => {
     const nodes = [newNode('text', { x: 0, y: 0 }), { ...newNode('image', { x: 10, y: 10 }), width: 550 }, newNode('text', { x: -800, y: 40 })];
     const arranged = arrange(nodes, nodes.slice(0, 2).map(n => n.id));

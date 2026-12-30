@@ -1,7 +1,12 @@
 import { useDraftMatching } from '../../hooks/useDraftMatching';
+import { keepPromptSelection, useMediaInsertion } from '../../hooks/useMediaInsertion';
 import { draftAssets, resolveDraftReferences } from './smartDraftMedia';
-import { mergeDraftMedia, missingReferenceError, type ReferenceInput as VideoReferenceInput } from './generationDraftReferences';
-import { parseMediaReferences } from '../../../../shared/mediaReferences';
+import {
+  mergeDraftMedia, missingReferenceError, readEditorPrompt, remapDraftReferences, removeDraftReference,
+  useGenerationPrompt, type PromptDraft, type ReferenceInput as VideoReferenceInput,
+} from './generationDraftReferences';
+import { draftMentions, slotParts, submissionPrompt } from '../../../../shared/editorPrompt';
+import { MEDIA_REFERENCE_LABELS, type MediaReferenceKind } from '../../../../shared/mediaReferences';
 import { isWan30Model, JULUN_MINIMAX_H3_MODEL, videoDraftLimits } from './videoDraftLimits';
 import SmartReference from '../../components/SmartReference';
 import { selectionError } from '../../utils/smartReferences';
@@ -44,7 +49,7 @@ import CachedVideo from '../../components/CachedVideo';
 import { downloadVideoWithCache, prefetchVideoToCache } from '../../utils/localVideoCache';
 import { feedbackApi } from '../../api/feedback';
 import { getBillingUnit } from '../../utils/billing';
-import { buildReplicatedVideoPrompt, getVideoReferenceAssets, getVideoReferenceFrames, getVideoReferenceCounts, remapVideoPromptReferences, removeVideoPromptReference, restoreVideoPromptRefs as restorePrompt } from '../../utils/videoPromptRefs';
+import { buildReplicatedVideoPrompt, getVideoReferenceAssets, getVideoReferenceFrames, getVideoReferenceCounts, restoreVideoPromptRefs as restorePrompt } from '../../utils/videoPromptRefs';
 import { isLongxiaModel, LONGXIA_RATIOS } from '../../../../shared/longxiaVideo';
 import { getSiYueTianC2Model } from '../../../../shared/siYueTianVideoC2';
 import { formatBeijingTime } from '../../../../shared/time';
@@ -66,6 +71,7 @@ interface VideoTask {
   videoUrl: string | null;
   error: string | null;
   metadata: {
+    editorPrompt?: PromptDraft;
     resolution: string;
     seconds: number;
     aspect_ratio: string;
@@ -83,6 +89,20 @@ interface VideoTask {
   };
   createdAt: string;
   dbId?: number;
+}
+
+function historyPrompt(item: { metadata?: { editorPrompt?: unknown; prompt?: string }; inputText?: string; title?: string }) {
+  return readEditorPrompt(item.metadata?.editorPrompt)?.prompt ?? restorePrompt(item.metadata?.prompt || item.inputText || item.title || '');
+}
+
+// New records carry the original text and bindings. Only older records need
+// missing markers synthesized from their saved attachment counts.
+function restoredVideoDraft(snapshot: unknown, fallback: string, assets: ReturnType<typeof getVideoReferenceAssets>): PromptDraft {
+  return readEditorPrompt(snapshot) ?? {
+    prompt: buildReplicatedVideoPrompt(fallback, {
+      images: assets.images.length, videos: assets.videos.length, audios: assets.audios.length,
+    }),
+  };
 }
 
 function isVideoHistoryRecord(item: any): boolean {
@@ -457,7 +477,11 @@ export default function VideoPage() {
   const [selectedModel, setSelectedModel] = usePhoneDraft<string>(draftKey('selectedModel'),
     () => requestedModel || models[0]?.id || '', freshDraft || Boolean(requestedModel));
   const [expandedModelGroups, setExpandedModelGroups] = useState<Set<string>>(new Set(['Seedance 系列']));
-  const [prompt, setPrompt] = usePhoneDraft<string>(draftKey('prompt'), handoff?.prompt || '', freshDraft);
+  const {
+    draft: editorPrompt, prompt, namedReferences, setDraft: setEditorPrompt, setPrompt, editPrompt,
+  } = useGenerationPrompt(draftKey('prompt'), {
+    prompt: handoff?.prompt || '', namedReferences: handoff?.namedReferences,
+  }, freshDraft);
   const [aspectRatio, setAspectRatio] = usePhoneDraft<string>(draftKey('aspectRatio'), handoff?.aspectRatio || '16:9', freshDraft);
   const [duration, setDuration] = usePhoneDraft<number>(draftKey('duration'),
     () => handoff?.duration || (models[0]?.routingLimits?.defaultSeconds ?? 6), freshDraft);
@@ -554,8 +578,11 @@ export default function VideoPage() {
     setSelectedModel(id);
     return true;
   };
-  const hasExplicitFrameMention = frameCount > 0 && parseMediaReferences(prompt)
-    .some(ref => ref.kind === 'image' && ref.syntax !== 'bare' && ref.index > referenceImages.length && ref.index <= referenceImages.length + frameCount);
+  const markers = React.useMemo(() => draftMentions(editorPrompt).map(ref => ({
+    ...ref, targets: ref.labels.map(slotParts),
+  })), [editorPrompt]);
+  const hasExplicitFrameMention = frameCount > 0 && markers.some(marker =>
+    marker.targets.some(ref => ref.kind === 'image' && ref.index > referenceImages.length && ref.index <= referenceImages.length + frameCount));
   const frameShiftError = '新参考图片会改变已标注的首尾帧序号，请先移除对应的图片标记';
   const firstFrameInputRef = useRef<HTMLInputElement>(null);
   const lastFrameInputRef = useRef<HTMLInputElement>(null);
@@ -587,7 +614,7 @@ export default function VideoPage() {
   const [localAssets, setLocalAssets] = useState<Asset[]>([]);
   const myAssets = React.useMemo(() => localAssets.filter(asset => asset.ownerId == null || asset.ownerId === quoteUser?.id), [localAssets, quoteUser?.id]);
   const [assetsLoaded, setAssetsLoaded] = useState(false);
-  const [cursorPos, setCursorPos] = useState<number | null>(null);
+  const insertMedia = useMediaInsertion(namedReferences);
 
   const [modelFilter,setModelFilter] = useState('');
   const [phoneTools,setPhoneTools] = useState(false);
@@ -625,7 +652,7 @@ export default function VideoPage() {
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new Error(data.error || '提示词优化失败');
       if (typeof data.optimizedPrompt === 'string' && data.optimizedPrompt.trim()) {
-        setPrompt(data.optimizedPrompt);
+        editPrompt(data.optimizedPrompt);
         setIsMaximized(true);
         const modeLabel = VIDEO_PROMPT_MODES.find(m => m.id === promptOptimizeMode)?.label || '导演规范';
         const replacedNote = data.replacedSensitiveWords > 0 ? `，已自动柔化 ${data.replacedSensitiveWords} 处敏感词` : '';
@@ -663,92 +690,31 @@ export default function VideoPage() {
 
   const renderHighlightedText = (text: string) => {
     if (!text) return null;
-    const splitRegex = /([@＠](?:图片?|Image)\d+|[@＠](?:视频\d*|Video\d+)|[@＠](?:音频\d*|Audio\d+))/gi;
-    const parts = text.split(splitRegex);
-    return parts.map((part, index) => {
-      if (/^[@＠](?:图片?|Image)\d+$/i.test(part)) {
-        const match = part.match(/\d+/);
-        const idx = match ? parseInt(match[0], 10) - 1 : -1;
-        const exists = idx >= 0 && idx < referenceImages.length;
-
-        return (
-          <span
-            key={index}
-            className={`inline rounded transition-colors ${exists
-              ? 'text-indigo-400 bg-indigo-500/15 font-sans'
-              : 'text-zinc-500 bg-zinc-500/10 line-through decoration-zinc-600 font-sans'
-              }`}
-          >
-            {part}
-          </span>
-        );
-      }
-
-      if (/^[@＠](?:视频|Video)\d*$/i.test(part)) {
-        const numMatch = part.match(/\d+/);
-        const vidIdx = numMatch ? parseInt(numMatch[0], 10) - 1 : 0;
-        const exists = vidIdx >= 0 && vidIdx < referenceVideos.length;
-        return (
-          <span
-            key={index}
-            className={`inline rounded transition-colors ${exists
-              ? 'text-purple-400 bg-purple-500/20 font-sans'
-              : 'text-zinc-500 bg-zinc-500/10 line-through decoration-zinc-600 font-sans'
-              }`}
-          >
-            {part}
-          </span>
-        );
-      }
-
-      if (/^[@＠](?:音频|Audio)\d*$/i.test(part)) {
-        const numMatch = part.match(/\d+/);
-        const audIdx = numMatch ? parseInt(numMatch[0], 10) - 1 : 0;
-        const exists = audIdx >= 0 && audIdx < referenceAudios.length;
-        return (
-          <span
-            key={index}
-            className={`inline rounded transition-colors ${exists
-              ? 'text-emerald-400 bg-emerald-500/20 font-sans'
-              : 'text-zinc-500 bg-zinc-500/10 line-through decoration-zinc-600 font-sans'
-              }`}
-          >
-            {part}
-          </span>
-        );
-      }
-
-      return <span key={index}>{part}</span>;
-    });
-  };
-
-  const insertTextAtCursor = (textToInsert: string) => {
-    const textarea = textareaRef.current;
-    const currentScrollTop = textarea ? textarea.scrollTop : 0;
-
-    let insertPos = cursorPos;
-    if (insertPos === null || insertPos < 0) {
-      insertPos = textarea ? textarea.selectionStart : prompt.length;
+    const colors = { image: 'text-indigo-400 bg-indigo-500/15', video: 'text-purple-400 bg-purple-500/20', audio: 'text-emerald-400 bg-emerald-500/20' };
+    const counts = { image: referenceImages.length + frameCount, video: referenceVideos.length, audio: referenceAudios.length };
+    const parts: React.ReactNode[] = [];
+    let pos = 0;
+    for (const marker of markers) {
+      const valid = marker.targets.every(ref => ref.index >= 1 && ref.index <= counts[ref.kind]);
+      const color = valid && marker.targets.length ? colors[marker.targets[0].kind] : 'text-zinc-500 bg-zinc-500/10 line-through decoration-zinc-600';
+      parts.push(text.slice(pos, marker.start),
+        <span key={marker.start} className={`inline rounded transition-colors font-sans ${color}`}>{marker.text}</span>);
+      pos = marker.start + marker.text.length;
     }
-
-    const newPrompt = prompt.slice(0, insertPos) + textToInsert + prompt.slice(insertPos);
-    const nextCursorPos = insertPos + textToInsert.length;
-
-    setPrompt(newPrompt);
-    setCursorPos(nextCursorPos);
-    setShowAssetPicker(false);
-
-    requestAnimationFrame(() => {
-      if (textarea) {
-        textarea.focus();
-        textarea.setSelectionRange(nextCursorPos, nextCursorPos);
-        textarea.scrollTop = currentScrollTop;
-        if (backdropRef.current) {
-          backdropRef.current.scrollTop = currentScrollTop;
-        }
-      }
-    });
+    parts.push(text.slice(pos));
+    return parts;
   };
+
+  const insertAtPrompt = (kind: MediaReferenceKind, ordinal: number) => {
+    insertMedia(textareaRef.current, kind, ordinal, editPrompt);
+    setShowAssetPicker(false);
+  };
+  const insertButton = (kind: MediaReferenceKind, ordinal: number) => ({
+    'aria-label': '插入 @' + MEDIA_REFERENCE_LABELS[kind] + ordinal,
+    title: '在光标处插入 @' + MEDIA_REFERENCE_LABELS[kind] + ordinal,
+    onMouseDown: keepPromptSelection,
+    onClick: () => insertAtPrompt(kind, ordinal),
+  });
 
   // 切分分镜拼图相关状态
   const [slicingImageUrl, setSlicingImageUrl] = useState<string | null>(null);
@@ -775,7 +741,7 @@ export default function VideoPage() {
       const slots = Array.from({ length: referenceImages.length + frameCount }, (_, i) =>
         i + 1 + (i > slicingImageIndex ? sliced.length - 1 : 0));
       setImageInputs(next);
-      setPrompt(previous => remapVideoPromptReferences(previous, '图', slots));
+      setEditorPrompt(previous => remapDraftReferences(previous, 'image', slots));
       setError(null);
       if (sourceWasProcessed) {
         setLocallyProcessedImages(prev => {
@@ -808,7 +774,7 @@ export default function VideoPage() {
   const removeReferenceImage = (index: number) => {
     const image = referenceImages[index];
     setImageInputs(previous => previous.filter((_, itemIndex) => itemIndex !== index));
-    setPrompt(previous => removeVideoPromptReference(previous, '图', index + 1));
+    setEditorPrompt(previous => removeDraftReference(previous, 'image', index + 1));
     setError(null);
     if (image) {
       setLocallyProcessedImages(previous => {
@@ -829,13 +795,13 @@ export default function VideoPage() {
 
   const removeReferenceVideo = (index: number) => {
     setVideoInputs(previous => previous.filter((_, itemIndex) => itemIndex !== index));
-    setPrompt(previous => removeVideoPromptReference(previous, '视频', index + 1));
+    setEditorPrompt(previous => removeDraftReference(previous, 'video', index + 1));
     setError(null);
   };
 
   const removeReferenceAudio = (index: number) => {
     setAudioInputs(previous => previous.filter((_, itemIndex) => itemIndex !== index));
-    setPrompt(previous => removeVideoPromptReference(previous, '音频', index + 1));
+    setEditorPrompt(previous => removeDraftReference(previous, 'audio', index + 1));
     setError(null);
   };
 
@@ -898,7 +864,7 @@ export default function VideoPage() {
           .map((item: any) => ({
             id: `db_${item.id}`,
             canCancel: item.canCancel === true,
-            prompt: item.metadata?.prompt || item.inputText || item.title || '',
+            prompt: historyPrompt(item),
             status: videoTaskNeedsReview(item) ? 'review' : 'generating',
             progress: Number(item.metadata?.progress) || 0,
             statusMessage: videoTaskNeedsReview(item) ? videoReviewMessage(item.metadata) : item.status === 'queued'
@@ -994,13 +960,8 @@ export default function VideoPage() {
       setFirstFrame(frames.first);
       setLastFrame(frames.last);
 
-      // 优先恢复 metadata 中的完整提示词，并自动补齐所有素材引用。
       const rawPrompt = meta.prompt || item.inputText || item.title || '';
-      setPrompt(buildReplicatedVideoPrompt(rawPrompt, {
-        images: restoredImages.length,
-        videos: restoredVideos.length,
-        audios: restoredAudios.length,
-      }));
+      setEditorPrompt(restoredVideoDraft(meta.editorPrompt, rawPrompt, restoredAssets));
 
       // 恢复分辨率
       if (meta.resolution) {
@@ -1298,7 +1259,7 @@ export default function VideoPage() {
       const [{ url: value }] = await compressImages([file]);
       if (first && !firstFrame && lastFrame) {
         const oldSlots = [...referenceImages.map((_, i) => i + 1), referenceImages.length + 2];
-        setPrompt(previous => remapVideoPromptReferences(previous, '图', oldSlots));
+        setEditorPrompt(previous => remapDraftReferences(previous, 'image', oldSlots));
       }
       if (first) setFirstFrame(value); else setLastFrame(value);
       setError(null);
@@ -1306,7 +1267,7 @@ export default function VideoPage() {
   });
   const removeFrame = (first: boolean) => {
     const index = referenceImages.length + 1 + Number(!first && Boolean(firstFrame));
-    setPrompt(previous => removeVideoPromptReference(previous, '图', index));
+    setEditorPrompt(previous => removeDraftReference(previous, 'image', index));
     if (first) setFirstFrame(null); else setLastFrame(null);
     setError(null);
   };
@@ -1458,6 +1419,7 @@ export default function VideoPage() {
     inputText?: string;
     title?: string;
     metadata?: string | {
+      editorPrompt?: PromptDraft;
       prompt?: string;
       model?: string;
       resolution?: string;
@@ -1525,11 +1487,7 @@ export default function VideoPage() {
       setLastFrame(frames.last);
 
       const targetPrompt = meta.prompt || sourceItem.inputText || sourceItem.title || sourceItem.prompt || '';
-      setPrompt(buildReplicatedVideoPrompt(targetPrompt, {
-        images: restoredImages.length,
-        videos: restoredVideos.length,
-        audios: restoredAudios.length,
-      }));
+      setEditorPrompt(restoredVideoDraft(meta.editorPrompt, targetPrompt, restoredAssets));
     } else {
       if (sourceItem.modelId) setSelectedModel(sourceItem.modelId);
       setPrompt(restorePrompt(sourceItem.inputText || sourceItem.title || sourceItem.prompt || ''));
@@ -1569,13 +1527,13 @@ export default function VideoPage() {
     total: total == null ? undefined : Math.max(0, total - frameCount),
   }), [maxRefs, maxRefVideos, maxRefAudios, frameCount, total]);
   const draft = React.useMemo(() => ({
-    prompt, currentAssets, selectedModel, limits, firstFrame, lastFrame, userId: quoteUser?.id,
+    editorPrompt, currentAssets, selectedModel, limits, firstFrame, lastFrame, userId: quoteUser?.id,
     aspectRatio, duration, resolution, complianceEnabled, complianceMode,
-  }), [prompt, currentAssets, selectedModel, limits, firstFrame, lastFrame, quoteUser?.id,
+  }), [editorPrompt, currentAssets, selectedModel, limits, firstFrame, lastFrame, quoteUser?.id,
     aspectRatio, duration, resolution, complianceEnabled, complianceMode]);
   const latestDraft = useRef(draft);
   latestDraft.current = draft;
-  const smartReference = <SmartReference {...matching.props} modelId={selectedModel} prompt={prompt} current={currentAssets} limits={limits} compact={phone} paused={showAssetPicker}
+  const smartReference = <SmartReference {...matching.props} modelId={selectedModel} prompt={prompt} namedReferences={namedReferences} current={currentAssets} limits={limits} compact={phone} paused={showAssetPicker}
     disabled={replicationLoading || optimizingPrompt || !currentModel?.available || matchingAssets || importingImages}
     onApply={async result => {
       const { additions, isCurrent } = result;
@@ -1589,8 +1547,8 @@ export default function VideoPage() {
       try {
         const inputs = await resolveDraftReferences(additions, selectedModel);
         if (!isCurrent() || latestDraft.current !== draft) throw new Error('提示词、素材或模型已变化，请重新匹配');
-        const merged = mergeDraftMedia(result, { image: imageInputs, video: videoInputs, audio: audioInputs }, inputs);
-        if (currentModel?.promptMax && merged.prompt.length > currentModel.promptMax)
+        const merged = mergeDraftMedia(result, { image: imageInputs, video: videoInputs, audio: audioInputs }, inputs, editorPrompt);
+        if (currentModel?.promptMax && submissionPrompt(merged).length > currentModel.promptMax)
           throw new Error(`添加引用后超过模型的 ${currentModel.promptMax} 字符上限，请缩短提示词`);
         if (inputs.length) {
           setImageInputs(merged.image);
@@ -1598,7 +1556,7 @@ export default function VideoPage() {
           setAudioInputs(merged.audio);
           setRefTab('all');
         }
-        setPrompt(merged.prompt);
+        setEditorPrompt({ prompt: merged.prompt, namedReferences: merged.namedReferences });
         setError(null);
         setShowAssetPicker(false);
       } finally {
@@ -1616,7 +1574,7 @@ export default function VideoPage() {
     if (!guard()) return;
     if (loadingReferences.current) { setError('正在读取参考素材，请稍候'); return; }
     const issue = referenceError(selectedModel)
-      || missingReferenceError(prompt, referenceImages.length + frameCount, referenceVideos.length, referenceAudios.length);
+      || missingReferenceError(editorPrompt, referenceImages.length + frameCount, referenceVideos.length, referenceAudios.length);
     if (issue) { setError(issue); return; }
     if (lastFrame && !firstFrame && (selectedModel.startsWith('sora-v4-') || isWan30Model(selectedModel))) {
       setError('使用尾帧时必须同时提供首帧'); return;
@@ -1664,18 +1622,17 @@ export default function VideoPage() {
     }
     setError(null);
 
-    const finalPrompt = restorePrompt(prompt.trim());
-
     const taskId = `task_${Date.now()}`;
     const newTask: VideoTask = {
       id: taskId,
-      prompt: finalPrompt,
+      prompt,
       status: 'generating',
       progress: 0,
       statusMessage: '正在连接...',
       videoUrl: null,
       error: null,
       metadata: {
+        editorPrompt,
         resolution,
         seconds: duration,
         aspect_ratio: aspectRatio,
@@ -1699,7 +1656,8 @@ export default function VideoPage() {
 
     const ctrl = generateVideo(
       {
-        prompt: finalPrompt,
+        prompt: submissionPrompt(editorPrompt).trim(),
+        editorPrompt,
         expectedCost: videoQuote.quote.cost,
         model: selectedModel,
         aspect_ratio: aspectRatio,
@@ -1742,7 +1700,7 @@ export default function VideoPage() {
             break;
           case 'error':
             if((event as VideoSSEEvent & {undone?:boolean}).undone && draftEmpty.current){
-              setSelectedModel(selectedModel);setPrompt(prompt);setResolution(resolution);
+              setSelectedModel(selectedModel);setEditorPrompt(editorPrompt);setResolution(resolution);
               setAspectRatio(aspectRatio);setDuration(duration);
               setImageInputs(imageInputs);setVideoInputs(videoInputs);
               setAudioInputs(audioInputs);
@@ -1779,7 +1737,7 @@ export default function VideoPage() {
     setAudioInputs([]);
     setFirstFrame(null);
     setLastFrame(null);
-  }, [draft, matching.pending, replicationLoading, unavailableRequestedModel, prompt, selectedModel, aspectRatio, duration, resolution, referenceImages, referenceVideos, referenceAudios, imageInputs, videoInputs, audioInputs, firstFrame, lastFrame, locallyProcessedImages, complianceEnabled, complianceMode, currentModel, videoQuote.quote, videoQuote.loading, videoQuote.error, videoQuote.refresh]);
+  }, [draft, matching.pending, replicationLoading, unavailableRequestedModel, prompt, editorPrompt, selectedModel, aspectRatio, duration, resolution, referenceImages, referenceVideos, referenceAudios, imageInputs, videoInputs, audioInputs, firstFrame, lastFrame, locallyProcessedImages, complianceEnabled, complianceMode, currentModel, videoQuote.quote, videoQuote.loading, videoQuote.error, videoQuote.refresh]);
 
   const handleRemove = (taskId: string) => {
     if (taskId.startsWith('db_')) {
@@ -2008,7 +1966,7 @@ export default function VideoPage() {
                           ) : task.status === 'complete' && task.videoUrl ? (
                             <>
                               <VideoPoster src={task.videoUrl || ''} className={`w-full h-full ${isVertical(task.metadata.aspect_ratio) ? 'object-contain bg-[#211a16]' : 'object-cover'}`} />
-                              <div className="absolute inset-0 bg-black/20 flex items-center justify-center group-hover:bg-black/5 transition-colors cursor-pointer" onClick={() => setPlayingVideo({ url: task.videoUrl!, prompt: restorePrompt(task.prompt) })}>
+                              <div className="absolute inset-0 bg-black/20 flex items-center justify-center group-hover:bg-black/5 transition-colors cursor-pointer" onClick={() => setPlayingVideo({ url: task.videoUrl!, prompt: task.prompt })}>
                                 <span className="w-11 h-11 rounded-full border border-white/70 bg-black/20 backdrop-blur-sm flex items-center justify-center group-hover:scale-105 transition-transform"><Play className="w-5 h-5 text-white fill-white/10 translate-x-0.5" /></span>
                               </div>
                             </>
@@ -2017,7 +1975,7 @@ export default function VideoPage() {
                               <AlertCircle className="w-8 h-8 text-amber-400/70" />
                               <p className="text-sm text-amber-300">{videoReviewLabel(task.metadata)}</p>
                               <p className="text-xs text-amber-200/80 text-center">{generationProblemSummary(task.statusMessage)}</p>
-                              {task.videoUrl && <button type="button" className="text-xs underline text-amber-200 focus-visible:outline focus-visible:outline-2" onClick={() => setPlayingVideo({ url: task.videoUrl!, prompt: restorePrompt(task.prompt) })}>查看已生成视频</button>}
+                              {task.videoUrl && <button type="button" className="text-xs underline text-amber-200 focus-visible:outline focus-visible:outline-2" onClick={() => setPlayingVideo({ url: task.videoUrl!, prompt: task.prompt })}>查看已生成视频</button>}
                             </div>
                           ) : task.status === 'error' ? (
                             <div className="flex flex-col items-center gap-2 p-4">
@@ -2029,7 +1987,7 @@ export default function VideoPage() {
                         {/* 信息区 */}
                         <div className="p-4 flex-1 min-h-[140px] flex flex-col justify-between gap-3 bg-[#fbf5eb]">
                           <div>
-                            <p className="min-h-10 text-[13px] text-[#4a3529] line-clamp-2 leading-relaxed">{restorePrompt(task.prompt)}</p>
+                            <p className="min-h-10 text-[13px] text-[#4a3529] line-clamp-2 leading-relaxed">{task.prompt}</p>
 
                             <VideoReferenceStrip metadata={task.metadata} />
                           </div>
@@ -2101,7 +2059,7 @@ export default function VideoPage() {
                       return (
                       <article
                         key={h.id}
-                        onClick={() => { if (!isFailed && h.resultUrl) setPlayingVideo({ url: h.resultUrl, prompt: restorePrompt(h.title || h.inputText || '') }); }}
+                        onClick={() => { if (!isFailed && h.resultUrl) setPlayingVideo({ url: h.resultUrl, prompt: historyPrompt(h) }); }}
                         className={`group relative h-full min-h-[330px] rounded-2xl overflow-hidden border bg-[#fbf5eb] transition-all duration-200 flex flex-col shadow-[0_10px_30px_rgba(89,55,35,0.07)] ${isFailed
                           ? 'border-red-300/80'
                           : 'border-[#d8c0a3] cursor-pointer hover:-translate-y-0.5 hover:border-[#b66a45] hover:shadow-[0_16px_36px_rgba(89,55,35,0.12)]'}`}
@@ -2124,7 +2082,7 @@ export default function VideoPage() {
                         </div>
                         <div className="p-4 flex-1 min-h-[140px] flex flex-col justify-between gap-3 bg-[#fbf5eb]">
                           <div>
-                            <p className="min-h-10 text-[13px] text-[#4a3529] line-clamp-2 leading-relaxed">{restorePrompt(h.title || h.inputText || '无描述')}</p>
+                            <p className="min-h-10 text-[13px] text-[#4a3529] line-clamp-2 leading-relaxed">{historyPrompt(h) || '无描述'}</p>
 
                             <VideoReferenceStrip metadata={h.metadata} />
                           </div>
@@ -2202,7 +2160,7 @@ export default function VideoPage() {
                 className="w-full max-h-[75vh] rounded-2xl shadow-2xl bg-black"
               />
               <div className="flex items-center justify-between mt-4">
-                <p className="text-sm text-zinc-300 line-clamp-1 flex-1 mr-4">{restorePrompt(playingVideo.prompt)}</p>
+                <p className="text-sm text-zinc-300 line-clamp-1 flex-1 mr-4">{playingVideo.prompt}</p>
                 <div className="flex items-center gap-3 shrink-0">
                   <button
                     type="button"
@@ -2272,7 +2230,7 @@ export default function VideoPage() {
                   </button>
                   <div className="group relative flex items-center">
                     <HelpCircle className="w-3.5 h-3.5 text-zinc-500 hover:text-zinc-300 transition-colors cursor-help" />
-                    <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-64 p-3 bg-[#fffaf2] border border-[#d5b996] rounded-xl shadow-[0_16px_38px_rgba(78,48,31,0.16)] text-[10px] text-[#70594a] leading-normal pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity z-50">
+                    <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-64 max-md:w-44 p-3 bg-[#fffaf2] border border-[#d5b996] rounded-xl shadow-[0_16px_38px_rgba(78,48,31,0.16)] text-[10px] text-[#70594a] leading-normal pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity z-50">
                       <p className="font-semibold text-[#9b5335] mb-1 flex items-center gap-1">⚠️ 避免使用多格拼图</p>
                       视频模型推荐使用连贯的单镜头画面。使用九宫格等拼图会导致生成失败或变形。如果上传了拼图，可使用参考图上的 <Scissors className="w-3 h-3 inline text-indigo-400" /> 按钮智能切分。
                     </div>
@@ -2413,7 +2371,10 @@ export default function VideoPage() {
 
                 {/* 资产选择弹窗 */}
                 {showAssetPicker && (
-                  <div className="absolute bottom-full left-4 mb-3 w-80 max-w-[calc(100%_-_2rem)] bg-[#fffaf2] border border-[#cfae8c] rounded-2xl shadow-[0_22px_55px_rgba(78,48,31,0.20)] p-3 z-50">
+                  <div className={`${phone
+                    ? 'fixed left-3 top-[calc(108px+env(safe-area-inset-top))] !w-[calc(100vw-24px)] max-h-[calc(100dvh-188px)] overflow-y-auto overscroll-contain'
+                    : 'absolute bottom-full left-4 mb-3 w-80 max-w-[calc(100%_-_2rem)]'
+                  } bg-[#fffaf2] border border-[#cfae8c] rounded-2xl shadow-[0_22px_55px_rgba(78,48,31,0.20)] p-3 z-50`}>
                     <div className="flex items-center justify-between px-1 pb-3 border-b border-[#e1cdb4] mb-3">
                       <span className="text-xs font-semibold text-[#543b2d]">选择素材引用 <span className="text-[#a45736]">(@)</span></span>
                       <button aria-label="关闭素材选择" onClick={() => setShowAssetPicker(false)} className="!min-w-7 !min-h-7 w-7 h-7 rounded-lg flex items-center justify-center text-[#8d725f] hover:text-[#7c3f29] hover:bg-[#f0dfcc]"><X className="w-3.5 h-3.5" /></button>
@@ -2425,43 +2386,43 @@ export default function VideoPage() {
                         <span className="text-[10px] text-[#8a6d59] mb-2 block px-1 font-semibold tracking-wide">已上传素材（点击插入提示词）</span>
                         <div className="flex flex-col gap-1 max-h-40 overflow-y-auto [&::-webkit-scrollbar]:hidden" style={{ scrollbarWidth: 'none' }}>
                           {referenceImages.map((img, idx) => (
-                            <div
+                            <button type="button"
                               key={`uploaded_img_${idx}`}
-                              onClick={() => insertTextAtCursor(`@Image${idx + 1} `)}
+                              onMouseDown={keepPromptSelection} onClick={() => insertAtPrompt('image', idx + 1)}
                               className="flex items-center gap-3 px-2 py-1.5 rounded-lg cursor-pointer hover:bg-[#f1dfcd] group transition-all text-xs text-[#5d4638] hover:text-[#8e472e]"
-                              title={`点击在光标处插入 @Image${idx + 1}`}
+                              title={`点击在光标处插入 @图片${idx + 1}`}
                             >
                               <img src={img} className="w-8 h-8 rounded-lg object-cover border border-[#d8b995]" />
-                              <span className="font-medium group-hover:text-[#8e472e]">@Image{idx + 1}</span>
-                            </div>
+                              <span className="font-medium group-hover:text-[#8e472e]">@图片{idx + 1}</span>
+                            </button>
                           ))}
 
                           {referenceVideos.map((vid, idx) => (
-                            <div
+                            <button type="button"
                               key={`uploaded_vid_${idx}`}
-                              onClick={() => insertTextAtCursor(`@Video${idx + 1} `)}
+                              onMouseDown={keepPromptSelection} onClick={() => insertAtPrompt('video', idx + 1)}
                               className="flex items-center gap-3 px-2 py-1.5 rounded-lg cursor-pointer hover:bg-[#f1dfcd] group transition-all text-xs text-[#6d5140] hover:text-[#8e472e]"
-                              title={`点击在光标处插入 @Video${idx + 1}`}
+                              title={`点击在光标处插入 @视频${idx + 1}`}
                             >
                               <div className="w-8 h-8 rounded-lg overflow-hidden border border-[#d8b995] bg-[#f2e3d2] shrink-0 flex items-center justify-center">
                                 <Film className="w-4 h-4 text-[#a45736]" />
                               </div>
-                              <span className="font-medium group-hover:text-purple-400">@Video{idx + 1}</span>
-                            </div>
+                              <span className="font-medium group-hover:text-purple-400">@视频{idx + 1}</span>
+                            </button>
                           ))}
 
                           {referenceAudios.map((aud, idx) => (
-                            <div
+                            <button type="button"
                               key={`uploaded_aud_${idx}`}
-                              onClick={() => insertTextAtCursor(`@Audio${idx + 1} `)}
+                              onMouseDown={keepPromptSelection} onClick={() => insertAtPrompt('audio', idx + 1)}
                               className="flex items-center gap-3 px-2 py-1.5 rounded-lg cursor-pointer hover:bg-[#edf0df] group transition-all text-xs text-[#65704b] hover:text-[#4f6136]"
-                              title={`点击在光标处插入 @Audio${idx + 1}`}
+                              title={`点击在光标处插入 @音频${idx + 1}`}
                             >
                               <div className="w-8 h-8 rounded-lg overflow-hidden border border-[#bcc59e] bg-[#edf0df] shrink-0 flex items-center justify-center">
                                 <span className="text-sm">🔊</span>
                               </div>
-                              <span className="font-medium group-hover:text-emerald-400">@Audio{idx + 1} {referenceAudioNames[idx] ? `(${referenceAudioNames[idx]})` : ''}</span>
-                            </div>
+                              <span className="font-medium group-hover:text-emerald-400">@音频{idx + 1} {referenceAudioNames[idx] ? `(${referenceAudioNames[idx]})` : ''}</span>
+                            </button>
                           ))}
                         </div>
                       </div>
@@ -2482,19 +2443,19 @@ export default function VideoPage() {
                             const isSelected = asset.type === 'video' ? referenceVideos.includes(asset.dataUrl) : referenceImages.includes(asset.dataUrl);
 
                             return (
-                              <div key={asset.id} className={`relative group aspect-square rounded-lg overflow-hidden border cursor-pointer bg-[#eee0cf] transition-all ${isSelected ? 'border-[#a45736] shadow-[0_0_0_2px_rgba(164,87,54,0.20)]' : 'border-[#dbc1a0] hover:border-[#b86a44]'}`}
+                              <div key={asset.id} onMouseDown={keepPromptSelection} className={`relative group aspect-square rounded-lg overflow-hidden border cursor-pointer bg-[#eee0cf] transition-all ${isSelected ? 'border-[#a45736] shadow-[0_0_0_2px_rgba(164,87,54,0.20)]' : 'border-[#dbc1a0] hover:border-[#b86a44]'}`}
                                 onClick={() => {
                                   if (asset.type === 'video') {
                                     const existingVideo = referenceVideos.indexOf(asset.dataUrl);
                                     if (existingVideo !== -1) {
-                                      insertTextAtCursor(`@Video${existingVideo + 1} `);
+                                      insertAtPrompt('video', existingVideo + 1);
                                       return;
                                     }
                                     const issue = referenceError(selectedModel, referenceImages.length, referenceVideos.length + 1);
                                     if (issue) { setError(issue); setShowAssetPicker(false); return; }
                                     const vidIdx = referenceVideos.length;
                                     setVideoInputs(prev => [...prev, { value: asset.dataUrl, title: asset.name }]);
-                                    insertTextAtCursor(`@Video${vidIdx + 1} `);
+                                    insertAtPrompt('video', vidIdx + 1);
                                   } else {
                                     let idx = referenceImages.indexOf(asset.dataUrl);
                                     if (idx === -1) {
@@ -2504,8 +2465,7 @@ export default function VideoPage() {
                                       setImageInputs(prev => [...prev, { value: asset.dataUrl, title: asset.name }]);
                                     }
 
-                                    // 插入对应的 @Image${idx + 1} 到文本中
-                                    insertTextAtCursor(`@Image${idx + 1} `);
+                                    insertAtPrompt('image', idx + 1);
                                   }
                                 }}>
                                 {asset.type === 'image' ? (
@@ -2545,27 +2505,31 @@ export default function VideoPage() {
                   <div className="ph-video-assets flex items-center gap-2.5 px-4 pt-3 pb-2 flex-wrap">
                     {referenceVideos.map((v, idx) => (
                       <div key={`pv_${idx}`} className="relative w-14 h-14 rounded-xl overflow-hidden border border-[#d1b796] bg-[#eadbc9] group shrink-0 shadow-sm hover:border-[#b77b58] transition-colors">
-                        <video src={v} title={videoInputs[idx].title} className="w-full h-full object-cover" />
-                        <div className="absolute top-0 left-0 bg-[#8f4a31]/90 text-white text-[9px] px-1.5 py-1 rounded-br-lg font-mono leading-none pointer-events-none">V{idx + 1}</div>
+                        <button type="button" {...insertButton('video', idx + 1)} className="block w-full h-full cursor-pointer p-0 focus-visible:outline-offset-[-2px]">
+                          <video src={v} title={videoInputs[idx].title} className="w-full h-full object-cover pointer-events-none" />
+                          <span className="absolute top-0 left-0 bg-[#8f4a31]/90 text-white text-[10px] px-1 py-1 rounded-br-lg leading-none">视频{idx + 1}</span>
+                        </button>
                         <button type="button" aria-label={`删除参考视频 ${idx + 1}`} title={`删除参考视频 ${idx + 1}`} onClick={() => removeReferenceVideo(idx)}
                           className="absolute top-1 right-1 z-10 flex !h-5 !w-5 !min-h-5 !min-w-5 items-center justify-center rounded-md border border-white/30 bg-[#3f2d26]/80 p-0 shadow-sm backdrop-blur-sm transition-colors hover:bg-[#a33d34] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c98576]"><X className="w-2.5 h-2.5 text-white" /></button>
                       </div>
                     ))}
                     {referenceAudios.map((a, idx) => (
-                      <div key={`pa_${idx}`} className="relative h-14 pl-3 pr-8 flex items-center gap-1.5 rounded-xl border border-[#d1b796] bg-[#f2e7d9] group shrink-0 shadow-sm hover:border-[#b77b58] transition-colors">
-                        <span className="text-[10px] text-[#745b49] max-w-[110px] truncate" title={referenceAudioNames[idx] || `音频${idx + 1}`}>🔊 {referenceAudioNames[idx] || `音频${idx + 1}`}</span>
+                      <div key={`pa_${idx}`} className="relative h-14 rounded-xl border border-[#d1b796] bg-[#f2e7d9] group shrink-0 shadow-sm hover:border-[#b77b58] transition-colors">
+                        <button type="button" {...insertButton('audio', idx + 1)} className="flex flex-col justify-center items-start gap-1 cursor-pointer h-full pl-3 pr-8 text-[11px] text-[#745b49]">
+                          <span className="flex items-center gap-1 font-medium"><Music2 size={13}/>音频{idx + 1}</span>
+                          {referenceAudioNames[idx] && <span className="max-w-[110px] truncate" title={referenceAudioNames[idx]}>{referenceAudioNames[idx]}</span>}
+                        </button>
                         <button type="button" aria-label={`删除参考音频 ${idx + 1}`} title={`删除参考音频 ${idx + 1}`} onClick={() => removeReferenceAudio(idx)}
                           className="absolute top-1 right-1 z-10 flex !h-5 !w-5 !min-h-5 !min-w-5 items-center justify-center rounded-md border border-white/30 bg-[#3f2d26]/80 p-0 shadow-sm transition-colors hover:bg-[#a33d34] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c98576]"><X className="w-2.5 h-2.5 text-white" /></button>
                       </div>
                     ))}
                     {referenceImages.map((img, idx) => (
                       <div key={idx} className="relative w-14 h-14 rounded-xl overflow-hidden border border-[#d1b796] bg-[#eadbc9] group shrink-0 shadow-sm hover:border-[#b77b58] transition-colors">
-                        <img src={img} title={imageInputs[idx].title} alt="" className="w-full h-full object-cover" />
-                        {!isHmStudioVideoModel(selectedModel) && locallyProcessedImages.has(img) && <div className="absolute bottom-0 right-0 rounded-tl bg-emerald-600/95 px-1 py-0.5 text-[8px] font-medium leading-none text-white">已拆脸</div>}
-                        {/* 索引代号角标 */}
-                        <div className="absolute top-0 left-0 bg-[#8f4a31]/90 text-white text-[9px] px-1.5 py-1 rounded-br-lg font-mono leading-none pointer-events-none">
-                          @Image{idx + 1}
-                        </div>
+                        <button type="button" {...insertButton('image', idx + 1)} className="block w-full h-full cursor-pointer p-0 focus-visible:outline-offset-[-2px]">
+                          <img src={img} title={imageInputs[idx].title} alt="" className="w-full h-full object-cover pointer-events-none" />
+                          {!isHmStudioVideoModel(selectedModel) && locallyProcessedImages.has(img) && <span className="absolute bottom-0 right-0 rounded-tl bg-emerald-600/95 px-1 py-0.5 text-[8px] font-medium leading-none text-white">已拆脸</span>}
+                          <span className="absolute top-0 left-0 bg-[#8f4a31]/90 text-white text-[10px] px-1 py-1 rounded-br-lg leading-none">图{idx + 1}</span>
+                        </button>
                         <button
                           type="button"
                           aria-label={`删除参考图片 ${idx + 1}`}
@@ -2578,7 +2542,7 @@ export default function VideoPage() {
                         >
                           <X className="w-2.5 h-2.5 text-white" />
                         </button>
-                        <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-black/10 to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end justify-center gap-1 pb-1">
+                        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/65 via-black/10 to-transparent opacity-0 max-md:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity flex items-end justify-center gap-1 pb-1 [&>button]:pointer-events-auto">
                           {!isHmStudioVideoModel(selectedModel) && (
                             <button
                               type="button"
@@ -2609,26 +2573,32 @@ export default function VideoPage() {
                         </div>
                       </div>
                     ))}
-                    {[firstFrame, lastFrame].map((src, index) => src && (
-                      <button key={'frame-' + index} type="button" className="relative h-14 w-14 rounded-xl border overflow-hidden"
-                        title={index ? '移除尾帧' : '移除首帧'} aria-label={index ? '移除尾帧' : '移除首帧'} onClick={() => removeFrame(!index)}>
-                        <img src={src} className="w-full h-full object-cover" alt="" />
-                        <span className="absolute left-0 bottom-0 text-[10px] bg-black/60 text-white px-1">{index ? '尾帧' : '首帧'}</span>
-                        {hmMixed && <span className="absolute top-0 left-0 bg-[#8f4a31]/90 text-white text-[9px] px-1 py-1 rounded-br-lg font-mono leading-none">@Image{referenceImages.length + 1 + Number(index === 1 && !!firstFrame)}</span>}
-                        <X className="absolute top-1 right-1 rounded bg-black/60 text-white" size={16}/>
-                      </button>
-                    ))}
+                    {[firstFrame, lastFrame].map((src, index) => {
+                      if (!src) return null;
+                      const ordinal = referenceImages.length + 1 + Number(index === 1 && !!firstFrame);
+                      const role = index ? '尾帧' : '首帧';
+                      return <div key={'frame-' + index} className="relative h-14 w-14 rounded-xl border overflow-hidden">
+                        <button type="button" {...insertButton('image', ordinal)} className="block w-full h-full cursor-pointer p-0">
+                          <img src={src} className="w-full h-full object-cover" alt="" />
+                          <span className="absolute left-0 bottom-0 text-[10px] bg-black/60 text-white px-1">{role} · 图{ordinal}</span>
+                        </button>
+                        <button type="button" title={'移除' + role} aria-label={'移除' + role} onClick={() => removeFrame(!index)}
+                          className="absolute top-1 right-1 flex !h-5 !w-5 !min-h-5 !min-w-5 items-center justify-center rounded bg-black/60 text-white">
+                          <X size={14}/>
+                        </button>
+                      </div>;
+                    })}
                     {hmMixed && <small className="text-xs opacity-80">混合参考时，首尾帧排在普通图片之后。需要固定首尾帧时，请单独使用首尾帧。</small>}
                   </div>
                 )}
 
                 {phone && <div className="flex justify-end order-[-6]">{smartReference}</div>}
                 <div className="ph-video-prompt relative flex-1 flex min-h-[80px]" data-expanded={phone && isMaximized || undefined}>
-                  {phone && <button className="ph-expand" aria-label={isMaximized?'收起输入框':'展开输入框'} onClick={()=>setIsMaximized(v=>!v)}>{isMaximized?<Minimize2 size={17}/>:<Maximize2 size={17}/>}</button>}
+                  {phone && <button type="button" className="ph-expand absolute top-1 right-1 z-10 grid place-items-center h-9 w-9" aria-label={isMaximized?'收起输入框':'展开输入框'} onClick={()=>setIsMaximized(v=>!v)}>{isMaximized?<Minimize2 size={17}/>:<Maximize2 size={17}/>}</button>}
                   {/* 背景高亮层 */}
                   <div
-                    ref={backdropRef}
-                    className="absolute inset-0 pointer-events-none select-none px-4 py-3 pr-16 text-sm text-zinc-300 font-sans leading-relaxed whitespace-pre-wrap break-words overflow-y-auto [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:bg-transparent [&::-webkit-scrollbar-track]:bg-transparent"
+                    ref={backdropRef} aria-hidden="true"
+                    className="absolute inset-0 pointer-events-none select-none px-4 py-3 pr-16 text-base md:text-sm text-zinc-300 font-sans leading-relaxed whitespace-pre-wrap break-words overflow-y-auto [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:bg-transparent [&::-webkit-scrollbar-track]:bg-transparent"
                   >
                     {renderHighlightedText(prompt)}
                   </div>
@@ -2638,31 +2608,11 @@ export default function VideoPage() {
                     ref={textareaRef}
                     value={prompt}
                     onChange={(e) => {
-                      const val = e.target.value;
-                      const nativeEvent = e.nativeEvent as any;
-                      const currentScrollTop = e.target.scrollTop;
-                      // 监听任意位置输入的 @ 或全角 ＠ 
-                      if (nativeEvent.data === '@' || nativeEvent.data === '＠') {
-                        setShowAssetPicker(true);
-                        // 移除刚刚输入的那个 @ 符号，并记录光标位置
-                        const pos = e.target.selectionStart || val.length;
-                        const finalPos = Math.max(0, pos - 1);
-                        setCursorPos(finalPos);
-                        setPrompt(val.slice(0, finalPos) + val.slice(pos));
-
-                        requestAnimationFrame(() => {
-                          if (textareaRef.current) {
-                            textareaRef.current.setSelectionRange(finalPos, finalPos);
-                            textareaRef.current.scrollTop = currentScrollTop;
-                            if (backdropRef.current) backdropRef.current.scrollTop = currentScrollTop;
-                          }
-                        });
-                      } else {
-                        setPrompt(val);
-                        matching.edited(e.nativeEvent);
-                        // 用户正常打字时重置或更新 cursor
-                        setCursorPos(e.target.selectionStart || null);
-                      }
+                      const { data, inputType } = e.nativeEvent as InputEvent;
+                      editPrompt(e.target.value, e.target.selectionEnd);
+                      const trigger = (data === '@' || data === '＠') && inputType !== 'insertFromPaste' && inputType !== 'insertFromDrop';
+                      setShowAssetPicker(trigger);
+                      if (!trigger) matching.edited(e.nativeEvent);
                     }}
                     onScroll={(e) => {
                       if (backdropRef.current) {
@@ -2671,7 +2621,7 @@ export default function VideoPage() {
                     }}
                     onKeyDown={(e) => { if (!phone && !e.nativeEvent.isComposing && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!e.repeat) handleGenerate(); } }}
                     placeholder="描述你想生成的视频内容... (输入 @ 可直接上传参考图)"
-                    className={`prompt-highlight-textarea w-full bg-transparent px-4 py-3 pr-16 text-sm text-transparent focus:outline-none [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:bg-[#c9aa8d] [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-track]:bg-transparent font-sans leading-relaxed overflow-y-auto whitespace-pre-wrap break-words selection:text-transparent selection:bg-[#c77a50]/25 ${isMaximized ? 'resize-y' : 'resize-none'}`}
+                    className={`prompt-highlight-textarea w-full bg-transparent px-4 py-3 pr-16 text-base md:text-sm text-transparent focus:outline-none [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:bg-[#c9aa8d] [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-track]:bg-transparent font-sans leading-relaxed overflow-y-auto whitespace-pre-wrap break-words selection:text-transparent selection:bg-[#c77a50]/25 ${isMaximized ? 'resize-y' : 'resize-none'}`}
                   />
 
                   {/* 圆形发送按钮 */}

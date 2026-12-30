@@ -7,7 +7,7 @@ import SmartReference from '../client/src/components/SmartReference';
 import { useAuthStore } from '../client/src/stores/authStore';
 import { newDocument, newNode } from '../client/src/canvas/model';
 import { loadSmartLibrary } from '../client/src/utils/smartAssetLibrary';
-import type { SmartReferenceResult } from '../client/src/utils/smartReferences';
+import { matchAssets, projectAssets, type SmartReferenceResult } from '../client/src/utils/smartReferences';
 
 vi.mock('../client/src/utils/smartAssetLibrary', () => ({
   loadSmartLibrary: vi.fn(),
@@ -83,40 +83,56 @@ it('continues to remember a setting in memory when persistent storage is unavail
 
 it('waits for an edit, respects IME, and does not rescan a restored prompt, history, or camera move', async () => {
   const { props, apply, guard } = fixture();
-  const board = {...newDocument(),nodes:[{...newNode('image',{x:40,y:20}),src:portrait.src,title:portrait.title}]};
+  const board = {...newDocument(),nodes:[{...newNode('image',{x:40,y:20}),src:portrait.src,title:'小红'}]};
   const view = (p:string, edits:number, x=0) => <StrictMode><SmartReference {...props}
+    mentionsOnly canvasPlan={matchAssets(p,[],projectAssets([],board),props.limits,{canvasId:board.id,mentionsOnly:true})}
     autoEditKey={edits} prompt={p} document={{...board,view:{...board.view,x}}}/></StrictMode>;
-  const page=render(view('小红',0));
+  const page=render(view('视频2：@小红',0));
   await tick();
   const reads=vi.spyOn(Storage.prototype,'getItem');
-  for (let i=1;i<=15;i++) page.rerender(view('小红',0,i));
-  page.rerender(view('小红回头',0));
+  for (let i=1;i<=15;i++) page.rerender(view('视频2：@小红',0,i));
+  page.rerender(view('视频2：@小红 回头',0));
   expect(guard.current).toBeNull();
   await tick();
   expect(reads).not.toHaveBeenCalled();
   fireEvent.compositionStart(document);
-  page.rerender(view('小红回头走',1));
+  page.rerender(view('视频2：@小红 回头走',1));
   await tick(1200);
   expect(apply).not.toHaveBeenCalled();
   expect(await guard.current!()).toBe(false);
   fireEvent.compositionEnd(document);
   await tick();
   expect(apply).toHaveBeenCalledTimes(1);
-  expect(apply.mock.calls[0][0].prompt).toContain('@Image1');
+  expect(apply.mock.calls[0][0].prompt).toBe('视频2：@Image1 回头走');
   expect(library).not.toHaveBeenCalled();
   expect(guard.current).toBeNull();
+});
+
+it('does not consult the library or bind unmarked text on paste, attachment or manual scan', async () => {
+  const {props,guard,apply} = fixture();
+  const text = '参考视频2、图片1、小红、小红.png、[ref_video_2]';
+  const page = render(<SmartReference {...props}/>);
+  page.rerender(<SmartReference {...props} fastEdit prompt={text}/>);
+  await tick();
+  page.rerender(<SmartReference {...props} fastEdit prompt={text} current={[portrait]} attachmentEditKey={1}/>);
+  fireEvent.click(screen.getByRole('button',{name:'智能引用'}));
+  await tick();
+  expect(guard.current).toBeNull();
+  expect(library).not.toHaveBeenCalled();
+  expect(apply).not.toHaveBeenCalled();
+  expect(screen.getByRole('status')).toHaveTextContent('输入 @');
 });
 
 it('flushes once on an immediate submit, lets an unmatched prompt through and pauses after a match', async () => {
   const { props, apply, guard, pending } = fixture();
   const page=render(<SmartReference {...props}/>);
-  page.rerender(<SmartReference {...props} prompt="远山"/>);
+  page.rerender(<SmartReference {...props} prompt="@远山"/>);
   expect(pending).not.toHaveBeenCalled();
   const flush=guard.current!;
   await act(async()=> {expect(await Promise.all([flush(),flush()])).toEqual([true,false]);});
   expect(guard.current).toBeNull();
   expect(apply).not.toHaveBeenCalled();
-  page.rerender(<SmartReference {...props} prompt="小红"/>);
+  page.rerender(<SmartReference {...props} prompt="@小红"/>);
   await act(async()=> { expect(await guard.current!()).toBe(false); });
   expect(apply).toHaveBeenCalledOnce();
   await tick();
@@ -127,19 +143,19 @@ it('flushes once on an immediate submit, lets an unmatched prompt through and pa
 it('handles paste on the next task, coalesces ordinary typing and ignores attachments when switched off', async () => {
   const { props, apply }=fixture();
   const page=render(<SmartReference {...props} autoEditKey={0} attachmentEditKey={0}/>);
-  page.rerender(<SmartReference {...props} autoEditKey={1} attachmentEditKey={0} prompt="小"/>);
+  page.rerender(<SmartReference {...props} autoEditKey={1} attachmentEditKey={0} prompt="@小"/>);
   await tick(250);
   expect(library).not.toHaveBeenCalled();
-  page.rerender(<SmartReference {...props} autoEditKey={2} attachmentEditKey={0} prompt="小红"/>);
+  page.rerender(<SmartReference {...props} autoEditKey={2} attachmentEditKey={0} prompt="@小红"/>);
   await tick(349);
   expect(apply).not.toHaveBeenCalled();
   await tick(1);
   expect(apply).toHaveBeenCalledOnce();
-  page.rerender(<SmartReference {...props} autoEditKey={3} attachmentEditKey={0} fastEdit prompt="小红回家"/>);
+  page.rerender(<SmartReference {...props} autoEditKey={3} attachmentEditKey={0} fastEdit prompt="@小红回家"/>);
   await tick(0);
   expect(apply).toHaveBeenCalledTimes(2);
   fireEvent.click(toggle());
-  page.rerender(<SmartReference {...props} autoEditKey={3} attachmentEditKey={1} current={[portrait]} prompt="小红回家"/>);
+  page.rerender(<SmartReference {...props} autoEditKey={3} attachmentEditKey={1} current={[portrait]} prompt="@小红回家"/>);
   await tick();
   expect(apply).toHaveBeenCalledTimes(2);
   expect(library).toHaveBeenCalledOnce();
@@ -155,8 +171,8 @@ it('restores the selection in a homepage text input and does not scan its newly 
   render(<Editor/>);
   const input=screen.getByRole('textbox') as HTMLInputElement;
   input.focus();
-  fireEvent.change(input,{target:{value:'小红走进院子'}});
-  input.setSelectionRange(3,4);
+  fireEvent.change(input,{target:{value:'@小红走进院子'}});
+  input.setSelectionRange(4,5);
   await tick();
   expect(input.value).toContain('@Image1');
   expect(input.value.slice(input.selectionStart!,input.selectionEnd!)).toBe('进');
@@ -169,11 +185,11 @@ it('lets a text-only submission through on a failed library read and retries on 
   library.mockRejectedValueOnce(new Error('offline'));
   const { props, guard, apply }=fixture();
   const page=render(<SmartReference {...props} inlineNotice/>);
-  page.rerender(<SmartReference {...props} inlineNotice prompt="天边的云"/>);
+  page.rerender(<SmartReference {...props} inlineNotice prompt="@天边的云"/>);
   await act(async()=>{ expect(await guard.current!()).toBe(true); });
   expect(screen.getByRole('status')).toHaveTextContent('素材库暂时无法读取');
   expect(screen.getByRole('status').previousElementSibling).toHaveClass('smart-ref');
-  page.rerender(<SmartReference {...props} inlineNotice prompt="小红"/>);
+  page.rerender(<SmartReference {...props} inlineNotice prompt="@小红"/>);
   await tick();
   expect(library).toHaveBeenCalledTimes(2);
   expect(apply).toHaveBeenCalledOnce();
@@ -182,17 +198,17 @@ it('lets a text-only submission through on a failed library read and retries on 
 it('uses the current attachment at flush time when its URL changed during the debounce', async () => {
   const { props, guard }=fixture();
   const page=render(<SmartReference {...props} current={[portrait]}/>);
-  page.rerender(<SmartReference {...props} current={[portrait]} prompt="天边的云"/>);
-  page.rerender(<SmartReference {...props} current={[{...portrait,src:'/uploads/red-2.png'}]} prompt="天边的云"/>);
+  page.rerender(<SmartReference {...props} current={[portrait]} prompt="@天边的云"/>);
+  page.rerender(<SmartReference {...props} current={[{...portrait,src:'/uploads/red-2.png'}]} prompt="@天边的云"/>);
   await act(async()=>{ expect(await guard.current!()).toBe(true); });
 });
 
 it('does not carry a debounced edit into a history restore with the same editor mounted', async () => {
   const { props, guard, apply }=fixture();
   const page=render(<SmartReference {...props} autoEditKey={0}/>);
-  page.rerender(<SmartReference {...props} autoEditKey={1} prompt="天边的云"/>);
+  page.rerender(<SmartReference {...props} autoEditKey={1} prompt="@天边的云"/>);
   expect(guard.current).toBeTypeOf('function');
-  page.rerender(<SmartReference {...props} autoEditKey={1} prompt="小红"/>);
+  page.rerender(<SmartReference {...props} autoEditKey={1} prompt="@小红"/>);
   await tick();
   expect(guard.current).toBeNull();
   expect(library).not.toHaveBeenCalled();
@@ -204,7 +220,7 @@ it('bounds a blocked library read and does not apply a late result', async () =>
   library.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
   const { props, guard, apply }=fixture();
   const page=render(<SmartReference {...props}/>);
-  page.rerender(<SmartReference {...props} prompt="小红"/>);
+  page.rerender(<SmartReference {...props} prompt="@小红"/>);
   await tick();
   const check=guard.current!();
   await tick(9100);
@@ -219,7 +235,7 @@ it('silently resolves duplicate library names without opening any dialog and pre
   library.mockResolvedValue({entries:[portrait,{...portrait,id:'alt',src:'/uploads/b.png'}],warning:''});
   const { props, apply, guard, pending } = fixture();
   const page=render(<SmartReference {...props}/>);
-  page.rerender(<SmartReference {...props} prompt="小红"/>);
+  page.rerender(<SmartReference {...props} prompt="@小红"/>);
   await act(async()=> { expect(await guard.current!()).toBe(false); });
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(pending).not.toHaveBeenCalledWith(true);
@@ -232,11 +248,11 @@ it.each(['owner','draft','prompt','disable','unmount'])('never releases a stale 
   library.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
   const { props, apply, guard } = fixture();
   const page=render(<SmartReference {...props}/>);
-  page.rerender(<SmartReference {...props} prompt="小红"/>);
+  page.rerender(<SmartReference {...props} prompt="@小红"/>);
   await tick();
   const check=guard.current!();
   if(reason==='owner') login(802);
-  else if(reason==='draft') page.rerender(<SmartReference {...props} prompt="小红" draftKey="another"/>);
+  else if(reason==='draft') page.rerender(<SmartReference {...props} prompt="@小红" draftKey="another"/>);
   else if(reason==='prompt') page.rerender(<SmartReference {...props} prompt="new"/>);
   else if(reason==='disable') fireEvent.click(toggle());
   else page.unmount();
@@ -249,14 +265,14 @@ it('shares in-flight reads across batch creatives, skips failed caches, and neve
   library.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
   const a=fixture(), b=fixture();
   const page=render(<><SmartReference {...a.props}/><SmartReference {...b.props}/></>);
-  page.rerender(<><SmartReference {...a.props} prompt="小红"/><SmartReference {...b.props} prompt="小红"/></>);
+  page.rerender(<><SmartReference {...a.props} prompt="@小红"/><SmartReference {...b.props} prompt="@小红"/></>);
   await tick();
   expect(library).toHaveBeenCalledTimes(1);
-  page.rerender(<><SmartReference {...a.props} prompt="小红"/></>);
+  page.rerender(<><SmartReference {...a.props} prompt="@小红"/></>);
   await act(async()=>{finish({...libraryData,warning:'未读取全部素材'});});
   expect(a.apply).toHaveBeenCalledOnce();
   expect(b.apply).not.toHaveBeenCalled();
-  page.rerender(<><SmartReference {...a.props} prompt="小红回头"/></>);
+  page.rerender(<><SmartReference {...a.props} prompt="@小红回头"/></>);
   await tick();
   expect(library).toHaveBeenCalledTimes(2);
   expect(a.apply).toHaveBeenCalledTimes(2);

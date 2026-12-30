@@ -229,7 +229,7 @@ describe('HM new catalog integration (in-memory database, no upstream generation
       for(const api of [false,true]) for(const [resolution,price] of rates) {
         const beforeUser=db.select().from(users).where(eq(users.id,userId)).get()!.balance;
         const beforeToken=db.select().from(apiTokens).where(eq(apiTokens.id,tokenId)).get()!.balance;
-        const response=await post(api?'/v1/videos':'/api/video/generate',{model:id,prompt:'[ref_9] [ref_video_3] [ref_audio_3]',resolution,seconds,video_length:seconds,channel:'lumen',
+        const response=await post(api?'/v1/videos':'/api/video/generate',{model:id,prompt:'@[ref_9] @[ref_video_3] @[ref_audio_3]',resolution,seconds,video_length:seconds,channel:'lumen',
           reference_images:Array(9).fill('https://example.test/i.jpg'),reference_videos:Array(3).fill('https://example.test/v.mp4'),audio_urls:Array(3).fill('https://example.test/a.mp3')},api);
         expect(response.status).toBe(api?202:200);await response.text();
         await vi.waitFor(()=>{
@@ -272,7 +272,7 @@ describe('HM new catalog integration (in-memory database, no upstream generation
         const beforeToken = db.select().from(apiTokens).where(eq(apiTokens.id, tokenId)).get()!.balance;
         const count = sent.length;
         const response = await post(api ? '/v1/videos' : '/api/video/generate', {
-          model: 'sd2.5-933', prompt: '[ref_9] [ref_video_3] [ref_audio_3]',
+          model: 'sd2.5-933', prompt: '@[ref_9] @[ref_video_3] @[ref_audio_3]',
           seconds, video_length: seconds, resolution,
           reference_images: Array(9).fill('https://example.test/image.jpg'),
           reference_videos: Array(3).fill('https://example.test/video.mp4'), audio_urls: Array(3).fill('https://example.test/audio.mp3'),

@@ -2,7 +2,7 @@ import { ImageThumbnail } from '../components/MediaPreview';
 import { mediaPreviewUrl } from '../utils/mediaPreview';
 import { flushSync } from 'react-dom';
 import { memo, useEffect, useRef, useState, type MutableRefObject, type PointerEvent, type MouseEvent } from 'react';
-import { CheckCircle2, Download, Ellipsis, History, Image as ImageIcon, Loader2, Maximize2, Music2, Play, Plus, Replace, RotateCw, Type, Video } from 'lucide-react';
+import { Camera, CheckCircle2, Download, Ellipsis, History, Image as ImageIcon, Loader2, Maximize2, Music2, Play, Plus, Replace, RotateCw, Type, Video } from 'lucide-react';
 import { publicCanvasJobMessage } from '../../../shared/generationMessages';
 import { canvasVideoSource, type CanvasNode } from './model';
 import { mediaFrame, type ReportMediaSize } from './mediaFrames';
@@ -20,6 +20,7 @@ export type CanvasNodeActions = {
   pick: (id: string) => void;
   downloadNode: (node: CanvasNode) => Promise<void>;
   previewNode: (node: CanvasNode) => void;
+  frameMenu?: (node: CanvasNode, button: HTMLButtonElement) => void;
   openHistory: (id: string) => void;
 };
 type Props = {
@@ -190,6 +191,9 @@ export default memo(function CanvasNodeCard({ node, mediaRatio, reportSize, inco
         : node.kind === 'audio' ? <audio src={node.src} aria-label={node.title} preload="none" controls onPointerDown={event => event.stopPropagation()} />
         : <NodeVideo key={node.src} src={node.src} title={node.title} overview={compact} reportSize={reportSize}/>}
       {!compact && <div className="studio-node-media-actions" onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
+        {node.kind === 'video' && !running && actions.current.frameMenu &&
+          <button type="button" className="studio-frame-trigger" aria-haspopup="menu" aria-label={`截帧与续拍 ${node.title}`} title="截帧与续拍"
+            onClick={event => actions.current.frameMenu?.(node,event.currentTarget)}><Camera size={16}/></button>}
         <button className="studio-node-pick" disabled={running} aria-label="从素材库选择 / 替换" title="从素材库选择 / 替换"
           onClick={() => actions.current.pick(node.id)}><Replace size={16}/></button>
         {node.kind === 'image' && <button className="studio-node-enlarge" aria-label={`放大查看 ${node.title}`} title="放大查看原图"

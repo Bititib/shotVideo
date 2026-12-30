@@ -17,7 +17,7 @@ function nonEmptyUrls(urls: string[] | undefined): string[] {
 
 /** Convert the placeholders accepted by our public APIs into SudaShui references. */
 export function normalizeSudaShuiPrompt(prompt:string):string {
-  return renderMediaReferences(String(prompt || '').trim(),{names:{image:'image',video:'video',audio:'audio'},include:ref=>ref.syntax!=='bare'});
+  return renderMediaReferences(String(prompt || '').trim(),{names:{image:'image',video:'video',audio:'audio'}});
 }
 
 /** Build the exact JSON body accepted by POST /v1/video/generations. */

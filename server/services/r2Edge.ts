@@ -215,56 +215,82 @@ export async function transferMedia(options:Transfer, download:(()=>Promise<unkn
     storage.ensureR2StorageTable();
     const exists=old();
     if (exists) return exists;
-    const bucket=privatePath?null:storage.selectWritableR2Bucket(Buffer.isBuffer(download)?download.length:0);
-    if (!privatePath && !bucket) { unavailable='capacity'; throw Error('R2 没有可写存储桶'); }
-    const id=randomUUID();
-    const job:Destination={id,stem:prefix+'_'+id,kind,max:options.max || limits[kind],private:!!privatePath,
-      bucket:bucket?bucket.accountId+'/'+bucket.bucket:'',prefix:bucket?.keyPrefix?bucket.keyPrefix+'/':'',cdn:bucket?.publicBaseUrl || ''};
-    const session=bucket?r2Session(bucket,settings().secret,'write',job.prefix+job.stem+'.'):undefined;
-    const storageError=(detail:string)=>{
-      if (bucket && /^(R2 |CDN |invalid R2 session|missing R2 session)/.test(detail)) storage.noteEdgeStorageFailure(bucket.id);
-      return Error('R2 直存失败 '+detail);
-    };
-    let receipt:Receipt|undefined;
-    if (Buffer.isBuffer(download)) {
-      // Inline-only providers have already returned this data in the generation response.
-      const grant=ticket({...job,session,action:'upload',until:Date.now()+300_000,size:download.length,digest:hash(download)});
-      const res=await send(url+'/upload',{method:'PUT',body:new Uint8Array(download),headers:{'X-Upload-Ticket':grant},
-        redirect:'error',signal:AbortSignal.timeout(300_000)});
-      const result=await res.json() as any;
-      if (!res.ok) throw storageError(result.error || String(res.status));
-      receipt=unpack(result.receipt);
-    } else {
-      const transport:typeof fetch=async(input,init)=>{
-        if (receipt || (init?.method || 'GET')!=='GET') throw Error('R2 下载请求无效');
-        const source=input instanceof Request?input.url:String(input);
-        const authorization=new Headers(init?.headers).get('authorization') || undefined;
-        const body=JSON.stringify({...job,session,action:'ingest',until:Date.now()+90_000,mp3:kind==='audio',validateAudio:options.validateAudio,
-          source,authorization,redirect:init?.redirect || 'follow'});
-        const res=await send(url+'/ingest',{method:'POST',redirect:'error',body,
-          headers:{'Content-Type':'application/json','X-Job-Signature':sign(body)},signal:options.validateAudio?AbortSignal.timeout(240_000):init?.signal || AbortSignal.timeout(300_000)});
-        if (!/application\/json/i.test(res.headers.get('content-type') || '')) {
-          await res.body?.cancel();
-          throw Error('R2 Worker 响应异常 HTTP '+res.status);
-        }
-        const result=await res.json() as any;
-        if (!res.ok) throw storageError(result.error || String(res.status));
-        if (result.upstream) {
-          const headers=new Headers();
-          if (result.location) headers.set('location',result.location);
-          if (result.retry) headers.set('retry-after',result.retry);
-          if (result.requestId) headers.set('x-request-id',result.requestId);
-          return new Response(result.error || null,{status:result.upstream,headers});
-        }
-        validate(job,result);
-        receipt=result;
-        return new Response(null,{status:200,headers:{'content-type':result.file.mime}});
+    const isBufferDownload = Buffer.isBuffer(download);
+    const orderedBuckets = privatePath
+      ? [null]
+      : storage.getOrderedWritableR2Buckets(isBufferDownload ? download.length : 0);
+    if (!privatePath && orderedBuckets.length === 0) { unavailable='capacity'; throw Error('R2 没有可写存储桶'); }
+    // Inline buffer uploads can safely fail over across healthy buckets without
+    // re-pulling an external upstream provider URL.
+    const candidates = !privatePath && isBufferDownload && storage.isR2AutoFailoverEnabled()
+      ? orderedBuckets
+      : orderedBuckets.slice(0, 1);
+
+    let lastError: unknown;
+    for (let i = 0; i < candidates.length; i++) {
+      const bucket = candidates[i];
+      const id = randomUUID();
+      const job:Destination={id,stem:prefix+'_'+id,kind,max:options.max || limits[kind],private:!!privatePath,
+        bucket:bucket?bucket.accountId+'/'+bucket.bucket:'',prefix:bucket?.keyPrefix?bucket.keyPrefix+'/':'',cdn:bucket?.publicBaseUrl || ''};
+      const session=bucket?r2Session(bucket,settings().secret,'write',job.prefix+job.stem+'.'):undefined;
+      const isBucketError=(detail:string)=>Boolean(bucket && /^(R2 |CDN |invalid R2 session|missing R2 session)/.test(detail));
+      const storageError=(detail:string)=>{
+        if (isBucketError(detail) && bucket) storage.noteEdgeStorageFailure(bucket.id);
+        return Object.assign(Error('R2 直存失败 '+detail), { bucketError: isBucketError(detail) });
       };
-      await edgeTransport.run(transport,download);
+      let receipt:Receipt|undefined;
+      try {
+        if (isBufferDownload) {
+          // Inline-only providers have already returned this data in the generation response.
+          const grant=ticket({...job,session,action:'upload',until:Date.now()+300_000,size:download.length,digest:hash(download)});
+          const res=await send(url+'/upload',{method:'PUT',body:new Uint8Array(download),headers:{'X-Upload-Ticket':grant},
+            redirect:'error',signal:AbortSignal.timeout(300_000)});
+          const result=await res.json() as any;
+          if (!res.ok) throw storageError(result.error || String(res.status));
+          receipt=unpack(result.receipt);
+        } else {
+          const transport:typeof fetch=async(input,init)=>{
+            if (receipt || (init?.method || 'GET')!=='GET') throw Error('R2 下载请求无效');
+            const source=input instanceof Request?input.url:String(input);
+            const authorization=new Headers(init?.headers).get('authorization') || undefined;
+            const body=JSON.stringify({...job,session,action:'ingest',until:Date.now()+90_000,mp3:kind==='audio',validateAudio:options.validateAudio,
+              source,authorization,redirect:init?.redirect || 'follow'});
+            const res=await send(url+'/ingest',{method:'POST',redirect:'error',body,
+              headers:{'Content-Type':'application/json','X-Job-Signature':sign(body)},signal:options.validateAudio?AbortSignal.timeout(240_000):init?.signal || AbortSignal.timeout(300_000)});
+            if (!/application\/json/i.test(res.headers.get('content-type') || '')) {
+              await res.body?.cancel();
+              throw Error('R2 Worker 响应异常 HTTP '+res.status);
+            }
+            const result=await res.json() as any;
+            if (!res.ok) throw storageError(result.error || String(res.status));
+            if (result.upstream) {
+              const headers=new Headers();
+              if (result.location) headers.set('location',result.location);
+              if (result.retry) headers.set('retry-after',result.retry);
+              if (result.requestId) headers.set('x-request-id',result.requestId);
+              return new Response(result.error || null,{status:result.upstream,headers});
+            }
+            validate(job,result);
+            receipt=result;
+            return new Response(null,{status:200,headers:{'content-type':result.file.mime}});
+          };
+          await edgeTransport.run(transport,download);
+        }
+        if (!receipt) throw Error('R2 未收到完整校验回执');
+        if (bucket && bucket.id > 0) storage.clearBucketCooldown(bucket.id);
+        const verified=receipt;
+        return sqlite.transaction(()=>old() || index(job,verified,logical,privatePath,bucket)).immediate();
+      } catch (err: any) {
+        lastError = err;
+        if (i + 1 < candidates.length && err?.bucketError) {
+          unavailable = undefined;
+          console.warn(`[r2-edge-failover] 桶 #${bucket?.id} (${bucket?.bucket}) 直传失败，自动顺延下一个健康桶: ${err.message}`);
+          continue;
+        }
+        throw err;
+      }
     }
-    if (!receipt) throw Error('R2 未收到完整校验回执');
-    const verified=receipt;
-    return sqlite.transaction(()=>old() || index(job,verified,logical,privatePath,bucket)).immediate();
+    throw lastError || Error('R2 直存失败');
   };
   const work=start().catch(async error=>{
     if (!unavailable || !options.fallback || privatePath) throw error;

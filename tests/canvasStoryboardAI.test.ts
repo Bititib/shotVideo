@@ -32,6 +32,11 @@ const fetchMock = vi.fn<typeof fetch>();
 afterEach(() => { vi.unstubAllGlobals(); fetchMock.mockReset(); });
 
 describe('canvas storyboard references', () => {
+  it('keeps numbered headings on shots with no reference assets', () => {
+    const empty = {...shot,prompt:'【参考视频2】参考图片1：海面。[ref_0]音频 3：海浪声。',assetIds:[]};
+    expect(parseStoryboard(JSON.stringify({shots:[empty]}),[])).toEqual([empty]);
+    expect(()=>parseStoryboard(JSON.stringify({shots:[{...empty,prompt:'视频2：@视频2'}]}),[])).toThrow('素材引用编号');
+  });
   it('translates local codes into per-shot media order and retains explicitly selected audio without a body marker', () => {
     const [one, two] = parseStoryboard('这里是草稿：\n' + answer, assets);
     expect(one.assetIds).toEqual([assets[1].id, assets[0].id, assets[2].id, assets[4].id, assets[3].id]);
@@ -56,7 +61,7 @@ describe('canvas storyboard references', () => {
     { seconds: 0 }, { seconds: 4.5 }, { seconds: 121 }, { title: ' ' }, { prompt: '' },
     { assetIds: ['A1', 'A1'] }, { assetIds: undefined }, { assetIds: ['A1000'] },
     { assetIds: ['private-id-1'] }, { assetIds: [] }, { prompt: '[[A100]]' }, { prompt: '[[A5]' },
-    { prompt: '参考 @Audio3' }, { prompt: '@Video0' }, { prompt: '[ref_0]' },
+    { prompt: '参考 @Audio3' }, { prompt: '@Video0' }, { prompt: '@[ref_0]' },
   ])('rejects the entire response if a later shot is invalid (%j)', bad => {
     expect(() => parseStoryboard(JSON.stringify({ shots: [shot, { ...shot, ...bad }] }), assets)).toThrow('第 2 镜');
   });

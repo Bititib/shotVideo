@@ -12,11 +12,11 @@ import { randomUUID, createHash, createHmac } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import worker from '../cloudflare/r2-media/worker.mjs';
 import { sqlite } from '../server/db/index.js';
-import { getR2FallbackUrl, mappedBucket, getR2Config, deleteR2Bucket, ensureR2StorageTable, invalidateR2ConfigCache, listR2Buckets, saveR2Config, verifiedFile } from '../server/services/r2StorageService.js';
+import { getR2FallbackUrl, getR2PublicConfig, mappedBucket, getR2Config, deleteR2Bucket, ensureR2StorageTable, invalidateR2ConfigCache, listR2Buckets, saveR2Config, verifiedFile } from '../server/services/r2StorageService.js';
 import { ContentService } from '../server/services/contentService.js';
 import v1Router, { persistApiImages } from '../server/routes/v1.js';
 import adminRouter from '../server/routes/admin.js';
-import { edgeRecord, edgeReadUrl, requireStorageReady, readEdgeBytes, acceptMusicSource, forgetMusicSource, directGrant, completeDirect, edgePreview, transferMedia } from '../server/services/r2Edge.js';
+import { edgeRecord, edgeReadUrl, requireStorageReady, readEdgeBytes, acceptMusicSource, forgetMusicSource, directGrant, completeDirect, edgePreview, transferImage, transferMedia } from '../server/services/r2Edge.js';
 import { createPrivateMediaStore } from '../server/services/privateMediaStore.js';
 import { mediaOwnerContext } from '../server/services/uploadAccess.js';
 import { publishUpstreamReference, publishReferenceUrl, upstreamReferenceUrl } from '../server/services/publicReferenceService.js';
@@ -813,4 +813,26 @@ it('keeps inline references inside their original records when opening user and 
     process.chdir(cwd);
     fs.rmSync(tmp,{recursive:true,force:true});
   }
+});
+
+it('fails over inline buffer uploads to the next healthy bucket within the same request and marks the failed bucket in cooldown',async()=>{
+  const foreign=foreignStorage();
+  const first=listR2Buckets()[0];
+  await changeStorage('put','/buckets/:id',{priority:4},first.id);
+  saveR2Config({allocationStrategy:'priority_fill',autoFailover:true});
+  const created=await changeStorage('post','/buckets',remoteBucket);
+  expect(created.statusCode).toBe(201);
+  const foreignId=created.payload.bucket.id as number;
+  // Promote foreign bucket to top via reorder endpoint
+  const reordered=await changeStorage('put','/buckets/reorder',{bucketIds:[foreignId,first.id]});
+  expect(reordered.statusCode).toBe(200);
+  expect(reordered.payload.config.recommendedBucketId).toBe(foreignId);
+
+  foreign.block();
+  const saved=await transferImage('failover-inline',image);
+  expect(edgeRecord(saved.slice(1))?.bucket).toBe('account12345678/testbucket');
+
+  const config=getR2PublicConfig();
+  expect(config.buckets.find((b:any)=>b.id===foreignId)?.inCooldown).toBe(true);
+  expect(config.recommendedBucketId).toBe(first.id);
 });

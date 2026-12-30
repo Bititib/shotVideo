@@ -1,5 +1,6 @@
 import { serveReplica, redirectRemoteVideo } from '../services/r2VideoDelivery.js';
 import { prepareMediaSubmission, renderMediaReferences } from '../../shared/mediaReferences.js';
+import { takeEditorPrompt } from '../../shared/editorPrompt.js';
 import { directVideoReferenceLimits } from '../../shared/canvasVideoReferences.js';
 import { isHussChannel } from '../services/hussVideoAdapter.js';
 import { zonghengProtocol, zonghengProtocolSnapshot, zonghengTaskChannel, v6kQueryRetryDelay, isRetiredZonghengTask, RETIRED_ZONGHENG_MESSAGE } from '../services/zonghengProtocol.js';
@@ -699,6 +700,7 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
     // at dispatch time rather than storing temporary links in the batch.
     if (batchContext) req.body = await preparePrivateReferences(batchContext.body, () => req.userId);
   } catch (error: any) { return res.status(409).json({ error: error.message }); }
+  const editorPrompt = takeEditorPrompt(req.body);
   if (typeof req.body?.model === 'string') {
     try {
       if (isBlockedRetiredVideoModel(sqlite, resolvePublicModelId(req.body.model))) return res.status(410).json({error:RETIRED_VIDEO_MODEL_MESSAGE});
@@ -760,7 +762,7 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
         pricingSnapshot: quote.pricingSnapshot } : { error: '没有匹配线路' });
     } catch (e: any) { return res.status(e.status || 400).json({ error: e.message }); }
   }
-  if (await handleSpecificationGeneration(req, res, 'video', undefined, canvasOwner)) return;
+  if (await handleSpecificationGeneration(req, res, 'video', undefined, canvasOwner, editorPrompt)) return;
   if (typeof req.body?.model === 'string') req.body.model = canonicalSnumomVideoModel(canonicalZonghengModelId(req.body.model));
   if (isSnumomWan30VideoModel(req.body?.model)) {
     const durations = [req.body.video_length, req.body.seconds, req.body.duration, req.body.parameters?.duration, req.body.duration_seconds]
@@ -1447,6 +1449,7 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
       cost: estimatedCost,
       status: 'processing',
       metadata: {
+        ...(editorPrompt && {editorPrompt}),
         ...(billingReservationId ? { billingReservationId, reservedCost: estimatedCost, billingStatus: 'reserved' } : {}),
         pricingSnapshot: unifiedQuote.pricingSnapshot,
         ...videoSubmissionPreparation(),
@@ -2628,7 +2631,7 @@ router.post(['/generate', '/validate'], authMiddleware, canvasRequestMiddleware,
         if (url) audioRefUrls.push(url);
       }
 
-      const finalPrompt = renderMediaReferences(prompt.trim(),{include:ref=>ref.syntax!=='bare' && (ref.syntax!=='legacy' || !ref.numbered || ref.kind==='image' || ref.index <= (ref.kind==='video'?videoRefUrls.length:audioRefUrls.length))});
+      const finalPrompt = renderMediaReferences(prompt.trim(),{include:ref=>ref.syntax!=='legacy' || !ref.numbered || ref.kind==='image' || ref.index <= (ref.kind==='video'?videoRefUrls.length:audioRefUrls.length)});
 
       const payload: Record<string, any> = {
         model: upstreamModel,

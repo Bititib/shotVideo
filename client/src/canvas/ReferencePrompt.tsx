@@ -1,27 +1,32 @@
 import { ImageThumbnail, VideoPoster } from '../components/MediaPreview';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { canvasVideoSource, type CanvasDocument, type CanvasNode } from './model';
-import { cyclicReferenceIds, referenceKinds, referenceLabel, type ReferenceBindings } from './referenceMentions';
+import { canvasVideoSource, type CanvasDocument, type CanvasNode, type NamedReference } from './model';
+import { canvasMentions, cyclicReferenceIds, insertionMarker, referenceKinds, referenceLabel, type ReferenceBindings } from './referenceMentions';
 import { connectionError } from './videoInputs';
 import { promptEditKind } from '../hooks/useDraftMatching';
+import { mediaInsertionRange } from '../hooks/useMediaInsertion';
 import { MEDIA_REFERENCE_NAMES, mediaLiteralRanges, parseMediaReferences } from '../../../shared/mediaReferences';
 import type { CSSProperties, ReactNode } from 'react';
-import { AudioLines, Crosshair, Maximize2, Pencil, Video, X } from 'lucide-react';
+import { AudioLines, Crosshair, Eye, Maximize2, Pencil, Video, X } from 'lucide-react';
 
 type Props = {
   value: string; onChange: (value: string, event?: Event) => void; placeholder: string;
   references: CanvasNode[]; bindings: ReferenceBindings; document?: CanvasDocument; unbound?: number[];
+  namedReferences?: NamedReference[];
   projects?: CanvasDocument[]; target?: CanvasNode; kind: 'image' | 'video' | 'audio';
-  onPick: (node: CanvasNode, start: number, end: number) => number | {error: string} | undefined;
+  onPick: (node: CanvasNode, start: number, end: number, origin?: 'thumbnail') => number | {error: string} | undefined;
   toolbar?: ReactNode;
-  attachments?: ReactNode;
+  attachments?: (insertMedia: (node: CanvasNode) => void) => ReactNode;
   expandedAction?: ReactNode;
   notices?: ReactNode;
   expandedNotices?: ReactNode;
   counter?: ReactNode;
   panelActions?: ReactNode;
-  smartAction?: (choosingManually: boolean) => ReactNode;
+  smartAction?: () => ReactNode;
+  onManualStart?: (start: number | undefined) => void;
+  remapManualStart?: (value: string, start: number) => number | undefined;
+  onRepeatPaste?: () => void;
   onHighlightReference?: (id: string | null) => void;
   onLocateReference?: (id: string) => void;
   onPreviewReference?: (node: CanvasNode) => void;
@@ -34,9 +39,9 @@ function referenceArt(node: CanvasNode) {
 
 /** Never replace the real textarea value. The mirror follows the same text runs
  * and only the decoration above a valid binding is interactive. */
-function promptMentions(value: string, bindings: ReferenceBindings, available: Map<string, CanvasNode>, unbound?: number[]) {
-  if (!available.size || !/[@＠]|参考/.test(value)) return null;
-  const mentions = parseMediaReferences(value).filter(ref => ref.syntax === 'mention' || ref.syntax === 'canvas');
+function promptMentions(value: string, bindings: ReferenceBindings, available: Map<string, CanvasNode>, unbound?: number[], named?: NamedReference[]) {
+  if (!available.size || !/[@＠]/.test(value)) return null;
+  const mentions = canvasMentions(value,named);
   if (!mentions.length) return null;
   const parts: ReactNode[] = [];
   const pending = new Set(unbound);
@@ -51,7 +56,7 @@ function promptMentions(value: string, bindings: ReferenceBindings, available: M
     // sentence, even if the connected voice or portrait has the same name.
     parts.push(value.slice(cursor, start));
     parts.push(<span key={start} className="studio-prompt-mention" data-reference={label} data-node={id} data-kind={kind} data-start={start}>
-      {text}<span className="studio-chip-bounds"><span className="studio-chip-mask"><span className="studio-prompt-chip" data-token={'@' + referenceKinds[kind] + index}>
+      {text}<span className="studio-chip-bounds"><span className="studio-chip-mask"><span className="studio-prompt-chip" data-token={text}>
         {referenceArt(node)}
       </span></span></span>
     </span>);
@@ -87,8 +92,8 @@ export default function ReferencePrompt(props: Props) {
     .filter(node => node.kind !== 'text' && node.src && node.job?.status !== 'running')
     .map(node => [node.id, node])), [props.references]);
   const marks = useMemo(() => props.kind === 'audio' ? null :
-    promptMentions(props.value, props.bindings, available, props.unbound),
-    [props.kind, props.value, props.bindings, available, props.unbound]);
+    promptMentions(props.value, props.bindings, available, props.unbound, props.namedReferences),
+    [props.kind, props.value, props.bindings, available, props.unbound, props.namedReferences]);
   const composing = useRef(false);
   // Some browser/IME pairs dispatch key 229 around compositionend without
   // isComposing. Leave those keystrokes to the native candidate window.
@@ -124,7 +129,7 @@ export default function ReferencePrompt(props: Props) {
   };
   const inspectChip = (target: EventTarget, pinned: boolean) => {
     if (composing.current || query || (peek?.pinned && !pinned)) return;
-    const anchor = (target as HTMLElement).closest<HTMLElement>('.studio-prompt-chip, .studio-prompt-source');
+    const anchor = (target as HTMLElement).closest<HTMLElement>('.studio-prompt-chip, .studio-prompt-source, .studio-source-preview');
     const node = anchor && available.get(anchor.closest<HTMLElement>('[data-node]')?.dataset.node ?? '');
     if (!anchor || !node) return;
     clearTimeout(leave.current);
@@ -278,22 +283,31 @@ export default function ReferencePrompt(props: Props) {
     const match = /[@＠]([^@＠\s，。、：；！？,;:!?()（）[\]【】"“”'‘’<>《》|]{0,60})$/.exec(value.slice(Math.max(0, caret - 61), caret));
     if (!match || props.kind === 'audio') {setQuery(null); return;}
     const start = caret - match[0].length;
+    if (props.namedReferences?.some(name => name.start === start && value.startsWith(name.text,start))) {setQuery(null); return;}
     // A pasted or completed @Image2 followed by Chinese prose is a bound
     // marker, not a still-open picker query consuming the rest of the line.
-    const marker = parseMediaReferences(match[0])[0];
+    const marker = parseMediaReferences(match[0], 'canvas')[0];
     if (marker?.start === 0 && marker.numbered) { setQuery(null); return; }
     if (mediaLiteralRanges(value).some(range => start >= range.start && start < range.end)) { setQuery(null); return; }
     if (!query || query.start !== start) setScope('canvas');
     // Selecting a candidate with the caret inside @图片|2 replaces the full
     // marker, including the digits to the right of the caret.
-    const token = props.unbound?.includes(start) && parseMediaReferences(value.slice(start))[0];
+    const token = props.unbound?.includes(start) && parseMediaReferences(value.slice(start), 'canvas')[0];
     const end = token && token.start === 0 && token.numbered ? Math.max(caret, start + token.text.length) : caret;
     setQuery({start, end, text: match[1], value}); setIndex(0);
   };
-  // A programmatic edit can move the caret range captured by the open menu.
+  // Keep the menu anchored to its own occurrence when another mention
+  // resolves. A different draft or any unrelated mutation closes it.
   useLayoutEffect(() => {
-    if (query && props.value !== query.value) setQuery(null);
+    if (!query || props.value === query.value) return;
+    const start = props.remapManualStart?.(query.value, query.start);
+    const token = query.value.slice(query.start, query.end);
+    if (start == null || !props.value.startsWith(token, start)) { setQuery(null); return; }
+    setQuery({...query, start, end:start + token.length, value:props.value});
+    const caret = start + 1 + query.text.length;
+    input.current?.setSelectionRange(caret, caret);
   }, [props.value]);
+  useLayoutEffect(() => { props.onManualStart?.(query?.start); }, [query?.start,props.onManualStart]);
   const candidates = useMemo(() => {
     // Normal typing must not scan all projects or traverse the connection graph.
     if (!query) return [];
@@ -322,26 +336,54 @@ export default function ReferencePrompt(props: Props) {
   useLayoutEffect(() => {
     if (query && activeNode) document.getElementById(`reference-mention-${activeIndex}`)?.scrollIntoView?.({block:'nearest'});
   }, [Boolean(query), activeIndex, activeNode?.id, activeNode?.origin?.projectId, scope, search]);
-  const pick = (node: CanvasNode) => {
-    if (!query) return;
-    const caret = props.onPick(node, query.start, query.end);
+  const [restore, setRestore] = useState<{caret: number}>();
+  useLayoutEffect(() => {
+    if (!restore || !input.current) return;
+    input.current.focus({preventScroll: true});
+    input.current.setSelectionRange(restore.caret, restore.caret);
+    syncMirror();
+  }, [restore]);
+  const finishPick = (caret: ReturnType<Props['onPick']>) => {
     menuPointer.current = false;
     if (typeof caret !== 'number') {setPickError(caret?.error || '未能引用该素材，请检查素材状态后重试。'); return;}
+    setPickError('');
     setQuery(null);
-    requestAnimationFrame(() => {input.current?.focus(); input.current?.setSelectionRange(caret,caret);});
+    setRestore({caret});
   };
-  const smartControl = props.smartAction?.(Boolean(query));
+  const pick = (node: CanvasNode) => {
+    if (query) finishPick(props.onPick(node, query.start, query.end));
+  };
+  const insertMedia = (node: CanvasNode) => {
+    const area = input.current;
+    if (!area || area.value !== props.value || composing.current || node.kind === 'text' || !available.has(node.id)) return;
+    dismissPeek();
+    const {start, end} = mediaInsertionRange(area, node.kind, props.unbound, 'canvas', marks?.mentions);
+    finishPick(props.onPick(node, start, end, 'thumbnail'));
+  };
+  const smartControl = props.smartAction?.();
   // Use the editor's visible bindings, including first/last frame order. The
   // strip stays usable when a selection or line break reveals a raw marker.
   const sources = expanded && props.kind !== 'audio' ? Object.entries(props.bindings).flatMap(([label, id]) => {
     const node = available.get(id);
-    return node ? [<button type="button" key={label} className="studio-prompt-source" data-node={id}
-      title={'@' + label + ' · ' + node.title} aria-label={'预览 @' + label + ' ' + node.title}
+    if (!node) return [];
+    const marker = insertionMarker(node, label, props.kind);
+    const preview = <button type="button" className={marker ? 'studio-source-preview' : 'studio-prompt-source'} data-node={id}
+      title={(node.kind === 'audio' ? '试听 ' : '预览 ') + node.title} aria-label={'预览 @' + label + ' ' + node.title}
       aria-pressed={Boolean(peek?.pinned && previewNode?.id === id)}
       onPointerEnter={event => { if (event.pointerType === 'mouse' && !event.buttons) inspectChip(event.currentTarget, false); }}
       onPointerLeave={delayDismiss} onClick={event => inspectChip(event.currentTarget, true)}>
-      {referenceArt(node)}@{label}
-    </button>] : [];
+      {marker ? <Eye size={15}/> : <>{referenceArt(node)}@{label}</>}
+    </button>;
+    return [<span key={label} className="studio-source-group">
+      {marker && <button type="button" className="studio-prompt-source" data-node={id}
+        title={'插入 ' + marker + ' · ' + node.title} aria-label={'插入 ' + marker + ' ' + node.title}
+        onMouseDown={event => { if (event.button === 0) event.preventDefault(); }}
+        onPointerEnter={event => { if (event.pointerType === 'mouse' && !event.buttons) inspectChip(event.currentTarget, false); }}
+        onPointerLeave={delayDismiss} onClick={() => insertMedia(node)}>
+        {referenceArt(node)}{marker}
+      </button>}
+      {preview}
+    </span>];
   }) : [];
   return <div ref={editor} className={`studio-prompt-editor${expanded ? ' is-expanded' : ''}`} role={expanded ? 'dialog' : undefined} aria-modal={expanded ? true : undefined} aria-label={expanded ? '长文提示词编辑器' : undefined}
     data-long-prompt={props.value.length >= 160 || props.value.split('\n', 4).length === 4 || undefined}
@@ -376,13 +418,22 @@ export default function ReferencePrompt(props: Props) {
         {props.panelActions}
       </>}
     </div>
-    {!expanded && props.attachments && <div className="studio-top-attachments">{props.attachments}</div>}
+    {!expanded && props.attachments && <div className="studio-top-attachments">{props.attachments(insertMedia)}</div>}
     <div className="studio-prompt-field">
     <textarea ref={input} id="canvas-prompt" className="studio-prompt" spellCheck={false} value={props.value}
       onScroll={syncMirror} onSelect={syncMirror} onFocus={syncMirror}
       onCompositionStart={() => { composing.current = true; if (mirror.current) mirror.current.hidden = true; }}
       aria-autocomplete="list" aria-controls={query ? 'reference-mention-list' : undefined}
       aria-activedescendant={query && nodes[activeIndex] ? `reference-mention-${activeIndex}` : undefined}
+      onPaste={e => {
+        const {value,selectionStart,selectionEnd} = e.currentTarget;
+        const pasted = e.clipboardData?.getData('text/plain')?.replace(/\r\n?/g,'\n');
+        // Replacing a selection with identical text doesn't fire React onChange.
+        if (pasted && value.slice(selectionStart,selectionEnd) === pasted) {
+          setQuery(null);
+          props.onRepeatPaste?.();
+        }
+      }}
       onChange={e => {
         props.onChange(e.target.value, e.nativeEvent);
         // A pasted script may end with “@小红走路”. Only direct typing
@@ -411,6 +462,7 @@ export default function ReferencePrompt(props: Props) {
       onClick={event => inspectChip(event.target, true)}
       onWheel={event => { if (input.current) input.current.scrollTop += event.deltaY; }}>{marks.parts}</div>}
     </div>
+    {!query && pickError && <p role="alert" className="studio-inline-error">{pickError}</p>}
     {expanded && props.expandedNotices}
     <div className="studio-prompt-editor-bottom">
       {!expanded && props.notices}

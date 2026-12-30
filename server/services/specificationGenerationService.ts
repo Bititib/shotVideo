@@ -8,6 +8,7 @@ import { normalizeImage2proInput } from './image2proInput.js';
 import { image2proCredential, Image2proError } from './image2proAdapter.js';
 import { isMinikeyChannel, minikeyCredential } from './minikeyAdapter.js';
 import { prepareMediaSubmission } from '../../shared/mediaReferences.js';
+import type { PromptDraft } from '../../shared/editorPrompt.js';
 import { isSiYueTianManagedVideoModel, siYueTianManagedVideoInputErrors } from '../../shared/siYueTianManagedVideo.js';
 import { logSiYueTianSettlement, saveSiYueTianTrace } from './siYueTianSubmissionAudit.js';
 import type { SiYueTianSubmissionTrace } from '../../shared/siYueTianSubmissionTrace.js';
@@ -1226,7 +1227,7 @@ function scheduleHussImage(id: number) {
 type ApiContext = { token: any; reserve: (amount: number, model: string, pricingSnapshot?: PricingSnapshot) => any };
 // Express accepts case variations and an optional trailing slash on this route.
 export function isVideoValidationPath(path: string) { return /^\/validate\/?$/i.test(path); }
-export async function handleSpecificationGeneration(req: Request, res: Response, kind: MediaKind, apiContext?: ApiContext, canvasOwner?: number): Promise<boolean> {
+export async function handleSpecificationGeneration(req: Request, res: Response, kind: MediaKind, apiContext?: ApiContext, canvasOwner?: number, editorPrompt?: PromptDraft): Promise<boolean> {
   let suppliedId: string;
   try { suppliedId = typeof req.body?.model === 'string' ? resolvePublicModelId(req.body.model, req.body) : ''; }
   catch (error: any) { res.status(error.status || 400).json({ error:error.message }); return true; }
@@ -1406,6 +1407,7 @@ export async function handleSpecificationGeneration(req: Request, res: Response,
     const create = () => ContentService.save({ userId, orgId: (req as any).orgId || null, type: kind, modelId,
       title: request.prompt.slice(0, 200), inputText: request.prompt, status: 'queued', cost: batch ? 0 : quote.cost,
       metadata: { managedSpecification: true, ...(kind === 'image' && candidates.some(t => t.route.funai) ? { funAiImage: true } : {}), requestedModel: modelId, model: modelId, count: request.input.outputs, nativeImageOutputs,
+        ...(editorPrompt && {editorPrompt}),
         ...(isZhiyingVideoModel(modelId) ? { zhiyingOrder: true } : {}),
         ...(modelId === KK_VIDEO_MODEL ? { kkLogicalRequestId: randomUUID() } : {}),
         ...snumomBilling,

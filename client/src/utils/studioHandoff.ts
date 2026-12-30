@@ -1,10 +1,9 @@
 import { useEffect, useState } from 'react';
 import type { SkillCategory } from '../../../shared/skills';
-import type { DraftMedia } from '../pages/analysis/generationDraftReferences';
+import type { DraftMedia, PromptDraft } from '../pages/analysis/generationDraftReferences';
 import { useAuthStore } from '../stores/authStore';
 
-export interface StudioHandoffPayload {
-  prompt: string;
+export interface StudioHandoffPayload extends PromptDraft {
   modelId?: string;
   referenceUrl?: string;
   references?: DraftMedia;

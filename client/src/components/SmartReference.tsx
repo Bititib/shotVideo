@@ -10,6 +10,7 @@ import type { SmartLibrary } from '../utils/smartAssetLibrary';
 import {
   matchAssets,
   prepareSelection,
+  resolveSilentChoices,
   selectionError,
   type SmartAsset,
   type SmartLimits,
@@ -33,6 +34,7 @@ type Props = {
   headless?: boolean;
   mentionsOnly?: boolean;
   unboundReferences?: number[];
+  namedReferences?: import('../../../shared/editorPrompt').NamedReference[];
   inlineNotice?: boolean;
   className?: string;
   draftKey?: string;
@@ -94,6 +96,7 @@ function sameDraft(a: Props, b: Props) {
     a.prompt === b.prompt
     && a.mentionsOnly === b.mentionsOnly
     && a.unboundReferences === b.unboundReferences
+    && a.namedReferences === b.namedReferences
     && a.modelId === b.modelId
     && a.excludeNodeId === b.excludeNodeId
     && a.document?.id === b.document?.id
@@ -110,70 +113,19 @@ function sameDraft(a: Props, b: Props) {
   );
 }
 
-/**
- * Jimeng / LibTV style zero-popup silent resolution:
- * 1. Canvas matches require one eligible node in the current project;
- * 2. Standalone editors prefer an already attached asset;
- * 3. Only standalone editors may fall back to a library match;
- * 4. Automatically cap additions to fit within the active model's reference limits.
- */
-function resolveSilentChoices(
-  plan: SmartPlan,
-  limits: SmartLimits,
-  modelId?: string,
-  currentBoardId?: string,
-  attachedOnly = false,
-): { choices: (SmartAsset | null)[]; capped: boolean } {
-  const isKlingO3 = /^(?:funai-)?kling-o3$/i.test(modelId || '');
-  const counts = {
-    image: plan.current.filter(a => a.kind === 'image').length,
-    video: plan.current.filter(a => a.kind === 'video').length,
-    audio: plan.current.filter(a => a.kind === 'audio').length,
-    total: plan.current.length,
-  };
-  const added = new Set<SmartAsset>();
-  let capped = false;
-
-  const choices = plan.groups.map(group => {
-    if (currentBoardId && (group.candidates.length !== 1 || group.candidates[0].projectId !== currentBoardId)) return null;
-    const best = group.candidates.find(c => plan.current.includes(c)) ?? group.candidates[0];
-    if (!best || (attachedOnly && !plan.current.includes(best))) return null;
-
-    if (plan.current.includes(best) || added.has(best)) {
-      if (isKlingO3 && best.kind === 'image') {
-        const currentImages = [...plan.current, ...added].filter(a => a.kind === 'image');
-        if (currentImages.indexOf(best) >= 3) {
-          capped = true;
-          return null;
-        }
-      }
-      return best;
-    }
-
-    const kindLimit = isKlingO3 && best.kind === 'image' ? Math.min(3, limits.image ?? 0) : (limits[best.kind] ?? 0);
-    if (counts[best.kind] + 1 > kindLimit) {
-      capped = true;
-      return null;
-    }
-    if (limits.total != null && counts.total + 1 > limits.total) {
-      capped = true;
-      return null;
-    }
-
-    added.add(best);
-    counts[best.kind] += 1;
-    counts.total += 1;
-    return best;
-  });
-
-  return { choices, capped };
-}
-
 export default function SmartReference(props: Props) {
   const owner = useAuthStore(state => state.user?.id);
   const [auto, setAuto] = useSmartReferenceAuto(owner, props.headless ? 'canvas' : 'generation');
   const [phase, setPhase] = useState<'auto' | 'manual' | 'apply'>();
   const busy = !!phase;
+  // Batch quotes must not snapshot the old prompt while a matched file is
+  // being fetched. Changing or removing the draft releases only its own lock.
+  useLayoutEffect(() => {
+    if (phase !== 'apply' || !props.onPendingChange) return;
+    const notify = props.onPendingChange;
+    notify(true);
+    return () => notify(false);
+  }, [phase, props.onPendingChange]);
   const [notice, setNotice] = useState('');
   const root = useRef<HTMLSpanElement>(null);
   const live = useRef(true);
@@ -285,8 +237,8 @@ export default function SmartReference(props: Props) {
   const run = async (automatic = false, submitted?: () => boolean, attached = false): Promise<boolean> => {
     const snapshot = latest.current;
     if (working.current || snapshot.disabled || (automatic && (snapshot.paused || !autoRef.current || composing.current))) return false;
-    if (!snapshot.prompt.trim()) {
-      if (!automatic) setNotice('先输入提示词，使用素材名称即可自动匹配');
+    if (!/[@＠]/.test(snapshot.prompt)) {
+      if (!automatic) setNotice('请在要引用的素材名前输入 @，例如 @图片2 或 @小红');
       return false;
     }
     if (!automatic) scheduled.current?.();
@@ -310,7 +262,7 @@ export default function SmartReference(props: Props) {
       if (!isCurrent() || latest.current.disabled) return false;
       // Even an attachment-only scan must see duplicates elsewhere on this board.
       const plan: SmartPlan = snapshot.canvasPlan ?? matchAssets(snapshot.prompt, snapshot.current, source.entries, snapshot.limits, {
-        mentionsOnly: snapshot.mentionsOnly, unboundReferences: snapshot.unboundReferences,
+        mentionsOnly: snapshot.mentionsOnly, unboundReferences: snapshot.unboundReferences, namedReferences:snapshot.namedReferences,
       });
       const warning = [
         source.warning,
@@ -374,6 +326,7 @@ export default function SmartReference(props: Props) {
       || props.prompt !== prev.prompt
       || props.mentionsOnly !== prev.mentionsOnly
       || props.unboundReferences !== prev.unboundReferences
+      || props.namedReferences !== prev.namedReferences
       || props.modelId !== prev.modelId
       || prev.current.length !== props.current.length
       || auto !== previousAuto
@@ -391,8 +344,8 @@ export default function SmartReference(props: Props) {
     }
     deferred.current = false;
     if (switched || !auto || applied || prev.current.length > props.current.length || !props.prompt.trim()) return;
-    // Do not load the library or install a submit guard for plain canvas prose.
-    if (props.mentionsOnly && !/[@＠]/.test(props.prompt)) return;
+    // Plain prose never triggers a library read or a generation guard.
+    if (!/[@＠]/.test(props.prompt)) return;
     const resumed = waiting && prev.paused && !props.paused;
     if (!edited && !enabled && !attached && !resumed && (!waiting || props.prompt !== prev.prompt)) return;
     const onlyCurrent = !edited && !enabled && (waiting ? attachmentsOnly.current : attached);
@@ -435,6 +388,7 @@ export default function SmartReference(props: Props) {
     props.prompt,
     props.mentionsOnly,
     props.unboundReferences,
+    props.namedReferences,
     props.current.length,
     props.paused,
     props.disabled,
@@ -467,7 +421,7 @@ export default function SmartReference(props: Props) {
           className="smart-ref-trigger"
           onClick={() => void run()}
           disabled={disabled}
-          title="按提示词中的名称静默匹配并绑定素材（优先当前画板）"
+          title="只匹配提示词中带 @ 或 ＠ 的素材名称、文件名和编号"
           aria-label="智能引用"
         >
           {busy ? <LoaderCircle size={14} className="animate-spin" /> : <Sparkles size={14} />}智能引用
@@ -478,7 +432,7 @@ export default function SmartReference(props: Props) {
           role="switch"
           aria-label="自动匹配素材"
           aria-checked={auto}
-          title="输入后自动静默识别并引用素材，无弹窗打断"
+          title="自动匹配带 @ 或 ＠ 的素材引用"
           onClick={() => {
             enableHere.current = !auto;
             setAuto(!auto);

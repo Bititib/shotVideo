@@ -97,7 +97,7 @@ export function useCanvasContextDismiss(open: boolean, close: () => void) {
   });
   useEffect(() => {
     const button = document.activeElement;
-    trigger.current = open && button instanceof HTMLElement && button.matches('[data-board-add],.studio-node-more') ? button : null;
+    trigger.current = open && button instanceof HTMLElement && button.matches('[data-board-add],.studio-node-more,.studio-frame-trigger') ? button : null;
     if (trigger.current?.matches(':focus-visible')) {
       document.querySelector<HTMLButtonElement>('.studio-context button:not(:disabled)')?.focus();
     }

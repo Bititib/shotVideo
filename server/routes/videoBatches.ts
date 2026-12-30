@@ -1,4 +1,5 @@
 import { videoForArchive } from '../services/r2VideoDelivery.js';
+import { verifiedEditorPrompt } from '../../shared/editorPrompt.js';
 import { isConfiguredZhiyingModel as isZhiyingVideoModel } from '../services/zhiyingModelRegistry.js';
 import { getModelSpecification } from '../services/modelRoutingService.js';
 import { RETIRED_VIDEO_MODEL_MESSAGE } from '../../shared/retiredVideoModels.js';
@@ -83,14 +84,15 @@ export function validateBatchInput(body: any): VideoBatchInput {
   };
   const creatives = body.creatives.map((c: any, index: number) => {
     if (zhiying && c) {
-      const unsupported = Object.keys(c).find(key => !['prompt','count','reference_images','reference_videos','audio_urls'].includes(key));
+      const unsupported = Object.keys(c).find(key => !['prompt','editorPrompt','count','reference_images','reference_videos','audio_urls'].includes(key));
       if (unsupported) throw new Error(`创意 ${index + 1} 不支持参数：${unsupported}`);
     }
     const error = validateVideoPrompt(c?.prompt);
     if (error) throw new Error(`创意 ${index + 1}：${error}`);
     if (!Number.isInteger(c.count) || c.count < 1 || c.count > 100) throw new Error('每组生成数量需为 1–100 的整数');
     const maxImages = limits?.maxImages ?? (body.model === WX_HAIDIYUE_MULTIMODAL_MODEL ? WX_HAIDIYUE_MULTIMODAL_MAX_IMAGES : 10);
-    return { prompt: c.prompt, count: c.count, reference_images: media(c.reference_images, maxImages, 'image'),
+    const editorPrompt = verifiedEditorPrompt(c.editorPrompt, c.prompt);
+    return { prompt: c.prompt, ...(editorPrompt && {editorPrompt}), count: c.count, reference_images: media(c.reference_images, maxImages, 'image'),
       reference_videos: media(c.reference_videos, limits?.maxVideos ?? 10, 'video'), audio_urls: media(c.audio_urls, limits?.maxAudios ?? 10, 'audio') };
   });
   if (creatives.reduce((n, c) => n + c.count, 0) > 100) throw new Error('单批次最多生成 100 条视频');

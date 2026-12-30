@@ -223,6 +223,24 @@
     overscroll-behavior: contain;
     scrollbar-width: thin;
   }
+  & .studio-source-group {
+    display: inline-flex;
+    flex: none;
+    gap: 1px;
+  }
+  & .studio-source-preview {
+    display: grid;
+    place-items: center;
+    width: 30px;
+    padding: 0;
+    border-radius: 4px 8px 8px 4px;
+    color: var(--editor-title) !important;
+    background: var(--editor-chip);
+    &:is(:hover, :focus-visible, [aria-pressed=true]) {
+      color: var(--editor-token-text) !important;
+      background: var(--editor-token);
+    }
+  }
   & .studio-prompt-source {
     display: inline-flex;
     align-items: center;
@@ -379,17 +397,12 @@
     border-radius: 4px;
     box-shadow: 0 0 0 1px color-mix(in srgb, currentColor 20%, transparent);
   }
-  @container prompt-token (max-width: 95px) {
-    & .studio-prompt-chip { gap: 3px; padding: 0 3px; }
-    & .studio-prompt-chip::after { font-size: 11.5px; }
-    & .studio-prompt-chip > :is(img, .studio-clip-poster) { width: 18px; height: 18px; }
-  }
-  /* Short aliases such as @图片1 get less space in the native textarea.
-     Preserve the number, even when the preview icon has to shrink. */
-  @container prompt-token (max-width: 73px) {
+  /* Keep the last digit visible in English and Chinese at every prompt size.
+     The chip may only use the width taken by the original text. */
+  @container prompt-token (max-width: 160px) {
     & .studio-prompt-chip { gap: 2px; padding: 0 2px; }
-    & .studio-prompt-chip::after { font-size: min(11.5px, 17cqi); }
-    & .studio-prompt-chip > :is(img, svg, .studio-clip-poster) { width: 22cqi; height: 22cqi; }
+    & .studio-prompt-chip::after { font-size: min(.66em, 17cqi); }
+    & .studio-prompt-chip > :is(img, svg, .studio-clip-poster) { width: min(18px, 18cqi); height: min(18px, 18cqi); }
   }
   @container prompt-token (max-width: 56px) {
     & .studio-prompt-chip > :is(img, svg, .studio-clip-poster) { display: none; }
@@ -503,7 +516,7 @@
     color: var(--editor-title) !important;
   }
   & .studio-attachment .studio-asset-chip { height: 44px; gap: 6px; padding: 2px; }
-  & .studio-attachment:not([data-kind="image"]):is(:hover, [data-open], [data-highlight]) .studio-asset-chip { padding: 2px 4px 2px 2px; }
+  & .studio-attachment:not([data-compact]):is(:hover, [data-open], [data-highlight]) .studio-asset-chip { padding: 2px 4px 2px 2px; }
   & .studio-attachment .studio-chip-locate,
   & .studio-attachment .studio-chip-remove {
     align-self: center;
@@ -525,15 +538,34 @@
     color: var(--editor-title) !important;
   }
   /* Keep the thumbnail stationary when hovering or moving focus. */
-  & .studio-attachment[data-kind="image"] {
+  & .studio-attachment[data-compact] {
+    & .studio-chip-options {
+      position: absolute;
+      right: 1px;
+      bottom: 1px;
+      z-index: 2;
+      display: grid;
+      place-items: center;
+      width: 19px;
+      height: 18px;
+      min-width: 0;
+      min-height: 0;
+      border: 0;
+      border-radius: 5px;
+      padding: 0;
+      background: #090a0ccc;
+      color: white !important;
+      touch-action: manipulation;
+      &:is(:hover, :focus-visible, [aria-expanded=true]) { background: var(--editor-accent); }
+    }
     & .studio-chip-remove {
       position: absolute;
       top: 0;
       right: 0;
       z-index: 2;
       display: grid;
-      width: 24px;
-      height: 24px;
+      width: 20px;
+      height: 20px;
       min-width: 0;
       min-height: 0;
       padding: 0;
@@ -570,7 +602,7 @@
     text-overflow: ellipsis;
     color: var(--editor-title);
   }
-  & .studio-attachment:where(:not([data-kind="image"])):is(:hover, [data-open], [data-highlight]) .studio-chip-alias {
+  & .studio-attachment:where(:not([data-compact])):is(:hover, [data-open], [data-highlight]) .studio-chip-alias {
     display: inline-block;
   }
   & .studio-chip-art {
@@ -671,6 +703,8 @@
     object-fit: contain;
     border-radius: 7px;
   }
+  /* A native audio player has no intrinsic height for the auto-sized grid row. */
+  & .studio-attachment-preview > audio { display: block; height: 54px; }
   & .studio-asset-controls { display: flex; flex-wrap: wrap; gap: 5px; }
   & .studio-asset-controls :is(button, select) {
     display: flex;
@@ -1139,6 +1173,10 @@
     }
   }
   @media (max-width: 389px) {
+    & .studio-prompt-editor.is-expanded {
+      & .studio-prompt-editor-bottom { flex-wrap: wrap; }
+      & .studio-prompt-sources { flex-basis: 100%; }
+    }
     & .studio-reference-actions { gap: 0; }
     & .studio-reference-actions .smart-ref .smart-ref-trigger:not(:has(em)) { width: 28px; }
     & .studio-reference-settings > button { width: 27px; }

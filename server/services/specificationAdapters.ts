@@ -311,7 +311,7 @@ export function muyePayload(kind: 'image' | 'video', target: RouteCandidate, req
   const asset = (s: string) => publish && s ? publishSpecificationAsset(s, request.publicBaseUrl) : s;
   return buildMuyeRequest(kind, {
     ...request.input, model:target.route.upstreamModel, options:request.body,
-    prompt:kind === 'video' ? renderMediaReferences(request.prompt,{ names:MEDIA_REFERENCE_LABELS, include:ref => ref.syntax !== 'bare' }) : request.prompt,
+    prompt:kind === 'video' ? renderMediaReferences(request.prompt,{ names:MEDIA_REFERENCE_LABELS }) : request.prompt,
     images:request.images.map(asset), videos:request.videos.map(asset), audios:request.audios.map(asset),
     firstFrame:asset(request.firstFrame), lastFrame:asset(request.lastFrame),
   },target.route.muye);
@@ -351,7 +351,7 @@ export async function submitSpecificationVideo(target: RouteCandidate, request: 
     const publish = (sources: string[]) => sources.map(source => publishSpecificationAsset(source, request.publicBaseUrl));
     try {
       if (request.editorReferences) validateXdealWebReferences({ ...request, model: target.route.upstreamModel });
-      const prompt = renderMediaReferences(request.prompt, { names: MEDIA_REFERENCE_LABELS, include: ref => ref.syntax !== 'bare' });
+      const prompt = renderMediaReferences(request.prompt, { names: MEDIA_REFERENCE_LABELS });
       const payload = buildXdealVideoPayload({
         model: target.route.upstreamModel,
         prompt,
@@ -385,7 +385,7 @@ export async function submitSpecificationVideo(target: RouteCandidate, request: 
     const c = target.channel;
     const publish = (sources: string[]) => sources.map(source => publishSpecificationAsset(source, request.publicBaseUrl));
     try {
-      const prompt = renderMediaReferences(request.prompt, { names: MEDIA_REFERENCE_LABELS, include: ref => ref.syntax !== 'bare' });
+      const prompt = renderMediaReferences(request.prompt, { names: MEDIA_REFERENCE_LABELS });
       const payload = buildMaxforaiVideoPayload({
         model: target.route.upstreamModel,
         prompt,
@@ -421,7 +421,7 @@ export async function submitSpecificationVideo(target: RouteCandidate, request: 
     const publish = (sources: string[]) => sources.map(source => publishSpecificationAsset(source, request.publicBaseUrl));
     try {
       if (request.firstFrame || request.lastFrame) throw new PokooError('Pokoo 不支持独立首尾帧参数，请使用参考图数组', 400, true, false);
-      const prompt = renderMediaReferences(request.prompt, { names: MEDIA_REFERENCE_LABELS, include: ref => ref.syntax !== 'bare' });
+      const prompt = renderMediaReferences(request.prompt, { names: MEDIA_REFERENCE_LABELS });
       const payload = buildPokooVideoPayload({
         model: target.route.upstreamModel,
         prompt,
@@ -456,7 +456,7 @@ export async function submitSpecificationVideo(target: RouteCandidate, request: 
     let started = false;
     try {
       if (request.firstFrame || request.lastFrame) throw new Error('银河不支持独立首尾帧参数');
-      const prompt = renderMediaReferences(request.prompt, { names: MEDIA_REFERENCE_LABELS, include: ref => ref.syntax !== 'bare' });
+      const prompt = renderMediaReferences(request.prompt, { names: MEDIA_REFERENCE_LABELS });
       const payload = { model: target.route.upstreamModel, prompt, duration: request.input.seconds,
         resolution: request.input.resolution, ratio: request.input.ratio,
         ...(request.images.length && { reference_images: publish(request.images) }),

@@ -22,6 +22,7 @@ import {
   listR2Buckets,
   refreshAllR2BucketsUsage,
   refreshR2BucketUsage,
+  reorderR2Buckets,
   saveR2Config,
   startR2BackfillJob,
   stopR2BackfillJob,
@@ -376,6 +377,16 @@ router.post('/storage/r2/buckets', async (req: AuthRequest, res: Response) => {
     res.status(201).json({ message: 'R2 存储桶已添加', bucket, config: getR2PublicConfig() });
   } catch (err: any) {
     res.status(err.status || 500).json({ error: err.message || '添加 R2 存储桶失败' });
+  }
+});
+
+router.put('/storage/r2/buckets/reorder', async (req: AuthRequest, res: Response) => {
+  try {
+    const bucketIds = Array.isArray(req.body?.bucketIds) ? req.body.bucketIds : [];
+    const config = reorderR2Buckets(bucketIds);
+    res.json({ message: 'R2 存储桶优先级顺序已更新', config });
+  } catch (err: any) {
+    res.status(err.status || 500).json({ error: err.message || '调整 R2 存储桶优先级失败' });
   }
 });
 

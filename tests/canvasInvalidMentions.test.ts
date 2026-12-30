@@ -16,7 +16,7 @@ describe('cleanup of disconnected canvas references', () => {
     const draft = {
       kind: 'video' as const, model: 'test', ratio: '9:16', resolution: '720p', seconds: 10,
       referenceBindings: { 图片1: 'hero', 图片2: 'kept', 音频1: 'speech', 音频2: 'pending', 视频3: 'motion' },
-      prompt: literal + '\r\n露西 @aUdIo1 说话＠音频1。@Image1特写 @1 参考图片1 ＠图1 @Video3，动作参考视频3。\n@Image2 @Audio2 @Image8',
+      prompt: literal + '\r\n露西 @aUdIo1 说话＠音频1。@Image1特写 @1 @参考图片1 ＠图1 @Video3，动作@参考视频3。\n@Image2 @Audio2 @Image8',
     };
     const edges = [...inputs, shared].map(n => ({ id: 'e' + n.id, from: n.id, to: target.id }));
     const before = { ...newDocument(), nodes: [...inputs, target, shared], edges, drafts: { target: draft } };
@@ -72,8 +72,8 @@ describe('cleanup of disconnected canvas references', () => {
   it('uses the same aliases and media types as the editor, including English binding keys', () => {
     const nodes = [asset('frame'), asset('voice', 'audio'), asset('clip', 'video')];
     const bindings = { Image3: 'frame', 视频1: 'clip', 音频2: 'voice', 图片7: 'clip' };
-    const prompt = '＠图3 @3 @Image7 @Video1 @aUdIo2\r\n参考视频9 @音频4 @图片8 参考图片3';
-    expect(cleanInvalidMentions(prompt, bindings, nodes)).toBe('＠图3 @3 @Video1 @aUdIo2\r\n参考图片3');
+    const prompt = '＠图3 @3 @Image7 @Video1 @aUdIo2\r\n@参考视频9 @音频4 @图片8 @参考图片3';
+    expect(cleanInvalidMentions(prompt, bindings, nodes)).toBe('＠图3 @3 @Video1 @aUdIo2\r\n@参考图片3');
     expect(bindReferences({ Image1: 'removed' }, [asset('new')])).toEqual({ Image1: 'removed', 图片2: 'new' });
   });
 

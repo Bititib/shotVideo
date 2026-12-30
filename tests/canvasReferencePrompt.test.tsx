@@ -259,7 +259,8 @@ describe('prompt thumbnails stay bound to draft labels', () => {
     expect(screen.getByRole('dialog')).toBe(editor);
     fireEvent.select(input, {target:{selectionStart:2, selectionEnd:10}});
     const strip = within(editor).getByRole('group', {name:'提示词参考素材'});
-    expect(within(strip).getAllByRole('button')).toHaveLength(4);
+    expect(within(strip).getAllByRole('button', {name: /^预览 @/})).toHaveLength(4);
+    expect(within(strip).getAllByRole('button', {name: /^插入 @图片/})).toHaveLength(2);
     fireEvent.click(within(strip).getByRole('button', {name:'预览 @视频1 动作视频'}));
     expect(within(editor).getByRole('group',{name:'参考预览 动作视频'}).querySelector('video')).toBeTruthy();
     expect(screen.queryByRole('button',{name:'编辑引用标记'})).toBeNull();
@@ -267,7 +268,7 @@ describe('prompt thumbnails stay bound to draft labels', () => {
     expect(within(editor).getByRole('group',{name:'参考预览 背景音频'}).querySelector('audio')).toBeTruthy();
     view.rerender(<ReferencePrompt {...options} references={[image, next, video]}/>);
     expect(screen.queryByRole('group',{name:'参考预览 背景音频'})).toBeNull();
-    expect(within(strip).getAllByRole('button')).toHaveLength(3);
+    expect(within(strip).getAllByRole('button', {name: /^预览 @/})).toHaveLength(3);
     fireEvent.click(within(strip).getByRole('button', {name:'预览 @图片1 角色图'}));
     fireEvent.click(screen.getByRole('button', {name:'定位节点'}));
     expect(onLocateReference).toHaveBeenCalledWith(image.id);

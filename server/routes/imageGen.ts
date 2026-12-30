@@ -30,6 +30,7 @@ import { ChannelService } from '../services/channelService.js';
 import { BalanceService } from '../services/balanceService.js';
 import { ContentService, materializeContentMetadataAssets } from '../services/contentService.js';
 import { prepareMediaSubmission } from '../../shared/mediaReferences.js';
+import { takeEditorPrompt } from '../../shared/editorPrompt.js';
 import { env } from '../config/env.js';
 import { db, sqlite } from '../db/index.js';
 import { contents, models } from '../db/schema.js';
@@ -418,7 +419,8 @@ router.get('/models', optionalAuthMiddleware, (req: AuthRequest, res: Response) 
 
 /** POST /api/image-gen/generate — 图片生成（支持多图 + 参考图） */
 router.post('/generate', authMiddleware, canvasRequestMiddleware, tierMiddleware('generate_image'), userModelMiddleware('gpt-image-2'), quotaMiddleware, async (req: TierRequest, res: Response) => {
-  if (await handleSpecificationGeneration(req, res, 'image')) return;
+  const editorPrompt = takeEditorPrompt(req.body);
+  if (await handleSpecificationGeneration(req, res, 'image', undefined, undefined, editorPrompt)) return;
   if (typeof req.body?.model === 'string') req.body.model = canonicalZonghengModelId(req.body.model);
   const {
     prompt: rawPrompt,
@@ -521,6 +523,7 @@ router.post('/generate', authMiddleware, canvasRequestMiddleware, tierMiddleware
   }
 
   const persistedMetadata: Record<string, any> = {
+    ...(editorPrompt && {editorPrompt}),
     // Keep the original inputs in submission order for history. Only the
     // history copy is materialized; the channel still receives original bytes.
     ...materializeContentMetadataAssets({ reference_images }, { ownerId: req.userId }).metadata,

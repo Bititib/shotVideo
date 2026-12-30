@@ -60,6 +60,8 @@ export interface R2BucketPublic {
   isActive: boolean;
   configured: boolean;
   priority: number;
+  inCooldown: boolean;
+  cooldownUntil: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -182,18 +184,30 @@ export function noteEdgeStorageFailure(id:number) {
   }
 }
 
+export function clearBucketCooldown(bucketId: number) {
+  if (bucketId > 0) bucketCooldownUntil.delete(bucketId);
+}
+
+export function isR2AutoFailoverEnabled(): boolean {
+  return getGlobalSettings().autoFailover;
+}
+
 export function clearR2BucketCooldowns() {
   bucketCooldownUntil.clear();
 }
 
-function isBucketInCooldown(bucketId: number, now = Date.now()): boolean {
+function getBucketCooldownUntil(bucketId: number, now = Date.now()): number | null {
   const until = bucketCooldownUntil.get(bucketId);
-  if (!until) return false;
+  if (!until) return null;
   if (now >= until) {
     bucketCooldownUntil.delete(bucketId);
-    return false;
+    return null;
   }
-  return true;
+  return until;
+}
+
+function isBucketInCooldown(bucketId: number, now = Date.now()): boolean {
+  return getBucketCooldownUntil(bucketId, now) !== null;
 }
 
 export function ensureR2StorageTable(db: Database.Database = sqlite) {
@@ -521,6 +535,7 @@ function toBucketPublic(record: R2BucketRecord): R2BucketPublic {
   const quotaBytes = Math.round(record.quotaGb * GB);
   const remainingBytes = Math.max(0, quotaBytes - record.usedBytes);
   const usagePercent = quotaBytes > 0 ? Math.min(100, Math.round((record.usedBytes / quotaBytes) * 1000) / 10) : 0;
+  const cooldownMs = getBucketCooldownUntil(record.id);
   return {
     id: record.id,
     name: record.name,
@@ -541,6 +556,8 @@ function toBucketPublic(record: R2BucketRecord): R2BucketPublic {
     isActive: record.isActive,
     configured: isR2BucketConfigured(record),
     priority: record.priority,
+    inCooldown: cooldownMs !== null,
+    cooldownUntil: cooldownMs !== null ? new Date(cooldownMs).toISOString() : null,
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
   };
@@ -851,7 +868,7 @@ export function createR2Bucket(input: UpsertR2BucketInput): R2BucketPublic {
     keyPrefix: normalizeKeyPrefix(input.keyPrefix || ''),
     quotaGb: Number(input.quotaGb) > 0 ? Number(input.quotaGb) : 10,
     isActive: input.isActive !== undefined ? Boolean(input.isActive) : true,
-    priority: Number.isFinite(Number(input.priority)) ? Number(input.priority) : listR2Buckets().length,
+    priority: Number.isFinite(Number(input.priority)) ? Math.max(0, Math.round(Number(input.priority))) : listR2Buckets().length,
   };
   const err = validateR2ConfigInput(candidate);
   if (err) throw Object.assign(new Error(err), { status: 400 });
@@ -910,7 +927,9 @@ export function updateR2Bucket(id: number, input: UpsertR2BucketInput): R2Bucket
     keyPrefix: input.keyPrefix !== undefined ? normalizeKeyPrefix(input.keyPrefix) : existing.keyPrefix,
     quotaGb: input.quotaGb !== undefined && Number(input.quotaGb) > 0 ? Number(input.quotaGb) : existing.quotaGb,
     isActive: input.isActive !== undefined ? Boolean(input.isActive) : existing.isActive,
-    priority: input.priority !== undefined && Number.isFinite(Number(input.priority)) ? Number(input.priority) : existing.priority,
+    priority: input.priority !== undefined && Number.isFinite(Number(input.priority))
+      ? Math.max(0, Math.round(Number(input.priority)))
+      : existing.priority,
   };
 
   if ((existing.isActive && !next.isActive) || existing.accountId!==next.accountId || existing.bucket!==next.bucket ||
@@ -944,6 +963,42 @@ export function updateR2Bucket(id: number, input: UpsertR2BucketInput): R2Bucket
   const updated = listR2Buckets().find((b) => b.id === id);
   if (!updated) throw new Error('更新 R2 桶失败');
   return toBucketPublic(updated);
+}
+
+export function reorderR2Buckets(orderedIds: number[]): R2StoragePublicConfig {
+  ensureR2StorageTable(sqlite);
+  const existing = listR2Buckets();
+  const byId = new Map(existing.map((b) => [b.id, b]));
+  const finalOrder: number[] = [];
+  const seen = new Set<number>();
+
+  for (const rawId of orderedIds) {
+    const id = Number(rawId);
+    if (!Number.isInteger(id) || seen.has(id) || !byId.has(id)) continue;
+    seen.add(id);
+    finalOrder.push(id);
+  }
+  if (finalOrder.length === 0) {
+    throw Object.assign(new Error('请提供有效的 R2 存储桶排序列表'), { status: 400 });
+  }
+  for (const bucket of existing) {
+    if (!seen.has(bucket.id)) {
+      seen.add(bucket.id);
+      finalOrder.push(bucket.id);
+    }
+  }
+
+  const updateStmt = sqlite.prepare(
+    `UPDATE r2_storage_buckets SET priority = ?, updated_at = datetime('now') WHERE id = ?`,
+  );
+  sqlite.transaction(() => {
+    finalOrder.forEach((id, index) => {
+      updateStmt.run(index, id);
+    });
+  })();
+
+  invalidateR2ConfigCache();
+  return getR2PublicConfig();
 }
 
 export function deleteR2Bucket(id: number): void {
@@ -1907,21 +1962,21 @@ export async function runR2BackfillSync(options: {
       try {
         if (!options.configOverride && confirmedReplica(file.relPath) && !mappedBucket(file.relPath))
           throw Error('原桶不可用，保留原索引与本地文件');
-        const targetBucket = options.configOverride ? null : mappedBucket(file.relPath) ?? selectWritableR2Bucket(file.size);
-        const cfgForCheck: R2StorageConfig | undefined = options.configOverride
-          ?? (targetBucket
-            ? {
-                enabled: true,
-                accountId: targetBucket.accountId,
-                accessKeyId: targetBucket.accessKeyId,
-                secretAccessKey: targetBucket.secretAccessKey,
-                bucket: targetBucket.bucket,
-                publicBaseUrl: targetBucket.publicBaseUrl,
-                keyPrefix: targetBucket.keyPrefix,
-                storeReferences: true,
-                storeUploads: true,
-              }
-            : undefined);
+        const existingMappedBucket = options.configOverride ? null : mappedBucket(file.relPath) ?? null;
+        let targetBucket = existingMappedBucket ?? (options.configOverride ? null : selectWritableR2Bucket(file.size));
+        const toBucketCfg = (b: R2BucketRecord): R2StorageConfig => ({
+          enabled: true,
+          accountId: b.accountId,
+          accessKeyId: b.accessKeyId,
+          secretAccessKey: b.secretAccessKey,
+          bucket: b.bucket,
+          publicBaseUrl: b.publicBaseUrl,
+          keyPrefix: b.keyPrefix,
+          storeReferences: true,
+          storeUploads: true,
+        });
+        let cfgForCheck: R2StorageConfig | undefined = options.configOverride
+          ?? (targetBucket ? toBucketCfg(targetBucket) : undefined);
 
         if (!cfgForCheck) throw new Error('没有可用存储桶');
         let publicUrl = buildR2PublicUrl(cfgForCheck.publicBaseUrl, buildR2ObjectKey(file.relPath, cfgForCheck.keyPrefix));
@@ -1934,9 +1989,19 @@ export async function runR2BackfillSync(options: {
             createOnly: true,
             deferIndex: deleteLocalAfterUpload && eligibleReplica(file.relPath) && file.mtimeMs <= cutoffMs,
             configOverride: options.configOverride,
-            bucketId: targetBucket?.id,
+            // Only pin bucketId when repairing an already-mapped historical object;
+            // new uploads should allow automatic multi-bucket failover.
+            bucketId: existingMappedBucket?.id,
             timeoutMs: 120_000,
           });
+          if (!options.configOverride && !existingMappedBucket) {
+            const actualBucket = historyBuckets().find((b) =>
+              buildR2PublicUrl(b.publicBaseUrl, buildR2ObjectKey(file.relPath, b.keyPrefix)) === publicUrl);
+            if (actualBucket) {
+              targetBucket = actualBucket;
+              cfgForCheck = toBucketCfg(actualBucket);
+            }
+          }
           backfillJob.uploaded += 1;
           backfillJob.bytesUploaded += buf.length;
         }

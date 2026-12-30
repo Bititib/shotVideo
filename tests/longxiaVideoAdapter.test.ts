@@ -27,7 +27,7 @@ describe('LongXia video contract', () => {
   });
   it('converts UI references, preserving image 1 versus image 10 and per-category numbering', () => {
     const result = buildLongxiaVideoPayload({ ...input,
-      prompt: '让[ref_9.jpg]和[ref_0.jpg]跟随[ref_audio_1]',
+      prompt: '让@[ref_9.jpg]和@[ref_0.jpg]跟随@[ref_audio_1]',
       imageUrls: Array(10).fill('https://example.com/image.jpg'),
       audioUrls: ['data:audio/mpeg;base64,SUQz'],
     });

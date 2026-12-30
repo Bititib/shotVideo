@@ -49,10 +49,11 @@ it.each(ZHIYING_VIDEO_MODELS)('submits the selected model %s at its default form
   fireEvent.click(button('16:9'));
   if (id === line2) expect(screen.queryByRole('button', { name: '4:3' })).toBeNull();
   fireEvent.click(button('21:9'));
-  fireEvent.change(screen.getByRole('textbox'), { target: { value: '街头的行人' } });
+  const prompt = '【参考视频2】参考图片2 [ref_video_2] 街头的行人，图片1，音频 2';
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: prompt } });
   fireEvent.click(button('生成'));
   await waitFor(() => expect(api.generate).toHaveBeenCalledWith(expect.objectContaining({
-    model: id, video_length: 30, resolution: '720p', aspect_ratio: '21:9',
+    model: id, prompt, video_length: 30, resolution: '720p', aspect_ratio: '21:9',
   }), expect.any(Function)));
 });
 

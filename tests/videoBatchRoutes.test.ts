@@ -79,6 +79,21 @@ describe('batch HTTP endpoints', () => {
     const result = await request('/quote', { ...input, creatives: [{ ...input.creatives[0], prompt: '   ' }] });
     expect(result.status).toBe(400); expect(result.body.error).toContain('请输入视频描述'); expect(fetch).not.toHaveBeenCalled(); expect(balance()).toBe(100);
   });
+  it('stores the original wording and dispatches matching media slots through the batch worker', async () => {
+    const editorPrompt = {prompt:'  @张三 @视频1 ＠音频1 ',namedReferences:[{start:2,text:'@张三',labels:['图片1']}]};
+    const creative = {prompt:'@Image1 @Video1 @Audio1', editorPrompt, count:1,
+      reference_images:['https://example.test/a.jpg'],reference_videos:['https://example.test/b.mp4'],audio_urls:['https://example.test/c.mp3']};
+    const requestBody = {...input,creatives:[creative]};
+    expect((await request('/quote',requestBody)).status).toBe(200);
+    expect(JSON.parse(vi.mocked(fetch).mock.calls[0][1]!.body as string).prompt).toBe(creative.prompt);
+    const {status,body} = await request('',requestBody);
+    expect(status).toBe(200);
+    sqlite.prepare('UPDATE video_batch_items SET next_run=0 WHERE batch_id=?').run(body.id);
+    const item = batchStore.claim(body.items[0].id);
+    expect(batchStore.context(item.id,item.attempts,1).body).toMatchObject({prompt:creative.prompt,editorPrompt});
+    const stale = {...creative, prompt:'另一个提示词'};
+    expect(validateBatchInput({...input,creatives:[stale]}).creatives[0]).not.toHaveProperty('editorPrompt');
+  });
   it('quotes and stores a 20000-character creative without truncation', async () => {
     const prompt = '字'.repeat(20000) + '保留结尾';
     const longInput = {...input, creatives:[{...input.creatives[0], prompt}]};

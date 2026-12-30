@@ -41,7 +41,7 @@ describe('HM Studio adapter', () => {
     expect(form.get('prompt')).toBe('参考图片10 参考音频0 参考音频12 普通音频说明 @Audio1');
   });
   it('maps the nova public ID and preserves all reference URLs and prompt markers', () => {
-    const form = buildHmStudioVideoForm({ model: 'sd2.5-933', prompt: '[ref_9] [ref_video_3] [ref_audio_3]',
+    const form = buildHmStudioVideoForm({ model: 'sd2.5-933', prompt: '@[ref_9] @[ref_video_3] @[ref_audio_3]',
       duration: 30, ratio: '9:16', resolution: '720p', upstreamChannel: 'lumen',
       imageSources: Array(9).fill('https://example.test/image.jpg'),
       videoSources: Array(3).fill('https://example.test/video.mp4'), audioSources: Array(3).fill('https://example.test/audio.mp3') });
@@ -52,7 +52,7 @@ describe('HM Studio adapter', () => {
     const materials = JSON.parse(String(form.get('materials')));
     expect(materials).toHaveLength(15);
     expect(materials.at(-1)).toEqual({ type: 'audio', name: 'Audio3', url: 'https://example.test/audio.mp3' });
-    const single = buildHmStudioVideoForm({ model: '30-10-10', prompt: '[ref_1]', duration: 4, ratio: '16:9', resolution: '720p',
+    const single = buildHmStudioVideoForm({ model: '30-10-10', prompt: '@[ref_1]', duration: 4, ratio: '16:9', resolution: '720p',
       imageSources: ['https://example.test/image.jpg'] });
     expect(single.get('function_mode')).toBe('omni_reference');
     expect(single.get('prompt')).toBe('@Image1');
@@ -68,7 +68,7 @@ describe('HM Studio adapter', () => {
   });
   it.each(['SD2.0FAST803', 'SD2.0FAST813', 'SD2.0MINI503'])('sends the exact new upstream model and mixed audio references for %s', model => {
     const resolution = model.includes('MINI') ? '720p' : '2k';
-    const form = buildHmStudioVideoForm({ model, prompt: '[ref_1] [ref_audio_1]', duration: 15,
+    const form = buildHmStudioVideoForm({ model, prompt: '@[ref_1] @[ref_audio_1]', duration: 15,
       ratio: '9:16', resolution, imageSources: ['https://example.test/image.jpg'],
       audioSources: ['https://example.test/audio.mp3'],
       videoSources: model === 'SD2.0FAST813' ? ['https://example.test/video.mp4'] : [] });
@@ -234,7 +234,7 @@ describe('HM Studio adapter', () => {
   it('maps multimodal SD2 references to omni materials', () => {
     const form = buildHmStudioVideoForm({
       model: 'HM-Video-SD2.0',
-      prompt: '[ref_1] 听着 [ref_audio_1] 走过街道',
+      prompt: '@[ref_1] 听着 @[ref_audio_1] 走过街道',
       duration: 10,
       ratio: '9:16',
       resolution: '720p',
@@ -270,7 +270,7 @@ describe('HM Studio adapter', () => {
   it('uses omni reference fields for the 301010 mixed-material model', () => {
     const form = buildHmStudioVideoForm({
       model: 'MINIMAX-H3-2.5采样-301010',
-      prompt: '[ref_1] watches [ref_video_1] while [ref_audio_1] plays',
+      prompt: '@[ref_1] watches @[ref_video_1] while @[ref_audio_1] plays',
       duration: 30,
       ratio: '16:9',
       resolution: '720p',
@@ -333,7 +333,7 @@ describe('HM Studio adapter', () => {
 });
 
 it.each(['MiniMax-H3','MINIMAXH3 9-3-3'])('pins new H3 %s to nova and supports single-image omni and dedicated frames',model=>{
-  const base={model,prompt:'[ref_1]',duration:15,ratio:'16:9',resolution:'2k',upstreamChannel:'default'};
+  const base={model,prompt:'@[ref_1]',duration:15,ratio:'16:9',resolution:'2k',upstreamChannel:'default'};
   const single=buildHmStudioVideoPayload({...base,imageSources:['https://assets.test/i.jpg']});
   expect(single).toMatchObject({model:'MINIMAXH3 9-3-3',channel:'nova',function_mode:'omni_reference',prompt:'@Image1',video_resolution:'2k'});
   expect(single.materials).toEqual([{type:'image',name:'Image1',url:'https://assets.test/i.jpg'}]);
@@ -355,7 +355,7 @@ describe('default HM 2.0 calibrated protocol', () => {
     ['seedance_v2.0-933','MINIMAX-H3-2.0采样-933',9],
   ] as const)('pins %s to default and preserves mixed material references', (id, upstream, count) => {
     for (const model of [id,upstream]) for (const upstreamChannel of [undefined,'nova','lumen','default']) {
-      const payload=buildHmStudioVideoPayload({model,upstreamChannel,prompt:'[ref_1] [ref_video_3] [ref_audio_3]',duration:10,resolution:'720p',ratio:'16:9',
+      const payload=buildHmStudioVideoPayload({model,upstreamChannel,prompt:'@[ref_1] @[ref_video_3] @[ref_audio_3]',duration:10,resolution:'720p',ratio:'16:9',
         imageSources:Array(count).fill('https://assets.test/i.jpg'),videoSources:Array(3).fill('https://assets.test/v.mp4'),audioSources:Array(3).fill('https://assets.test/a.mp3')});
       expect(payload).toMatchObject({model:upstream,channel:'default',function_mode:'omni_reference',prompt:'@Image1 @Video3 @Audio3',duration:10});
       expect(payload.materials).toHaveLength(count+6);

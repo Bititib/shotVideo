@@ -3,6 +3,7 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import ImageGenPage from '../client/src/pages/analysis/ImageGenPage';
+import { clearPhoneDrafts } from '../client/src/hooks/usePhoneDraft';
 import { fetchImageModels, generatedImageReference, generateImage, getCachedImageModels } from '../client/src/api/imageGen';
 import { contentApi } from '../client/src/api/content';
 import { MJ_MODEL_ID, mjLimits } from '../shared/mj';
@@ -12,7 +13,7 @@ vi.mock('../client/src/api/imageGen', async original => ({
   ...await original<any>(), fetchImageModels: vi.fn(), getCachedImageModels: vi.fn(),
   generatedImageReference: vi.fn(), generateImage: vi.fn(() => new AbortController()),
 }));
-vi.mock('../client/src/api/content', () => ({ contentApi: { getMyContents: vi.fn() } }));
+vi.mock('../client/src/api/content', () => ({ contentApi: { getMyContents: vi.fn(), getById: vi.fn() } }));
 vi.mock('../client/src/hooks/useAuthGuard', () => ({ useAuthGuard: () => () => true }));
 vi.mock('../client/src/utils/imageNormalization', async original => ({ ...await original<typeof import('../client/src/utils/imageNormalization')>(),
   MOBILE_IMAGE_ACCEPT: 'image/*', isSupportedImageFile: (file: File) => file.type.startsWith('image/'),
@@ -42,6 +43,111 @@ function history() {
 }
 
 describe('图片生成与继续改图', () => {
+  it.each([false, true])('inserts clicked originals at the caret or selection without changing submission order (phone=%s)', async phone => {
+    vi.stubGlobal('matchMedia', () => ({ matches: phone, addEventListener() {}, removeEventListener() {} }));
+    try {
+      const sources = ['data:image/png;base64,YQ==', 'data:image/png;base64,Yg=='];
+      render(<ImageGenPage initialPrompt="人物，背景待替换。" initialImages={sources} />);
+      const input = screen.getByRole('textbox', {name:'修改要求'}) as HTMLTextAreaElement;
+      input.focus();
+      input.setSelectionRange(2,2);
+      const second = screen.getByRole('button', {name:'插入 @图片2'});
+      fireEvent.mouseDown(second);
+      fireEvent.click(screen.getByRole('img', {name:'参考图 2'}));
+      await waitFor(() => expect(input.value).toMatch(/^人物\s*@图片2\s*，背景待替换。$/));
+      expect(document.activeElement).toBe(input);
+      expect(input.selectionStart).toBe(input.value.indexOf('，'));
+      const from = input.value.indexOf('待替换');
+      input.setSelectionRange(from,from+3);
+      fireEvent.click(screen.getByRole('button',{name:'插入 @图片1'}));
+      await waitFor(() => expect(input.value).toMatch(/^人物\s*@图片2\s*，背景\s*@图片1\s*。$/));
+      expect(document.activeElement).toBe(input);
+      expect(input.selectionStart).toBe(input.value.indexOf('。'));
+      expect(input.selectionEnd).toBe(input.selectionStart);
+      expect(generateImage).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button',{name:'开始改图'}));
+      await waitFor(() => expect(generateImage).toHaveBeenCalledTimes(1));
+      expect(vi.mocked(generateImage).mock.calls[0][0]).toMatchObject({
+        prompt:'人物@Image2 ，背景@Image1 。', editorPrompt:{prompt:'人物@图片2 ，背景@图片1 。'}, reference_images:sources,
+      });
+      expect(input.value).toBe('人物@图片2 ，背景@图片1 。');
+    } finally {
+      vi.unstubAllGlobals();
+      clearPhoneDrafts();
+    }
+  });
+
+  it('keeps the remove action separate and inserts the updated number after removing an earlier upload', async () => {
+    render(<ImageGenPage />);
+    await upload(3);
+    const input = screen.getByRole('textbox', {name:'修改要求'}) as HTMLTextAreaElement;
+    const sources = [2,3].map(n => screen.getByRole('img',{name:'参考图 ' + n}).getAttribute('src'));
+    fireEvent.click(screen.getByRole('button',{name:'插入 @图片3'}));
+    expect(input.value.trim()).toBe('@图片3');
+    fireEvent.click(screen.getByRole('button',{name:'移除参考图 1'}));
+    expect(input.value.trim()).toBe('@图片2');
+    expect(screen.queryByRole('button',{name:'插入 @图片3'})).toBeNull();
+    input.setSelectionRange(0,0);
+    fireEvent.click(screen.getByRole('button',{name:'插入 @图片1'}));
+    expect(input.value.trim()).toBe('@图片1 @图片2');
+    fireEvent.click(screen.getByRole('button',{name:'开始改图'}));
+    await waitFor(() => expect(generateImage).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(generateImage).mock.calls[0][0]).toMatchObject({
+      prompt:'@Image1 @Image2', editorPrompt:{prompt:input.value}, reference_images:sources,
+    });
+  });
+
+  it('keeps pasted spelling and spacing in the editor and the native selection when submitting a copy', async () => {
+    const sources = ['data:image/png;base64,YQ==', 'data:image/png;base64,Yg=='];
+    render(<ImageGenPage initialImages={sources} />);
+    const input = screen.getByRole('textbox', {name:'修改要求'}) as HTMLTextAreaElement;
+    const raw = '  图片2（＠图片2）  @image1\n@图2 与 @Image1  ';
+    fireEvent.input(input, {inputType:'insertFromPaste', target:{value:raw}});
+    input.select();
+    expect(fireEvent.copy(input)).toBe(true);
+    expect(input.value.slice(input.selectionStart, input.selectionEnd)).toBe(raw);
+    fireEvent.click(screen.getByRole('button',{name:'开始改图'}));
+    await waitFor(() => expect(generateImage).toHaveBeenCalledOnce());
+    expect(vi.mocked(generateImage).mock.calls[0][0]).toMatchObject({
+      prompt:'图片2（@Image2）  @Image1\n@Image2 与 @Image1', editorPrompt:{prompt:raw}, reference_images:sources,
+    });
+    expect(input.value).toBe(raw);
+  });
+
+  it('restores the original failed draft and its named slot, then tracks it across a new insertion', async () => {
+    const sources = ['data:image/png;base64,YQ==', 'data:image/png;base64,Yg=='];
+    const original = '前景 ＠人物.png，背景 @图片1。';
+    const editorPrompt = {prompt: original, namedReferences:[{start:3, text:'＠人物.png', labels:['图片2']}]};
+    const failed = {id:11979, modelId:'gpt-image-2', status:'failed', inputText:'前景 @Image2，背景 @Image1。',
+      createdAt:'2026-10-15', metadata:JSON.stringify({editorPrompt,reference_images:sources})};
+    vi.mocked(contentApi.getMyContents).mockResolvedValue({items:[failed], total:1});
+    vi.mocked(contentApi.getById).mockResolvedValue(failed);
+    render(<ImageGenPage />);
+    fireEvent.click((await screen.findAllByRole('button',{name:'重新生成'}))[0]);
+    const input = await screen.findByRole('textbox',{name:'修改要求'}) as HTMLTextAreaElement;
+    expect(input.value).toBe(original);
+    expect(generateImage).not.toHaveBeenCalled();
+    input.setSelectionRange(0,0);
+    fireEvent.click(screen.getByRole('button',{name:'插入 @图片1'}));
+    expect(input.value).toBe('@图片1 ' + original);
+    fireEvent.click(screen.getByRole('button',{name:'开始改图'}));
+    await waitFor(() => expect(generateImage).toHaveBeenCalledOnce());
+    expect(vi.mocked(generateImage).mock.calls[0][0]).toMatchObject({
+      prompt:'@Image1 前景 @Image2，背景 @Image1。', editorPrompt:{prompt:input.value}, reference_images:sources,
+    });
+  });
+
+  it('completes just the partial image marker and leaves the prior reference untouched', () => {
+    render(<ImageGenPage initialPrompt="@图片1，接着＠图 转身。" initialImages={['data:image/png;base64,YQ==','data:image/png;base64,Yg==']} />);
+    const input = screen.getByRole('textbox', {name:'修改要求'}) as HTMLTextAreaElement;
+    const caret = input.value.indexOf(' 转身');
+    input.setSelectionRange(caret,caret);
+    fireEvent.click(screen.getByRole('button',{name:'插入 @图片2'}));
+    expect(input.value).toBe('@图片1，接着＠图片2 转身。');
+    expect(input.selectionStart).toBe(input.value.indexOf('转身'));
+    expect(generateImage).not.toHaveBeenCalled();
+  });
+
   it('suppresses accidental double-clicks and key repeat but permits a different image batch', async () => {
     render(<ImageGenPage />);
     const prompt = screen.getByRole('textbox');
