@@ -3,9 +3,10 @@ import { ChevronLeft, ChevronRight, Repeat1, Info, Download, FileArchive, Loader
 import { MOBILE_IMAGE_ACCEPT, normalizeImageFile } from '../utils/imageNormalization';
 import './automatic.css';
 
-type Model = { id:string; name:string; real?:boolean; rate?:number; billingType?:string };
+type Model = { id:string; name:string; real?:boolean; rate?:number; billingType?:string; previewProjectId?:string; previewSourceId?:string };
 type Reference = {tag:string;description:string;dataUrl:string};
-type Director = {brief:string;bindings:string;images:Reference[]};
+type Director = {brief:string;bindings:string;images:Reference[];
+  replacements?:Array<{kind:'person'|'product';from:string;to:string;tag:string}>};
 const emptyDirector:Director={brief:'',bindings:'',images:[]};
 const maxImages=8;
 function cost(model?:Model) {
@@ -47,7 +48,8 @@ function referenceProblem(images:Reference[]) {
   return '';
 }
 
-function DirectorInputs({value,onChange,loading,onLoading,disabled}:{
+function DirectorInputs({value,onChange,loading,onLoading,disabled,hideBrief=false,imageLimit=maxImages}:{
+  hideBrief?:boolean;imageLimit?:number;
   value:Director;onChange:(v:Director)=>void;loading:boolean;onLoading:(v:boolean)=>void;disabled:boolean;
 }) {
   const fileInput=useRef<HTMLInputElement>(null);
@@ -57,7 +59,7 @@ function DirectorInputs({value,onChange,loading,onLoading,disabled}:{
   const update=(i:number,patch:Partial<Reference>)=>onChange({...value,images:images.map((item,n)=>n===i?{...item,...patch}:item)});
   async function add(files:File[]) {
     if(!files.length || disabled || loading)return;
-    if(files.length+images.length>maxImages){setError('最多添加 8 张参考图，还可以选择 '+(maxImages-images.length)+' 张');return;}
+    if(files.length+images.length>imageLimit){setError('最多添加 8 张参考图，还可以选择 '+(imageLimit-images.length)+' 张');return;}
     setError('');onLoading(true);
     try {
       const next=[...images];
@@ -72,16 +74,16 @@ function DirectorInputs({value,onChange,loading,onLoading,disabled}:{
   }
   return <fieldset className="ad-direction vc-brief" disabled={disabled || loading}>
     <div className="vc-brief-main">
-      <label><span>改编要求 <small>选填</small></span>
+      {!hideBrief&&<label><span>改编要求 <small>选填</small></span>
         <textarea aria-label="改编要求" rows={2} maxLength={12000} value={value.brief}
           onChange={e=>onChange({...value,brief:e.target.value})} placeholder="例如，保留原声对白，把场景换成咖啡馆，主角始终穿红外套。"/>
-      </label>
+      </label>}
       <input ref={fileInput} type="file" aria-label="选择参考图" accept={MOBILE_IMAGE_ACCEPT} hidden multiple
         onChange={e=>{void add(Array.from(e.target.files||[]));e.target.value='';}}/>
-      <button className="vc-add-image" aria-label="添加参考图" type="button" disabled={images.length>=maxImages}
+      <button className="vc-add-image" aria-label="添加参考图" type="button" disabled={images.length>=imageLimit}
         onClick={()=>fileInput.current?.click()}>
         <span>{loading?<Loader2 size={19} className="spin"/>:<ImagePlus size={19}/>}添加参考图</span>
-        <small role="status">{loading?'正在处理图片…':images.length?images.length+' / '+maxImages+' 张':'人物、场景或产品 · 最多 8 张'}</small>
+        <small role="status">{loading?'正在处理图片…':images.length?images.length+' / '+imageLimit+' 张':'人物、场景或产品 · 最多 '+imageLimit+' 张'}</small>
       </button>
     </div>
     {!!images.length && <div className="vc-reference-list">
@@ -146,7 +148,7 @@ function AuditSwitch({enabled,disabled,onChange}:{enabled:boolean;disabled:boole
   </div>;
 }
 
-export { DirectorInputs, AuditSwitch, emptyDirector, referenceProblem, directorFields, cost };
+export { DirectorInputs, AuditSwitch, emptyDirector, referenceProblem, referenceJpeg, directorFields, cost };
 export type { Model, Director };
 
 type Line = {id:string;start:number;end:number;text:string;original:string;kind:string;speaker:string;source:string;review:boolean;shotIds:string[];approved?:boolean};

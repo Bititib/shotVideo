@@ -26,6 +26,7 @@ const d=(version=1)=>({
 });
 const endpoint='/projects/sample/delivery';
 const button=(name:string)=>screen.getByRole('button',{name}) as HTMLButtonElement;
+const settings=()=>screen.getByRole('button',{name:/高级设置/});
 const init=(api:ReturnType<typeof vi.fn>)=>render(<AutoDelivery id="sample" api={api as any} models={models}/>);
 const adapt=(launch:(input:Launch)=>void)=>render(<CreationDesk
   source={{id:'sample',title:'movie.mp4',source:'/demo/projects/sample/source'}} models={models}
@@ -62,6 +63,8 @@ describe('导演稿输入和交付',()=>{
   it('未填改编材料也能启用自动审校，切回本机仅拉片不携带付费设置',()=>{
     const submit=vi.fn();
     adapt(submit);
+    expect(screen.queryByRole('combobox',{name:'导演稿模式'})).toBeNull();
+    fireEvent.click(settings());
     expect((screen.getByLabelText('导演稿模式') as HTMLSelectElement).value).toBe('quality');
     fireEvent.change(screen.getByLabelText('导演稿模式'),{target:{value:'standard'}});
     const toggle=screen.getByRole('switch',{name:'生成后自动审校'}) as HTMLInputElement;
@@ -275,6 +278,8 @@ describe('导演稿输入和交付',()=>{
   it('只填文字标签也能改编，重新收起说明不会清空已填内容',()=>{
     const submit=vi.fn();
     adapt(submit);
+    expect(screen.queryByRole('button',{name:'添加参考图'})).toBeNull();
+    fireEvent.click(settings());
     const toggle=screen.getByText('手动补充素材标签');
     expect(toggle.closest('details')?.open).toBe(false);
     expect(button('添加参考图')).toBeTruthy();
@@ -290,10 +295,57 @@ describe('导演稿输入和交付',()=>{
     });
   });
 
+  it('复刻和改编共用替换图，自动绑定目标标签，不提交额外的改编说明和通用参考图',async()=>{
+    const personImage='data:image/jpeg;base64,/9j/AAAA',genericImage='data:image/jpeg;base64,/9j/BBBB';
+    vi.mocked(normalizeImageFile).mockResolvedValueOnce({dataUrl:personImage} as any)
+      .mockResolvedValueOnce({dataUrl:genericImage} as any);
+    const submit=vi.fn();
+    adapt(submit);
+    fireEvent.change(screen.getByLabelText('改编要求'),{target:{value:'改成阴天'}});
+    fireEvent.click(button('替换人物'));
+    fireEvent.change(screen.getByLabelText('原人物 1'),{target:{value:'女主角'}});
+    expect(button('开始改编精修').disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('人物 1 参考图'),{target:{files:[image]}});
+    expect((await screen.findByRole('img',{name:'人物 1 参考图'})).getAttribute('src')).toBe(personImage);
+    fireEvent.click(settings());
+    fireEvent.change(screen.getByLabelText('选择参考图'),{target:{files:[image]}});
+    fireEvent.change(await screen.findByLabelText('参考图 1 用途'),{target:{value:'阴天街景'}});
+    fireEvent.click(settings());
+    expect(submit).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('radio',{name:'全自动复刻'}));
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(button('开始全自动复刻'));
+    expect(submit).toHaveBeenCalledTimes(1);
+    const result=JSON.parse(submit.mock.calls[0][0].director);
+    expect(result.replacements).toMatchObject([{kind:'person',from:'女主角',tag:'@人物1'}]);
+    expect(result.images).toHaveLength(1);
+    expect(result.images[0]).toMatchObject({tag:'@人物1',dataUrl:personImage});
+    expect(result.brief).toContain('女主角');
+    expect(result.brief).not.toContain('改成阴天');
+    expect(JSON.stringify(result)).not.toContain(genericImage);
+  });
+
+  it('替换图与高级参考图共用八张上限，超额不压缩也不自动发起请求',async()=>{
+    const normalize=vi.mocked(normalizeImageFile);
+    normalize.mockClear();
+    normalize.mockResolvedValue({dataUrl:'data:image/jpeg;base64,/9j/AAAA'} as any);
+    const submit=vi.fn();
+    adapt(submit);
+    fireEvent.click(button('替换商品'));
+    fireEvent.change(screen.getByLabelText('商品 1 参考图'),{target:{files:[image]}});
+    await screen.findByRole('img',{name:'商品 1 参考图'});
+    fireEvent.click(settings());
+    fireEvent.change(screen.getByLabelText('选择参考图'),{target:{files:Array(8).fill(image)}});
+    expect(screen.getByRole('alert').textContent).toContain('还可以选择 7 张');
+    expect(normalize).toHaveBeenCalledTimes(1);
+    expect(submit).not.toHaveBeenCalled();
+  });
+
   it('压缩多张参考图并校验标签，在确认前不上传，大字段分块',async()=>{
     vi.mocked(normalizeImageFile).mockResolvedValue({dataUrl} as any);
     const submit=vi.fn();
     adapt(submit);
+    fireEvent.click(settings());
     fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.click(screen.getByText('手动补充素材标签'));
     fireEvent.change(screen.getByLabelText('改编要求'),{target:{value:'同步脚步'}});

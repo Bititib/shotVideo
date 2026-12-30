@@ -1,4 +1,5 @@
 import { rejectedBeforePlanning } from './director-recovery.mjs';
+import { replacementSettings } from './replacements.mjs';
 import { directorRetryTarget } from './director-duration.mjs';
 import { buildSegmentPlan } from './segment-plan.mjs';
 import { modelSeconds, segmentProblem, segmentSeconds } from '../../shared/segmentGeneration.mjs';
@@ -30,7 +31,7 @@ export function directorSettings(value = {}) {
   if (bindings.includes('@视频')) invalid('参考图绑定不能引用视频标签');
   if (!Array.isArray(images) || images.length > 8) invalid('最多添加 8 张参考图');
   const tags = new Set();
-  return {
+  const settings = {
     brief: field(brief, 12000), bindings,
     ...(['compose','supplement','remaining','audit'].includes(value.strategy)?{strategy:value.strategy}:{}),
     ...(quality?{quality:true,integrityRevision:4,strategy:'compose',auditAfter:true,...(value.adaptDialogue?{adaptDialogue:true}:{})}:
@@ -56,6 +57,9 @@ export function directorSettings(value = {}) {
       return { tag, description, dataUrl };
     }),
   };
+  const replacements = replacementSettings(value.replacements, tags, invalid);
+  if (replacements.length) settings.replacements = replacements;
+  return settings;
 }
 
 // Multipart form fields are capped at 1 MiB by multer. Numbered fields keep
@@ -365,6 +369,29 @@ export function createStore(root, { presentTask } = {}) {
     if (role && selected !== undefined && selected !== (role.referenceShotId || '') && roleUsedByFrames(state, roleId)) {
       throw error('该资产已用于首帧，无法更换参考镜头');
     }
+    const wanted = new Set(shotIds);
+    if (body.replaceRoleId !== undefined) {
+      const sourceId = body.replaceRoleId;
+      if (!role?.replacementPending || !role.replacement || !['person','product'].includes(kind) ||
+          kind !== (role.kind || 'person') || typeof sourceId !== 'string' || !sourceId || sourceId === roleId) {
+        throw error('请为待确认的替换资产选择原人物或商品', 422);
+      }
+      const original = editableRole(state, sourceId);
+      if (original.replacement || (original.kind || 'person') !== kind) throw error('只能选择同类型的原资产', 422);
+      const bound = state.plan.shots.filter(s => s.characters.includes(sourceId));
+      if (!bound.length || wanted.size !== shotIds.length || bound.length !== wanted.size || bound.some(s => !wanted.has(s.id))) {
+        throw error('原资产关联镜头已变化，请刷新后重新选择');
+      }
+      if (roleUsedByFrames(state, sourceId) || roleUsedByFrames(state, roleId) ||
+          state.plan.shots.some(s => (wanted.has(s.id) || s.characters.includes(roleId)) && shotLocked(state, s.id))) {
+        throw error('关联镜头已生成首帧或视频，无法替换资产');
+      }
+      role.aliases = [...new Set([...(role.aliases || []), original.name, ...(original.aliases || [])].filter(Boolean))];
+      // Keep the old asset and its versions. Only change production bindings.
+      for (const shot of bound) {
+        shot.characters = [...new Set(shot.characters.map(id => id === sourceId ? roleId : id))];
+      }
+    }
     if (!role) {
       if (state.plan.characters.length >= 120) throw error('单个项目最多支持 120 个资产', 422);
       const prefix = { person: 'role_', product: 'prod_', scene: 'scene_', prop: 'prop_' }[kind];
@@ -372,16 +399,23 @@ export function createStore(root, { presentTask } = {}) {
       state.plan.characters.push({ id: roleId, name, appearance, kind });
     } else if (name !== role.name || appearance !== role.appearance || kind !== (role.kind || 'person')) {
       if (roleUsedByFrames(state, roleId)) throw error('该资产已用于首帧，仅可修改其他镜头的绑定');
-      Object.assign(role, { name, appearance, kind, assetRevision: (role.assetRevision || 0) + 1 });
-      clearSelection(state.id, roleId);
+      Object.assign(role, { name, appearance, kind });
+      const current = state.assets.role[roleId];
+      if (!(body.replaceRoleId && current?.confirmed && current.input.uploaded)) {
+        role.assetRevision = (role.assetRevision || 0) + 1;
+        clearSelection(state.id, roleId);
+      }
     }
-    const wanted = new Set(shotIds);
     for (const shot of state.plan.shots) {
       if (shotLocked(state, shot.id)) continue;
       if (!wanted.has(shot.id)) shot.characters = shot.characters.filter(id => id !== roleId);
       else if (!shot.characters.includes(roleId)) shot.characters.push(roleId);
     }
     const item = role || state.plan.characters.find(r => r.id === roleId);
+    if (item.replacementPending && state.plan.shots.some(s => s.characters.includes(roleId))) {
+      delete item.replacementPending;
+      delete item.replacementReason;
+    }
     if (selected !== undefined) item.referenceShotId = selected;
     if (!item.referenceShotId || !state.plan.shots.some(s => s.id === item.referenceShotId && s.characters.includes(roleId))) {
       delete item.referenceShotId;
@@ -510,6 +544,7 @@ export function createStore(root, { presentTask } = {}) {
       if (requestedModel) {
         if (requestedModel === 'mock-local') {
           if (delivery.workflow==='adapt') throw error('改编精修需要支持音画分析的模型',422);
+          if (delivery.workflow==='replicate' && readDirector(body).replacements?.length) throw error('替换人物或商品需要支持音画分析的模型',422);
           if (automatic && body.director?.strategy==='audit') throw error('仅审校需要已有的交付稿，请从分段交付发起',422);
           return {
             ...delivery, mode: 'mock',
@@ -563,6 +598,10 @@ export function createStore(root, { presentTask } = {}) {
         aspectRatio: state.aspectRatio, audioMode, model: '本地 FFmpeg 合成' };
     }
     const current = state.assets[kind]?.[slot];
+    if (kind === 'video' || kind === 'frame') {
+      const pending = state.plan.characters?.find(role => role.replacementPending);
+      if (pending) throw error(pending.replacementReason,422);
+    }
     if (current && ['queued', 'running'].includes(current.status)) throw error('该素材的任务正在处理');
     if (slotInFlight(id, kind, slot).length) throw error('该素材还有候选正在生成，请等待完成后再抽卡');
     const style = styles.find(item => item.id === state.style);

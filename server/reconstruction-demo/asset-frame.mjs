@@ -42,9 +42,13 @@ export async function assetFrame(directory, shot) {
 
 export function matchingSources(plan, roleId) {
   const role = plan.characters?.find(c => c.id === roleId);
-  const bound = plan.shots.filter(s => s.characters?.includes(roleId));
+  let bound = plan.shots.filter(s => s.characters?.includes(roleId));
   const selected = bound.find(s => s.id === role?.referenceShotId);
   if (selected) return [selected];
+  // Do not reintroduce a replaced face or package through another role's
+  // suggested source frame (e.g. a diner scene showing the old product).
+  const changed = new Set(plan.characters?.filter(c => c.replacement).map(c => c.id));
+  if (changed.size) bound = bound.filter(s => !s.characters.some(id => changed.has(id)));
   const preferred = role?.referenceShotIds || [];
   const rank = id => preferred.includes(id) ? preferred.indexOf(id) : preferred.length;
   return bound.sort((a,b) => rank(a.id) - rank(b.id));

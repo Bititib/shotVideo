@@ -38,7 +38,7 @@ import './review.css';
 
 type AnalysisConfiguration = { selected: { mode: string; channelId?: number; model?: string }; notice?: string };
 type Asset = { outdated?: boolean; id: string; status: string; confirmed: boolean; file: string | null; error?: string; input: Record<string, any>; created?: string };
-type Role = { id: string; name: string; appearance: string; kind?: 'person' | 'product' | 'scene' | 'prop' };
+type Role = { id: string; name: string; appearance: string; kind?: 'person' | 'product' | 'scene' | 'prop'; replacementPending?:boolean; replacementReason?:string };
 type Shot = {
   id: string;
   start: number;
@@ -95,6 +95,10 @@ type ModelCatalog = {
   notice?: string;
 };
 type GenSettings = { model: string; count: number; resolution?: string };
+
+function defaultResolution(model:GenModel,ratio?:string){
+  return model.resolutions?.find(res=>supportedSeconds(model,ratio,res).length) ?? model.resolutions?.[0];
+}
 
 const FAILED = ['failed', 'needs_review', 'result_error'];
 
@@ -291,8 +295,8 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
     }).catch(e => setError(e.message));
     void api<ModelCatalog>('/generation-models').then(cat => {
       setModelCatalog(cat);
-      const first = cat.segments?.[0];
-      if (first) setSegmentSettings({model:first.id, count:1, resolution:first.resolutions?.[0]});
+      const first = cat.segments?.find(m=>m.real && supportedSeconds(m).length) ?? cat.segments?.[0];
+      if (first) setSegmentSettings({model:first.id, count:1, resolution:defaultResolution(first)});
       if (cat.text?.length) {
         setAnalysisModel(prev => {
           if (prev && cat.text!.some(m => m.id === prev)) return prev;
@@ -354,14 +358,23 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
       setSegmentSettings({model:fit.model,resolution:fit.resolution,count:1});
       return;
     }
-    if(!production)return;
+    if(!production){
+      // The upload can reveal a different aspect ratio after the catalog loads.
+      if(project?.source && !project.plan && !project.analysis) setSegmentSettings(prev=>{
+        const model=modelCatalog.segments?.find(m=>m.id===prev.model);
+        if(!model?.real || supportedSeconds(model,project.aspectRatio,prev.resolution).length)return prev;
+        const resolution=defaultResolution(model,project.aspectRatio);
+        return resolution===prev.resolution?prev:{...prev,resolution};
+      });
+      return;
+    }
     if(production.segment){
       setSegmentSettings({model:production.video,resolution:production.resolution,count:1});
       return;
     }
     if(production.image)setImageSettings({model:production.image,count:1});
     setVideoSettings({model:production.video,resolution:production.resolution,count:1});
-  },[id,project?.analysis?.id,modelCatalog,project?.plan?.segmentFit?.model]);
+  },[id,project?.id,project?.aspectRatio,project?.analysis?.id,modelCatalog,project?.plan?.segmentFit?.model]);
 
   useEffect(() => {
     if (!project?.plan) return;
@@ -695,6 +708,11 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
         throw Error(current.analysis?.error||'分析尚未完成，请先核实原任务。');
       }
       const script=current.plan;
+      const pending=script.characters.find(c=>c.replacementPending);
+      if(pending){
+        navigate(projectUrl(targetId,'characters'));
+        throw Error(pending.replacementReason||'请在资产制作中确认替换对象对应的分镜。');
+      }
       if(current.segments?.length){
         const next = await produceSegments(current, undefined, true);
         if(!next || !active())return;
@@ -1429,19 +1447,19 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   ];
 
   const reviewing = hasAuto && currentStepSlug==='script' && scriptViewMode==='delivery' && !manualDelivery;
-  const segmentControls = <>
+  const segmentPicker =
     <label>视频模型 <select aria-label="分段视频模型" className="reuse-select" value={segmentSettings.model}
       disabled={Boolean(autoStage||busy)} onChange={e=>{
         const model=segmentModels.find(m=>m.id===e.target.value);
-        if(model)setSegmentSettings({model:model.id, count:1, resolution:model.resolutions?.[0]});
+        if(model)setSegmentSettings({model:model.id, count:1, resolution:defaultResolution(model,project?.aspectRatio)});
       }}>
-      {segmentModels.map(m=><option key={m.id} value={m.id}>{m.name}{m.real?' · '+durationLabel(m,project?.aspectRatio)+' · 计费':''}</option>)}
-    </select></label>
-    {segmentModel?.real && <label>分辨率 <select aria-label="分段视频分辨率" className="reuse-select" value={segmentSettings.resolution}
+      {segmentModels.map(m=><option key={m.id} value={m.id}>{m.name}{m.real?' · '+durationLabel(m,project?.aspectRatio,m.id===segmentSettings.model?segmentSettings.resolution:defaultResolution(m,project?.aspectRatio))+(m.billingType==='preview-only'?'':' · 计费'):''}</option>)}
+    </select></label>;
+  const segmentResolution = segmentModel?.real && <label>分辨率 <select aria-label="分段视频分辨率" className="reuse-select" value={segmentSettings.resolution}
       disabled={Boolean(autoStage||busy)} onChange={e=>setSegmentSettings(prev=>({...prev,resolution:e.target.value}))}>
       {segmentModel.resolutions?.map(r=><option key={r} value={r}>{r}</option>)}
-    </select></label>}
-  </>;
+    </select></label>;
+  const segmentControls=<>{segmentPicker}{segmentResolution}</>;
   const modelSeconds = activePart && segmentSeconds(activePart,segmentModel,project?.aspectRatio,segmentSettings.resolution);
   const timingLabel = durationLabel(segmentModel,project?.aspectRatio,segmentSettings.resolution);
   const allowedTimes = supportedSeconds(segmentModel,project?.aspectRatio,segmentSettings.resolution);
@@ -1598,34 +1616,34 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
             <div hidden={importTab!=='video'}>
               <CreationDesk source={draft} models={modelCatalog?.text||[]} embedded={embedded}
                 busy={busy||autoStage?.text||''} error={error} stage={stageSource} launch={launchVideo}
-                initialMode={new URLSearchParams(location.search).get('mode')==='video'?'replicate':'analysis'}
+                initialMode={new URLSearchParams(location.search).get('mode')==='video'?'replicate':new URLSearchParams(location.search).get('mode')==='adapt'?'adapt':'analysis'}
                 reuseFrames={!!segmentModels.length || reuseFrames} segmented={!!segmentModels.length}
-                videoTiming={segmentModel?{real:!!segmentModel.real,label:timingLabel,seconds:allowedTimes,controls:segmentControls}:undefined}
+                videoTiming={segmentModel?{real:!!segmentModel.real,label:timingLabel,name:segmentModel.name,seconds:allowedTimes,controls:segmentPicker,resolution:segmentResolution}:undefined}
                 productionReady={segmentModels.length ? !!segmentModel : (reuseFrames||!!modelCatalog?.image.some(m=>m.id===imageSettings.model&&m.counts.includes(1)))&&!!modelCatalog?.video.some(m=>m.id===videoSettings.model&&m.counts.includes(1))}
                 productionNotice={[reuseFrames,selectedStyle,imageSettings.model,videoSettings.model,videoSettings.resolution,segmentSettings.model,segmentSettings.resolution].join('/')}
                 production={<div className="vc-generation">
                   <label>画面风格<select value={selectedStyle} onChange={e=>setSelectedStyle(e.target.value)}>
                     {styles.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
                   </select></label>
-                  {segmentModels.length ? segmentControls : <>
+                  {!segmentModels.length && <>
                   <label>首帧处理<select value={reuseFrames?'reuse':'redraw'} onChange={e=>setReuseFrames(e.target.value==='reuse')}>
                     <option value="reuse">复用原片，跳过生图</option><option value="redraw">重新生成资产和分镜首帧</option>
                   </select></label>
                   {!reuseFrames && <label>图像模型<select value={imageSettings.model} onChange={e=>setImageSettings({model:e.target.value,count:1})}>
                     {modelCatalog?.image.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
                   </select></label>}
-                  <label>视频模型<select value={videoSettings.model} onChange={e=>{
+                  </>}
+                </div>}
+                videoModel={<label>视频模型<select value={videoSettings.model} onChange={e=>{
                     const m=modelCatalog?.video.find(m=>m.id===e.target.value);
                     if(m)setVideoSettings({model:m.id,count:1,resolution:m.resolutions?.[0]});
                   }}>
                     {modelCatalog?.video.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
-                  </select></label>
-                  {!!currentVideoModel?.resolutions?.length&&<label>分辨率<select value={videoSettings.resolution}
+                  </select></label>}
+                videoResolution={!!currentVideoModel?.resolutions?.length&&<label>分辨率<select value={videoSettings.resolution}
                     onChange={e=>setVideoSettings(prev=>({...prev,resolution:e.target.value}))}>
                     {currentVideoModel.resolutions.map(r=><option key={r}>{r}</option>)}
-                  </select></label>}
-                  </>}
-                </div>}/>
+                  </select></label>}/>
             </div>
             {importTab==='script' && <fieldset disabled={!!busy||!!autoStage} className="vc-script">
               <div className="vc-label"><h2><FileText size={20}/>导入剧本</h2><small>从文本创建分镜，无需原片</small></div>

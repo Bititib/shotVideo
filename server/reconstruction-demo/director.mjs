@@ -5,6 +5,7 @@ import { clean, pad, checkPart } from './story.mjs';
 
 export function directorMetadata(input={}) {
   return {...(input.quality?{quality:true,...(input.adaptDialogue?{adaptDialogue:true}:{})}:{}),brief:clean(input.brief),bindings:clean(input.bindings),
+    ...(input.replacements?.length ? {replacements:input.replacements.map(({kind,from,to,tag})=>({kind,from,to,tag}))} : {}),
     images:(input.images||[]).map(({tag,description})=>({tag,description}))};
 }
 

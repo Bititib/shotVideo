@@ -18,7 +18,7 @@ type Filter = Kind | 'all';
 const allKinds = Object.keys(kinds) as Kind[];
 const maxAssets = 120;
 const kindOf = (value?: string): Kind => allKinds.find(k => k === value) ?? 'person';
-type Role = { id: string; name: string; appearance: string; kind?: string; referenceShotIds?: string[]; referenceShotId?: string };
+type Role = { id: string; name: string; appearance: string; kind?: string; referenceShotIds?: string[]; referenceShotId?: string; replacement?:boolean; replacementPending?:boolean; replacementReason?:string };
 type Shot = { id: string; title?: string; characters: string[]; start: number; end: number };
 type ImageTask = {
   id: string; status: string; confirmed?: boolean; outdated?: boolean; file?: string | null; error?: string;
@@ -37,7 +37,7 @@ export type AssetStudioProps = {
   onNext: () => void;
   onVideos?: () => void; reusable?:number; segmentCount?:number; onDirtyChange?: (dirty: boolean) => void;
 };
-type Draft = { id?: string; name: string; kind: Kind; appearance: string; shotIds: string[]; referenceShotId?: string };
+type Draft = { id?: string; replaceRoleId?: string; name: string; kind: Kind; appearance: string; shotIds: string[]; referenceShotId?: string };
 const working = (asset: ImageTask) => ['queued', 'running'].includes(asset.status);
 const uncertain = (asset: ImageTask) => ['needs_review', 'result_error'].includes(asset.status);
 const usable = (asset?: ImageTask) => asset?.status === 'completed' && !asset.outdated && !!asset.file;
@@ -107,7 +107,7 @@ function Studio({ project, busy, embedded, settings, onChange, api, onGenerate, 
     const image = usable(active) ? active : [...versions].reverse().find(usable);
     const stillId = (role.referenceShotId && shotIds.includes(role.referenceShotId) && role.referenceShotId)
       || role.referenceShotIds?.find(id => shotIds.includes(id)) || shotIds[0];
-    const original = project.hasSource && stillId
+    const original = project.hasSource && !role.replacement && stillId
       ? '/demo' + base + '/original/' + encodeURIComponent(stillId) + '?frame=asset' : '';
     const src = image?.file || original;
     const ready = adopted(active);
@@ -122,10 +122,13 @@ function Studio({ project, busy, embedded, settings, onChange, api, onGenerate, 
   const needsReview = rows.filter(r => r.check).length;
   const missingDescriptions = rows.filter(r => !r.ready && !r.role.appearance?.trim()).length;
   const selectedRows = rows.filter(r => filter === 'all' || r.kind === filter);
-  // Surface existing user references before inferred thumbnails.
-  selectedRows.sort((a,b) => Number(!!b.active?.input?.uploaded) - Number(!!a.active?.input?.uploaded));
+  const toLink = rows.filter(r=>r.role.replacementPending);
+  selectedRows.sort((a,b) => Number(!!b.role.replacementPending) - Number(!!a.role.replacementPending)
+    || Number(!!b.active?.input?.uploaded) - Number(!!a.active?.input?.uploaded));
   const draft = editor?.draft;
   const current = rows.find(r => r.role.id === draft?.id);
+  const originals = current?.role.replacementPending ? rows.filter(r=>!r.role.replacement && !r.role.replacementPending &&
+    r.kind===draft?.kind && r.shotIds.length && !r.check && !r.generating && !r.locked && !r.shotIds.some(id=>lockedShots.has(id))) : [];
   const selectedSource = draft?.referenceShotId && draft.shotIds.includes(draft.referenceShotId) ? draft.referenceShotId : '';
   const still = selectedSource || current?.role.referenceShotIds?.find(id => draft?.shotIds.includes(id)) || draft?.shotIds[0];
   const dirty = !!editor && JSON.stringify(draft) !== JSON.stringify(editor.original);
@@ -170,6 +173,7 @@ function Studio({ project, busy, embedded, settings, onChange, api, onGenerate, 
     void run('save', async () => {
       const next = await api<Project>(id ? characterUrl(id) : base + '/characters', {
         name: name.trim(), appearance: appearance.trim(), kind, shotIds,
+        ...(draft.replaceRoleId ? {replaceRoleId:draft.replaceRoleId} : {}),
         ...(selectedSource !== (current?.role.referenceShotId || '') ? {referenceShotId:selectedSource} : {}),
       });
       onChange(next);
@@ -201,9 +205,13 @@ function Studio({ project, busy, embedded, settings, onChange, api, onGenerate, 
   const editable = results.some(s => !lockedShots.has(s.id));
   const message = error && <p className="as-error" role="alert">{error}</p>;
   return <section className="asset-studio" aria-label="资产制作">
-    {onVideos && <div className="reuse-callout">
+    {toLink.length>0 ? <div className="reuse-callout">
+      <div><strong>{toLink.length} 项替换待确认</strong><p>{toLink[0].role.replacementReason || '请选择原片中的对应对象，自动关联它出现的全部镜头。'}</p></div>
+      <button type="button" className="as-btn as-primary" disabled={pending||toLink[0].generating||!!toLink[0].check}
+        onClick={()=>edit(toLink[0].role)}>确认替换对象<ArrowRight/></button>
+    </div> : onVideos && <div className="reuse-callout">
       <div><strong>{segmentCount ? segmentCount+' 段剧情已关联资产' : reusable ? reusable + ' 镜可直接制作视频' : '已有画面可跨镜复用'}</strong>
-        <p>{segmentCount ? '每段使用整段导演稿和多张参考图。优先采用已确认的资产图，缺图时沿用关联原片帧。' : '同一资产只需准备一次。优先用本镜首帧或商品图，其余镜头可沿用原片。仅在需要改画面时补图。'}</p></div>
+        <p>{segmentCount ? '每段使用整段导演稿和多张参考图。优先采用已确认的资产图。未配图的替换对象沿用新设定。' : '同一资产只需准备一次。优先用本镜首帧或商品图，其余镜头可沿用原片。仅在需要改画面时补图。'}</p></div>
       <button type="button" className="as-btn as-primary" disabled={pending} onClick={onVideos}>{segmentCount ? '制作分段视频' : '直接制作视频'}<ArrowRight/></button>
     </div>}
     <div className="as-head">
@@ -246,7 +254,7 @@ function Studio({ project, busy, embedded, settings, onChange, api, onGenerate, 
         const waiting = generating || operation === 'generate-' + role.id;
         const uploading = operation === 'upload-' + role.id;
         const immutable = locked || pending || generating || !!check;
-        const status = check ? '待核实' : waiting ? '生成中' : uploading ? '上传中' : ready ? '已就绪' :
+        const status = check ? '待核实' : role.replacementPending?'待关联':waiting ? '生成中' : uploading ? '上传中' : ready ? '已就绪' :
           image ? '待采用' : active?.outdated ? '设定已更新' : onVideos ? '仅设定' : '待制作';
         const sourceLabel = image ? image.input?.uploaded ? '上传图' : '生成图' : '原片 · S' + stillId;
         return <article className="as-card" aria-label={role.name} key={role.id}>
@@ -258,16 +266,17 @@ function Studio({ project, busy, embedded, settings, onChange, api, onGenerate, 
               <span><Maximize2 size={14}/>{sourceLabel}</span>
             </button> : <div className="as-placeholder">
               {waiting || uploading ? <Loader2 className="spin"/> : <Icon/>}
-              <span>{src === '' && (image || (project.hasSource && shotIds.length)) ? '预览图暂不可用' : '等待上传或生成图片'}</span>
+              <span>{src === '' && (image || (!role.replacement&&project.hasSource && shotIds.length)) ? '预览图暂不可用' : '等待上传或生成图片'}</span>
             </div>}
-            <span className="as-badge" data-ready={ready && !check && !waiting && !uploading}>
-              {locked ? <LockKeyhole size={12}/> : ready && <Check size={13}/>}{status}</span>
+            <span className="as-badge" data-ready={ready && !check && !waiting && !uploading && !role.replacementPending}>
+              {locked ? <LockKeyhole size={12}/> : ready && !role.replacementPending && <Check size={13}/>}{status}</span>
           </div>
           <div className="as-body">
             <div className="as-title"><span>{kinds[kind].name}</span><h3 title={role.name}>{role.name}</h3>
               <button type="button" className="as-icon" aria-label={'编辑' + role.name} title="编辑资产"
                 disabled={pending || generating || !!check} onClick={() => edit(role)}><Pencil size={15}/></button>
             </div>
+            {role.replacementPending&&<p className="as-warning" role="status">{role.replacementReason||'请确认这项替换对应的镜头。'}</p>}
             <p className="as-copy" title={role.appearance}>{role.appearance || '请补充资产设定'}</p>
             <button type="button" className="as-shots" disabled={pending || generating || !!check}
               aria-label={'关联镜头 · ' + role.name} onClick={() => edit(role)}><Clapperboard size={14}/>
@@ -308,7 +317,7 @@ function Studio({ project, busy, embedded, settings, onChange, api, onGenerate, 
     <div className="as-footer">
       <p>{segmentCount ? '替换已采用的图片或修改设定后，只需重新制作受影响的剧情段。' : onVideos ? '未配图的资产会沿用文字设定。视频参考画面可以逐镜指定。' : remaining ? '还有 ' + remaining + ' 个资产待制作，可上传参考图或生成图片。' :
         rows.length ? '资产已就绪，关联镜头将使用已采用的图片。' : '无需固定资产时，可直接制作分镜首帧。'}</p>
-      <button type="button" className="as-btn as-primary" disabled={pending || (!onVideos && (blocked || !!remaining))} onClick={onVideos || onNext}>
+      <button type="button" className="as-btn as-primary" disabled={pending || !!toLink.length || (!onVideos && (blocked || !!remaining))} onClick={onVideos || onNext}>
         {segmentCount ? '前往分段视频' : onVideos ? "前往分镜视频" : "下一步 · 分镜首帧"}<ArrowRight/></button>
     </div>
     {preview && <Dialog title={preview.title} close={() => setPreview(undefined)}>
@@ -320,14 +329,24 @@ function Studio({ project, busy, embedded, settings, onChange, api, onGenerate, 
           <div className="as-fields">
             <label>资产名称<input required disabled={current?.locked} maxLength={40} placeholder="如主角、街角咖啡馆"
               value={draft.name} onChange={e => update({name:e.target.value})}/></label>
-            <label>资产类型<select disabled={current?.locked} value={draft.kind} onChange={e => update({kind:kindOf(e.target.value)})}>
+            <label>资产类型<select disabled={current?.locked || current?.role.replacementPending} value={draft.kind} onChange={e => update({kind:kindOf(e.target.value)})}>
               {allKinds.map(k => <option key={k} value={k}>{kinds[k].name}</option>)}
             </select></label>
           </div>
           <label>资产设定<textarea required disabled={current?.locked} maxLength={4800} rows={4}
             placeholder={kinds[draft.kind].hint} value={draft.appearance} onChange={e => update({appearance:e.target.value})}/></label>
           {changed && current?.versions.length ? <p className="as-warning">更改设定后需要重新制作图片，旧图保留在版本记录中。</p> : null}
-          {project.hasSource && still && !current?.locked && !current?.active?.input?.uploaded &&
+          {!!originals.length && <label>替换哪一个原{current && kinds[current.kind].name}
+            <select aria-label="选择原片中的替换对象" value={draft.replaceRoleId||''} onChange={e=>{
+              const original=originals.find(r=>r.role.id===e.target.value);
+              update({replaceRoleId:original?.role.id,shotIds:original?.shotIds??editor!.original.shotIds});
+            }}>
+              <option value="">手动关联镜头</option>
+              {originals.map(r=><option key={r.role.id} value={r.role.id}>{r.role.name} · {r.shotIds.length} 镜 · {r.role.appearance.slice(0,42)}</option>)}
+            </select>
+            <small>{draft.replaceRoleId?'保存后，这些镜头将改用新资产，原资产仍保留在项目中。':'选择一个对象可自动替换它出现的全部镜头。'}</small>
+          </label>}
+          {project.hasSource && still && !current?.role.replacement && !current?.locked && !current?.active?.input?.uploaded &&
             <div className="as-reference">
               <img alt={'参考镜头 S'+still} src={'/demo'+base+'/original/'+encodeURIComponent(still)+'?frame=asset'}/>
               <label>原片参考镜头
@@ -340,7 +359,7 @@ function Studio({ project, busy, embedded, settings, onChange, api, onGenerate, 
               </label>
             </div>}
           <div className="as-selection"><strong>关联镜头 · 已选 {draft.shotIds.length} / {shots.length}</strong>
-            <button type="button" disabled={!editable} onClick={() => {
+            <button type="button" disabled={!editable || !!draft.replaceRoleId} onClick={() => {
               const changeable = new Set(results.filter(s => !lockedShots.has(s.id)).map(s => s.id));
               update({ shotIds: shots.filter(s => changeable.has(s.id) ? !allChecked : draft.shotIds.includes(s.id)).map(s => s.id) });
             }}>{allChecked ? '取消全选' : query ? '全选匹配镜头' : '全选'}</button>
@@ -350,7 +369,7 @@ function Studio({ project, busy, embedded, settings, onChange, api, onGenerate, 
             onKeyDown={e => { if (e.key === 'Enter') e.preventDefault(); }} onChange={e => setQuery(e.target.value)}/>}
           <div className="as-options">
             {results.map(s => <label key={s.id}>
-              <input type="checkbox" disabled={lockedShots.has(s.id)} checked={draft.shotIds.includes(s.id)}
+              <input type="checkbox" disabled={!!draft.replaceRoleId || lockedShots.has(s.id)} checked={draft.shotIds.includes(s.id)}
                 onChange={e => update({shotIds:shots.filter(t => t.id===s.id ? e.target.checked : draft.shotIds.includes(t.id)).map(t => t.id)})}/>
               {project.hasSource && <img src={'/demo'+base+'/original/'+encodeURIComponent(s.id)} alt="" loading="lazy"/>}
               <b>S{s.id}</b><span>{s.title}</span>{lockedShots.has(s.id) && <LockKeyhole size={13}/>}

@@ -25,11 +25,11 @@ afterEach(()=>{
   window.history.replaceState(null,'','/');
 });
 
-async function staged(status:'failed'|'needs_review'|'result_error'='failed',plan:object|null=null){
+async function staged(status:'failed'|'needs_review'|'result_error'='failed',plan:object|null=null,segments?:object[]){
   const writes:{url:string;body:FormData|string}[]=[];
   const reads:string[]=[];
   const draft={
-    id:'creation-1',title:'test.mp4',source:project+'/source',hasSource:true,style:'cel-anime',
+    id:'creation-1',aspectRatio:'9:16',title:'test.mp4',source:project+'/source',hasSource:true,style:'cel-anime',
     assets:{role:{},frame:{},video:{}},versions:{role:{},frame:{},video:{}},
     plan:null,analysis:null,film:null,cost:0,taskCount:0,
   };
@@ -51,7 +51,7 @@ async function staged(status:'failed'|'needs_review'|'result_error'='failed',pla
     if(url==='/demo/projects')return reply([]);
     if(url==='/demo/styles')return reply([{id:'cel-anime',name:'电影感'}]);
     if(url==='/demo/generation-models')return reply({
-      text:[model],image:[{...model,id:'image'}],video:[{...model,id:'video',resolutions:['720p'],allowedSeconds:[4]}],
+      segments,text:[model],image:[{...model,id:'image'}],video:[{...model,id:'video',resolutions:['720p'],allowedSeconds:[4]}],
     });
     if(url===project)return reply(launched?{...draft,analysis,plan}:draft);
     if(url===project+'/delivery/director')return reply({status:'idle'});
@@ -60,11 +60,12 @@ async function staged(status:'failed'|'needs_review'|'result_error'='failed',pla
   }));
   window.history.replaceState(null,'',root);
   render(<BrowserRouter><VideoReconstructionApp/></BrowserRouter>);
-  await waitFor(()=>expect((screen.getByLabelText('分析模型') as HTMLSelectElement).value).toBe('gemini-auto'));
+  await waitFor(()=>expect(reads).toContain('/demo/generation-models'));
   const file=new File(['mock-video'],'test.mp4',{type:'video/mp4'});
   fireEvent.change(screen.getByLabelText('上传原片'),{target:{files:[file]}});
-  await screen.findByLabelText('原片预览');
+  await screen.findByLabelText('原片预览',{selector:'video'});
   await waitFor(()=>expect(reads).toContain(project));
+  expect(screen.queryByRole('combobox',{name:'分析模型'})).toBeNull();
   expect(writes.map(w=>w.url)).toEqual([upload]);
   const form=writes[0].body as FormData;
   expect(form.get('file')).toBe(file);
@@ -75,15 +76,68 @@ async function staged(status:'failed'|'needs_review'|'result_error'='failed',pla
 }
 
 describe('视频创作工作台完整入口',()=>{
+  it('自动匹配上传画幅可用的分辨率及对应时长，不需要用户打开高级设置',async()=>{
+    const duration={mode:'options',values:[5,12]};
+    const {writes}=await staged('failed',null,[{...model,id:'segment',name:'分段模型',resolutions:['720p','1080p'],
+      segmentLimits:{duration,routes:[
+        {duration:{mode:'fixed',min:5},ratios:['16:9'],resolutions:['720p']},
+        {duration:{mode:'fixed',min:12},ratios:['9:16'],resolutions:['1080p']},
+      ]}}]);
+    choose('拉片改编精修');
+    await waitFor(()=>expect(screen.getByLabelText('分段视频模型').textContent).toContain('12 秒'));
+    expect(screen.queryByRole('combobox',{name:'分段视频分辨率'})).toBeNull();
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(button('开始改编精修'));
+    await screen.findByText('自动拉片中断');
+    expect(writes.map(w=>w.url)).toEqual([upload,generate]);
+    expect(JSON.parse(writes[1].body as string)).toMatchObject({
+      goal:12,limit:12,production:{segment:true,video:'segment',resolution:'1080p'},
+    });
+  });
+
+  it('上传一次后只填人物和商品替换，自动带入改编简报和对白审校，原片不重复提交',async()=>{
+    const {writes}=await staged();
+    choose('拉片改编精修');
+    expect(screen.getByRole('button',{name:/高级设置/}).getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(button('替换人物'));
+    fireEvent.change(screen.getByLabelText('原人物 1'),{target:{value:'店员'}});
+    fireEvent.change(screen.getByLabelText('替换后的人物 1'),{target:{value:'女店长'}});
+    fireEvent.click(button('替换商品'));
+    fireEvent.change(screen.getByLabelText('原商品 1'),{target:{value:'罐装咖啡'}});
+    fireEvent.change(screen.getByLabelText('替换后的商品 1'),{target:{value:'绿茶'}});
+    expect(writes.map(w=>w.url)).toEqual([upload]);
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(button('开始改编精修'));
+    await screen.findByText('自动拉片中断');
+    expect(writes.map(w=>w.url)).toEqual([upload,generate]);
+    const body=JSON.parse(writes[1].body as string);
+    expect(body).toMatchObject({workflow:'adapt',analysisModel:'gemini-auto',language:'auto',automatic:true});
+    expect(body.file).toBeUndefined();
+    const director=JSON.parse(body.director);
+    expect(director).toMatchObject({quality:true,auditAfter:true,adaptDialogue:true,images:[]});
+    expect(director.replacements).toEqual([
+      {kind:'person',from:'店员',to:'女店长',tag:''},
+      {kind:'product',from:'罐装咖啡',to:'绿茶',tag:''},
+    ]);
+    for(const name of ['店员','女店长','罐装咖啡','绿茶'])expect(director.brief).toContain(name);
+  });
+
   it.each([
     ['仅拉片分析','开始拉片分析','analysis'],
     ['拉片改编精修','开始改编精修','adapt'],
   ])('切换三个流程和剧本直导后，%s仅提交原项目一次',async(name,action,workflow)=>{
     const {writes}=await staged();
-    const player=screen.getByLabelText('原片预览');
+    const player=screen.getByLabelText('原片预览',{selector:'video'});
     choose('拉片改编精修');
     fireEvent.change(screen.getByLabelText('改编要求'),{target:{value:'保留窗边光影'}});
-    fireEvent.click(screen.getByRole('switch'));
+    const settings=screen.getByRole('button',{name:/高级设置/});
+    expect(settings.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(settings);
+    expect((screen.getByRole('combobox',{name:'分析模型'}) as HTMLSelectElement).value).toBe('gemini-auto');
+    const dialogue=screen.getByRole('switch',{name:'允许改编对白'}) as HTMLInputElement;
+    expect(dialogue.checked).toBe(false);
+    fireEvent.click(dialogue);
+    fireEvent.click(settings);
     fireEvent.click(button('剧本直导'));
     expect(screen.getByText('导入剧本')).toBeTruthy();
     fireEvent.click(button('视频创作'));
@@ -91,7 +145,7 @@ describe('视频创作工作台完整入口',()=>{
     choose('全自动复刻');
     choose('仅拉片分析');
     choose(name);
-    expect(screen.getByLabelText('原片预览')).toBe(player);
+    expect(screen.getByLabelText('原片预览',{selector:'video'})).toBe(player);
     expect(writes).toHaveLength(1);
     expect(button(action).disabled).toBe(true);
     fireEvent.click(screen.getByRole('checkbox'));
@@ -104,7 +158,7 @@ describe('视频创作工作台完整入口',()=>{
     expect(body).toMatchObject({automatic:true,workflow,requestKey:'analysis-creation-1',analysisModel:'gemini-auto'});
     expect(body.file).toBeUndefined();
     if(workflow==='analysis')expect(body.director).toBeUndefined();
-    else expect(JSON.parse(body.director)).toMatchObject({brief:'保留窗边光影',auditAfter:true});
+    else expect(JSON.parse(body.director)).toMatchObject({brief:'保留窗边光影',quality:true,auditAfter:true,adaptDialogue:true});
   });
 
   it.each(['failed','needs_review','result_error'] as const)('复刻首查 %s 时即使已有部分计划也不重新分析或生成素材',async status=>{
@@ -116,8 +170,10 @@ describe('视频创作工作台完整入口',()=>{
     await waitFor(()=>expect(screen.getByRole('alert').textContent).toContain('原任务状态 '+status));
     expect(reads.filter(url=>url===project).length).toBeGreaterThan(before);
     expect(writes.map(w=>w.url)).toEqual([upload,generate]);
-    expect(JSON.parse(writes[1].body as string)).toMatchObject({
+    const body=JSON.parse(writes[1].body as string);
+    expect(body).toMatchObject({
       workflow:'replicate',requestKey:'analysis-creation-1',analysisModel:'gemini-auto',
     });
+    expect(JSON.parse(body.director)).toMatchObject({quality:true,auditAfter:true,strategy:'compose'});
   });
 });

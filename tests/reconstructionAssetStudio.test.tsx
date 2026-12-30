@@ -36,6 +36,23 @@ function fixture() {
 }
 
 describe('AssetStudio', () => {
+  it('待确认的替换可以按原人物一次关联全部镜头，避免新旧资产同时用于画面',async()=>{
+    const p=fixture();
+    p.project.plan.characters.push({id:'new',name:'阿凯',kind:'person',appearance:'浅色衬衫',replacement:true,replacementPending:true});
+    p.project.plan.shots[1].characters.push('a');
+    render(<AssetStudio {...p} onVideos={vi.fn()} segmentCount={1}/>);
+    expect(disabled('前往分段视频')).toBe(true);
+    click('确认替换对象');
+    const picker=screen.getByLabelText('选择原片中的替换对象');
+    expect(picker.textContent).toContain('阿亮 · 2 镜');
+    expect(picker.textContent).not.toContain('咖啡馆');
+    fireEvent.change(picker,{target:{value:'a'}});
+    expect(screen.getByText(/关联镜头 · 已选 2/)).toBeTruthy();
+    expect(screen.queryByLabelText('原片参考镜头')).toBeNull();
+    click('保存修改');
+    await waitFor(()=>expect(p.api).toHaveBeenCalledWith('/projects/desk/characters/new',
+      expect.objectContaining({replaceRoleId:'a',shotIds:['01','02']})));
+  });
   it('uses real shot thumbnails for pending images and keeps type filters separate from generation',async () => {
     const p = fixture();
     render(<AssetStudio {...p}/>);

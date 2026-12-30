@@ -1,18 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  ArrowRight, Check, ChevronDown, CirclePlay, Clapperboard, FileVideo, Film,
-  Link2, Loader2, ScanLine, SlidersHorizontal, Upload, WandSparkles,
+  ArrowRight, Check, ChevronDown, CirclePlay, Clapperboard, FileVideo,
+  Link2, Loader2, ScanLine, SlidersHorizontal, Upload, WandSparkles, Sparkles, RefreshCw, CircleCheck,
 } from 'lucide-react';
 import {
   AuditSwitch, QualitySettings, cost, directorFields, DirectorInputs, emptyDirector, referenceProblem,
   type Model,
 } from './AutoDelivery';
+import { Replacements, bindChanges, type Change } from './Replacements';
 import './creation.css';
+import './setup.css';
 
 const choices = [
-  { id:'analysis', title:'仅拉片分析', icon:ScanLine, detail:'拆解分镜、识别人物和对白，按剧情分段', action:'开始拉片分析' },
-  { id:'adapt', title:'拉片改编精修', icon:WandSparkles, detail:'结合改编要求和参考图，生成导演级提示词', action:'开始改编精修' },
-  { id:'replicate', title:'全自动复刻', icon:Clapperboard, detail:'按剧情段关联多张资产图，生成视频并合成', action:'开始全自动复刻' },
+  { id:'analysis', title:'仅拉片分析', icon:ScanLine, action:'开始拉片分析' },
+  { id:'adapt', title:'拉片改编精修', icon:WandSparkles, action:'开始改编精修' },
+  { id:'replicate', title:'全自动复刻', icon:Clapperboard, action:'开始全自动复刻' },
 ] as const;
 export type Workflow = typeof choices[number]['id'];
 export type Launch = {
@@ -32,10 +34,12 @@ type DeskProps = {
   stage:(input:Staging)=>void;
   launch:(input:Launch)=>void;
   production?:React.ReactNode;
+  videoModel?:React.ReactNode;
+  videoResolution?:React.ReactNode;
   productionReady:boolean;
   reuseFrames?:boolean;
   segmented?:boolean;
-  videoTiming?:{label:string; seconds:number[]; real:boolean; controls:React.ReactNode};
+  videoTiming?:{label:string; seconds:number[]; real:boolean; controls:React.ReactNode; resolution?:React.ReactNode; name?:string};
   error?:string;
   productionNotice?:string;
   initialMode?:Workflow;
@@ -80,13 +84,14 @@ function FilmArt(){
   </svg>;
 }
 
-function SourcePane({source,stage,busy,embedded,change,setChange,error}:Pick<DeskProps,'source'|'stage'|'busy'|'embedded'|'error'>&{
-  change:boolean;setChange:(v:boolean)=>void;
+function SourcePane({source,stage,busy,embedded,change,setChange,error,readOnly}:Pick<DeskProps,'source'|'stage'|'busy'|'embedded'|'error'>&{
+  change:boolean;readOnly:boolean;setChange:(v:boolean)=>void;
 }){
   const picker=useRef<HTMLInputElement>(null);
   const attempt=useRef<Extract<Staging,{kind:'file'}>|null>(null);
   const [link,setLink]=useState('');
   const [meta,setMeta]=useState('');
+  const [portrait,setPortrait]=useState(false);
   const [drag,setDrag]=useState(false);
   const [problem,setProblem]=useState('');
   const max=embedded?'5 GB':'150 MB';
@@ -108,17 +113,18 @@ function SourcePane({source,stage,busy,embedded,change,setChange,error}:Pick<Des
   const upload=busy.startsWith('正在上传原片');
   return <section className="vc-source" aria-labelledby="vc-source-heading">
     <div className="vc-label">
-      <h2 id="vc-source-heading"><span>{ready?<Check size={14}/>: '01'}</span>导入原片</h2>
-      {ready?<button type="button" onClick={()=>setChange(true)}>更换原片</button>
+      <h2 id="vc-source-heading">{ready?'原片预览':'导入原片'}</h2>
+      {readOnly?<small>本地预览</small>:ready?<button type="button" onClick={()=>setChange(true)}><RefreshCw size={14}/>更换原片</button>
         :source?<button type="button" onClick={()=>{setChange(false);setProblem('');}}>取消更换</button>
         :<button type="button" onClick={()=>{attempt.current=null;stage({kind:'sample'});}}><CirclePlay size={16}/>使用示例视频</button>}
     </div>
     {ready ? <>
-      <div className="vc-media">
+      <div className="vc-media" data-portrait={portrait}>
         <video key={source.id} src={source.source} controls playsInline preload="metadata" aria-label="原片预览"
           onLoadedMetadata={e=>{
             const {duration,videoHeight,videoWidth}=e.currentTarget;
-            if(Number.isFinite(duration))setMeta(Math.floor(duration/60)+':'+String(Math.floor(duration%60)).padStart(2,'0')+' · '+videoWidth+' × '+videoHeight);
+            setPortrait(videoHeight>videoWidth);
+            if(Number.isFinite(duration))setMeta(String(Math.floor(duration/60)).padStart(2,'0')+':'+String(Math.floor(duration%60)).padStart(2,'0')+' · '+videoWidth+' × '+videoHeight);
           }}/>
       </div>
       <div className="vc-file"><FileVideo size={19}/><strong title={source.title}>{source.title}</strong><small>{meta}</small></div>
@@ -161,13 +167,17 @@ export function CreationDesk(props:DeskProps){
   const [processing,setProcessing]=useState(false);
   const [auditAfter,setAuditAfter]=useState(false);
   const [quality,setQuality]=useState(true);
-  const [adaptDialogue,setAdaptDialogue]=useState(false);
+  const [dialogueOverride,setDialogueOverride]=useState<boolean>();
+  const [changes,setChanges]=useState<Change[]>([]);
+  const [preview,setPreview]=useState(false);
+  const summary=useRef<HTMLDivElement>(null);
+  useEffect(()=>{if(preview)summary.current?.scrollIntoView?.({block:'nearest'});},[preview]);
   const [consent,setConsent]=useState('');
   const [advanced,setAdvanced]=useState(false);
   const settingsId=React.useId();
   useEffect(()=>{
     if(lastSource.current && lastSource.current!==source?.id){
-      setDirector(emptyDirector);setAuditAfter(false);setConsent('');setQuality(true);setAdaptDialogue(false);
+      setDirector(emptyDirector);setAuditAfter(false);setConsent('');setQuality(true);setDialogueOverride(undefined);setChanges([]);setPreview(false);
     }
     lastSource.current=source?.id;
   },[source?.id]);
@@ -185,105 +195,147 @@ export function CreationDesk(props:DeskProps){
   const spec=[productionNotice,timing?.label,...seconds].join('|');
   const upper=timed?(seconds.at(-1)??0):adapt?Number(limit):60;
   const preferred=timed?(target?.spec===spec&&seconds.includes(target.value)?target.value:upper):Number(goal);
+  const writing=(adapt||full)&&paid;
+  const {director:bound,issue,hasChanges}=bindChanges(changes,adapt?director:emptyDirector);
+  const adaptDialogue=quality&&(dialogueOverride??hasChanges);
   const key=[source?.id,model,mode,preferred,upper,language,auditAfter,quality,adaptDialogue,spec].join('|');
-  const mustConfirm=paid || (full&&embedded);
-  const validSeconds=(value:string)=>Number(value)>=1&&Number(value)<=600;
+  // The read-only local gallery can exercise the form without dispatching a job.
+  const sample=!embedded&&models.find(m=>m.billingType==='preview-only'&&m.previewSourceId===source?.id);
+  const previewId=sample&&sample.previewProjectId;
+  const mustConfirm=!sample&&(paid || (full&&embedded));
+  const validSeconds=(value:string)=>Number.isInteger(Number(value))&&Number(value)>=1&&Number(value)<=600;
   const times=timed?!!seconds.length:validSeconds(goal)&&(!adapt||validSeconds(limit));
-  const blocked=adapt&&!paid?'改编精修需要支持音画分析的模型，请切换分析模型。':
+  const blocked=adapt&&!paid?'改编精修需要支持音画分析的模型，请在高级设置中切换分析模型。':
     timed&&!times?'该视频模型在当前画幅和分辨率下没有可用时长，请更换模型或规格。':
-    timed&&!paid?'制作整段导演稿需要支持音画分析的模型，请切换分析模型。':
+    timed&&!paid?'制作整段导演稿需要支持音画分析的模型，请在高级设置中切换分析模型。':
     full&&!productionReady?(props.reuseFrames?'请先配置可用的视频模型。':'请先配置可用的图像和视频模型。'):
-    !times?'请在「智能分段」中填写 1 到 600 秒之间的时长。':
-    paid&&!chosen?'当前分析模型不可用，请重新选择。':'';
-  const valid=ready&&!busy&&!processing&&!blocked&&(!adapt||!referenceProblem(director.images))&&(!mustConfirm||consent===key);
+    full&&!paid&&hasChanges?'请在高级设置中选择支持音画分析的模型，才能应用替换。':
+    !times?'请在高级设置中填写 1 到 600 秒之间的时长。':
+    paid&&!chosen?'当前分析模型不可用，请在高级设置中重新选择。':
+    writing?(issue||referenceProblem(bound.images)):'';
+  const valid=ready&&!busy&&!processing&&!blocked&&(!mustConfirm||consent===key);
+  const reset=()=>{setConsent('');setPreview(false);};
   const submit=()=>{
     if(!valid)return;
+    if(sample){
+      if(preview)summary.current?.scrollIntoView?.({block:'nearest'});
+      else setPreview(true);
+      return;
+    }
     launch({workflow:mode,analysisModel:model,language,goal:preferred,limit:upper,
-      ...(adapt?directorFields(director,auditAfter,quality,adaptDialogue):{})});
+      ...(writing?directorFields(bound,auditAfter,quality,adaptDialogue):{})});
   };
-  const durationSummary=timing&&(timed?times&&<div className="vc-video-timing">
-    <label>每段目标
-      <select aria-label="导演稿每段目标时长" value={preferred} disabled={seconds.length===1}
-        onChange={e=>setTarget({spec,value:Number(e.target.value)})}>
-        {seconds.map(n=><option key={n} value={n}>{n} 秒</option>)}
-      </select>
-    </label>
-    <span>支持 {timing.label}<small>按剧情和对白匹配可用时长，单段最长 {upper} 秒。</small></span>
-  </div>:<p>本地预演只用于查看节奏，实际可生成时长由视频模型决定。</p>);
-  return <fieldset className="vc-desk" disabled={!!busy||processing} onChangeCapture={e=>{
-    if((e.target as HTMLInputElement).name!=='vc-consent')setConsent('');
+  const notice=adapt?'按剧情生成整段导演稿，供你确认后制作视频。':
+    full?(props.segmented?'按剧情分段生成视频并合成，出片前确认总价。':'自动生成视频并合成，制作期间请保持页面打开。'):
+    paid?'按剧情拆分镜头，提取人物和对白，不生成导演稿或视频。':'用本机检测镜头和停顿，不生成导演稿或视频。';
+  const modelPicker=mode!=='analysis'&&(timing?.controls||(full&&props.videoModel));
+  const changesCount=bound.replacements?.length??0;
+  const targetLabel=timed&&times?'每段最长 '+upper+' 秒':'智能分段';
+  const feeInfo=paid&&chosen?cost(chosen):'';
+  return <fieldset key={source?.id} className="vc-desk vd-desk" disabled={!!busy||processing} onChangeCapture={e=>{
+    if((e.target as HTMLInputElement).name!=='vc-consent')reset();
   }}>
-    <div className="vc-panels">
-      <SourcePane {...props} change={change} setChange={v=>{setChange(v);setConsent('');}}/>
-      <section className="vc-modes" aria-labelledby="vc-modes-heading">
-        <div className="vc-label"><h2 id="vc-modes-heading"><span>02</span>选择创作方式</h2></div>
-        <div role="radiogroup" aria-label="创作方式" className="vc-choices">
-          {choices.map(({id,title,detail,icon:Icon})=>
-            <label key={id} className={'vc-choice vc-'+id+(mode===id?' is-selected':'')}>
-              <input type="radio" name="vc-mode" checked={mode===id} aria-label={title}
-                onChange={()=>{setMode(id);setConsent('');}}/>
-              <span className="vc-icon"><Icon size={23} strokeWidth={1.85}/></span>
-              <span><b>{title}</b><small>{detail}</small></span>
-              <i aria-hidden="true"/>
-            </label>)}
+    <div className="vd-layout">
+      <SourcePane {...props} readOnly={!!sample} change={change} setChange={v=>{setChange(v);reset();}}/>
+      <section className="vd-form" aria-labelledby="vc-modes-heading">
+        <div className="vd-block">
+          <h2 id="vc-modes-heading">创作方式</h2>
+          <div role="radiogroup" aria-label="创作方式" className="vd-choices">
+            {choices.map(({id,title,icon:Icon})=>
+              <label key={id} className={'vd-option'+(mode===id?' active':'')}>
+                <input type="radio" name="vc-mode" checked={mode===id} aria-label={title}
+                  onChange={()=>{setMode(id);reset();}}/>
+                <Icon size={19}/><span>{title}</span>
+                {mode===id&&<CircleCheck className="vd-selected" size={15}/>}
+              </label>)}
+          </div>
+          <p className="vd-note" aria-live="polite">{notice}</p>
         </div>
+        {mode==='analysis'?<div className="vd-overview">
+          <strong>分析完成后可查看</strong>
+          <ul>
+            <li><Check/>分镜列表与原片切点</li>
+            {paid?<><li><Check/>剧情分段与逐句对白</li>
+            <li><Check/>人物、场景和商品</li></>:<li><Check/>原片时码与镜头时长</li>}
+          </ul>
+          <small>需要导演稿时，可在结果页继续改编精修。</small>
+        </div>:<>
+          {paid&&<Replacements rows={changes} setRows={list=>{setChanges(list);reset();}}
+            onLoading={setProcessing} otherImages={adapt?director.images.length:0}/>}
+          {adapt&&paid&&<label className="vd-brief"><span>改编要求 <small>可选</small></span>
+            <textarea aria-label="改编要求" rows={2} maxLength={12000} value={director.brief}
+              onChange={e=>setDirector({...director,brief:e.target.value})} placeholder="例如，保留原片节奏，把结尾改为产品特写。"/>
+          </label>}
+          {modelPicker&&<div className="vd-video">
+            <div className="vd-model">{modelPicker}</div>
+            {timed&&times&&<small>{timing?.name?'根据剧情和对白自动匹配每段时长。':<>支持 {timing?.label}，自动按剧情匹配时长。</>}</small>}
+            {timing&&!timed&&<small>本地预演只用于查看节奏，实际可生成时长由视频模型决定。</small>}
+          </div>}
+        </>}
+        <div className="vd-details">
+          <button type="button" className="vd-disclose" aria-expanded={advanced} aria-controls={settingsId}
+            onClick={()=>setAdvanced(!advanced)}>
+            <SlidersHorizontal size={16}/>高级设置<ChevronDown size={16}/>
+          </button>
+          <div id={settingsId} hidden={!advanced} className="vd-advanced">
+            <div className="vc-generation">
+              <label>分析模型
+                <select value={model} onChange={e=>{setChosenId(e.target.value);setAuditAfter(false);}} aria-label="分析模型">
+                  {channels.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
+                  <option value="mock-local">本机检测 · 免费</option>
+                </select>
+              </label>
+              <label>原声语言<select aria-label="原声语言" value={language} onChange={e=>setLanguage(e.target.value)}>
+                <option value="auto">自动识别</option><option value="zh">中文</option><option value="en">英语</option><option value="ja">日语</option>
+              </select></label>
+              {mode!=='analysis'&&(timing?.resolution||(!timing&&full&&props.videoResolution))}
+              {timed&&times&&<label>每段目标<select aria-label="导演稿每段目标时长" value={preferred} disabled={seconds.length===1}
+                onChange={e=>setTarget({spec,value:Number(e.target.value)})}>
+                {seconds.map(n=><option key={n} value={n}>{n} 秒</option>)}
+              </select></label>}
+              {!timed&&<label>每段约（秒）<input type="number" min="1" max="600" aria-label="每段约多少秒"
+                aria-invalid={!validSeconds(goal)} value={goal} onChange={e=>setGoal(e.target.value)}/></label>}
+              {!timed&&adapt&&<label>单段导演稿最长（秒）<input type="number" min="1" max="600" aria-label="单段导演稿最长多少秒"
+                aria-invalid={!validSeconds(limit)} value={limit} onChange={e=>setLimit(e.target.value)}/></label>}
+            </div>
+            <small>{timed?'按剧情和对白匹配可用时长，单段最长 '+upper+' 秒。':'系统按剧情和对白调整分段位置，不会删减或加速原片。'}</small>
+            {full&&production}
+            {writing&&chosen&&<small>{chosen.name} 将用于音画分析和整段导演稿编写。请选支持视频和音频输入的模型。</small>}
+            {writing&&<div className="vc-director">
+              {adapt&&<DirectorInputs hideBrief imageLimit={8-changes.filter(r=>r.image).length} value={director}
+                onChange={v=>{setDirector(v);reset();}} disabled={!!busy} loading={processing} onLoading={setProcessing}/>}
+              <QualitySettings enabled={quality} disabled={!!busy||processing} adaptDialogue={adaptDialogue}
+                onDialogue={setDialogueOverride} onChange={v=>{setQuality(v);setDialogueOverride(undefined);setAuditAfter(false);}}/>
+              {!quality&&<AuditSwitch enabled={auditAfter} disabled={!!busy||processing} onChange={setAuditAfter}/>}
+            </div>}
+          </div>
+        </div>
+        {blocked&&!(advanced&&adapt&&paid&&referenceProblem(director.images)===blocked)&&<p role="alert">{blocked}</p>}
+        {!paid&&<small>本机检测镜头和停顿，可用时提取对白。人物识别和剧情理解需要支持音画分析的模型。</small>}
+        {ready&&mustConfirm&&!blocked&&<div className="vd-bill">
+          <p>{paid&&<>{chosen?.name} · {feeInfo}分批音画分析、画面复核、分段{writing?'和编排':''}分别计费。</>}
+            {full&&(props.segmented?'视频生成前确认分段报价。':'资产、首帧和视频按实际调用计费。')}</p>
+          <label><input name="vc-consent" type="checkbox" checked={consent===key} onChange={e=>setConsent(e.target.checked?key:'')}/>
+            确认{paid?'发送音画':''}{writing?'、改编要求'+(bound.images.length?'和 '+bound.images.length+' 张参考图':''):''}{full?(paid?'并开始自动制作':'开始自动制作'):''}，同意以上费用{writing&&quality?'（含全片统筹、'+(adaptDialogue?'对白改编、':'')+'二次审校）':writing&&auditAfter?'（含二次审校）':''}</label>
+        </div>}
+        <div className="vd-action">
+          <small>{sample?'仅预览，不发送素材或计费':ready?'原片已就绪，切换方式无需重新上传':'上传一次原片，即可切换创作方式'}</small>
+          <button className="vc-run" type="button" disabled={!valid} onClick={submit}>
+            {busy?<><Loader2 className="spin" size={17}/>{busy}</>:<>{sample?'预览创作方案':choice.action}<ArrowRight size={17}/></>}
+          </button>
+        </div>
+        {sample&&preview&&<div className="vd-result" role="status" ref={summary}>
+          <strong><Sparkles size={17}/> {choice.title} · 方案预览</strong>
+          <p>{mode==='analysis'?(paid?'提取分镜和对白，自动按剧情分段。':'本机检测切点和停顿，输出分镜列表。'):<>
+            {changesCount?'替换 '+changesCount+' 项，按分镜关联资产。':'保留原片人物与商品。'}
+            {timing?.name&&timing.name+' · '}{targetLabel}。{quality&&writing?'全片统筹并二次审校。':''}
+            {adaptDialogue?'按需改编对白。':'保留原声对白。'}{full?'确认报价后按段生成并合成。':'交付整段导演稿。'}</>}</p>
+          {bound.replacements&&writing&&<ul>{bound.replacements.map((r,i)=><li key={i}>{r.from||(r.kind==='person'?'原人物':'原商品')} → {r.to||'参考图'}{r.to&&r.tag?'（含参考图）':''}</li>)}</ul>}
+          {adapt&&director.brief.trim()&&<p>改编要求 · {director.brief.trim()}</p>}
+          <small>未运行模型，已有拉片结果不含本次修改。</small>
+          {previewId&&<a href={'/app/video-reconstruction/project/'+encodeURIComponent(previewId)+'/script?view=delivery'}>查看已有拉片结果 <ArrowRight size={14}/></a>}
+        </div>}
       </section>
-    </div>
-    <div className="vc-config">
-      <div className="vc-options">
-        <label className="vc-control"><span>分析模型</span>
-          <select value={model} onChange={e=>{setChosenId(e.target.value);setAuditAfter(false);}} aria-label="分析模型">
-            {channels.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
-            <option value="mock-local">本机检测 · 免费</option>
-          </select>
-        </label>
-        <label className="vc-control"><span>原声语言</span><select value={language} onChange={e=>setLanguage(e.target.value)}>
-          <option value="auto">自动识别</option><option value="zh">中文</option><option value="en">英语</option><option value="ja">日语</option>
-        </select></label>
-        {!timed&&<button className="vc-advanced" type="button" aria-expanded={advanced} aria-controls={settingsId}
-          onClick={()=>setAdvanced(v=>!v)}>
-          <SlidersHorizontal size={16}/>智能分段
-          <small>{times?'每段约 '+goal+' 秒':'请检查时长'}</small><ChevronDown size={15}/></button>}
-      </div>
-      {mode==='analysis'?<p className="vc-note">仅拉片分析不编写导演稿。需要整段提示词时，请选择改编精修或全自动复刻。</p>:
-        chosen&&<p className="vc-note">{chosen.name} 将用于音画分析和整段导演稿编写。请选支持视频和音频输入的模型。各模型识别和写作效果有差异，请核对成稿。</p>}
-      {!timed&&<div className="vc-length" id={settingsId} hidden={!advanced}>
-        <label>每段约<span><input type="number" min="1" max="600" aria-label="每段约多少秒"
-          aria-invalid={!validSeconds(goal)} value={goal} onChange={e=>setGoal(e.target.value)}/>秒</span></label>
-        {adapt&&<label>单段导演稿最长<span><input type="number" min="1" max="600" aria-label="单段导演稿最长多少秒"
-          aria-invalid={!validSeconds(limit)} value={limit} onChange={e=>setLimit(e.target.value)}/>秒</span></label>}
-        <p>系统按剧情和对白调整分段位置，不会删减或加速原片。{adapt?'时长上限只影响导演稿。':''}</p>
-      </div>}
-      {adapt&&timing&&<div className="vc-production"><h3>导演稿时长</h3>
-        <div className="vc-generation">{timing.controls}</div>
-        {durationSummary}
-        <p>本步只编写导演稿，不生成视频。</p>
-      </div>}
-      {adapt&&paid&&<div className="vc-director">
-        <DirectorInputs value={director} onChange={v=>{setDirector(v);setConsent('');}} disabled={!!busy}
-          loading={processing} onLoading={setProcessing}/>
-        <QualitySettings enabled={quality} disabled={!!busy||processing} adaptDialogue={adaptDialogue}
-          onDialogue={setAdaptDialogue} onChange={v=>{setQuality(v);setAdaptDialogue(false);setAuditAfter(false);}}/>
-        {!quality&&<AuditSwitch enabled={auditAfter} disabled={!!busy||processing} onChange={setAuditAfter}/>}
-      </div>}
-      {full&&<div className="vc-production"><h3>成片设置</h3>{production}{durationSummary}
-        <p>{props.segmented ? '每段用完整导演稿和资产参考图生成一条视频。超出模型时长或图片上限时会暂停，计费前可核对总价。' : props.reuseFrames
-          ? '直接用原片画面和导演稿生成视频，跳过资产生图和逐镜首帧。'+(embedded?'分镜视频按实际调用计费。':'本地使用模拟视频。')
-          : embedded?'按所选模型的支持时长向上匹配，超长镜头分次生成，合成时对齐原片。资产、首帧和各段视频按实际调用计费。':'本地预览中，资产、首帧和视频使用模拟素材。'}请保持页面打开，方便自动衔接后续步骤。</p>
-      </div>}
-      {blocked&&<p role="alert">{blocked}</p>}
-      {ready&&!paid&&<p className="vc-note">本机检测镜头和停顿，可用时提取对白。人物识别和剧情理解需要支持音画分析的模型。</p>}
-      {ready&&mustConfirm&&!blocked&&<div className="vc-consent">
-        {paid&&<p>分批音画分析、必要的画面复核和全片分段分别计费。{mode!=='analysis'?'导演稿生成和精修按批计费。':''}{cost(chosen)}</p>}
-        <label><input name="vc-consent" type="checkbox" checked={consent===key} onChange={e=>setConsent(e.target.checked?key:'')}/>
-          确认{paid?'发送音画':''}{adapt?'、改编要求'+(director.images.length?'和 '+director.images.length+' 张参考图':''):''}{full?(paid?'并开始自动制作':'开始自动制作'):''}，同意以上费用{adapt&&quality?'（含全片统筹、'+(adaptDialogue?'对白改编、':'')+'二次审校）':adapt&&auditAfter?'（含二次审校）':''}</label>
-      </div>}
-    </div>
-    <div className="vc-footer">
-      <span>{ready?<><Check size={16}/>原片已就绪，切换方式无需重新上传</>:<><Film size={16}/>上传一次原片，即可切换创作方式</>}</span>
-      <button className="vc-run" type="button" disabled={!valid} onClick={submit}>
-        {busy?<><Loader2 size={17} className="spin"/>{busy}</>:<>{choice.action}<ArrowRight size={18}/></>}
-      </button>
     </div>
   </fieldset>;
 }

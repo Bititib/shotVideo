@@ -199,6 +199,7 @@ export function buildSegmentPlan(plan, doc, assets, { hasSource = true, styleNam
   if (!plan?.shots?.length || !doc?.shots?.length || !doc.parts?.length) return [];
   const bySource = bindings(plan);
   const roles = plan.characters || [];
+  const pending = roles.find(role => role.replacementPending);
   const names = new Map(doc.characters?.map(c => [c.id, c.name]));
   const aliases = new Map(roles.map(r => [r.id, [names.get(r.id), ...(r.aliases || [])].filter(Boolean)]));
   const cache = new Map();
@@ -244,5 +245,7 @@ export function buildSegmentPlan(plan, doc, assets, { hasSource = true, styleNam
       return {id:baseId+'-'+selected[0]+'-'+selected.at(-1), parentIndex:index, piece:piece+1, pieces:groups.length,
         title:part.title+' · '+(piece+1)+'/'+groups.length, offset, ...status, ...input,cueCount,signature:sign(input)};
     });
-  }).map((item,index)=>({...item,index}));
+  }).map((item,index)=>({...item,index,...(pending ? {
+    qualityProblem: pending.replacementReason, fitIssue: pending.replacementReason,
+  } : {})}));
 }
