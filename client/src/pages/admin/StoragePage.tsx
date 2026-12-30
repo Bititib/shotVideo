@@ -1,5 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpToLine,
   CheckCircle2,
   Cloud,
   CloudUpload,
@@ -47,7 +50,7 @@ const STRATEGY_OPTIONS: Array<{
   {
     value: 'priority_fill',
     label: '按优先级顺序填满',
-    desc: '先写满 1 号桶，达水位后再自动切 2 号桶',
+    desc: '按优先级从小到大依次填满，达安全水位线后自动切下一桶',
   },
 ];
 
@@ -70,7 +73,7 @@ interface BucketFormState {
   publicBaseUrl: string;
   keyPrefix: string;
   quotaGb: number;
-  priority: number;
+  priority: string;
   isActive: boolean;
 }
 
@@ -86,7 +89,7 @@ const emptyBucketForm = (nextPriority = 0): BucketFormState => ({
   publicBaseUrl: '',
   keyPrefix: '',
   quotaGb: 10,
-  priority: nextPriority,
+  priority: String(nextPriority),
   isActive: true,
 });
 
@@ -214,7 +217,7 @@ export default function StoragePage() {
       publicBaseUrl: b.publicBaseUrl,
       keyPrefix: b.keyPrefix,
       quotaGb: b.quotaGb,
-      priority: b.priority,
+      priority: String(b.priority),
       isActive: b.isActive,
     });
   };
@@ -265,7 +268,10 @@ export default function StoragePage() {
         publicBaseUrl: bucketModal.publicBaseUrl.trim(),
         keyPrefix: bucketModal.keyPrefix.trim(),
         quotaGb: Number(bucketModal.quotaGb) > 0 ? Number(bucketModal.quotaGb) : 10,
-        priority: Number.isFinite(Number(bucketModal.priority)) ? Number(bucketModal.priority) : 0,
+        priority: (() => {
+          const parsed = bucketModal.priority.trim() === '' ? 0 : Number(bucketModal.priority);
+          return Number.isFinite(parsed) ? Math.max(0, Math.round(parsed)) : 0;
+        })(),
         isActive: bucketModal.isActive,
       };
       const res = bucketModal.id
@@ -361,6 +367,37 @@ export default function StoragePage() {
     }
   };
 
+  const handleReorderBuckets = async (bucketId: number, mode: 'top' | 'up' | 'down') => {
+    if (!config?.buckets.length || busyBucketId !== null) return;
+    const ids = config.buckets.map((b) => b.id);
+    const idx = ids.indexOf(bucketId);
+    if (idx < 0) return;
+    const nextIds = [...ids];
+    if (mode === 'top') {
+      if (idx === 0) return;
+      nextIds.splice(idx, 1);
+      nextIds.unshift(bucketId);
+    } else if (mode === 'up') {
+      if (idx === 0) return;
+      [nextIds[idx - 1], nextIds[idx]] = [nextIds[idx], nextIds[idx - 1]];
+    } else {
+      if (idx >= nextIds.length - 1) return;
+      [nextIds[idx], nextIds[idx + 1]] = [nextIds[idx + 1], nextIds[idx]];
+    }
+    setBusyBucketId(bucketId);
+    setError('');
+    setNotice('');
+    try {
+      const res = await adminApi.reorderR2Buckets(nextIds);
+      applyConfig(res.config);
+      setNotice(res.message || 'R2 存储桶优先级顺序已更新');
+    } catch (err: any) {
+      setError(err?.message || '调整桶优先级失败');
+    } finally {
+      setBusyBucketId(null);
+    }
+  };
+
   const handleDeleteBucket = async (bucket: R2BucketPublic) => {
     if (busyBucketId !== null) return;
     if (!window.confirm(`确定删除 R2 桶「${bucket.name}」(${bucket.bucket})？仅删除本系统配置，不会删除 Cloudflare 上的实际文件。`)) {
@@ -416,6 +453,20 @@ export default function StoragePage() {
   const totalUsed = config?.totalUsedBytes || 0;
   const totalRemaining = config?.totalRemainingBytes || 0;
   const totalPct = totalQuota > 0 ? Math.min(100, Math.round((totalUsed / totalQuota) * 1000) / 10) : 0;
+  const activeStrategy = config?.allocationStrategy || allocationStrategy;
+  const activeThreshold = config?.safetyThresholdPercent || safetyThresholdPercent;
+  const activePriorityCounts = new Map<number, number>();
+  for (const bucket of config?.buckets || []) {
+    if (bucket.isActive) {
+      activePriorityCounts.set(bucket.priority, (activePriorityCounts.get(bucket.priority) || 0) + 1);
+    }
+  }
+  const bucketOrderHint =
+    activeStrategy === 'priority_fill'
+      ? `当前按优先级顺序填满：数字越小越优先写入；单桶达 ${activeThreshold}% 水位线后自动切下一桶`
+      : activeStrategy === 'most_free'
+        ? `当前按剩余空间最大优先分配（优先级仅在平局时兜底）；单桶达 ${activeThreshold}% 水位线后自动切桶`
+        : `当前按使用率最低均衡分配（优先级仅在平局时兜底）；单桶达 ${activeThreshold}% 水位线后自动切桶`;
 
   return (
     <div className="max-w-[1240px] mx-auto space-y-5">
@@ -663,9 +714,9 @@ export default function StoragePage() {
 
       {/* Multi-Bucket List */}
       <section className="space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-[var(--lx-text)]">已配置的 R2 存储桶 ({config?.buckets.length || 0})</h2>
-          <span className="text-[11px] text-[var(--lx-muted)]">优先级数字越小越优先写入；单桶达到配额上限自动切下一个桶</span>
+          <span className="text-[11px] text-[var(--lx-muted)]">{bucketOrderHint}</span>
         </div>
 
         {loading ? (
@@ -685,8 +736,9 @@ export default function StoragePage() {
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {config.buckets.map((b) => {
+            {config.buckets.map((b, idx) => {
               const busy = busyBucketId === b.id;
+              const duplicatePriority = b.isActive && (activePriorityCounts.get(b.priority) || 0) > 1;
               const barColor =
                 b.usagePercent >= 95 ? 'bg-rose-500' : b.usagePercent >= 80 ? 'bg-amber-500' : 'bg-emerald-500';
               return (
@@ -713,9 +765,29 @@ export default function StoragePage() {
                               当前优先写入
                             </span>
                           )}
+                          {b.inCooldown && (
+                            <span
+                              title={
+                                b.cooldownUntil
+                                  ? `该桶最近写入报错，冷却至 ${new Date(b.cooldownUntil).toLocaleTimeString('zh-CN', { hour12: false })}`
+                                  : '该桶最近写入报错，正在自动冷却'
+                              }
+                              className="px-2 py-0.5 rounded-full text-[10px] font-medium shrink-0 bg-rose-500/15 text-rose-400"
+                            >
+                              故障冷却中
+                            </span>
+                          )}
                           {b.usagePercent >= (config.safetyThresholdPercent || 95) && (
                             <span className="px-2 py-0.5 rounded-full text-[10px] font-medium shrink-0 bg-amber-500/15 text-amber-500">
                               已达水位
+                            </span>
+                          )}
+                          {duplicatePriority && activeStrategy === 'priority_fill' && (
+                            <span
+                              title="多个启用桶优先级相同，系统将按创建顺序兜底；可点击下方排序按钮调整"
+                              className="px-2 py-0.5 rounded-full text-[10px] font-medium shrink-0 bg-amber-500/10 text-amber-500"
+                            >
+                              优先级并列
                             </span>
                           )}
                         </div>
@@ -772,6 +844,42 @@ export default function StoragePage() {
                       </button>
                     </div>
                     <div className="flex items-center gap-1">
+                      {config.buckets.length > 1 && (
+                        <>
+                          {idx > 0 && (
+                            <button
+                              type="button"
+                              disabled={busyBucketId !== null}
+                              onClick={() => void handleReorderBuckets(b.id, 'top')}
+                              title="设为最优先（置顶为优先级 0）"
+                              className="admin-quiet-action admin-action-btn inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px]"
+                            >
+                              <ArrowUpToLine className="w-3 h-3" />
+                              设为优先
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={busyBucketId !== null || idx === 0}
+                            onClick={() => void handleReorderBuckets(b.id, 'up')}
+                            title="提高优先级"
+                            aria-label={`提高 ${b.name} 优先级`}
+                            className="admin-quiet-action admin-action-btn p-1.5 rounded-md disabled:opacity-35"
+                          >
+                            <ArrowUp className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyBucketId !== null || idx === config.buckets.length - 1}
+                            onClick={() => void handleReorderBuckets(b.id, 'down')}
+                            title="降低优先级"
+                            aria-label={`降低 ${b.name} 优先级`}
+                            className="admin-quiet-action admin-action-btn p-1.5 rounded-md disabled:opacity-35"
+                          >
+                            <ArrowDown className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
                       <button
                         type="button"
                         disabled={busy}
@@ -1083,13 +1191,15 @@ export default function StoragePage() {
               </div>
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block text-xs font-medium text-[var(--lx-text)] mb-1">优先级</label>
+                  <label className="block text-xs font-medium text-[var(--lx-text)] mb-1">
+                    优先级 <span className="font-normal text-[var(--lx-muted)]">（越小越优先，0 最高）</span>
+                  </label>
                   <input
                     type="number"
                     min={0}
                     max={999}
                     value={bucketModal.priority}
-                    onChange={(e) => setBucketModal({ ...bucketModal, priority: Number(e.target.value) })}
+                    onChange={(e) => setBucketModal({ ...bucketModal, priority: e.target.value })}
                     className="admin-input w-full px-3 py-2 text-xs tabular-nums"
                   />
                 </div>

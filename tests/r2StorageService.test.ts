@@ -19,6 +19,7 @@ import {
   mirrorFileToR2InBackground,
   parseListObjectsV2Xml,
   refreshR2BucketUsage,
+  reorderR2Buckets,
   runR2BackfillSync,
   saveR2Config,
   selectWritableR2Bucket,
@@ -414,9 +415,68 @@ describe('r2StorageService', () => {
       const ordered = getOrderedWritableR2Buckets(0);
       expect(ordered[0].id).toBe(b2.id);
       expect(ordered[1].id).toBe(b1.id);
+
+      const pub = getR2PublicConfig();
+      const pubB1 = pub.buckets.find((b) => b.id === b1.id);
+      const pubB2 = pub.buckets.find((b) => b.id === b2.id);
+      expect(pubB1?.inCooldown).toBe(true);
+      expect(pubB1?.cooldownUntil).toBeTruthy();
+      expect(pubB2?.inCooldown).toBe(false);
+      expect(pub.recommendedBucketId).toBe(b2.id);
+
+      clearR2BucketCooldowns();
+      const afterClear = getR2PublicConfig();
+      expect(afterClear.buckets.find((b) => b.id === b1.id)?.inCooldown).toBe(false);
+      expect(afterClear.recommendedBucketId).toBe(b1.id);
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('reorders bucket priorities atomically and updates priority_fill target immediately', () => {
+    const b1 = createR2Bucket({
+      name: 'cmedia',
+      accountId: 'acc_reorder_1111',
+      bucket: 'video-m2',
+      accessKeyId: 'ak_ro_1',
+      secretAccessKey: 'secret_ro_1_aaaa',
+      publicBaseUrl: 'https://cmedia.zhubo.asia',
+      quotaGb: 10,
+      priority: 0,
+    });
+    const b2 = createR2Bucket({
+      name: 'video-m3',
+      accountId: 'acc_reorder_2222',
+      bucket: 'video-m3',
+      accessKeyId: 'ak_ro_2',
+      secretAccessKey: 'secret_ro_2_bbbb',
+      publicBaseUrl: 'https://media1.zhubo.asia',
+      quotaGb: 10,
+      priority: 1,
+    });
+    const b3 = createR2Bucket({
+      name: 'video-m4',
+      accountId: 'acc_reorder_3333',
+      bucket: 'video-m4',
+      accessKeyId: 'ak_ro_3',
+      secretAccessKey: 'secret_ro_3_cccc',
+      publicBaseUrl: 'https://media2.zhubo.asia',
+      quotaGb: 10,
+      priority: 0, // duplicate priority with b1
+    });
+
+    saveR2Config({ enabled: true, allocationStrategy: 'priority_fill', safetyThresholdPercent: 85 });
+    expect(selectWritableR2Bucket(0)?.id).toBe(b1.id);
+
+    // Promote b2 to top; omitted b3 is preserved at the tail with sequential priority 2
+    const reordered = reorderR2Buckets([b2.id, b1.id, 999999]);
+    expect(reordered.buckets.map((b) => ({ id: b.id, priority: b.priority }))).toEqual([
+      { id: b2.id, priority: 0 },
+      { id: b1.id, priority: 1 },
+      { id: b3.id, priority: 2 },
+    ]);
+    expect(reordered.recommendedBucketId).toBe(b2.id);
+    expect(selectWritableR2Bucket(0)?.id).toBe(b2.id);
   });
 
   it('returns confirmed R2 URL only after upload and optionally deletes local file after R2 mirror', async () => {

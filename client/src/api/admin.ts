@@ -286,6 +286,9 @@ export const adminApi = {
   updateR2Bucket(id: number, data: UpsertR2BucketInput) {
     return api.put<{ message: string; bucket: R2BucketPublic; config: R2StoragePublicConfig }>(`/admin/storage/r2/buckets/${id}`, data);
   },
+  reorderR2Buckets(bucketIds: number[]) {
+    return api.put<{ message: string; config: R2StoragePublicConfig }>('/admin/storage/r2/buckets/reorder', { bucketIds });
+  },
   deleteR2Bucket(id: number) {
     return api.delete<{ message: string; config: R2StoragePublicConfig }>(`/admin/storage/r2/buckets/${id}`);
   },
@@ -346,6 +349,8 @@ export interface R2BucketPublic {
   isActive: boolean;
   configured: boolean;
   priority: number;
+  inCooldown?: boolean;
+  cooldownUntil?: string | null;
   createdAt: string;
   updatedAt: string;
 }
