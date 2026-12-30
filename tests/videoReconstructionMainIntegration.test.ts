@@ -305,7 +305,15 @@ describe('Video Reconstruction Commercial Integration (Multi-Tenant, Aspect Rati
       expect(state0.aspectRatio).toBe('16:9');
       expect(state0.plan.characters.map((c: any) => c.name)).toEqual(['林夏', '顾沉']);
       expect(state0.plan.shots).toHaveLength(2);
-      expect(state0.plan.shots[0].caption).toContain('请问有人在吗');
+      expect(state0.plan.shots[0].title).toBe('推门入店');
+      expect(state0.plan.shots[0].scene).toBe('日间 · 咖啡馆');
+      expect(state0.plan.shots[0].speaker).toBe('林夏');
+      expect(state0.plan.shots[0].caption).toBe('请问有人在吗？');
+      const { formatPlainScript } = await import('../shared/screenplay.mjs');
+      const formatted = formatPlainScript(state0.plan);
+      expect(formatted).toContain('【第 1 场｜0s–4s｜推门入店｜日间 · 咖啡馆】');
+      expect(formatted).toContain('林夏：“请问有人在吗？”');
+      expect(formatted).not.toContain('林夏：“林夏');
 
       for (const r of state0.plan.characters) {
         const rid = store.enqueue(pid, 'role', r.id, { prompt: r.appearance, requestKey: `script-role-${r.id}-${pid.slice(0, 8)}` });

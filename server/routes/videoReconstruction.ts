@@ -109,7 +109,7 @@ function buildDynamicCatalog(userId?: number | null) {
     const rate = p?.unit_price ?? PricingService.calculateCost(m.modelId, 0, 0);
     return {
       id: m.modelId,
-      name: m.displayName || m.modelId,
+      name: (m.displayName || '').trim() || m.modelId,
       tag: '真实渠道',
       description: m.description || '使用本站已启用的文本多模态模型真实拆解视频',
       counts: [1],
@@ -135,7 +135,7 @@ function buildDynamicCatalog(userId?: number | null) {
     const rate = p?.unit_price ?? PricingService.calculateCost(m.modelId, 0, 0);
     return {
       id: m.modelId,
-      name: m.displayName || m.modelId,
+      name: (m.displayName || '').trim() || m.modelId,
       tag: '真实渠道',
       description: m.description || '主站已启用图像生成渠道（按账本计费）',
       counts: [1, 2, 4],
@@ -166,7 +166,7 @@ function buildDynamicCatalog(userId?: number | null) {
       : [5, 10];
     return {
       id: m.modelId,
-      name: m.displayName || m.modelId,
+      name: (m.displayName || '').trim() || m.modelId,
       tag: '真实渠道',
       description: m.description || '主站已启用视频生成渠道（按账本计费）',
       counts: [1, 2],
@@ -179,18 +179,24 @@ function buildDynamicCatalog(userId?: number | null) {
     };
   });
 
-  const mockImages = generationModels.image.map((m: any) => ({
-    ...m,
-    tag: m.tag ? `${m.tag}·模拟` : '本地模拟',
-    rate: 0,
-    real: false,
-  }));
-  const mockVideos = generationModels.video.map((m: any) => ({
-    ...m,
-    tag: m.tag ? `${m.tag}·模拟` : '本地模拟',
-    rate: 0,
-    real: false,
-  }));
+  const realImageIds = new Set(realImages.map(m => m.id));
+  const realVideoIds = new Set(realVideos.map(m => m.id));
+  const mockImages = generationModels.image
+    .filter((m: any) => !realImageIds.has(m.id))
+    .map((m: any) => ({
+      ...m,
+      tag: m.tag ? `${m.tag}·模拟` : '本地模拟',
+      rate: 0,
+      real: false,
+    }));
+  const mockVideos = generationModels.video
+    .filter((m: any) => !realVideoIds.has(m.id))
+    .map((m: any) => ({
+      ...m,
+      tag: m.tag ? `${m.tag}·模拟` : '本地模拟',
+      rate: 0,
+      real: false,
+    }));
 
   return {
     text: [...realTexts, mockText],
@@ -804,7 +810,7 @@ router.use('/fixtures', express.static(fixtureRoot));
 
 router.get('/sample.mp4', wrap(async (_req, res) => {
   const sample = await getSamplePath();
-  res.type('video/mp4').sendFile(sample);
+  res.type('video/mp4').sendFile(sample, { cacheControl: false });
 }));
 
 // Both mounts share this guard. Media elements use the existing HttpOnly session.
@@ -825,11 +831,12 @@ router.use((req: AuthRequest, res, next) => {
 
 installDelivery(router, '', store, wrap, assertProjectAccess, {
   worker, authorizeModel: (model:string, req:AuthRequest) => assertUserModelAccess(req.userId, model),
-  async runStoryModel({ modelId, prompt, index, count, markSending }:any, req:AuthRequest, project:any) {
+  async runStoryModel({ modelId, prompt, index, count, markSending, purpose }:any, req:AuthRequest, project:any) {
     const available = buildDynamicCatalog(req.userId ?? null).text.some((m:any) => m.real && m.id === modelId);
     if (!available) throw store.error('所选文本模型不可用，请重新选择',422);
     assertUserModelAccess(req.userId,modelId);
-    return runWithTextModelBilling(req.userId!,modelId,`剧情改编 ${index+1}/${count} (${modelId})`,12_000,8_000,
+    const label = purpose === 'suggest' ? '改编建议' : `剧情改编 ${index+1}/${count}`;
+    return runWithTextModelBilling(req.userId!,modelId,`${label} (${modelId})`,12_000,8_000,
       async markSubmitted => {
         const { parsed, usage } = await requestStoryJSON({
           modelId, promptText:prompt, markSending:()=>{markSending();markSubmitted();},
@@ -951,7 +958,7 @@ router.get('/projects/:id/source', wrap((req, res) => {
   assertProjectAccess(state, req);
   const file = path.join(store.root, state.id, 'source.mp4');
   if (!existsSync(file)) throw store.error('纯剧本模式无原片视频', 404);
-  res.type('video/mp4').sendFile(file);
+  res.type('video/mp4').sendFile(file, { cacheControl: false });
 }));
 
 router.get('/projects/:id/reference-part', wrap(async (req, res) => {
@@ -971,7 +978,7 @@ router.get('/projects/:id/original/:shot', wrap(async (req, res) => {
     ? await assetFrame(path.join(store.root, state.id), shot)
     : path.join(store.root, state.id, 'original-' + req.params.shot + '.png');
   if (!existsSync(file)) throw store.error('原片首帧不存在', 404);
-  res.type('image/png').sendFile(file);
+  res.type('image/png').sendFile(file, { cacheControl: false });
 }));
 
 router.post('/projects/:id/style', wrap((req, res) => {
@@ -1263,13 +1270,13 @@ router.get('/media/:id', wrap((req, res) => {
   if (!row || ['analysis','director'].includes(row.kind)) throw store.error('素材尚未完成', 404);
   assertProjectAccess(store.project(row.project), req);
   if (req.query.captions === '1' && row.kind === 'film') {
-    return res.type('text/vtt').sendFile(path.join(store.root, row.project, 'captions.vtt'));
+    return res.type('text/vtt').sendFile(path.join(store.root, row.project, 'captions.vtt'), { cacheControl: false });
   }
   const file = taskFile(store, row);
   if (req.query.download === '1') {
     res.attachment(row.kind === 'film' ? '复刻成片.mp4' : path.basename(file));
   }
-  res.type(['video', 'film'].includes(row.kind) ? 'video/mp4' : 'image/png').sendFile(file);
+  res.type(['video', 'film'].includes(row.kind) ? 'video/mp4' : 'image/png').sendFile(file, { cacheControl: false });
 }));
 
 router.use((error: any, _req: Request, res: Response, next: NextFunction) => {

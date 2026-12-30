@@ -106,8 +106,10 @@ function SourcePane({source,stage,busy,embedded,change,setChange,error,readOnly}
     </div>
     {ready ? <>
       <div className="vc-media" data-portrait={portrait}>
-        <video key={source.id} src={source.source} controls playsInline preload="metadata" aria-label="原片预览"
+        <video key={source.id} src={source.source} controls playsInline preload="auto" aria-label="原片预览"
+          onError={()=>{setProblem('原片预览加载失败，请刷新或重新导入原片。');}}
           onLoadedMetadata={e=>{
+            setProblem('');
             const {duration,videoHeight,videoWidth}=e.currentTarget;
             setPortrait(videoHeight>videoWidth);
             if(Number.isFinite(duration))setMeta(String(Math.floor(duration/60)).padStart(2,'0')+':'+String(Math.floor(duration%60)).padStart(2,'0')+' · '+videoWidth+' × '+videoHeight);

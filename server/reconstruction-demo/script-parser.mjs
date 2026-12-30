@@ -259,7 +259,12 @@ export function parsePlainScriptToPlan(rawText, options = {}) {
       const extra = stripMd(sceneHeader[1] || sceneHeader[2] || '');
       const tr = parseTimeRange(extra);
       flush();
-      ensureCurrent(extra.replace(/(\d{1,3}:\d{2}|\d+(?:\.\d+)?s?)\s*[-~—–至]+\s*(\d{1,3}:\d{2}|\d+(?:\.\d+)?s?)/gi, '').trim() || stripMd(rawLine), tr);
+      const withoutTime = extra.replace(/(\d{1,3}:\d{2}|\d+(?:\.\d+)?s?)\s*[-~—–至]+\s*(\d{1,3}:\d{2}|\d+(?:\.\d+)?s?)/gi, '');
+      const parts = withoutTime.split(/[｜|]+/).map(p => p.replace(/^[\s·—–\-:：]+|[\s·—–\-:：]+$/g, '')).filter(Boolean);
+      const label = parts[0] || stripMd(rawLine);
+      const headerScene = parts.slice(1).join(' · ');
+      const item = ensureCurrent(label, tr);
+      if (headerScene && !item.scene) item.scene = headerScene;
       continue;
     }
 
@@ -305,11 +310,12 @@ export function parsePlainScriptToPlan(rawText, options = {}) {
       continue;
     }
 
+    const stripOuterQuotes = s => s.replace(/^[“"「『]\s*([\s\S]*?)\s*[”"」』]$/, '$1').trim();
     const speakerMatch = cleanBullet.match(SPEAKER_LINE_RE);
     if (speakerMatch && !/^https?$/i.test(speakerMatch[1])) {
       const target = ensureCurrent();
       const spk = speakerMatch[1].trim();
-      const content = speakerMatch[2].trim();
+      const content = stripOuterQuotes(speakerMatch[2].trim());
       if (!/^(旁白|画外音|音效|字幕|旁白\/OS)$/i.test(spk)) {
         target.roles.push(spk);
       }
@@ -414,7 +420,12 @@ export function parsePlainScriptToPlan(rawText, options = {}) {
       const visualText = vSlice.join('；').trim();
       const actionText = (s.action || visualText || sceneText).slice(0, 2000);
       const speakerList = [...new Set(dSlice.map(d => d.speaker).filter(Boolean))];
-      const caption = dSlice.map(d => (d.speaker ? `${d.speaker}：${d.text}` : d.text)).filter(Boolean).join(' ').slice(0, 2400);
+      const singleSpeaker = speakerList.length === 1 && dSlice.every(d => !d.speaker || d.speaker === speakerList[0]);
+      const caption = dSlice
+        .map(d => (d.speaker && !singleSpeaker ? `${d.speaker}：${d.text}` : d.text))
+        .filter(Boolean)
+        .join(' ')
+        .slice(0, 2400);
       const baseTitle = s.label || `镜头 ${id}`;
       const shotTitle = (subDurations.length > 1 ? `${baseTitle} (${subIdx + 1}/${subDurations.length})` : baseTitle).slice(0, 140);
 

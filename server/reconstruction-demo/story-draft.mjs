@@ -4,7 +4,8 @@ export { bannedHits } from '../../shared/storyTerms.mjs';
 import { cleanAction, projectScenes } from '../../shared/storyScenes.mjs';
 import { sceneList } from './story-scenes.mjs';
 import {extractAssets} from './extract-assets.mjs';
-import {rewriteInBatches} from './script-batches.mjs';
+import {rewriteInBatches,suggestOnce} from './script-batches.mjs';
+import {suggestionPrompt,readSuggestion} from './story-suggestion.mjs';
 
 const names = ['people','props','vehicles','products'];
 const markets = Object.keys(storyLanguages);
@@ -98,7 +99,7 @@ function readSource(store,id) {
     return matched || sourceLanguage(original,hint);
   });
   const detected=unique(languages);
-  const language=detected.length===1 ? detected[0] : utterances.length ? 'original' : 'en';
+  const language=detected.length===1 ? detected[0] : 'original';
   const lines = utterances.map((l,i) => {
     const {start,end} = l;
     const shotIds = l.shotIds?.length ? l.shotIds : shots.filter(s => s.start < end && s.end > start).map(s => s.id);
@@ -475,7 +476,7 @@ export async function saveStoryDraft(store,id,body,{runModel,buildAssets}={}) {
   const {sql} = store;
   const {plan} = store.project(id);
   const action = body?.action;
-  if (!['save','confirm','adapt','reuse','initialize'].includes(action)) throw invalid('请选择保存、改编或定稿');
+  if (!['save','confirm','suggest','adapt','reuse','initialize'].includes(action)) throw invalid('请选择保存、改编或定稿');
   const initialize=action==='initialize';
   if (initialize && plan?.screenplay?.confirmed) return getStoryDraft(store,id);
   const saved=plan?.storyDraft || plan?.screenplay;
@@ -511,6 +512,17 @@ export async function saveStoryDraft(store,id,body,{runModel,buildAssets}={}) {
     settings:initialize ? {...source.settings,language:'original'} :
       {...source.settings,banned:checkedText(body.draft?.settings?.banned ?? '','禁词')},
   } : checkedDraft(body.draft,original,currentDraft(baseline,original));
+  if (action === 'suggest') {
+    if (body.confirmedCharge !== true) throw invalid('请先确认改编建议的模型计费');
+    if (!runModel || !text(body.modelId)) throw invalid('请选择可用的剧情改编模型');
+    const modelId=text(body.modelId);
+    const prompt=suggestionPrompt(original,content,body.mode,body.index);
+    const suggestion=await suggestOnce({sql,id,model:modelId,prompt,verify,
+      execute:markSending=>runModel({purpose:'suggest',modelId,index:0,count:1,prompt,markSending}),
+      validate:readSuggestion,
+    });
+    return {suggestion};
+  }
   if (action === 'adapt') content = await adapt(sql,id,content,body.modelId,runModel,verify,original,body.index);
   const draft = initialize ? {version:0,confirmed:true,sourceDefault:true,...content} :
     {version:version+1,confirmed:reuse || action === 'confirm',...content};

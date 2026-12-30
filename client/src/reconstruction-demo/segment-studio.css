@@ -28,8 +28,8 @@
 .segment-studio .sv-settings { flex-wrap: wrap; gap: 8px; }
 .segment-studio .sv-settings > * { min-width: 0; max-width: 100%; }
 .segment-page .studio-main { padding-bottom: 14px; }
-.segment-studio .sv-settings label { display: flex; align-items: center; gap: 8px; }
-.segment-studio .sv-settings select { max-width: min(36cqw, 300px); }
+.segment-studio .sv-settings label { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.segment-studio .sv-settings select { max-width: min(36cqw, 280px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .segment-studio .sv-note {
   color: var(--text-secondary);
   font-size: 12px;
@@ -74,12 +74,15 @@
 .segment-studio .sv-link:hover, .segment-studio .sv-link:last-child { color: var(--primary); }
 .segment-studio .sv-link:hover { text-decoration: underline; }
 
+.segment-studio, .segment-studio .sv-toolbar, .segment-studio .sv-editor {
+  scroll-margin-top: calc(var(--studio-header-height, 104px) + 14px);
+}
 .sv-grid {
   display: grid;
   grid-template-columns: clamp(184px, 19cqw, 238px) clamp(284px, 30cqw, 410px) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   gap: clamp(14px, 1.6cqw, 24px);
-  height: clamp(462px, 100dvh - var(--studio-header-height, 96px) - 114px, 980px);
+  height: clamp(440px, 100dvh - var(--studio-header-height, 104px) - 148px, 980px);
 }
 .sv-grid > * { min-height: 0; min-width: 0; }
 .segment-studio :is(.sv-directory, .sv-refs, .sv-script) {

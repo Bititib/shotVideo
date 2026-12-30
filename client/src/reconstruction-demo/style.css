@@ -24,11 +24,8 @@
 }
 
 .recon-studio-shell * { box-sizing: border-box; }
-.recon-studio-shell button,
-.recon-studio-shell select,
-.recon-studio-shell input,
-.recon-studio-shell textarea,
-.recon-studio-shell a { font: inherit; color: inherit; }
+:where(.recon-studio-shell) :where(button, select, input, textarea, a) { font: inherit; color: inherit; }
+.recon-studio-shell :is(.btn-primary-action, .btn-accent-soft, .btn-download-hero) { color: #ffffff; }
 .recon-studio-shell a { text-decoration: none; }
 .recon-studio-shell button,
 .recon-studio-shell a,
@@ -558,12 +555,12 @@
 .compact-style-bar {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   padding: 8px 12px;
   border-radius: var(--radius-lg);
   background: var(--surface);
   border: 1px solid var(--border);
-  overflow-x: auto;
 }
 .compact-style-label {
   font-size: 12px;
@@ -575,8 +572,9 @@
 .compact-style-list {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
-  flex: 1;
+  flex: 1 1 360px;
   min-width: 0;
 }
 .compact-style-chip {
@@ -1091,13 +1089,16 @@
 .film-showcase-player {
   width: 100%;
   aspect-ratio: 9 / 14;
-  max-height: 248px;
+  max-height: 360px;
   border-radius: var(--radius-md);
   overflow: hidden;
-  background: #232920;
+  background: #10141c;
   border: 1px solid var(--border-strong);
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
-.film-showcase-player video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.film-showcase-player video { width: 100%; height: 100%; object-fit: contain; display: block; }
 .showcase-badge {
   display: inline-flex;
   align-items: center;
@@ -1819,6 +1820,9 @@
   padding: 14px;
   align-items: start;
 }
+.sb-card-body.is-no-ref {
+  grid-template-columns: minmax(0, 1fr) 268px;
+}
 .sb-card-media-col,
 .sb-card-output-col {
   display: flex;
@@ -2152,6 +2156,7 @@ dialog :is(img, video) { max-width: 84vw; max-height: 78vh; object-fit: contain;
 
 @media (max-width: 1024px) {
   .sb-triptych, .film-showcase, .cast-grid, .add-role-fields, .script-overview-card { grid-template-columns: 1fr; }
+  .film-showcase-player { aspect-ratio: auto; height: min(440px, 56vh); max-height: 440px; }
 }
 
 @media (max-width: 760px) {

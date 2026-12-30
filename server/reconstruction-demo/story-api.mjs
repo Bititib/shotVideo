@@ -35,7 +35,7 @@ export function installStory(router, prefix, store, wrap, authorize, runStoryMod
     const project = open(req);
     const runModel = runStoryModel && (args => runStoryModel(args, req, project));
     const result = await saveStoryDraft(store, project.id, req.body, { runModel, buildAssets:buildStoryAssets });
-    res.json(withHistory(project.id,result));
+    res.json(req.body.action === 'suggest' ? result : withHistory(project.id,result));
   }));
   router.post(base + '/assets', wrap((req, res) => res.json(setAssetMode(store, open(req).id, req.body))));
   router.post(base + '/direction', wrap((req, res) => res.json(saveDirection(store, open(req).id, req.body))));

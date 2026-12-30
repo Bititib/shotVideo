@@ -25,6 +25,7 @@ async function story(method:string, suffix='', body?:any) {
   return value;
 }
 beforeEach(()=>{
+  model.mockReset();
   root=mkdtempSync(join(tmpdir(),'story-nav-'));
   store=createStore(root);
   id=store.create('切点测试');
@@ -119,5 +120,80 @@ it('导航跳过改编会保存未提交的改编指令，原片底稿与改稿�
   await expect(story('GET','/versions/99')).rejects.toThrow(/版本/);
   expect((await story('GET')).draft.settings.brief).toBe('第二次修改');
   expect(current().plan.screenplay.sourceDefault).toBe(true);
+  expect(v1()).toBe(origin);
+});
+
+const suggestion={summary:'保留雨夜重逢',keep:['保留招呼'],changes:['把等车改为等人'],checks:[],brief:'先说你好，再交代等人的原因。'};
+async function adviceInput(){
+  const {draft}=await story('GET');
+  draft.scenes[0].narrative='主角在雨里等车。';
+  draft.settings.brief='改为重逢';
+  return {action:'suggest',confirmedCharge:true,modelId:'test-text',mode:'rewrite',index:0,draft};
+}
+
+it('改编建议经过项目接口，独立确认、单次提交、断线后可取回，不保存剧本或影响下游',async()=>{
+  const body=await adviceInput();
+  const prior=current().plan;
+  await expect(story('POST','',{...body,confirmedCharge:false})).rejects.toThrow('计费');
+  await expect(story('POST','',{...body,index:2})).rejects.toThrow('有效场次');
+  await expect(story('POST','',{...body,draft:{...body.draft,version:42}})).rejects.toThrow('版本');
+  expect(model).not.toHaveBeenCalled();
+  let complete!:(value:typeof suggestion)=>void;
+  model.mockImplementationOnce(({markSending})=>{
+    markSending();
+    return new Promise(resolve=>{complete=resolve;});
+  });
+  const first=story('POST','',body);
+  await expect(story('POST','',body)).rejects.toThrow('未发起重复请求');
+  expect(model.mock.calls[0][0]).toMatchObject({purpose:'suggest',modelId:'test-text',index:0,count:1});
+  expect(model.mock.calls[0][0].prompt).toContain('主角在雨里等车');
+  complete(suggestion);
+  await expect(first).resolves.toEqual({suggestion});
+  await expect(story('POST','',body)).resolves.toEqual({suggestion});
+  expect(model).toHaveBeenCalledTimes(1);
+  expect(current().plan).toEqual(prior);
+  expect((await story('GET')).history).toEqual([]);
+  expect(v1()).toBe(origin);
+
+  model.mockImplementationOnce(({markSending,shots,lines})=>{
+    markSending();
+    return {shots,lines:lines.map((l:any)=>({...l,speaker:'小林',en:'Hello again!'}))};
+  });
+  const adapted=await story('POST','',{...body,action:'adapt',draft:{...body.draft,
+    settings:{...body.draft.settings,brief:suggestion.brief}}});
+  expect(model).toHaveBeenCalledTimes(2);
+  expect(adapted.draft.lines[0].en).toBe('Hello again!');
+  expect(adapted.draft.shots[1]).toEqual(body.draft.shots[1]);
+  expect(adapted.history).toHaveLength(1);
+  expect(v1()).toBe(origin);
+});
+
+it('明确拒绝允许再请求，已发送超时与异常回执不重发，修改范围与方向分开缓存',async()=>{
+  const body=await adviceInput();
+  model.mockImplementationOnce(({markSending})=>{markSending();throw Object.assign(new Error('拒绝'),{confirmedRejection:true});})
+    .mockImplementationOnce(({markSending})=>{markSending();throw new Error('超时');})
+    .mockImplementationOnce(({markSending})=>{markSending();return {brief:'残缺'};})
+    .mockImplementationOnce(({markSending})=>{markSending();return suggestion;});
+  await expect(story('POST','',body)).rejects.toThrow('拒绝');
+  await expect(story('POST','',body)).rejects.toThrow('超时');
+  await expect(story('POST','',body)).rejects.toThrow('未发起重复请求');
+  const all={...body,index:undefined};
+  await expect(story('POST','',all)).rejects.toMatchObject({taskStatus:'result_error'});
+  await expect(story('POST','',all)).rejects.toThrow('回执格式');
+  await expect(story('POST','',{...all,mode:'comic'})).resolves.toEqual({suggestion});
+  expect(model).toHaveBeenCalledTimes(4);
+  expect((await story('GET')).draft.version).toBe(0);
+  expect(v1()).toBe(origin);
+});
+
+it('建议返回时若另一窗口已保存，不再让旧建议覆盖当前版本',async()=>{
+  const body=await adviceInput();
+  model.mockImplementationOnce(async({markSending})=>{
+    markSending();
+    await story('POST','',{action:'save',draft:body.draft});
+    return suggestion;
+  });
+  await expect(story('POST','',body)).rejects.toThrow('已变化');
+  expect((await story('GET')).draft.version).toBe(1);
   expect(v1()).toBe(origin);
 });

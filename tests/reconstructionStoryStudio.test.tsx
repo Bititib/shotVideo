@@ -13,6 +13,91 @@ const draft={...source,version:1,settings:{...source.settings,banned:'蒜片、�
   lines:[{...line,zh:'搜这个名字。',en:'Look this up.'}]};
 const report={draft,source,issues:[],parts:[{title:'午餐',first:1,last:1,start:7,end:9}]};
 
+const proposal={summary:'保留餐馆相遇，改变送信动机。',keep:['餐馆相遇'],changes:['改成递一封信'],checks:['信是谁写的？'],brief:'信纸从口袋里取出。'};
+function studioWithAdvice(){
+  const api=vi.fn().mockResolvedValueOnce(report).mockResolvedValueOnce({suggestion:proposal})
+    .mockResolvedValueOnce({...report,draft:{...draft,version:2}});
+  const refresh=vi.fn().mockResolvedValue(undefined);
+  const confirm=vi.spyOn(window,'confirm').mockReturnValue(true);
+  render(<StoryStudio id="demo" initial={0} models={[{id:'gemini',name:'Gemini',real:true}]} api={api} refresh={refresh} onDirtyChange={vi.fn()}/>);
+  return {api,refresh,confirm};
+}
+
+it('六个方向切换保留自写指令，无模型可手改，收起展开不丢失输入',async()=>{
+  const api=vi.fn().mockResolvedValue(report);
+  render(<StoryStudio id="demo" initial={0} models={[]} api={api} refresh={vi.fn()} onDirtyChange={vi.fn()}/>);
+  const brief=await screen.findByLabelText('改编指令') as HTMLTextAreaElement;
+  fireEvent.change(brief,{target:{value:'留下开场的雨声'}});
+  const options=within(screen.getByRole('group',{name:'改编方向'})).getAllByRole('button');
+  expect(options).toHaveLength(6);
+  for(const option of [...options.slice(1),options[0]]){
+    fireEvent.click(option);
+    expect(option.getAttribute('aria-pressed')).toBe('true');
+    expect(brief.value.endsWith('留下开场的雨声')).toBe(true);
+    expect(brief.value.split('\n').length).toBeLessThanOrEqual(2);
+  }
+  expect(brief.value).toBe('留下开场的雨声');
+  fireEvent.click(screen.getByRole('button',{name:'展开指令'}));
+  fireEvent.change(screen.getByLabelText('完整改编指令'),{target:{value:'留下开场的雨声和脚步声'}});
+  fireEvent.click(screen.getByRole('button',{name:'返回剧本'}));
+  fireEvent.click(screen.getByRole('button',{name:'收起'}));
+  fireEvent.click(screen.getByRole('button',{name:'展开'}));
+  expect(brief.value).toBe('留下开场的雨声和脚步声');
+  expect((screen.getByRole('button',{name:'先看建议'}) as HTMLButtonElement).disabled).toBe(true);
+  expect(api).toHaveBeenCalledTimes(1);
+});
+
+it('未确认不发送建议，预览后可编辑、取消或仅填入，不直接改稿，切换范围后不能误采纳',async()=>{
+  const {api,refresh,confirm}=studioWithAdvice();
+  fireEvent.click(await screen.findByRole('button',{name:'跨品类改编'}));
+  fireEvent.click(screen.getByRole('button',{name:'只改当前场次'}));
+  const brief=screen.getByLabelText('改编指令') as HTMLTextAreaElement;
+  const before=brief.value;
+  confirm.mockReturnValueOnce(false);
+  fireEvent.click(screen.getByRole('button',{name:'先看建议'}));
+  expect(api).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button',{name:'先看建议'}));
+  const dialog=within(await screen.findByRole('dialog',{name:'AI 改编建议'}));
+  expect(dialog.getByText(proposal.checks[0])).toBeTruthy();
+  expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/第 01 场.*计费/));
+  expect(api.mock.calls[1][1]).toMatchObject({action:'suggest',index:0,mode:'category',modelId:'gemini',confirmedCharge:true});
+  expect(brief.value).toBe(before);
+  fireEvent.change(dialog.getByLabelText('采纳前编辑指令'),{target:{value:'保留开场，增加来信。'}});
+  fireEvent.click(dialog.getByRole('button',{name:'关闭'}));
+  expect(brief.value).toBe(before);
+  fireEvent.click(screen.getByRole('button',{name:'改全片'}));
+  expect(screen.queryByRole('button',{name:'查看建议'})).toBeNull();
+  fireEvent.click(screen.getByRole('button',{name:'只改当前场次'}));
+  fireEvent.click(screen.getByRole('button',{name:'查看建议'}));
+  fireEvent.click(screen.getByRole('button',{name:'仅填入指令'}));
+  expect(brief.value).toBe('保留开场，增加来信。');
+  expect(api).toHaveBeenCalledTimes(2);
+  expect(refresh).not.toHaveBeenCalled();
+});
+
+it('正式改稿需再次确认，提交合并后的编辑指令、当前场次和当前稿，保留撤销',async()=>{
+  const {api,refresh,confirm}=studioWithAdvice();
+  const brief=await screen.findByLabelText('改编指令') as HTMLTextAreaElement;
+  fireEvent.change(brief,{target:{value:'手写的信'}});
+  fireEvent.click(screen.getByRole('button',{name:'只改当前场次'}));
+  fireEvent.click(screen.getByRole('button',{name:'先看建议'}));
+  const input=await screen.findByLabelText('采纳前编辑指令') as HTMLTextAreaElement;
+  expect(input.value).toBe('手写的信\n'+proposal.brief);
+  const revised=input.value+'保留邮戳。';
+  fireEvent.change(input,{target:{value:revised}});
+  fireEvent.change(screen.getByLabelText('信是谁写的？'),{target:{value:'多年未见的老友'}});
+  confirm.mockReturnValueOnce(false);
+  fireEvent.click(screen.getByRole('button',{name:'采纳并改稿'}));
+  expect(api).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByRole('button',{name:'采纳并改稿'}));
+  await waitFor(()=>expect(refresh).toHaveBeenCalledWith(false,1));
+  expect(api.mock.calls[2][1]).toMatchObject({action:'adapt',index:0,modelId:'gemini',draft:{settings:{brief:revised+'\n信是谁写的？ 多年未见的老友'},lines:draft.lines}});
+  expect(confirm).toHaveBeenCalledTimes(3);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  fireEvent.click(screen.getByRole('button',{name:'撤销修改'}));
+  expect(brief.value).toBe('手写的信');
+});
+
 it('分场剧本一屏审改，禁词精确定位到抽屉，定稿只提交一次对白',async()=>{
   const api=vi.fn().mockResolvedValueOnce(report).mockResolvedValueOnce({...report,draft:{...draft,confirmed:true,version:2}});
   const refresh=vi.fn().mockResolvedValue(undefined);
@@ -92,6 +177,7 @@ it('只改当前场根据右侧叙述发起改稿，可撤销新版，历史需�
   const refresh=vi.fn().mockResolvedValue(undefined);
   render(<StoryStudio id="p" initial={1} models={[{id:'model',name:'AI',real:true}]} api={api} refresh={refresh} onDirtyChange={vi.fn()}/>);
   const scene=await screen.findByLabelText('第 02 场 剧情叙述');
+  expect(screen.getByRole('button',{name:'只改当前场次'}).getAttribute('aria-pressed')).toBe('true');
   fireEvent.change(scene,{target:{value:'把纸巾递给对方。'}});
   fireEvent.click(screen.getByRole('button',{name:'只改当前场次'}));
   fireEvent.click(screen.getByRole('button',{name:'AI 改稿'}));
@@ -165,4 +251,48 @@ it('导演稿在视频页编排和局部补充，不跳回剧情改编，不直�
   expect(props.onEdit).not.toHaveBeenCalled();
   expect(props.onGenerate).not.toHaveBeenCalled();
   expect(props.onBatch).not.toHaveBeenCalled();
+});
+
+it('A+B 教程浮窗、多级设置菜单与单场 AI 修改及单场还原工作正常',async()=>{
+  const first={...shot,id:'01',start:0,end:7,title:'序',action:'走到街边'};
+  const freshSource={...source,shots:[first,shot]};
+  const freshReport={...report,source:freshSource,draft:freshSource,
+    parts:[{first:1,last:1,start:0,end:7,title:'序'},{first:2,last:2,start:7,end:9,title:'午餐'}]};
+  const api=vi.fn().mockResolvedValue(freshReport);
+  render(<StoryStudio id="p" initial={0} models={[{id:'m',name:'Gemini',real:true}]} api={api} refresh={vi.fn()} onDirtyChange={vi.fn()}/>);
+  fireEvent.click(await screen.findByRole('button',{name:'使用教程'}));
+  const guide=within(await screen.findByRole('dialog',{name:'剧情改编快速指南'}));
+  expect(guide.getAllByRole('button',{name:/不改剧本|只翻译|替换成我的商品|自己微调/})).toHaveLength(4);
+  fireEvent.click(guide.getByRole('button',{name:/替换成我的商品/}));
+  expect(screen.queryByRole('dialog',{name:'剧情改编快速指南'})).toBeNull();
+  const brief=screen.getByLabelText('改编指令') as HTMLTextAreaElement;
+  expect(brief.value).toContain('替换商品');
+  expect(brief.placeholder).toContain('卖点');
+  expect(screen.queryByLabelText('避坑 / 禁词（选填）')).toBeNull();
+  fireEvent.click(screen.getByRole('button',{name:/设置/}));
+  expect(screen.getByLabelText('避坑 / 禁词（选填）')).toBeTruthy();
+  expect(screen.getByLabelText('改编模型')).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('第 01 场 场次标题'),{target:{value:'改后第一场'}});
+  fireEvent.change(screen.getByLabelText('第 02 场 场次标题'),{target:{value:'改后第二场'}});
+  const sceneButtons=screen.getAllByRole('button',{name:'AI 只改本场'});
+  fireEvent.click(sceneButtons[1]);
+  expect(screen.getByRole('button',{name:'只改当前场次'}).getAttribute('aria-pressed')).toBe('true');
+  expect(screen.getByRole('button',{name:'只改当前场次'}).textContent).toContain('02');
+  const resetButtons=screen.getAllByRole('button',{name:'还原本场'});
+  expect(resetButtons).toHaveLength(2);
+  fireEvent.click(resetButtons[0]);
+  expect((screen.getByLabelText('第 01 场 场次标题') as HTMLInputElement).value).toBe('序');
+  expect((screen.getByLabelText('第 02 场 场次标题') as HTMLInputElement).value).toBe('改后第二场');
+  // 撤销刚才的单场还原
+  fireEvent.click(screen.getByRole('button',{name:'撤销修改'}));
+  expect((screen.getByLabelText('第 01 场 场次标题') as HTMLInputElement).value).toBe('改后第一场');
+  // 通过回退多级菜单一键恢复全片原片初稿，并可再次撤销
+  fireEvent.click(screen.getByRole('button',{name:'历史版本'}));
+  const revertDialog=within(screen.getByRole('dialog',{name:'回退与历史版本'}));
+  fireEvent.click(revertDialog.getByRole('button',{name:/恢复全片原片初稿/}));
+  expect((screen.getByLabelText('第 01 场 场次标题') as HTMLInputElement).value).toBe('序');
+  expect((screen.getByLabelText('第 02 场 场次标题') as HTMLInputElement).value).toBe('午餐');
+  fireEvent.click(screen.getByRole('button',{name:'撤销修改'}));
+  expect((screen.getByLabelText('第 01 场 场次标题') as HTMLInputElement).value).toBe('改后第一场');
+  expect((screen.getByLabelText('第 02 场 场次标题') as HTMLInputElement).value).toBe('改后第二场');
 });

@@ -40,8 +40,10 @@ const partNumber = (part:Segment) => pad((part.parentIndex??part.index)+1)+(part
 const time = (seconds: number) => pad(Math.floor(seconds / 60)) + ':' + pad(Math.floor(seconds % 60));
 const kindName: Record<string, string> = { person: '人物', scene: '场景', product: '商品', prop: '道具', vehicle:'载具' };
 const assetKind = (ref:Reference) => kindName[ref.assetType || ref.kind] || ref.kind;
-const originalFrame = (id: string, shot: string) =>
-  '/demo/projects/' + encodeURIComponent(id) + '/original/' + encodeURIComponent(shot) + '?frame=asset';
+const mediaPrefixOf = (source?: string) =>
+  source?.startsWith('/api/video-reconstruction/') ? '/api/video-reconstruction' : '/demo';
+const originalFrame = (id: string, shot: string, prefix = '/demo') =>
+  prefix + '/projects/' + encodeURIComponent(id) + '/original/' + encodeURIComponent(shot) + '?frame=asset';
 
 function segmentState(part: Segment) {
   const history = new Map(part.versions?.map(video => [video.id, video]));
@@ -69,12 +71,12 @@ export function canBatchSegment(part: Segment) {
 
 type Picture = { src: string; number?: number; items: Reference[] };
 
-function groupReferences(projectId: string, refs: Reference[]) {
+function groupReferences(projectId: string, refs: Reference[], prefix = '/demo') {
   const numbered = new Map<number, Picture>();
   const text: Picture[] = [];
   for (const ref of refs) {
-    const src = ref.source === 'asset' && ref.taskId ? '/demo/media/' + encodeURIComponent(ref.taskId)
-      : ref.source === 'original' && ref.shotId ? originalFrame(projectId, ref.shotId) : '';
+    const src = ref.source === 'asset' && ref.taskId ? prefix + '/media/' + encodeURIComponent(ref.taskId)
+      : ref.source === 'original' && ref.shotId ? originalFrame(projectId, ref.shotId, prefix) : '';
     if (!src || !ref.number) text.push({ src: '', items: [ref] });
     else {
       const previous = numbered.get(ref.number);
@@ -166,7 +168,8 @@ function SourcePlayer({ source, start, end }: { source: string; start: number; e
   </div>;
 }
 
-function Directory({ parts, active, onSelect, projectId, busy, onDirection }: SegmentStudioProps) {
+function Directory({ parts, active, onSelect, projectId, source, busy, onDirection }: SegmentStudioProps) {
+  const prefix = mediaPrefixOf(source);
   const selection = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     const item = selection.current;
@@ -190,7 +193,7 @@ function Directory({ parts, active, onSelect, projectId, busy, onDirection }: Se
       const current = active === part.index;
       return <button type="button" key={part.id} ref={current ? selection : undefined}
         aria-current={current ? 'true' : undefined} disabled={!!onDirection&&busy} className="sv-entry" onClick={() => onSelect(part.index)}>
-        {part.shotIds.length ? <img loading="lazy" src={originalFrame(projectId, part.shotIds[0])} alt=""/>
+        {part.shotIds.length ? <img loading="lazy" src={originalFrame(projectId, part.shotIds[0], prefix)} alt=""/>
           : <Clapperboard size={22}/>}
         <span><strong title={part.title}><b>{partNumber(part)}</b>{part.title}</strong>
           <span>{part.target} 秒 <em data-state={state.label}>{onDirection&&!part.directionReady?part.draftLabel:state.label}</em></span></span>
@@ -218,7 +221,7 @@ function SegmentDetail({ part, studio }: { part: Segment; studio: SegmentStudioP
   const [draft,setDraft]=useState<{part:Segment;text:string}>();
   const edit = draft?.text;
   const references = draft?.part.directionReferences || draft?.part.references || part.references;
-  const { pictures, text } = groupReferences(projectId, references);
+  const { pictures, text } = groupReferences(projectId, references, mediaPrefixOf(source));
   const [saving,setSaving]=useState(false);
   const [failure,setFailure]=useState('');
   const display=edit ?? (!part.piece && part.directionText || part.prompt);

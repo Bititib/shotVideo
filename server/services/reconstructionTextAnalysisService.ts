@@ -927,6 +927,7 @@ export async function requestStoryJSON(options:{
             : undefined;
         return { text, usage: parsedUsage };
       },
+      channel,
     );
     rawText = res.text;
     usage = res.usage;

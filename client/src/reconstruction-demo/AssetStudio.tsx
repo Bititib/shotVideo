@@ -186,6 +186,9 @@ function Studio({ project, busy, embedded, settings, onChange, api, onGenerate, 
   const blocked = rows.some(r => r.check || r.generating || (r.locked && !r.ready));
   const needsReview = rows.filter(r => r.check).length;
   const missingDescriptions = rows.filter(r => r.todo && !r.role.appearance?.trim()).length;
+  const textOnlyCandidates = story
+    ? rows.filter(r => r.todo && !r.realProduct && !r.needsEdit && !r.locked && !r.generating && !r.check)
+    : [];
   const visible = rows.filter(r => (!story || !onlyPending || r.todo || r.needsEdit) &&
     (!matches || [r.role.name,r.role.appearance,...r.shotIds.map(id=>'S'+id)].join(' ').toLowerCase().includes(matches)) &&
     (!partOnly || !focusPart || focusPart.assetIds.includes(r.role.id) || r.role.replacementPending));
@@ -304,6 +307,17 @@ function Studio({ project, busy, embedded, settings, onChange, api, onGenerate, 
     void run('mode-' + role.id, async () => {
       const next=await api<Project>(base + '/story/assets', { roleId: role.id, textOnly });
       showResult(next,'「' + role.name + '」' + (textOnly ? '仅使用文字设定，原有图片已保留' : '已切换为使用图片'));
+    });
+  }
+  function setAllTextOnly() {
+    if (!textOnlyCandidates.length) return;
+    const targets = [...textOnlyCandidates];
+    void run('mode-batch', async () => {
+      let next: Project | undefined;
+      for (const item of targets) {
+        next = await api<Project>(base + '/story/assets', { roleId: item.role.id, textOnly: true });
+      }
+      if (next) showResult(next, '已将 ' + targets.length + ' 项待确认资产设为仅用文字，可直接去生成分段视频');
     });
   }
   function uploadImage(file?: File) {
@@ -452,10 +466,13 @@ function Studio({ project, busy, embedded, settings, onChange, api, onGenerate, 
       </div>
     </div>
     {story && <div className="as-review">
-      <p>{remaining ? <>还有 <b>{remaining}</b> 项待确认。{flagged
-        ? <span className="as-flagged">{flagged} 项含禁词，请编辑对应卡片的名称或外观。</span>
-        : '可上传定稿图或生成图片。'}{rows.some(r=>r.realProduct&&r.todo)&&'商品需要锁定图片。'}可先编辑分段导演稿。</>
+      <p>{remaining ? <>还有 <b>{remaining}</b> 项待确认{flagged
+        ? <span className="as-flagged">（其中 {flagged} 项含禁词，请编辑对应卡片的名称或外观）</span>
+        : '（生成视频前需上传图、生成图或勾选「仅用文字」）'}。{rows.some(r=>r.realProduct&&r.todo)&&'商品需要锁定图片。'}可先编辑分段导演稿。</>
         : '可以直接替换形象、商品或场景，仅更新关联分段。'}</p>
+      {!!textOnlyCandidates.length && <button type="button" disabled={pauseActions} onClick={setAllTextOnly}>
+        全部设为仅文字 ({textOnlyCandidates.length})
+      </button>}
       {(!!remaining || onlyPending) && <button type="button" disabled={inline} aria-pressed={onlyPending} onClick={() => {
         setSearch(''); setPartOnly(false); setFilter('all'); setOnlyPending(!onlyPending);
       }}>{onlyPending ? '查看全部资产' : '只看待确认'}</button>}

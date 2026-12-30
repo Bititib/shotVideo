@@ -84,6 +84,7 @@ type Project = {
   analysis: Asset | null;
   film: Asset | null;
   cost: number | null;
+  created?: string;
   taskCount: number;
 };
 type Style = { id: string; name: string; image: string; description: string };
@@ -103,6 +104,21 @@ type ModelCatalog = {
   notice?: string;
 };
 type GenSettings = { model: string; count: number; resolution?: string };
+
+function formatHistoryLabel(item: { id: string; name: string; created?: string }, counts: Map<string, number>) {
+  if ((counts.get(item.name) || 0) <= 1) return item.name;
+  if (item.created) {
+    const parsed = new Date(item.created.includes('T') ? item.created : item.created.replace(' ', 'T') + 'Z');
+    if (!Number.isNaN(parsed.getTime())) {
+      const mm = String(parsed.getMonth() + 1).padStart(2, '0');
+      const dd = String(parsed.getDate()).padStart(2, '0');
+      const hh = String(parsed.getHours()).padStart(2, '0');
+      const mi = String(parsed.getMinutes()).padStart(2, '0');
+      return `${item.name} · ${mm}-${dd} ${hh}:${mi}`;
+    }
+  }
+  return `${item.name} · ${item.id.slice(0, 4)}`;
+}
 
 function defaultResolution(model:GenModel,ratio?:string){
   return model.resolutions?.find(res=>supportedSeconds(model,ratio,res).length) ?? model.resolutions?.[0];
@@ -126,6 +142,35 @@ const inFlight = (v?:Asset|null)=>!!v && ['queued','running','needs_review','res
 const occupied = (v:Asset)=>inFlight(v) || (v.status==='completed' && !v.outdated);
 const isWorking = (asset?: Asset | null) => asset?.status === 'queued' || asset?.status === 'running';
 
+function rewriteMediaPrefix<T>(value: T, prefix: '/api/video-reconstruction' | '/demo'): T {
+  if (prefix === '/demo' || !value || typeof value !== 'object') return value;
+  const fixUrl = (url: unknown) =>
+    typeof url === 'string' && url.startsWith('/demo/') ? prefix + url.slice('/demo'.length) : url;
+  if (Array.isArray(value)) return value.map(item => rewriteMediaPrefix(item, prefix)) as unknown as T;
+  const copy: Record<string, any> = { ...(value as Record<string, any>) };
+  if ('source' in copy) copy.source = fixUrl(copy.source);
+  if ('file' in copy) copy.file = fixUrl(copy.file);
+  for (const key of ['analysis', 'film', 'segments', 'asset']) {
+    if (copy[key] && typeof copy[key] === 'object') copy[key] = rewriteMediaPrefix(copy[key], prefix);
+  }
+  for (const mapKey of ['assets', 'versions']) {
+    if (copy[mapKey] && typeof copy[mapKey] === 'object') {
+      const nextMap: Record<string, any> = { ...copy[mapKey] };
+      for (const kind of ['role', 'frame', 'video']) {
+        if (nextMap[kind] && typeof nextMap[kind] === 'object') {
+          const nextSlots: Record<string, any> = {};
+          for (const [slot, entry] of Object.entries(nextMap[kind])) {
+            nextSlots[slot] = rewriteMediaPrefix(entry, prefix);
+          }
+          nextMap[kind] = nextSlots;
+        }
+      }
+      copy[mapKey] = nextMap;
+    }
+  }
+  return copy as T;
+}
+
 function projectApi(prefix: '/api/video-reconstruction' | '/demo') {
   return async function request<T>(endpoint: string, body?: object | FormData, methodOverride?: string): Promise<T> {
     const method = methodOverride || (body === undefined ? 'GET' : 'POST');
@@ -140,7 +185,7 @@ function projectApi(prefix: '/api/video-reconstruction' | '/demo') {
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || '请求失败');
-    return data;
+    return rewriteMediaPrefix(data, prefix);
   };
 }
 
@@ -184,7 +229,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   const [analysisConfig, setAnalysisConfig] = useState<AnalysisConfiguration | null>(null);
   const realAnalysis = analysisConfig?.selected.mode === 'real';
   const [project, setProject] = useState<Project | null>(null);
-  const [history, setHistory] = useState<{ id: string; name: string }[]>([]);
+  const [history, setHistory] = useState<{ id: string; name: string; created?: string }[]>([]);
   const [styles, setStyles] = useState<Style[]>([]);
   const [modelCatalog, setModelCatalog] = useState<ModelCatalog | null>(null);
   const [segmentSettings, setSegmentSettings] = useState<GenSettings>({model:'local-segment-preview',count:1,resolution:'原片'});
@@ -295,7 +340,9 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
     }).catch(e => setError(e.message));
     void api<ModelCatalog>('/generation-models').then(cat => {
       setModelCatalog(cat);
-      const first = cat.segments?.find(m=>m.real && supportedSeconds(m).length) ?? cat.segments?.[0];
+      const first = cat.segments?.find(m=>m.real && supportedSeconds(m).length)
+        ?? cat.segments?.find(m=>!m.real)
+        ?? cat.segments?.[0];
       if (first) setSegmentSettings({model:first.id, count:1, resolution:defaultResolution(first)});
       if (cat.text?.length) {
         setAnalysisModel(prev => {
@@ -310,7 +357,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
       if (cat.image[0]) setImageSettings(prev => (cat.image.some(m => m.id === prev.model) ? prev : { model: cat.image[0].id, count: cat.image[0].defaultCount }));
       if (cat.video[0]) setVideoSettings(prev => (cat.video.some(m => m.id === prev.model) ? prev : { model: cat.video[0].id, count: cat.video[0].defaultCount, resolution: cat.video[0].resolutions?.[0] || '720p' }));
     }).catch(e => setError(e.message));
-    void api<{ id: string; name: string }[]>('/projects').then(setHistory).catch(e => setError(e.message));
+    void api<{ id: string; name: string; created?: string }[]>('/projects').then(setHistory).catch(e => setError(e.message));
   }, []);
 
   useEffect(() => {
@@ -382,7 +429,11 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
         const model=modelCatalog.segments?.find(m=>m.id===prev.model);
         if(!model?.real || supportedSeconds(model,project.aspectRatio,prev.resolution).length)return prev;
         const resolution=defaultResolution(model,project.aspectRatio);
-        return resolution===prev.resolution?prev:{...prev,resolution};
+        if(supportedSeconds(model,project.aspectRatio,resolution).length) return resolution===prev.resolution?prev:{...prev,resolution};
+        const replacement=modelCatalog.segments?.find(m=>m.real && supportedSeconds(m,project.aspectRatio,defaultResolution(m,project.aspectRatio)).length)
+          ?? modelCatalog.segments?.find(m=>!m.real);
+        if(!replacement || replacement.id===prev.model) return resolution===prev.resolution?prev:{...prev,resolution};
+        return {model:replacement.id,count:1,resolution:defaultResolution(replacement,project.aspectRatio)};
       });
       return;
     }
@@ -476,7 +527,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
       } else {
         state=await api<Project>('/projects/import',{url:input.url});
       }
-      setHistory(old=>[{id:state.id,name:state.title},...old.filter(item=>item.id!==state.id)]);
+      setHistory(old=>[{id:state.id,name:state.title,created:state.created},...old.filter(item=>item.id!==state.id)]);
       setProject(state);
       navigate(projectUrl(state.id),{replace:!!id});
     });
@@ -853,7 +904,9 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
       setError('请先选择图像生成模型。');
       return false;
     }
-    return !embedded || window.confirm('将生成最多 ' + (items * imageSettings.count) + ' 张资产图，按实际模型调用计费。确认继续？');
+    const activeImageModel = modelCatalog?.image.find(m => m.id === imageSettings.model);
+    const feeText = activeImageModel?.real === false ? '本地模拟预演（免费，不扣费）' : '按实际模型调用计费';
+    return !embedded || window.confirm('将生成最多 ' + (items * imageSettings.count) + ' 张资产图，' + feeText + '。确认继续？');
   }
 
   async function runBatchKind(kind: 'role' | 'frame' | 'video',selected?:string[]) {
@@ -964,7 +1017,11 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
     if(!count)return;
     const notice=kind==='video' ? '复用已有画面，为 '+count+' 个镜头生成最多 '+(count*videoSettings.count)+' 段视频，不调用生图模型。'
       : '仅为选中的 '+count+' 个镜头生成最多 '+(count*imageSettings.count)+' 张图片。';
-    if(!embedded || window.confirm(notice+'按实际模型调用计费，确认继续？'))void runBatchKind(kind);
+    const activeBatchModel = kind === 'video'
+      ? modelCatalog?.video.find(m => m.id === videoSettings.model)
+      : modelCatalog?.image.find(m => m.id === imageSettings.model);
+    const batchFee = activeBatchModel?.real === false ? '本地模拟预演（免费，不扣费），确认继续？' : '按实际模型调用计费，确认继续？';
+    if(!embedded || window.confirm(notice+batchFee))void runBatchKind(kind);
   }
   async function singleShot(kind:'video'|'frame', shot:Shot, prompt:string){
     if(!id || !project)return;
@@ -1506,13 +1563,25 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
   ];
 
   const reviewing = !uploaded && hasAuto && currentStepSlug==='script' && scriptViewMode==='delivery' && !manualDelivery;
+  const availableSegmentModels = segmentModels.filter(m => !m.real || supportedSeconds(m, project?.aspectRatio, m.id===segmentSettings.model?segmentSettings.resolution:defaultResolution(m, project?.aspectRatio)).length > 0);
+  const unavailableSegmentModels = segmentModels.filter(m => m.real && !availableSegmentModels.includes(m));
+  const renderSegmentOption = (m: GenModel) => (
+    <option key={m.id} value={m.id}>
+      {m.name}{m.real?' · '+durationLabel(m,project?.aspectRatio,m.id===segmentSettings.model?segmentSettings.resolution:defaultResolution(m,project?.aspectRatio))+(m.billingType==='preview-only'?'':' · 计费'):''}
+    </option>
+  );
   const segmentPicker =
     <label>视频模型 <select aria-label="分段视频模型" className="reuse-select" value={segmentSettings.model}
       disabled={Boolean(autoStage||busy)} onChange={e=>{
         const model=segmentModels.find(m=>m.id===e.target.value);
         if(model)setSegmentSettings({model:model.id, count:1, resolution:defaultResolution(model,project?.aspectRatio)});
       }}>
-      {segmentModels.map(m=><option key={m.id} value={m.id}>{m.name}{m.real?' · '+durationLabel(m,project?.aspectRatio,m.id===segmentSettings.model?segmentSettings.resolution:defaultResolution(m,project?.aspectRatio))+(m.billingType==='preview-only'?'':' · 计费'):''}</option>)}
+      {availableSegmentModels.map(renderSegmentOption)}
+      {unavailableSegmentModels.length > 0 && (
+        <optgroup label="暂未配置可用线路">
+          {unavailableSegmentModels.map(renderSegmentOption)}
+        </optgroup>
+      )}
     </select></label>;
   const segmentResolution = segmentModel?.real && <label>分辨率 <select aria-label="分段视频分辨率" className="reuse-select" value={segmentSettings.resolution}
       disabled={Boolean(autoStage||busy)} onChange={e=>setSegmentSettings(prev=>({...prev,resolution:e.target.value}))}>
@@ -1552,6 +1621,9 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
             </button>
           )}
   </>;
+  const historyNameCounts = new Map<string, number>();
+  for (const item of history) historyNameCounts.set(item.name, (historyNameCounts.get(item.name) || 0) + 1);
+  const historyLabel = (item: { id: string; name: string; created?: string }) => formatHistoryLabel(item, historyNameCounts);
   return (
     <div className={'studio-shell recon-studio-shell'+(creating?' vc-home':'')+(reviewing?' ad-review':'')+(segmented && currentStepSlug==='videos'?' segment-page':'')}>
       <div ref={pinnedHeader} className="studio-pinned">
@@ -1608,7 +1680,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
             onChange={e => {setImportTab('video');navigate(e.target.value ? projectUrl(e.target.value) : root);}}
           >
             <option value="">项目记录 ({history.length})</option>
-            {history.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+            {history.map(item => <option key={item.id} value={item.id}>{historyLabel(item)}</option>)}
           </select>
         </div>
       </header>
@@ -1718,7 +1790,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                             : '5-10s';
                           return (
                             <option key={m.id} value={m.id}>
-                              {m.name}（单镜 {rangeText}）
+                              {m.name || m.id}{m.tag ? ` · ${m.tag}` : ''}（单镜 {rangeText}）
                             </option>
                           );
                         })}
@@ -1794,7 +1866,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                           aspectRatio: directScriptAspect,
                           videoModel: videoSettings.model,
                         });
-                        setHistory(prev => [{ id: created.id, name: created.title }, ...prev.filter(h => h.id !== created.id)]);
+                        setHistory(prev => [{ id: created.id, name: created.title, created: (created as any).created }, ...prev.filter(h => h.id !== created.id)]);
                         navigate(projectUrl(created.id, 'script'));
                       })}
                     >
@@ -1809,7 +1881,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
               <h2>最近项目</h2>
               <div>{history.filter(row=>row.id!==draft?.id).slice(0,3).map(row=>
                 <Link key={row.id} to={projectUrl(row.id)} onClick={e=>{if(busy||autoStage)e.preventDefault();else setImportTab('video');}}>
-                  <Clapperboard size={17}/><span>{row.name}</span><ArrowRight size={16}/>
+                  <Clapperboard size={17}/><span>{historyLabel(row)}</span><ArrowRight size={16}/>
                 </Link>)}</div>
             </div>}
           </section>
@@ -1865,7 +1937,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                   <button
                     type="button"
                     className="btn-secondary"
-                    onClick={() => navigate('/video-reconstruction')}
+                    onClick={() => navigate(root)}
                   >
                     <ArrowLeft size={14} /> 返回导入原片
                   </button>
@@ -1955,13 +2027,13 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                     </video>
                   </div>
                   <div className="film-showcase-body">
-                    <div className="showcase-badge"><Check size={13} /> {previewCount ? '含 '+previewCount+' 段本地节奏预演' : '复刻成片已就绪'}</div>
-                    <h2>{plan.title} · {previewCount ? '本地合成预览' : '完整复刻成片'}</h2>
+                    <div className="showcase-badge"><Check size={13} /> {previewCount ? '含 '+previewCount+' 段本地节奏预演' : project.hasSource === false ? '剧本成片已就绪' : '复刻成片已就绪'}</div>
+                    <h2>{plan.title} · {previewCount ? '本地合成预览' : project.hasSource === false ? '剧本生成成片' : '完整复刻成片'}</h2>
                     <p>
-                      已将 {videoTotal} 段{segmented ? '剧情' : '分镜'}视频与台词字幕合成为 {videoDuration.toFixed(1)} 秒成片（{currentRatioObj.name} · {currentRatioObj.width} × {currentRatioObj.height} MP4 · {project.film.input?.audioMode === 'mute' ? '静音字幕版' : '保留原片音轨'}）。
-                      {segmented?'选择片段可跳转播放，点击调整可单独返工。':'切换音轨后会重新合成。'}
+                      已将 {videoTotal} 段{segmented ? '剧情' : '分镜'}视频与台词字幕合成为 {videoDuration.toFixed(1)} 秒成片（{currentRatioObj.name} · {currentRatioObj.width} × {currentRatioObj.height} MP4 · {project.hasSource === false ? '纯剧本合成' : project.film.input?.audioMode === 'mute' ? '静音字幕版' : '保留原片音轨'}）。
+                      {segmented?'选择片段可跳转播放，点击调整可单独返工。':project.hasSource === false ? '可直接预览或下载成片。' : '切换音轨后会重新合成。'}
                     </p>
-                    {modelCatalog?.audioModes && (
+                    {project.hasSource !== false && modelCatalog?.audioModes && (
                       <div className="gen-seg-group" style={{ marginTop: '10px' }}>
                         <span className="gen-toolbar-label">成片音轨</span>
                         <div className="gen-seg-control">
@@ -2916,7 +2988,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                               <span className="sb-shot-num">SHOT {shot.id}</span>
                               <strong className="sb-card-title">{shot.title}</strong>
                               <span className={`sb-card-time ${isTooShort ? 'is-warn' : ''}`}>
-                                {Number(shot.start.toFixed(3))}s – {Number(shot.end.toFixed(3))}s（原片 {rawDur}秒{isTooShort ? ' · 短于模型最小秒数' : ''}）
+                                {Number(shot.start.toFixed(3))}s – {Number(shot.end.toFixed(3))}s（{project.hasSource === false ? '计划' : '原片'} {rawDur}秒{isTooShort ? ' · 短于模型最小秒数' : ''}）
                               </span>
                               {shot.shotSize && <span className="shot-cine-tag">{shot.shotSize}</span>}
                               {shot.angle && <span className="shot-cine-tag">{shot.angle}</span>}
@@ -2995,24 +3067,21 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                             </div>
                           </header>
 
-                          <div className="sb-card-body">
+                          <div className={`sb-card-body ${showFrames && !project.hasSource ? 'is-no-ref' : ''}`}>
+                            {(!showFrames || project.hasSource) && (
                             <div className="sb-card-media-col">
                               {showFrames ? (
                                 <>
                                   <span className="sb-card-col-label">原片参考（{Number(shot.start.toFixed(3))}s）</span>
-                                  {project.hasSource ? (
-                                    <button
-                                      type="button"
-                                      className="sb-card-media-box"
-                                      onClick={() => setPreview({ file: origUrl, caption: `SHOT ${shot.id} 原片首帧` })}
-                                      title="点击放大查看原片帧"
-                                    >
-                                      <img src={origUrl} alt={`原片第 ${shot.id} 镜`} />
-                                      <span className="sb-media-badge is-ref">{Number(shot.start.toFixed(3))}s</span>
-                                    </button>
-                                  ) : (
-                                    <div className="sb-card-media-box is-empty"><span>纯剧本模式</span></div>
-                                  )}
+                                  <button
+                                    type="button"
+                                    className="sb-card-media-box"
+                                    onClick={() => setPreview({ file: origUrl, caption: `SHOT ${shot.id} 原片首帧` })}
+                                    title="点击放大查看原片帧"
+                                  >
+                                    <img src={origUrl} alt={`原片第 ${shot.id} 镜`} />
+                                    <span className="sb-media-badge is-ref">{Number(shot.start.toFixed(3))}s</span>
+                                  </button>
                                 </>
                               ) : (
                                 <>
@@ -3028,6 +3097,7 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
                                 </>
                               )}
                             </div>
+                            )}
 
                             <div className="sb-card-director-col">
                               <div className="sb-card-cast-row">
@@ -3082,7 +3152,9 @@ export function VideoReconstructionApp({ embedded = false }: { embedded?: boolea
 
                               {shot.caption && (
                                 <div className="sb-card-caption">
-                                  <strong>台词：</strong>“{shot.caption}”
+                                  <strong>台词：</strong>
+                                  {shot.speaker && !shot.caption.startsWith(shot.speaker + '：') ? `${shot.speaker}：` : ''}
+                                  {/^[“"「『]/.test(shot.caption.trim()) ? shot.caption : `“${shot.caption}”`}
                                 </div>
                               )}
 
