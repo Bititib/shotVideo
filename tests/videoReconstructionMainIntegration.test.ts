@@ -61,8 +61,10 @@ describe('Video Reconstruction Commercial Integration (Multi-Tenant, Aspect Rati
         store.confirm(pid, 'frame', shot.id, fid);
       }
 
-      // Changing aspect ratio after frame generation is rejected with 409
-      expect(() => store.setAspectRatio(pid, '9:16')).toThrow(/已有生成分镜/);
+      // Changing the canvas makes prior renders unavailable until restored.
+      const portrait = store.setAspectRatio(pid, '9:16');
+      expect(portrait.assets.frame['01']).toMatchObject({outdated:true,confirmed:false});
+      expect(store.setAspectRatio(pid,'1:1').assets.frame['01'].confirmed).toBe(true);
 
       for (const shot of state.plan.shots) {
         const vid = store.enqueue(pid, 'video', shot.id, { prompt: shot.videoPrompt, camera: 'push_in', requestKey: `video-${shot.id}-${pid}` });
@@ -399,6 +401,14 @@ describe('Video Reconstruction Commercial Integration (Multi-Tenant, Aspect Rati
 
   it('builds snake_case image and video generation payloads with aspect_ratio and reference_images', async () => {
     const { buildReconstructionImagePayload, buildReconstructionVideoPayload } = await import('../server/routes/videoReconstruction');
+
+    const identity = { kind:'role' as const, modelId:'fixture', prompt:'后期短发', referenceImages:['data:image/png;base64,PORTRAIT'] };
+    const after = buildReconstructionImagePayload({ ...identity, previousPortrait:true });
+    expect(after.reference_images).toEqual(identity.referenceImages);
+    expect(after.prompt).toContain('同一人物上一阶段');
+    expect(() => buildReconstructionImagePayload({ ...identity, previousPortrait:true, referenceImages:[] })).toThrow(/上一阶段/);
+    expect(buildReconstructionImagePayload({ ...identity, assetKind:'vehicle' }).prompt).toContain('车内外无人');
+    expect(buildReconstructionImagePayload({ ...identity, assetKind:'scene' }).prompt).toContain('场景空镜');
 
     const framePayload = buildReconstructionImagePayload({
       kind: 'frame',

@@ -2,8 +2,8 @@
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { AutoDelivery } from '../client/src/reconstruction-demo/AutoDelivery';
-import { CreationDesk, type Launch } from '../client/src/reconstruction-demo/CreationDesk';
+import { AutoDelivery, directorFields } from '../client/src/reconstruction-demo/AutoDelivery';
+import { AfterAnalysis } from '../client/src/reconstruction-demo/AfterAnalysis';
 import { normalizeImageFile } from '../client/src/utils/imageNormalization';
 
 vi.mock('../client/src/utils/imageNormalization',()=>({
@@ -28,9 +28,12 @@ const endpoint='/projects/sample/delivery';
 const button=(name:string)=>screen.getByRole('button',{name}) as HTMLButtonElement;
 const settings=()=>screen.getByRole('button',{name:/高级设置/});
 const init=(api:ReturnType<typeof vi.fn>)=>render(<AutoDelivery id="sample" api={api as any} models={models}/>);
-const adapt=(launch:(input:Launch)=>void)=>render(<CreationDesk
-  source={{id:'sample',title:'movie.mp4',source:'/demo/projects/sample/source'}} models={models}
-  busy="" embedded={false} productionReady initialMode="adapt" stage={vi.fn()} launch={launch}/>);
+const adapt=(onStart:(input:Record<string,unknown>)=>void)=>render(<AfterAnalysis
+  project={{id:'sample',hasSource:true,plan:{
+    characters:[{id:'hero',kind:'person',name:'女主角',appearance:'棕色外衣'},{id:'tea',kind:'product',name:'绿茶',appearance:'瓶装'}],
+    shots:[{id:'01',characters:['hero','tea']}],
+  }}} version={1} models={models} videoTiming={{name:'Video',model:'video',real:true,seconds:[5,10],label:'5 / 10 秒',controls:<span>Video</span>}}
+  disabled={false} allowDialogue preview={false} onStart={onStart}/>);
 afterEach(()=>{
   cleanup();sessionStorage.clear();vi.restoreAllMocks();vi.unstubAllGlobals();
   window.history.replaceState(null,'','/');
@@ -60,7 +63,7 @@ describe('导演稿输入和交付',()=>{
     expect(screen.getByText(/1 句对白已随分镜编排或合稿完成/)).toBeTruthy();
     expect(screen.getByText(/查看第 01 段 · S01/)).toBeTruthy();
   });
-  it('未填改编材料也能启用自动审校，切回本机仅拉片不携带付费设置',()=>{
+  it('拉片后不填改编材料也可在常规模式启用自动审校，修改后重新确认费用',()=>{
     const submit=vi.fn();
     adapt(submit);
     expect(screen.queryByRole('combobox',{name:'导演稿模式'})).toBeNull();
@@ -76,14 +79,7 @@ describe('导演稿输入和交付',()=>{
     fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.click(button('开始改编精修'));
     expect(submit.mock.calls[0][0].workflow).toBe('adapt');
-    expect(JSON.parse(submit.mock.calls[0][0].director)).toEqual({brief:'',bindings:'',images:[],auditAfter:true});
-    fireEvent.change(screen.getByLabelText('分析模型'),{target:{value:'mock-local'}});
-    expect(screen.queryByRole('switch')).toBeNull();
-    expect(button('开始改编精修').disabled).toBe(true);
-    fireEvent.click(screen.getByRole('radio',{name:'仅拉片分析'}));
-    fireEvent.click(button('开始拉片分析'));
-    expect(submit.mock.calls[1][0]).toMatchObject({workflow:'analysis',analysisModel:'mock-local'});
-    expect(submit.mock.calls[1][0].director).toBeUndefined();
+    expect(submit.mock.calls[0][0].director).toEqual({brief:'',bindings:'',images:[],auditAfter:true,strategy:'compose'});
   });
 
   it('单独审校取消此前的生成后审校开关，重新计费确认且不捎带旧图',async()=>{
@@ -290,7 +286,7 @@ describe('导演稿输入和交付',()=>{
     expect(toggle.textContent).toContain('已填写');
     fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.click(button('开始改编精修'));
-    expect(JSON.parse(submit.mock.calls[0][0].director)).toEqual({
+    expect(submit.mock.calls[0][0].director).toEqual({
       brief:'',bindings:'@主角 红色外套',images:[],quality:true,auditAfter:true,strategy:'compose',
     });
   });
@@ -302,22 +298,21 @@ describe('导演稿输入和交付',()=>{
     const submit=vi.fn();
     adapt(submit);
     fireEvent.change(screen.getByLabelText('改编要求'),{target:{value:'改成阴天'}});
-    fireEvent.click(button('替换人物'));
-    fireEvent.change(screen.getByLabelText('原人物 1'),{target:{value:'女主角'}});
+    fireEvent.click(button('替换女主角'));
     expect(button('开始改编精修').disabled).toBe(true);
-    fireEvent.change(screen.getByLabelText('人物 1 参考图'),{target:{files:[image]}});
-    expect((await screen.findByRole('img',{name:'人物 1 参考图'})).getAttribute('src')).toBe(personImage);
+    fireEvent.change(screen.getByLabelText('女主角参考图'),{target:{files:[image]}});
+    expect((await screen.findByRole('img',{name:'女主角的新参考图'})).getAttribute('src')).toBe(personImage);
     fireEvent.click(settings());
     fireEvent.change(screen.getByLabelText('选择参考图'),{target:{files:[image]}});
     fireEvent.change(await screen.findByLabelText('参考图 1 用途'),{target:{value:'阴天街景'}});
     fireEvent.click(settings());
     expect(submit).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('radio',{name:'全自动复刻'}));
+    fireEvent.click(screen.getByRole('radio',{name:'复刻'}));
     fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.click(button('开始全自动复刻'));
     expect(submit).toHaveBeenCalledTimes(1);
-    const result=JSON.parse(submit.mock.calls[0][0].director);
-    expect(result.replacements).toMatchObject([{kind:'person',from:'女主角',tag:'@人物1'}]);
+    const result=submit.mock.calls[0][0].director;
+    expect(result.replacements).toMatchObject([{kind:'person',from:'女主角',tag:'@人物1',sourceRoleId:'hero'}]);
     expect(result.images).toHaveLength(1);
     expect(result.images[0]).toMatchObject({tag:'@人物1',dataUrl:personImage});
     expect(result.brief).toContain('女主角');
@@ -331,9 +326,10 @@ describe('导演稿输入和交付',()=>{
     normalize.mockResolvedValue({dataUrl:'data:image/jpeg;base64,/9j/AAAA'} as any);
     const submit=vi.fn();
     adapt(submit);
-    fireEvent.click(button('替换商品'));
-    fireEvent.change(screen.getByLabelText('商品 1 参考图'),{target:{files:[image]}});
-    await screen.findByRole('img',{name:'商品 1 参考图'});
+    fireEvent.click(screen.getByRole('button',{name:/^商品/}));
+    fireEvent.click(button('替换绿茶'));
+    fireEvent.change(screen.getByLabelText('绿茶参考图'),{target:{files:[image]}});
+    await screen.findByRole('img',{name:'绿茶的新参考图'});
     fireEvent.click(settings());
     fireEvent.change(screen.getByLabelText('选择参考图'),{target:{files:Array(8).fill(image)}});
     expect(screen.getByRole('alert').textContent).toContain('还可以选择 7 张');
@@ -341,7 +337,7 @@ describe('导演稿输入和交付',()=>{
     expect(submit).not.toHaveBeenCalled();
   });
 
-  it('压缩多张参考图并校验标签，在确认前不上传，大字段分块',async()=>{
+  it('压缩多张参考图并校验标签，确认后一次提交整套导演稿参数',async()=>{
     vi.mocked(normalizeImageFile).mockResolvedValue({dataUrl} as any);
     const submit=vi.fn();
     adapt(submit);
@@ -369,12 +365,18 @@ describe('导演稿输入和交付',()=>{
     fireEvent.click(upload);
     const [fields]=submit.mock.calls[0];
     expect(fields.workflow).toBe('adapt');
-    expect(fields.director).toBeUndefined();
-    expect(fields.director0.length).toBe(800000);
-    expect(JSON.parse(fields.director0+fields.director1)).toEqual({
+    expect(fields.director).toEqual({
       quality:true,auditAfter:true,strategy:'compose',
       brief:'同步脚步',bindings:'@图1 服装',images:[{tag:'@图1',description:'衣服细节',dataUrl},{tag:'@路灯',description:'灯光',dataUrl}],
     });
+  });
+
+  it('兼容 multipart 表单的大字段分块，保留所有参考图数据',()=>{
+    const director={brief:'同步脚步',bindings:'',images:[{tag:'@图1',description:'衣服细节',dataUrl},{tag:'@图2',description:'灯光',dataUrl}]};
+    const fields=directorFields(director,true,true);
+    expect(fields.director).toBeUndefined();
+    expect(fields.director0.length).toBe(800000);
+    expect(JSON.parse(fields.director0+fields.director1)).toEqual({...director,quality:true,auditAfter:true,strategy:'compose'});
   });
 
   it('全片跳过锁定稿，只传新选择的图片，轮询完成后显示新版本',async()=>{

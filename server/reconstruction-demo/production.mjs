@@ -90,10 +90,31 @@ export function prepareProductionPlan(plan, doc, previous) {
   const current = directions(doc);
   const old = directions(previous);
   const sources = new Map((doc.shots || []).map(s => [s.id, s]));
+  const restored = previous && previous.scriptMeta?.version !== doc.scriptMeta?.version;
+  const metadata = restored && (doc.scriptMeta || previous.scriptOrigin);
+  const ownerLines = new Map();
+  for (const line of doc.lines || []) {
+    const id = line.shotIds?.[0];
+    if (!id) continue;
+    if (!ownerLines.has(id)) ownerLines.set(id, []);
+    ownerLines.get(id).push(line);
+  }
   const names = new Map(next.characters.map(c => [c.id, c.name]));
   const shots = next.shots.map(s => {
     const ids = s.productionSourceIds || [s.id.replace(/_\d+$/, '')];
-    if (previous && ids.every(id => old.get(id)?.videoPrompt === current.get(id)?.videoPrompt)) return s;
+    const source = ids.length === 1 && sources.get(ids[0]);
+    if (source && restored) {
+      s = {...s};
+      for (const key of ['title','scene','action','speaker','caption','audio','angle','lighting','shotSize','camera','emotion','transition']) {
+        s[key] = source[key];
+      }
+    }
+    // Adapted and approved dialogue lives in the delivery's timed lines.
+    // Never bring the source caption back when the script editor is opened.
+    const lines = source && ownerLines.get(ids[0]);
+    if (lines?.length) s = {...s,caption:lines.map(l => l.text).join('\n'),
+      speaker:[...new Set(lines.map(l => l.speaker).filter(Boolean))].join('、')};
+    if (previous && !restored && ids.every(id => old.get(id)?.videoPrompt === current.get(id)?.videoPrompt)) return s;
     const camera = cameraMovements.find(c => [c.id, c.name, c.short].includes(s.camera))?.id || 'auto';
     const prompts = ids.map(id => current.get(id) || original((previous && sources.get(id)) || (ids.length === 1 ? s : sources.get(id)) || s, names));
     const prefix = s.videoPrompt?.match(/^连续镜头的第 [^\n]+\n/)?.[0] || '';
@@ -104,7 +125,8 @@ export function prepareProductionPlan(plan, doc, previous) {
   });
   const people = new Set(next.characters.filter(c => c.kind === 'person').map(c => c.id));
   const characters = next.characters.map(role => ({ ...role, referenceShotIds: referenceShotIds(shots, role, people) }));
-  return { ...next, characters, shots, assetSchema: 1, deliveryVersion: doc.version };
+  return { ...next, ...(metadata ? {title:metadata.title,hook:metadata.hook,continuity:metadata.continuity} : {}),
+    characters, shots, assetSchema: 1, deliveryVersion: doc.version };
 }
 
 // Opening an older project is read-only. Cache one immutable snapshot to avoid
@@ -116,7 +138,9 @@ export function productionReader(sql) {
   return (id, raw) => {
     if (!raw) return null;
     const plan = JSON.parse(raw);
-    if (!plan.delivery) return plan;
+    // A confirmed screenplay owns its asset bindings. Projecting an older
+    // director delivery over it would resurrect retired products and prompts.
+    if (!plan.delivery || plan.screenplay) return plan;
     const version = latest.get(id).n;
     if (!version || (plan.assetSchema === 1 && plan.deliveryVersion === version)) return plan;
     if (cache?.id === id && cache.raw === raw && cache.version === version) return JSON.parse(cache.value);

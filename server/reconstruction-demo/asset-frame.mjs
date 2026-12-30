@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { ffmpeg } from './media.mjs';
+import { canReuseSource } from '../../shared/reconstructionSource.mjs';
 
 const pending = new Map();
 const queue = [];
@@ -41,14 +42,12 @@ export async function assetFrame(directory, shot) {
 }
 
 export function matchingSources(plan, roleId) {
+  // Adapted assets are driven by the approved script and explicitly locked images.
+  if (plan.screenplay) return [];
   const role = plan.characters?.find(c => c.id === roleId);
-  let bound = plan.shots.filter(s => s.characters?.includes(roleId));
+  const bound = plan.shots.filter(s => s.characters?.includes(roleId) && canReuseSource(plan, s));
   const selected = bound.find(s => s.id === role?.referenceShotId);
   if (selected) return [selected];
-  // Do not reintroduce a replaced face or package through another role's
-  // suggested source frame (e.g. a diner scene showing the old product).
-  const changed = new Set(plan.characters?.filter(c => c.replacement).map(c => c.id));
-  if (changed.size) bound = bound.filter(s => !s.characters.some(id => changed.has(id)));
   const preferred = role?.referenceShotIds || [];
   const rank = id => preferred.includes(id) ? preferred.indexOf(id) : preferred.length;
   return bound.sort((a,b) => rank(a.id) - rank(b.id));

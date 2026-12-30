@@ -1,6 +1,8 @@
+import { captionLines } from './story-captions.mjs';
 import { lstatSync } from 'node:fs';
 import path from 'node:path';
 import { assetFrame } from './asset-frame.mjs';
+import { canReuseSource } from '../../shared/reconstructionSource.mjs';
 import { ffmpeg, probe, retimedAudio } from './media.mjs';
 
 const safeId = id => typeof id === 'string' && /^[\w-]+$/.test(id);
@@ -14,6 +16,15 @@ function isFile(file) {
 export async function segmentReferenceFiles(store, task, input) {
   if (!safeId(task.project) || !Array.isArray(input.references)) throw store.error('剧情段参考图清单无效', 422);
   const state = store.project(task.project);
+  if (state.plan?.screenplay) {
+    // Recheck at execution as well as at quote time. Old queued inputs may
+    // refer to a previous director delivery or a now-unlocked picture.
+    const part = state.segments.find(s => s.id === input.id);
+    if (!part?.directionReady || input.signature !== part.signature || input.prompt !== part.prompt ||
+        JSON.stringify(input.references) !== JSON.stringify(part.references)) {
+      throw store.error('定稿、导演稿或锁定资产已更新，请重新核对本段', 409);
+    }
+  }
   const directory = path.resolve(store.root, task.project);
   const numbers = new Map();
   const files = [];
@@ -34,6 +45,8 @@ export async function segmentReferenceFiles(store, task, input) {
       }
     } else if (!shot || !isFile(path.join(directory, 'source.mp4'))) {
       throw store.error('资产「' + role.name + '」缺少关联的原片镜头');
+    } else if (!canReuseSource(state.plan, shot)) {
+      throw store.error('资产「' + role.name + '」的原片参考包含已替换的人物或商品，请更换参考图');
     }
     const key = ref.source + ':' + id;
     if (numbers.has(key)) {
@@ -81,7 +94,27 @@ export async function previewSegment(source, output, input) {
   if (Number(rendered?.nb_frames) !== frames) throw new Error('剧情段预览帧数不足，请核对原片范围');
 }
 
-export function segmentFilm(store, task, input, sourceShots = []) {
+// A single shot can contain several lines, and a single line can span two
+// render jobs. Map both endpoints independently, retaining one cue per line.
+export function storyCaptions(story, timeline) {
+  let offset = 0;
+  const spans = timeline.map(entry => {
+    const start = offset;
+    offset += entry.target;
+    return { ...entry, offset:start };
+  });
+  const at = time => {
+    const span = spans.find(s => s.end >= time);
+    if (!span) return Number(offset.toFixed(3));
+    const progress = Math.max(0, (time - span.start) / (span.end - span.start));
+    return Number((span.offset + progress * span.target).toFixed(3));
+  };
+  return captionLines(story,timeline).map(line => ({
+    start:at(line.start), end:at(line.end), caption:line.caption,
+  })).filter(line => line.end > line.start).sort((a,b)=>a.start-b.start);
+}
+
+export function segmentFilm(store, task, input, sourceShots = [], story) {
   const { timeline, clips } = input;
   if (!Array.isArray(timeline) || !timeline.length || !Array.isArray(clips) || clips.length !== timeline.length) {
     throw store.error('剧情段合成清单不完整');
@@ -103,6 +136,7 @@ export function segmentFilm(store, task, input, sourceShots = []) {
     files.push(file);
     const start = duration;
     duration = Number((duration + entry.target).toFixed(6));
+    if (story?.confirmed) return { id:entry.id, start, end:duration };
     if (entry.caption != null) {
       captionShots.push({ start, end: duration, caption: entry.caption });
     } else {
@@ -118,5 +152,5 @@ export function segmentFilm(store, task, input, sourceShots = []) {
     }
     return { id: entry.id, start, end: duration, caption: entry.caption };
   });
-  return { files, plan: { shots, duration, captionShots } };
+  return { files, plan: { shots, duration, captionShots:story?.confirmed ? storyCaptions(story, timeline) : captionShots } };
 }

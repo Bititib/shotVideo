@@ -1,3 +1,5 @@
+import { rewriteBatchSize } from '../../shared/screenplay.mjs';
+import { rewriteInBatches } from '../reconstruction-demo/script-batches.mjs';
 import { publicGenerationReason } from '../../shared/generationErrorPrivacy.js';
 import { sourceVideo } from './videoUploads.js';
 import { MAX_SOURCE_VIDEO_BYTES } from '../../shared/videoUpload.js';
@@ -12,7 +14,7 @@ import fs from 'node:fs/promises';
 import { existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { assetFrame, matchingSources } from '../reconstruction-demo/asset-frame.mjs';
-import { uploadAssetReference } from '../reconstruction-demo/asset-reference.mjs';
+import { MAX_REFERENCE_PIXELS, uploadAssetReference } from '../reconstruction-demo/asset-reference.mjs';
 import jwt from 'jsonwebtoken';
 import { authMiddleware, type AuthRequest } from '../middleware/auth.js';
 import { getEnabledPublicModels } from '../services/modelCatalogService.js';
@@ -43,7 +45,7 @@ import { extractImportUrl, importVideoFromUrl } from '../services/videoUrlImport
 import {
   analyzeVideoWithWebsiteTextModel,
   findActiveTextChannelsForModel,
-  rewriteScriptWithWebsiteTextModel,
+  rewriteScriptWithWebsiteTextModel, requestStoryJSON,
 } from '../services/reconstructionTextAnalysisService.js';
 import {
   auditReconstructionStoryboard,
@@ -240,7 +242,7 @@ async function segmentPayload(project: string, input: any) {
   for (const file of files) {
     try {
       // Verify the real file, without publishing or transcoding the submitted image.
-      await sharp(file, { failOn: 'error', limitInputPixels: 40_000_000 }).resize(1, 1).raw().toBuffer();
+      await sharp(file, { failOn: 'error', limitInputPixels: MAX_REFERENCE_PIXELS }).resize(1, 1).raw().toBuffer();
     } catch {
       throw store.error('第 ' + (references.length + 1) + ' 张分段参考图无法解码，请检查资产', 422);
     }
@@ -316,6 +318,7 @@ export function buildReconstructionImagePayload(params: {
   roleName?: string;
   attachedRoleNames?: string[];
   assetKind?: string;
+  previousPortrait?: boolean;
   linkedAssets?: LinkedAsset[];
   hasOriginalFrame?: boolean;
   referenceImages: string[];
@@ -335,13 +338,20 @@ export function buildReconstructionImagePayload(params: {
   const roleNameHint = roleName ? `目标主体为「${roleName}」。` : '';
   const stylePrefix = style && style !== 'original' && styleName ? `【${styleName}画风】` : '';
   let styledPrompt: string;
-  if (kind === 'role' && params.assetKind && params.assetKind !== 'person') {
-    const brief = params.assetKind === 'scene'
-      ? '制作完整场景空镜，保留空间布局、建筑、材质、光照和景深，不添加人物。'
-      : params.assetKind === 'product'
-        ? '制作单件商品标准图，准确保持包装、标识、配色、比例与材质，禁止虚构文字或添加人物。'
-        : '制作单件道具参考图，完整展示结构、材质、比例和使用痕迹，背景干净，不添加人物。';
+  if (kind === 'role' && params.previousPortrait) {
+    if (!referenceImages.length) throw new Error('缺少已锁定的上一阶段人物图');
+    styledPrompt = stylePrefix + '参考图为同一人物上一阶段的已锁定肖像。保持脸型、五官比例与辨识特征，' +
+      '只按本阶段设定改变状态、服装和发型。生成单人定妆照，禁止两人同框或前后对比拼图。' + roleNameHint + prompt;
+  } else if (kind === 'role' && params.assetKind && params.assetKind !== 'person') {
+    const brief = {
+      scene: '制作完整场景空镜，保留空间布局、建筑、材质、光照和景深，不添加人物、商品、字幕或人物倒影。',
+      vehicle: '制作载具参考图，完整展示同一辆车的车身、车窗、车轮和内饰配色，车内外无人，无自造车牌或文字。',
+      product: '制作单件商品标准图，准确保持包装、标识、配色、比例与材质，禁止虚构文字或添加人物。',
+    }[params.assetKind] || '制作单件道具参考图，完整展示结构、材质、比例和使用痕迹，背景干净，不添加人物。';
     styledPrompt = stylePrefix + brief + (referenceImages.length ? '参考所附图片，以最新描述为准。' : '') + roleNameHint + prompt;
+  } else if (kind === 'role' && !hasOriginalFrame) {
+    styledPrompt = stylePrefix + (referenceImages.length ? '以上传的参考图锁定五官、体型与辨识特征。' : '') +
+      '生成干净的单人定妆立绘，单主体居中，禁止分屏或双人拼图。' + roleNameHint + prompt;
   } else if (kind === 'role') {
     styledPrompt = stylePrefix
       ? `请参考所附原片参考图中的人物/主体五官、体型与辨识特征，将其重绘为${stylePrefix}的干净单人定妆立绘（单主体居中、完整画面、禁止分屏拼图或双人对比）。${roleNameHint}${prompt}`
@@ -640,12 +650,21 @@ const worker = createWorker(store, {
       const attachedRoleNames: string[] = [];
       let hasOriginalFrame = false;
       if (task.kind === 'role' && input.referenceTask) {
+        const referenceSlot = input.referenceRoleId || task.slot;
+        if (input.referenceRoleId) {
+          const role = state.plan.characters.find((c: any) => c.id === task.slot);
+          const previous = state.assets.role[referenceSlot];
+          if (role?.faceFrom !== referenceSlot || !previous?.confirmed || previous.id !== input.referenceTask) {
+            throw new Error('上一阶段人物图已更换，请重新生成');
+          }
+        }
         const row = store.sql.prepare("SELECT * FROM tasks WHERE id=? AND project=? AND kind='role' AND slot=? AND status='completed'")
-          .get(input.referenceTask, task.project, task.slot);
-        if (!row || !existsSync(taskFile(store, row))) throw new Error('上传的资产参考图不可用，请重新上传');
+          .get(input.referenceTask, task.project, referenceSlot);
+        if (!row || !existsSync(taskFile(store, row))) throw new Error('已锁定的资产参考图不可用，请重新上传或生成');
         referenceImages.push(await fileToDataUrl(taskFile(store, row)));
       } else if (task.kind === 'role') {
-        const candidateShots = matchingSources(state.plan, input.roleId);
+        const candidateShots = matchingSources(state.plan, input.roleId)
+          .filter((shot: any) => !input.sourceShots || input.sourceShots.includes(shot.id));
         for (const shot of candidateShots) {
           if (referenceImages.length >= 2) break;
           const origFile = state.plan.delivery ? await assetFrame(directory, shot)
@@ -663,8 +682,8 @@ const worker = createWorker(store, {
           referenceImages.push(await fileToDataUrl(taskFile(store, roleRow)));
           if (ref.name) attachedRoleNames.push(ref.name);
         }
-        const origFile = path.join(directory, `original-${input.original}.png`);
-        if (existsSync(origFile)) {
+        const origFile = input.original && path.join(directory, `original-${input.original}.png`);
+        if (origFile && existsSync(origFile)) {
           referenceImages.push(await fileToDataUrl(origFile));
           hasOriginalFrame = true;
         }
@@ -681,7 +700,8 @@ const worker = createWorker(store, {
         style: input.style,
         styleName: input.styleName,
         roleName: input.name || roleCharacter?.name,
-        assetKind: input.assetKind || roleCharacter?.kind,
+        assetKind: input.assetType || input.assetKind || roleCharacter?.kind,
+        previousPortrait: Boolean(input.referenceRoleId),
         linkedAssets: input.linkedAssets || input.roles,
         attachedRoleNames,
         hasOriginalFrame,
@@ -805,6 +825,18 @@ router.use((req: AuthRequest, res, next) => {
 
 installDelivery(router, '', store, wrap, assertProjectAccess, {
   worker, authorizeModel: (model:string, req:AuthRequest) => assertUserModelAccess(req.userId, model),
+  async runStoryModel({ modelId, prompt, index, count, markSending }:any, req:AuthRequest, project:any) {
+    const available = buildDynamicCatalog(req.userId ?? null).text.some((m:any) => m.real && m.id === modelId);
+    if (!available) throw store.error('所选文本模型不可用，请重新选择',422);
+    assertUserModelAccess(req.userId,modelId);
+    return runWithTextModelBilling(req.userId!,modelId,`剧情改编 ${index+1}/${count} (${modelId})`,12_000,8_000,
+      async markSubmitted => {
+        const { parsed, usage } = await requestStoryJSON({
+          modelId, promptText:prompt, markSending:()=>{markSending();markSubmitted();},
+        });
+        return {result:parsed,usage};
+      }, {projectId:project.id});
+  },
 });
 router.get('/analysis-configuration', wrap((_req, res) => res.json(settings.get())));
 router.get('/generation-models', wrap((req, res) => res.json(buildDynamicCatalog(req.userId ?? null))));
@@ -1034,10 +1066,8 @@ router.post('/projects/:id/script/rewrite', wrap(async (req, res) => {
   if (!totalLen) throw store.error('请至少填写产品名称、核心卖点、剧情走线或二创主题中的一项', 422);
   if (totalLen > 12_000) throw store.error('二创需求内容总计不能超过 12,000 字', 422);
 
-  const hasDownstreamAssets = Boolean(
-    store.sql.prepare("SELECT 1 FROM tasks WHERE project=? AND kind IN ('role','frame','video','film') AND status!='failed'").get(req.params.id),
-  );
-  const rebuildCharacters = req.body?.rebuildCharacters === true && !hasDownstreamAssets;
+  store.assertScriptWritable(state.id, state.plan, req.body?.version);
+  const rebuildCharacters = req.body?.rebuildCharacters === true;
 
   const requestedModelId = typeof req.body?.modelId === 'string' ? req.body.modelId.trim() : '';
   if (requestedModelId === 'mock-local') {
@@ -1063,43 +1093,38 @@ router.post('/projects/:id/script/rewrite', wrap(async (req, res) => {
   }
 
   const userId = req.userId!;
-  const rewrittenPlan = await runWithTextModelBilling(
-    userId,
-    chosenModelId,
-    `一键复刻二创改写 (${chosenModelId})`,
-    12_000,
-    8_000,
-    async markSubmitted => {
-      const rewriteRes = await rewriteScriptWithWebsiteTextModel({
-        modelId: chosenModelId,
-        markSending: markSubmitted,
-        plan: state.plan,
-        brief: { theme, productName, sellingPoints, storyline, audienceTone, language, rebuildCharacters },
-      });
-      return { result: rewriteRes.plan, usage: rewriteRes.usage };
+  const count = Math.ceil(state.plan.shots.length / rewriteBatchSize);
+  if (count > 1 && req.body?.confirmBatches !== count) {
+    throw store.error(`全片改写分 ${count} 批独立调用并计费，请在剧本编辑器确认`,422);
+  }
+  const rewrittenPlan = await rewriteInBatches({
+    sql:store.sql, id:state.id, plan:state.plan, model:chosenModelId,
+    brief:{theme,productName,sellingPoints,storyline,audienceTone,language,rebuildCharacters},
+    verify:()=>{
+      const fresh=store.project(state.id);
+      store.assertScriptWritable(state.id,fresh.plan,state.plan.deliveryVersion);
+      if(JSON.stringify(fresh.plan)!==JSON.stringify(state.plan))throw store.error('剧本或资产已修改，已停止后续改写',409);
     },
-    { projectId: state.id },
-  );
+    execute:(plan:any,brief:any,index:number,total:number,sending:()=>void) => runWithTextModelBilling(
+      userId,chosenModelId,`剧本改写 ${index+1}/${total} (${chosenModelId})`,12_000,8_000,
+      async markSubmitted=>{
+        const rewriteRes = await rewriteScriptWithWebsiteTextModel({
+          modelId:chosenModelId, markSending:()=>{sending();markSubmitted();}, plan,brief,
+        });
+        return {result:rewriteRes.plan,usage:rewriteRes.usage};
+      }, {projectId:state.id},
+    ),
+  });
 
-  store.sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify(rewrittenPlan), req.params.id);
-  res.json(store.project(req.params.id));
+  res.json(store.commitRewrite(state.id, state.plan, rewrittenPlan));
 }));
 
 router.post('/projects/:id/script/restore', wrap((req, res) => {
   const state = store.project(req.params.id);
   assertProjectAccess(state, req);
   if (!state.plan?.originalPlan) throw store.error('当前剧本已是原片拆解版本，无需还原', 409);
-  const hasDownstreamAssets = Boolean(
-    store.sql.prepare("SELECT 1 FROM tasks WHERE project=? AND kind IN ('role','frame','video','film') AND status!='failed'").get(req.params.id),
-  );
-  const origCharIds = new Set((state.plan.originalPlan.characters || []).map((c: any) => c.id));
-  const curCharIds = new Set((state.plan.characters || []).map((c: any) => c.id));
-  const charsChanged = origCharIds.size !== curCharIds.size || [...origCharIds].some(cid => !curCharIds.has(cid));
-  if (hasDownstreamAssets && charsChanged) {
-    throw store.error('当前二创主体已生成立绘或分镜素材，无法直接还原原片主体；请新建项目或保留当前主体', 409);
-  }
-  store.sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify({ ...state.plan.originalPlan, scriptText: '' }), req.params.id);
-  res.json(store.project(req.params.id));
+  store.assertScriptWritable(state.id, state.plan, req.body?.version);
+  res.json(store.commitRewrite(state.id, state.plan, state.plan.originalPlan, 'restore'));
 }));
 
 router.post('/projects/:id/audit', wrap((req, res) => {
@@ -1123,6 +1148,7 @@ router.post('/projects/:id/audit/fix', wrap(async (req, res) => {
   const pickedVideo = catalog.video.find((m: any) => m.id === videoModelId) || catalog.video.find((m: any) => m.real) || catalog.video[0];
   const allowedSeconds = Array.isArray(pickedVideo?.allowedSeconds) ? pickedVideo.allowedSeconds : undefined;
 
+  if (state.plan.screenplay || state.plan.storyWorkflow) throw store.error('请在剧情改编或分段导演稿中修改',409);
   const preAudit = auditReconstructionStoryboard(state.plan, allowedSeconds);
   const requestedIds: string[] = Array.isArray(req.body?.shotIds) && req.body.shotIds.length
     ? req.body.shotIds.map(String)
@@ -1163,6 +1189,7 @@ router.post('/projects/:id/audit/fix', wrap(async (req, res) => {
     { projectId: state.id },
   );
 
+  if (JSON.stringify(store.project(state.id).plan)!==JSON.stringify(state.plan)) throw store.error('剧本已更新，未覆盖最新修改',409);
   store.sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify(fixed.plan), req.params.id);
   const postAudit = auditReconstructionStoryboard(fixed.plan, allowedSeconds);
   res.json({

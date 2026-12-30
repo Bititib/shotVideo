@@ -2,10 +2,13 @@ import { checkedMarkers, completeRows, manualPromptRule, manualPrompts, remainin
 import { conformScene } from './director-sync.mjs';
 import { integrityInstructions } from './director-integrity.mjs';
 import { clean, pad, checkPart } from './story.mjs';
+import { referencesForPart } from './replacements.mjs';
+import { adaptationGuide, adaptationProblem, promptRules } from './adaptation.mjs';
 
 export function directorMetadata(input={}) {
   return {...(input.quality?{quality:true,...(input.adaptDialogue?{adaptDialogue:true}:{})}:{}),brief:clean(input.brief),bindings:clean(input.bindings),
-    ...(input.replacements?.length ? {replacements:input.replacements.map(({kind,from,to,tag})=>({kind,from,to,tag}))} : {}),
+    ...(input.replacements?.length ? {replacements:input.replacements.map(({kind,from,to,tag,sourceRoleId,shotIds})=>
+      ({kind,from,to,tag,...(sourceRoleId?{sourceRoleId,shotIds}:{})}))} : {}),
     images:(input.images||[]).map(({tag,description})=>({tag,description}))};
 }
 
@@ -32,7 +35,8 @@ export function directorRequest(data) {
     : '没有现成精修稿。description 必须包含数字焦段 mm、构图和运镜，且每镜另加 beats 数组 [{"end":数字,"action":"该节拍的具体表演和接触动作"}]。end 用本段生成时间轴绝对秒，从本镜 start 递增，最后一项严格等于本镜 end。4秒及以上至少3拍，长对白按语义细分。visual 必填，描写整段空间关系、色调、场景切点和连续的摄影机运动规则。continuity 必填，交待本批切出时眼神、手、道具与声音的落点和不可出现的穿帮动作。每镜覆盖切入构图、中间动作、收镜落点。区分人物本人左右手与画面左右。人物移动时匹配推进速度，交接必须明确谁先接稳谁再松手。单镜内只写一条可执行的镜头轨迹。道具文字严格按改编要求，产品出现的时间、数量和摆位必须可拍。beat 的 action 不要重复时间码，sound 不要凭空添加说话或夸张音效。';
   const rules=data.guide?'':shootingRules+'\n'+
     '首批 visual 建立整段的拍摄规则。后续批次遵守 opening，接续 carry 与 lastBeat，不重演上一批动作。最后一批 continuity 必须说明本段结束状态和下一段的衔接。\n';
-  return rules+instructions(data.manualPrompts)+'\n'+mode+'\n输入数据\n'+JSON.stringify(data);
+  const changes=data.replacements?.length?'按 replacements 逐项替换指定人物或商品。以 sourceRoleId 和 shotIds 区分同名资产，使用 tag 对应参考图，只在该对象原本出现的镜头中替换，保留其他对象。\n':'';
+  return rules+changes+(data.adaptation&&!data.quality?adaptationGuide+'\n':'')+instructions(data.manualPrompts)+'\n'+mode+'\n输入数据\n'+JSON.stringify(data);
 }
 
 function objective({id,title,characters,start,end,scene,action,shotSize,angle,camera,lighting,gaze,emotion,composition,transition,stateIn,stateOut,audio,evidence}) {
@@ -52,7 +56,7 @@ export function directorContext(a,p,index,settings,input={},previous='') {
   const original=a.sourceEvidence;
   return {part:index+1,title:p.title,settings,target:p.target,previous:previous||p.previous,next:p.next,
     ...directorMetadata(input),bindings:[p.manualBindings??p.bindings,input.bindings].filter(Boolean).filter((v,i,t)=>t.indexOf(v)===i).join('\n'),
-    product:p.product,guide,cast:a.characters,source,dialogue,
+    product:p.product,guide,cast:a.characters,source,dialogue,adaptation:promptRules(a.adaptation),
     originalDialogue:original?.lines?.filter(l=>l.end>p.start&&l.start<p.end),
     adjacent:{before:a.shots[p.first-2]&&(input.quality?objective:evidence)(a.shots[p.first-2]),
       after:a.shots[p.last]&&(input.quality?objective:evidence)(a.shots[p.last])},timeline:p.timeline};
@@ -153,11 +157,15 @@ function render(p,ctx,writing) {
   return text.filter(x=>typeof x==='string').join('\n');
 }
 
-function boundReferences(p,input) {
+function boundReferences(p,input,adaptation) {
   const sets=[p.manualBindings??p.bindings,input.bindings].filter(Boolean);
   const lines=[...new Set(sets.flatMap(s=>s.trim().split('\n')))];
   for(const {tag,description} of input.images||[]) {
-    if(!lines.some(s=>(s.match(/@[\p{L}\p{N}_-]+/gu)||[]).includes(tag)))lines.push(tag+' '+description);
+    const replacement=adaptation && input.replacements?.find(row=>row.tag===tag);
+    // The input image description may contain "用于替换原商品 X". Never
+    // copy this provenance into the positive prompt sent to the video model.
+    const label=replacement ? (replacement.to || (replacement.kind==='product'?'新商品':'新人物')+'参考图') : description;
+    if(!lines.some(s=>(s.match(/@[\p{L}\p{N}_-]+/gu)||[]).includes(tag)))lines.push(tag+' '+label);
   }
   return lines.join('\n');
 }
@@ -204,19 +212,28 @@ async function composeBatch(doc,part,ctx,phase,media,ask,progress,revision) {
         for(const t of group)isolated.add(t.id);
         continue;
       }
-      if(!visual)visual=boundary(reply?.visual);
-      if(!continuity||group.at(-1)?.id===batch.at(-1).id)continuity=boundary(reply?.continuity)||continuity;
+      if(!visual && (round===2||!adaptationProblem(doc.adaptation,reply?.visual)))visual=boundary(reply?.visual);
+      if((!continuity||group.at(-1)?.id===batch.at(-1).id) && (round===2||!adaptationProblem(doc.adaptation,reply?.continuity)))
+        continuity=boundary(reply?.continuity)||continuity;
       if(!Array.isArray(reply?.shots))continue;
       for(const t of group){
         const rows=reply.shots.filter(r=>String(r?.id).replace(/^S/i,'')===t.id);
         if(rows.length!==1)continue;
         const valid=verifyShot(rows[0],t,ctx.dialogue,false,msg=>reasons.set(t.id,msg));
         if(valid){
+          const conflict=adaptationProblem(doc.adaptation,[valid.description,...valid.beats.map(b=>b.action),valid.sound].join('\n'));
+          // Only a completed response can enter the bounded repair pass.
+          // A valid shot in the same batch is never re-requested.
+          // After the final repair keep a structurally valid draft editable.
+          // The reviewer can still correct it, and the outgoing prompt check
+          // blocks a real generation if this conflict remains.
+          if(conflict && round<2){reasons.set(t.id,conflict);continue;}
           accepted.set(t.id,valid);
           for(const l of pending.filter(l=>l.shotIds[0]===t.sourceId||l.shotIds[0]===t.id)){
             const rows=Array.isArray(reply.spoken)?reply.spoken.filter(r=>r?.id===l.id):[];
             const value=rows.length===1&&typeof rows[0].text==='string'?rows[0].text.trim():'';
-            if(!value||value.length>Math.max(140,l.text.length*2)||/[\r\n@“”【】]|data:image\//i.test(value))continue;
+            if(!value||value.length>Math.max(140,l.text.length*2)||/[\r\n@“”【】]|data:image\//i.test(value)||
+              adaptationProblem(doc.adaptation,value))continue;
             Object.assign(l,{original:l.original||l.text,text:value,review:true,synchronized:true});
           }
         }
@@ -227,6 +244,7 @@ async function composeBatch(doc,part,ctx,phase,media,ask,progress,revision) {
 }
 
 export async function directPart(a,part,index,settings,input={},ask,progress=()=>{},previous='',revision=1) {
+  input=referencesForPart(input,part);
   const remaining=input.strategy==='remaining';
   const adaptive=revision>=2 || remaining;
   const original=part;
@@ -237,7 +255,7 @@ export async function directPart(a,part,index,settings,input={},ask,progress=()=
   }
   const ctx=directorContext(a,part,index,settings,input,previous);
   const p={...part,manualBindings:part.manualBindings??part.bindings??'',
-    bindings:ctx.guide?part.bindings:boundReferences(part,input)};
+    bindings:ctx.guide?part.bindings:boundReferences(part,input,a.adaptation)};
   const targets=remaining?remainingShots(original):ctx.timeline;
   if(!targets.length)return original;
   if(remaining)checkedMarkers(original);
@@ -256,7 +274,7 @@ export async function directPart(a,part,index,settings,input={},ask,progress=()=
         revised.risks=revised.risks.filter(r=>!r.startsWith('导演编排待核'));
         revised.risks.push('导演编排待核 · '+details+' 未完成，保持上版');
       }
-      const bound=boundReferences({bindings:original.bindings},input);
+      const bound=boundReferences({bindings:original.bindings},input,a.adaptation);
       const existing=new Set((original.bindings||'').split('\n').map(s=>s.trim()));
       const extra=bound.split('\n').filter(line=>line && !existing.has(line.trim()));
       if(extra.length) {

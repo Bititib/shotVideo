@@ -66,7 +66,9 @@ export function createWorker(store, { settings, analysisTransport, externalExecu
         }
         store.sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify(plan), task.project);
       } else if (task.kind === 'role') {
-        const reference = input.referenceTask && store.sql.prepare("SELECT * FROM tasks WHERE id=? AND project=? AND slot=? AND kind='role'").get(input.referenceTask, task.project, task.slot);
+        const reference = input.referenceTask && store.sql.prepare("SELECT * FROM tasks WHERE id=? AND project=? AND slot=? AND kind='role' AND status='completed'").get(input.referenceTask, task.project, input.referenceRoleId || task.slot);
+        if (input.referenceRoleId && (!reference?.confirmed || !state.assets.role[input.referenceRoleId]?.confirmed ||
+            state.assets.role[input.referenceRoleId].id !== reference.id)) throw store.error('上一阶段人物图已改变，请重新生成');
         const matched = state.plan.delivery && matchingSources(state.plan, input.roleId)[0];
         const source = reference ? taskFile(store, reference) : matched && await assetFrame(directory, matched);
         if (source) {
@@ -89,7 +91,7 @@ export function createWorker(store, { settings, analysisTransport, externalExecu
         // The selected role asset supplies the pixels for character shots.
         const roleTask = input.roles[0]?.taskId;
         const file = roleTask ? taskFile(store, store.sql.prepare('SELECT * FROM tasks WHERE id=?').get(roleTask))
-          : input.allowPartialAssets && state.hasSource ? videoFrameFile(store, task, { frameSource: 'original' })
+          : input.allowPartialAssets && input.original && state.hasSource ? videoFrameFile(store, task, { frameSource: 'original' })
           : path.join(fixtureRoot, styles.find(style => style.id === input.style).image + '.webp');
         const crop = input.allowPartialAssets ? null : roleTask ? input.roleCrop : input.crop;
         await fixtureFrame(file, temp, crop ? await variantCrop(file, crop, input.variant) : crop, state.aspectRatio);
@@ -102,7 +104,7 @@ export function createWorker(store, { settings, analysisTransport, externalExecu
         await animateFrame(file, temp, input.duration, input.variant, input.camera, state.aspectRatio);
       } else if (task.kind === 'film') {
         const segment = input.segment === true;
-        const { files, plan } = segment ? segmentFilm(store, task, input, state.plan?.shots) : {
+        const { files, plan } = segment ? segmentFilm(store, task, input, state.plan?.shots, state.plan?.screenplay) : {
           files: input.clips.map(id => taskFile(store, store.sql.prepare('SELECT * FROM tasks WHERE id=?').get(id))),
           plan: state.plan,
         };

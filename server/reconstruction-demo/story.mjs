@@ -1,4 +1,5 @@
 import { at, nearest } from './precision-media.mjs';
+import { evidenceFields } from './source-evidence.mjs';
 
 export const pad = n => String(n).padStart(2,'0');
 export const clean = s => typeof s === 'string' ? s.trim() : '';
@@ -80,7 +81,7 @@ export function mergeSeamSpeech(lines,coverage) {
   return merged;
 }
 
-export function assembleAnalysis(m, batches, speech) {
+export function assembleAnalysis(m, batches, speech, {enhanced=false}={}) {
   const shots = [], characters = [], lines = [], screenText = [], issues = [], coverage = [];
   for (const { range, data, reason, transport } of batches) {
     const a = at(m,range.start), b = at(m,range.end);
@@ -115,6 +116,8 @@ export function assembleAnalysis(m, batches, speech) {
     for (const raw of source) {
       const first = nearest(m,raw.start), end = nearest(m,raw.end);
       const prev = shots.at(-1);
+      const detail=enhanced && valid ? Object.fromEntries(Object.entries(evidenceFields(raw,raw.end-raw.start))
+        .map(([key,value])=>[key,roleText(value)])) : {};
       if (first === range.start && prev && (valid ? raw.continuesPrevious === true :
           !m.candidates.some(c=>c.frame===first && c.score>=0.16))) {
         prev.end = at(m,end); prev.endFrame = end;
@@ -122,14 +125,25 @@ export function assembleAnalysis(m, batches, speech) {
         if (clean(raw.audio) && prev.audio!==clean(raw.audio)) prev.audio=[prev.audio,clean(raw.audio)].filter(Boolean).join(' ');
         if (roleText(raw.action) && prev.action!==roleText(raw.action)) prev.action = [prev.action,roleText(raw.action)].filter(Boolean).join(' ');
         prev.stateOut = roleText(raw.stateOut) || prev.stateOut;
+        for (const [key,value] of Object.entries(detail)) {
+          if (key==='beats') {
+            // A continuation starts a new relative clock in the next proxy.
+            const offset=at(m,first)-prev.start;
+            const shifted=value.replace(/(^|[;；])\s*(\d+(?:\.\d+)?)\s*(?:秒|s)/gi,
+              (_,divider,sec)=>divider+round(Number(sec)+offset)+'秒');
+            prev.beats=[prev.beats,shifted].filter(Boolean).join('；');
+          } else if (key!=='stateIn' && key!=='transition' && !prev[key]) prev[key]=value;
+        }
         continue;
       }
       const id = pad(shots.length+1);
       const s = { id,firstFrame:first,endFrame:end,start:at(m,first),end:at(m,end),
         characters:Array.isArray(raw.characters) ? [...new Set(raw.characters.map(k=>roles.get(k)).filter(Boolean))] : [],
         title:roleText(raw.title) || '镜头 S'+id, caption:'', speaker:'', utteranceIds:[] };
-      for (const key of ['scene','angle','composition','lighting','shotSize','emotion','transition','camera','action','audio',
-        'videoPrompt','framePrompt','evidence','stateIn','stateOut','event','subject','focus','gaze']) s[key]=roleText(raw[key]);
+      for (const key of ['scene','shotSize','camera','action','audio','videoPrompt','framePrompt',
+        'evidence','stateOut','event','subject']) s[key]=roleText(raw[key]);
+      if (enhanced && valid) Object.assign(s,detail);
+      else for (const key of ['angle','composition','lighting','emotion','transition','stateIn','focus','gaze']) s[key]=roleText(raw[key]);
       s.camera ||= 'auto';
       if (!s.audio) s.audio=(speech.effects||[]).filter(l=>l.start>=s.start && l.start<s.end).map(l=>l.text).join(' ');
       if (!valid) {
@@ -268,6 +282,10 @@ function sourcePart(analysis, group) {
     const picture=[shot.scene,shot.shotSize,shot.angle,shot.camera!=='auto'?shot.camera:'',shot.composition,
       shot.lighting,shot.action,shot.stateOut].map(record).filter(Boolean);
     if(picture.length) content.push('画面　'+picture.join(' · '));
+    for (const [key,label] of Object.entries({cameraHeight:'机位高度',focus:'焦点',stateIn:'切入',gaze:'视线',
+      emotion:'表情',hand:'手部',propState:'道具',beats:'镜内节拍',continuityNote:'衔接',transition:'转场'})) {
+      if(record(shot[key]))content.push(label+'　'+record(shot[key]));
+    }
     for(const line of lines.filter(l=>l.shotIds.includes(t.id))){
       const speaker=record(line.kind==='旁白'?'旁白':line.speaker);
       content.push(line.shotIds[0]===t.id ? speaker+' “'+line.text+'”' : '延续 '+line.id+' '+speaker);

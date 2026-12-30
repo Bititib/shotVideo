@@ -14,7 +14,7 @@ import { probe, detectAspectRatio } from './media.mjs';
 import { analysisSettings } from './analysis-settings.mjs';
 import { websiteAnalysisCatalog } from './website-analysis-catalog.mjs';
 
-export async function createDemo({ directory, port, frontend = true, analysisTransport, websiteDatabase, previewAnalysis }) {
+export async function createDemo({ directory, port, frontend = true, analysisTransport, websiteDatabase, previewAnalysis, runStoryModel }) {
   const store = createStore(directory);
   const settings = analysisSettings(store, websiteAnalysisCatalog(websiteDatabase));
   store.configureAnalysis(settings);
@@ -46,7 +46,7 @@ export async function createDemo({ directory, port, frontend = true, analysisTra
   app.get('/demo/health', (req, res) => res.json({ ok: true, mode: previewAnalysis || settings.get().selected.mode === 'real' ? 'third-party-analysis' : 'local-simulation',
     externalCalls: store.sql.prepare('SELECT count(*) AS count FROM analysis_attempts').get().count +
       store.sql.prepare('SELECT count(*) AS count FROM precision_steps').get().count }));
-  installDelivery(app, '/demo', store, wrap, undefined, {worker, authorizeModel:authorizePreview});
+  installDelivery(app, '/demo', store, wrap, undefined, {worker, authorizeModel:authorizePreview, runStoryModel});
   app.get('/demo/analysis-configuration', wrap((req, res) => res.json(settings.get())));
   app.get('/app/video-reconstruction/settings', (_req,res) => res.redirect(303,'/app/video-reconstruction'));
   app.get('/demo/styles', (req, res) => res.json(styles));

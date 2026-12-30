@@ -78,11 +78,12 @@ describe('video start images', () => {
     expect(state.taskCount).toBe(1);
     expect(state.assets.frame).toEqual({});
     expect(state.plan.shots[0].videoPrompt).toBe(input.prompt);
-    expect(()=>store.setShotCharacters(project,'01',[])).toThrow(/绑定/);
-    expect(()=>store.removeCharacter(project,'p')).toThrow(/视频/);
     // A video using original pixels must not prevent later asset creation.
     await completed('role','p');
     expect(store.project(project).assets.role.p.confirmed).toBe(true);
+    expect(store.project(project).assets.video['01'].outdated).toBeFalsy();
+    expect(store.setShotCharacters(project,'01',[]).assets.video['01'].outdated).toBe(true);
+    expect(store.removeCharacter(project,'p').plan.characters).not.toContainEqual(roles[0]);
   });
 
   it('uses a selected asset or the only bound confirmed image without a source, preserving its version and allowing later text-only roles to be illustrated',async()=>{
@@ -124,6 +125,12 @@ describe('video start images', () => {
     await worker.idle();
     expect(task(id).status).toBe('completed');
     expect(store.project(project).versions.frame['01']).toHaveLength(1);
+    store.confirm(project,'video','01',id);
+    const changed=store.confirm(project,'frame','02',alternate);
+    expect(changed.assets.video['01']).toMatchObject({confirmed:false,outdated:true});
+    expect(changed.assets.frame['01'].confirmed).toBe(true);
+    expect(()=>store.confirm(project,'video','01',id)).toThrow(/旧视频/);
+    expect(store.confirm(project,'frame','02',other).assets.video['01'].confirmed).toBe(true);
   });
 
   it('rejects missing originals, ambiguous or foreign IDs, stale or unconfirmed versions and mismatched branches',async()=>{
@@ -172,7 +179,7 @@ describe('video start images', () => {
     expect(config.roles).toEqual([expect.objectContaining({slot:'p',taskId:selected})]);
     expect(config.linkedAssets).toEqual([expect.objectContaining({name:'白盒'}),expect.objectContaining({appearance:'绿色站牌'})]);
     await completed('role','s');
-    expect(()=>store.removeCharacter(project,'s')).toThrow(/首帧/);
+    expect(store.removeCharacter(project,'s').assets.frame['01']).toMatchObject({outdated:true,confirmed:false});
   });
 
   it('uses the source shot for selective local frame work when all assets are text-only',async()=>{

@@ -1,0 +1,106 @@
+/* Continue from the actual shot and asset list. */
+.recon-studio-shell .pa,.recon-studio-shell .pa-banner {
+  --ink:color-mix(in srgb,var(--text) 67%,var(--surface));
+  --accent:color-mix(in srgb,var(--primary) 86%,var(--text));
+  --soft:color-mix(in srgb,var(--primary) 6%,var(--surface));
+  --line:color-mix(in srgb,var(--text) 12%,var(--surface));
+  line-height:1.5;font-size:14px;color:var(--text);
+}
+.pa *, .pa-banner * {box-sizing:border-box}
+.pa h2,.pa p,.pa fieldset,.pa h1 {margin:0}
+.pa svg,.pa-banner svg {width:17px;height:17px;flex:none}
+.pa :is(button,a,input,textarea,select):focus-visible,.pa label:has(>input:focus-visible) {outline:3px solid color-mix(in srgb,var(--accent) 50%,transparent);outline-offset:2px}
+.pa-banner,.pa-banner>div,.pa-banner span,.pa-header,.pa-header>div,.pa-filters,.pa-submit,.pa-modes,.pa-caption,.pa-entry,.pa-replace>div {display:flex;align-items:center;gap:12px}
+.pa-banner,.pa-header,.pa-caption,.pa-submit {justify-content:space-between}
+.pa-banner {background:var(--surface);border:1px solid var(--line);border-radius:12px;margin-bottom:15px;padding:12px 16px;flex-wrap:wrap}
+.pa-banner>div {gap:10px 20px;flex-wrap:wrap}
+.pa-banner span {color:var(--accent);font-weight:650;gap:5px}
+.pa-banner b {font-weight:500}
+.rv .pa-banner button,.rv .pa-submit button {display:inline-flex;gap:9px;align-items:center;justify-content:center;background:var(--primary);border:1px solid var(--primary);border-radius:9px;color:white;font-size:14px;font-weight:600;padding:0 19px;min-height:42px}
+.rv .pa-banner button:hover:enabled,.rv .pa-submit button:hover:enabled {background:var(--accent);color:#fff}
+.pa-header {margin:22px 0 18px}
+.pa-header>div {flex-wrap:wrap;gap:6px 16px}
+.pa-header span,.pa p,.pa small,.pa-submit small {color:var(--ink);font-weight:400;font-size:13px}
+.pa p {margin-top:7px;line-height:1.65}
+.pa-columns {display:grid;grid-template-columns:minmax(0,1.18fr) minmax(380px,1fr);gap:18px;align-items:start}
+.pa-library,.pa-settings {min-width:0;border-radius:16px;background:var(--surface);border:1px solid var(--line);padding:22px}
+.pa-library {position:sticky;top:calc(var(--studio-header-height,104px) + 12px)}
+.pa-filters {border-bottom:1px solid var(--line);gap:18px;margin-bottom:12px}
+.pa .pa-filters button {height:39px;padding:0 1px 12px;display:flex;align-items:center;gap:7px;background:none;border:0;border-bottom:2px solid transparent;color:var(--ink);border-radius:0;font-size:14px;font-weight:560}
+.pa-filters span {font-size:12px;font-weight:550;background:var(--canvas);padding:0 6px;border-radius:5px}
+.pa .pa-filters button[aria-pressed=true] {color:var(--accent);border-color:var(--primary)}
+.pa .pa-filters button[aria-pressed=true] span {background:var(--soft)}
+.pa-grid {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px 11px;margin:15px -4px 0;padding:3px 4px;max-height:clamp(345px,58vh,690px);overflow:auto}
+.pa .pa-card {display:block;text-align:left;border:0;background:none;padding:0;height:auto;min-width:0;font-size:14px;border-radius:10px;color:var(--text);white-space:normal}
+.pa-frame {display:grid;position:relative;place-items:center;isolation:isolate;aspect-ratio:4/5;border-radius:10px;overflow:hidden;background:var(--canvas);color:var(--ink)}
+.pa-frame img {display:block;position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center 28%;z-index:1}
+.pa-frame img[hidden] {display:none}
+.pa-frame small,.pa-frame i {position:absolute;display:flex;align-items:center;color:white;z-index:2}
+.pa-frame small {bottom:7px;left:7px;background:#101221b8;font-size:12px;line-height:21px;padding:0 6px;border-radius:5px}
+.pa-frame i {right:7px;top:7px;border-radius:50%;background:var(--primary);padding:3px;box-shadow:0 0 0 1px white}
+.pa-caption {gap:3px;padding:8px 1px 2px;line-height:1.45}
+.pa-caption strong {white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-weight:580}
+.pa-caption svg {color:var(--ink);width:15px;height:15px}
+.pa button.pa-card:hover:enabled,.pa button.pa-card[aria-pressed=true],.pa button[aria-pressed=true] .pa-caption svg {background:none;color:var(--accent)}
+.pa button.pa-card:hover:enabled .pa-frame,.pa button[aria-pressed=true] .pa-frame {outline:2px solid var(--primary);outline-offset:1px}
+.pa .pa-empty {text-align:center;padding:44px 12px;background:var(--canvas);border-radius:10px}
+.pa .pa-settings {display:flex;flex-direction:column;gap:17px;padding:22px 24px;min-width:0}
+.pa h2,.pa .pa-brief,.pa .pa-model label {font-weight:650;font-size:15px;line-height:23px}
+.pa h2 small,.pa-brief small {padding-left:5px;font-size:12px}
+.pa-modes {margin-top:10px;gap:10px}
+.pa .pa-modes label {position:relative;display:flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;border:1px solid var(--line);border-radius:10px;min-height:46px;flex:1;font-weight:620}
+.pa-modes label.active {color:var(--accent);border-color:var(--primary);background:var(--soft)}
+.pa :is(.pa-modes,.pa-file) input {position:absolute;inset:0;opacity:0;margin:0;width:100%;height:100%;cursor:pointer}
+.pa-settings .pa-keep,.pa-replace {background:var(--canvas);padding:10px 12px;border-radius:9px;margin-top:8px}
+.pa-replace>div {gap:7px}
+.pa-replace strong {font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pa-replace small {flex-shrink:0}
+.pa .pa-replace button {background:none;min-width:28px;min-height:30px;padding:0;border:none;margin-left:auto;color:var(--ink)}
+.pa .pa-replace button:hover {background:var(--surface);color:var(--primary)}
+.pa .pa-entry {margin-top:6px}
+.pa .pa-settings :is(.pa-entry input:not([type=file]),textarea,select) {background:var(--surface);color:var(--text);width:100%;height:41px;min-width:0;font-size:14px;font-weight:400;border:1px solid var(--line);border-radius:8px;padding:8px 10px;line-height:1.5;text-overflow:ellipsis}
+.pa .pa-file {display:flex;justify-content:center;align-items:center;gap:4px;min-width:78px;position:relative;overflow:hidden;background:var(--surface);height:41px;border:1px solid var(--line);border-radius:8px;color:var(--accent);font-size:13px}
+.pa-file img {height:38px;object-fit:contain;max-width:75px}
+.pa-file:has(input:disabled) {opacity:.5}
+.pa .pa-settings .pa-brief textarea {display:block;resize:vertical;height:68px;margin-top:7px}
+.pa .pa-model select,.pa-extra>label select {display:block;margin:7px 0 0;max-width:100%;width:100%}
+.pa-more {border-block:1px solid var(--line)}
+.pa button.pa-toggle {width:100%;background:none;border:none;display:flex;justify-content:flex-start;align-items:center;gap:8px;color:var(--ink);height:45px;padding:0;font-size:14px}
+.pa-toggle svg:last-child {margin-left:auto}
+.pa-toggle[aria-expanded=true] svg:last-child {transform:rotate(180deg)}
+.pa-extra {display:grid;grid-template-columns:minmax(0,1fr);gap:15px;padding:7px 0 16px}
+.pa .vc-brief-main {grid-template-columns:minmax(0,1fr)}
+.pa p[role=alert] {color:var(--danger,#b43d27);margin:0}
+.pa-charge p {margin:0}
+.pa-charge label {display:flex;align-items:flex-start;gap:7px;margin-top:7px;font-size:13px}
+.pa-charge label input {margin-top:3px;flex:none;accent-color:var(--primary)}
+.pa .pa-summary {padding:14px;background:var(--soft);border-radius:10px;scroll-margin-bottom:26px}
+.pa-summary strong {color:var(--accent)}
+.pa-summary small {display:block;margin-top:8px}
+@container delivery (max-width:1000px){
+ .pa-columns {grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:12px}
+ .pa-library,.pa .pa-settings {padding:16px}
+ .pa-grid {grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+ .pa-filters {gap:12px;justify-content:space-between}
+ .pa-submit {flex-wrap:wrap}
+ .pa-submit button {margin-left:auto}
+}
+@container delivery (max-width:770px){
+ .pa-columns {grid-template-columns:minmax(0,1fr)}
+ .pa-library {position:static}
+ .pa-grid {grid-template-columns:repeat(4,minmax(0,1fr));max-height:360px}
+ .pa-header {margin:16px 0 12px}
+ .pa-header>div {align-items:flex-start;flex-direction:column}
+ .pa-header button {flex:none}
+ .pa-banner>div {gap:7px 12px}
+ .pa-banner button {width:100%}
+}
+@container delivery (max-width:500px){
+ .pa-grid {grid-template-columns:repeat(3,minmax(0,1fr));max-height:300px}
+ .pa-filters {gap:4px}
+ .pa .pa-filters button {font-size:13px;gap:2px}
+ .pa-filters span {padding:0 3px}
+ .pa .pa-submit button {width:100%}
+ .pa .pa-settings :is(.pa-entry input:not([type=file]),textarea,select) {font-size:16px}
+ .pa .pa-summary {scroll-margin-bottom:16px}
+}

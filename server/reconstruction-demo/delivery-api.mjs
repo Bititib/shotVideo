@@ -6,6 +6,9 @@ import JSZip from 'jszip';
 import { ensureClip, clipName } from './automatic.mjs';
 import { pad, checkPart, draftPart } from './story.mjs';
 import { readDirector } from './store.mjs';
+import { scriptWithShotEdits } from '../../shared/segmentScript.mjs';
+import { buildSourceQuality } from './source-quality.mjs';
+import { sourceFrames } from './source-frames.mjs';
 
 const active=new Set();
 const bad=(message,status=422)=>Object.assign(Error(message),{status});
@@ -64,6 +67,8 @@ export function autoEnqueue(store, worker, state, body, authorize) {
     const existing=store.sql.prepare('SELECT project FROM delivery_uploads WHERE owner=? AND operation=?').get(state.userId,operation);
     if (existing) return existing.project;
     store.enqueueBatch(state.id,'analysis','main',{automatic:true,analysisModel,goal:body.goal,limit:body.limit,
+      ...(body.workflow==='analysis' && (body.storyWorkflow===true || body.storyWorkflow==='true')
+        ? {storyWorkflow:true,depth:body.depth} : {}),
       language:body.language,workflow:body.workflow,director:body.director,requestKey:'automatic-'+state.id});
     store.sql.prepare('INSERT INTO delivery_uploads(owner,operation,project) VALUES(?,?,?)').run(state.userId,operation,state.id);
     return state.id;
@@ -94,7 +99,9 @@ async function revise(doc, change, file, dir) {
   if (change.action==='text') {
     const text=editable(change.text,100000);
     if (!text) throw bad('请保留本段正文');
-    if (p.text!==text) {
+    const edited=doc.shots.slice(p.first-1,p.last).filter(s=>s.manualPrompt);
+    if (edited.length && change.includeShotEdits!==true) throw bad('本段含逐镜手改，请确认合并到整段导演稿',409);
+    if (p.text!==text || edited.length) {
       delete p.directorGuide;
       delete p.directorReview;
       p.writing={};
@@ -102,6 +109,9 @@ async function revise(doc, change, file, dir) {
     p.text=text;
     p.errors=checkPart(p,doc);
     if (p.errors.length) throw bad(p.errors.join(' · '));
+    // The approved whole text now owns these cues. Leaving a hidden shot
+    // override would silently replace a later edit in the video request.
+    for (const shot of edited) delete shot.manualPrompt;
     p.locked=true;
     return;
   }
@@ -164,7 +174,10 @@ async function revise(doc, change, file, dir) {
   }
 }
 
-export function installDelivery(router, prefix, store, wrap, authorize, {worker, authorizeModel} = {}) {
+import { installStory } from './story-api.mjs';
+
+export function installDelivery(router, prefix, store, wrap, authorize, {worker, authorizeModel, runStoryModel} = {}) {
+  installStory(router, prefix, store, wrap, authorize, runStoryModel, active);
   const endpoint=prefix+'/projects/:id/delivery';
   function open(req) {
     const project=store.project(req.params.id);
@@ -174,11 +187,25 @@ export function installDelivery(router, prefix, store, wrap, authorize, {worker,
   }
   router.get(endpoint,wrap((req,res)=>{
     const {id}=open(req);
-    res.json(current(store,id));
+    const first = req.query.source==='1' ? store.sql.prepare('SELECT min(version) AS v FROM delivery_versions WHERE project=?').get(id)?.v : undefined;
+    const version = req.query.version === undefined ? first : Number(req.query.version);
+    if (version!==undefined && (!Number.isSafeInteger(version)||version<1)) throw bad('无效的历史版本');
+    const doc=current(store,id,version);
+    // Recompute on read for historical films too. Never rewrite the original delivery.
+    if (req.query.source==='1') doc.sourceQuality=buildSourceQuality(doc);
+    res.json(doc);
   }));
   router.get(endpoint+'/director',wrap((req,res)=>{
     const {id}=open(req);
     res.json(store.directorStatus(id));
+  }));
+  router.get(endpoint+'/source-frames/:shot',wrap(async(req,res)=>{
+    const {id,file,dir}=open(req);
+    const doc=current(store,id,1);
+    const shot=doc.shots?.find(s=>String(s.id)===req.params.shot);
+    if(!shot)throw bad('找不到对应的原片镜头',404);
+    res.setHeader('Cache-Control','private, no-store');
+    res.json(await sourceFrames(file,dir,shot,doc.media));
   }));
   router.post(endpoint+'/video-fit',wrap((req,res)=>{
     const {id}=open(req);
@@ -195,7 +222,10 @@ export function installDelivery(router, prefix, store, wrap, authorize, {worker,
   }));
   router.post(endpoint,wrap(async(req,res)=>{
     const {id,file,dir}=open(req);
+    const plan=store.project(id).plan;
+    if (plan?.screenplay || plan?.storyWorkflow) throw bad('原片记录已归档，请在剧情改编中修改剧本',409);
     if (store.directorBusy(id)) throw bad('导演稿正在生成，完成后再编辑',409);
+    store.assertRenderIdle(id);
     if (active.has(id) || active.size>=2) throw bad('正在处理片段，请稍后再试',409);
     const before=current(store,id);
     const originalVersion=before.version;
@@ -211,7 +241,8 @@ export function installDelivery(router, prefix, store, wrap, authorize, {worker,
         doc.audit.review=doc.parts.filter(p=>p.risks.length||p.errors.length).length;
       }
       store.sql.transaction(()=>{
-        if (store.directorBusy(id) || current(store,id).version!==originalVersion) throw bad('进度冲突，请重新载入',409);
+        if (store.project(id).plan?.screenplay || store.directorBusy(id) || current(store,id).version!==originalVersion) throw bad('进度冲突，请重新载入',409);
+        store.assertRenderIdle(id);
         store.sql.prepare('INSERT INTO delivery_versions(project,version,body) VALUES(?,?,?)').run(id,doc.version,JSON.stringify(doc));
       }).immediate();
       res.json(doc);
@@ -234,6 +265,11 @@ export function installDelivery(router, prefix, store, wrap, authorize, {worker,
     const {id,dir}=open(req);
     const doc=current(store,id,Number(req.query.version));
     const zip=new JSZip(), index=[];
+    // Existing integrations consume a fixed list of files. The source study
+    // explicitly opts in when exporting an older analysis with its report.
+    if (doc.settings?.depth || req.query.quality==='1') {
+      zip.file('source-quality.json',JSON.stringify(buildSourceQuality(doc),null,2));
+    }
     for (const [i,p] of doc.parts.entries()) {
       const file=path.join(dir,clipName(p));
       if (!p.text || !p.check || checkPart(p,doc).length || !(await fs.stat(file).catch(()=>null))?.size) {
@@ -247,6 +283,8 @@ export function installDelivery(router, prefix, store, wrap, authorize, {worker,
       const name=index[i].name;
       zip.file(name+'.mp4',createReadStream(path.join(dir,clipName(p))));
       zip.file(name+'.txt','\uFEFF'+p.text);
+      const effective=scriptWithShotEdits(p,doc.shots.slice(p.first-1,p.last));
+      if (!p.sourceOnly && effective!==p.text) zip.file('effective-prompts/'+name+'.txt','\uFEFF'+effective);
     }
     for (const [i,shot] of doc.shots.entries()) {
       if (!shot.manualPrompt) continue;

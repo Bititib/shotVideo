@@ -1,6 +1,6 @@
 // Director requests can carry JPEG references, never the source video.
 export function editorialPhase(phase) {
-  return directorPhase(phase) || /^(人物归一|剧情窗口|段落衔接|对白核对|场记终审|导演精修)-\d+(?:-\d+)?$/.test(phase);
+  return directorPhase(phase) || /^(人物归一|剧情窗口|段落衔接|对白核对|场记终审|全片连续性|导演精修)-\d+(?:-\d+)?$/.test(phase);
 }
 
 export function directorPhase(phase) {

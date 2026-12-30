@@ -1,5 +1,6 @@
 import { integrityInstructions, integrityIssues } from './director-integrity.mjs';
 import { checkPart, pad } from './story.mjs';
+import { referencesForPart } from './replacements.mjs';
 import { checkedMarkers, manualPromptRule, manualPrompts } from './director-rewrite.mjs';
 
 const categories=['人物','动作','道具','运镜','改编'];
@@ -52,6 +53,7 @@ export function reviewWindows(doc,part,index,input={}) {
     part:index+1,title:part.title,brief:unique(doc.director?.brief,input.brief),
     bindings:unique(doc.director?.bindings,input.bindings,opening.includes(part.bindings)?'':part.bindings),
     product:part.product,opening,closing,referenceNotes:doc.director?.images?.map(ref),images:input.images?.map(ref),
+    replacements:input.replacements || doc.director?.replacements,
     cast:doc.characters?.map(({name})=>name),story:doc.parts?.map(p=>p.title),
     previous:adjacent(doc.parts?.[index-1],true),next:adjacent(doc.parts?.[index+1],false)
   };
@@ -285,7 +287,7 @@ export function reviewCandidates(window,reply,extra) {
     .filter(note=>note.ids.length);
   const rules=notes?.length?verifyInstructions+'\n'+manualPromptRule:verifyInstructions;
   const prompt=rules+'\n输入数据\n'+JSON.stringify({ids,candidates,brief,bindings,product,referenceNotes,
-    images,opening,closing,previous,next,shots:context,manualPrompts:notes?.length?notes:undefined});
+    images,replacements:evidence.replacements,opening,closing,previous,next,shots:context,manualPrompts:notes?.length?notes:undefined});
   return {ids,phase:window.phase+'-复核',prompt};
 }
 
@@ -342,6 +344,7 @@ function handoffPrompt(doc,window) {
 
 export async function auditPart(doc,part,index,input={},ask,progress=()=>{}) {
   if(part.locked)return part;
+  input=referencesForPart(input,part);
   const errors=checkPart({...part},doc);
   if(errors.length)return {...part,directorReview:{baseVersion:doc.version??0,checkedIds:[],
     unreviewedIds:part.timeline?.map(t=>t.id)??[],changes:[],

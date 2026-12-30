@@ -1,8 +1,11 @@
 import { createHash } from 'node:crypto';
+import { scriptWithShotEdits } from '../../shared/segmentScript.mjs';
 import { directorRetryTarget } from './director-duration.mjs';
 import { shotOrigin } from './director-rewrite.mjs';
 import { fitDirectorPart } from './segment-fit.mjs';
 import { matchingSources } from './asset-frame.mjs';
+import { adaptationProblem } from './adaptation.mjs';
+import { buildStorySegments } from './story-direction.mjs';
 
 const kinds = { person: '人物', scene: '场景', product: '商品', prop: '道具' };
 const sourceId = cue => cue.sourceId || cue.id.replace(/[a-z]$/, '');
@@ -92,29 +95,7 @@ function analysisBody(shots, part, bySource, lines) {
 // edit is scoped to one source shot, even if its timing has several beats.
 function script(part, shots, bySource, lines) {
   if (!part.text?.trim() || part.sourceOnly) return analysisBody(shots, part, bySource, lines);
-  const manual = new Map(shots.filter(s => s.manualPrompt?.trim()).map(s => [s.id, s.manualPrompt.trim()]));
-  if (!manual.size) return part.text;
-  const cues = new Map(part.timeline?.map(c => [c.id, sourceId(c)]));
-  const seen = new Set();
-  const body = part.text.split(/\n(?=[ \t]*(?:\d+(?:\.\d+)?\s*[–—-]\s*\d+(?:\.\d+)?秒?\s*[｜|]\s*S\d+|【))/).map(block => {
-    const match = block.match(/^[ \t]*\d+(?:\.\d+)?\s*[–—-]\s*\d+(?:\.\d+)?秒?\s*[｜|]\s*S(\d+[a-z]?)/);
-    if (!match) return block;
-    const id = cues.get(match[1]) || sourceId({ id: match[1] });
-    if (!manual.has(id)) return block;
-    const edit = manual.get(id);
-    const next = seen.has(id) ? '延续 ' + label(id) + ' 的手动提示词，动作不重复。' : edit;
-    // A visual edit must not erase the locked speech or sound bridge.
-    const audio = block.split('\n').slice(1).filter(line => {
-      const quote = line.match(/“([^”]+)”/);
-      if (quote) return !edit.includes(quote[1]);
-      return /^(?:同期声|声画|SFX|声音|对白|旁白|音效|延续 U)/.test(line)
-        && !/(?:同期声|声画|SFX|声音|音效|无声|静音)/.test(edit);
-    });
-    seen.add(id);
-    return [match[0], next, ...audio, ''].join('\n');
-  }).join('\n');
-  const addenda = [...manual].filter(([id]) => !seen.has(id)).map(([id, text]) => label(id) + ' 手动替换\n' + text);
-  return [body, ...addenda].join('\n\n');
+  return scriptWithShotEdits(part, shots);
 }
 
 const normalize = text => text.normalize('NFKC').toLowerCase().replace(/\s+|豪华/g, '');
@@ -177,7 +158,9 @@ function draftStatus(part, doc) {
   const sources=(part.timeline||[]).map(c=>shotOrigin(part,c.id));
   const composed=sources.filter(origin=>origin==='compose').length;
   const supplemented=sources.filter(origin=>origin==='supplement').length;
-  const complete=composed+supplemented;
+  const edited=(part.timeline||[]).filter((cue,i)=>writing?.editorIds?.includes(cue.id) &&
+    !['compose','supplement'].includes(sources[i])).length;
+  const complete=composed+supplemented+edited;
   const reviewed=part.directorReview?.checkedIds?.length || 0;
   const manual=part.locked && !writing?.mode && !part.sourceOnly;
   const model = writing?.modelId || doc.directorRun?.model || doc.settings?.analysisModel;
@@ -188,6 +171,7 @@ function draftStatus(part, doc) {
     doc.mode==='website' && !complete ? '导演稿尚未完成，请先精修本段' :
     doc.mode==='local' ? '本机检测尚未完成模型精修，请先核对导演稿' : ''));
   const origin=[composed && '独立编写 '+composed+' 镜', supplemented && '底稿补写 '+supplemented+' 镜',
+    edited && '剧本修订 '+edited+' 镜',
     complete<total && '待补 '+(total-complete)+' 镜'].filter(Boolean).join(' · ');
   const label = part.sourceOnly ? '仅拉片记录' : manual ? '人工锁定稿' :
     writing?.mode==='director' ? origin || '导演稿' : '分镜草稿';
@@ -196,7 +180,9 @@ function draftStatus(part, doc) {
 }
 
 export function buildSegmentPlan(plan, doc, assets, { hasSource = true, styleName } = {}) {
-  if (!plan?.shots?.length || !doc?.shots?.length || !doc.parts?.length) return [];
+  if (!plan?.shots?.length || !doc?.shots?.length) return [];
+  if (plan.screenplay) return buildStorySegments(plan, doc, assets, styleName);
+  if (!doc.parts?.length) return [];
   const bySource = bindings(plan);
   const roles = plan.characters || [];
   const pending = roles.find(role => role.replacementPending);
@@ -245,7 +231,20 @@ export function buildSegmentPlan(plan, doc, assets, { hasSource = true, styleNam
       return {id:baseId+'-'+selected[0]+'-'+selected.at(-1), parentIndex:index, piece:piece+1, pieces:groups.length,
         title:part.title+' · '+(piece+1)+'/'+groups.length, offset, ...status, ...input,cueCount,signature:sign(input)};
     });
-  }).map((item,index)=>({...item,index,...(pending ? {
-    qualityProblem: pending.replacementReason, fitIssue: pending.replacementReason,
-  } : {})}));
+  }).map((item,index)=>{
+    if(pending)return {...item,index,qualityProblem:pending.replacementReason,fitIssue:pending.replacementReason};
+    // Run against the precise outgoing piece, including current asset
+    // descriptions and manual overrides. Do not persist a stale warning or
+    // block unrelated pieces in the same narrative scene.
+    if(doc.adaptation && !item.qualityProblem){
+      const issue=adaptationProblem(doc.adaptation,item.prompt);
+      if(issue)return {...item,index,qualityProblem:'改编检查 · '+issue};
+      for(const ref of item.references.filter(r=>r.source==='original')){
+        const frame=plan.shots.find(s=>s.id===ref.shotId);
+        if(roles.some(role=>role.replacement && frame?.characters?.includes(role.id)))
+          return {...item,index,qualityProblem:'改编检查 · 「'+ref.name+'」的原片参考图含已替换对象，请在资产制作中换图'};
+      }
+    }
+    return {...item,index};
+  });
 }

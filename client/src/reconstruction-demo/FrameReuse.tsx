@@ -1,4 +1,5 @@
 import React from 'react';
+import { canReuseSource } from '../../../shared/reconstructionSource.mjs';
 
 type Picture = { confirmed?:boolean; outdated?:boolean; status:string; file?:string|null; input?:Record<string, any> };
 type Shot = {id:string; title?:string; characters:string[]};
@@ -17,7 +18,7 @@ export function resolveFrame(project:Board,shot:Shot,policy:FramePolicy,override
   const {assets, plan}=project;
   const frame=assets.frame[shot.id];
   const own:Option|undefined = usable(frame) ? {key:'self',label:'本镜首帧',src:frame.file!,request:{frameSource:'generated'}} : undefined;
-  const original:Option|undefined = project.hasSource ? {key:'original',label:'原片画面',
+  const original:Option|undefined = project.hasSource && canReuseSource(plan,shot) ? {key:'original',label:'原片画面',
     src:'/demo/projects/'+project.id+'/original/'+encodeURIComponent(shot.id),request:{frameSource:'original'}} : undefined;
   const refs:Option[]=[];
   // A replacement product has to take precedence over the old packaging in
@@ -39,7 +40,7 @@ export function resolveFrame(project:Board,shot:Shot,policy:FramePolicy,override
     if(other.id!==shot.id && usable(v)) options.push({key:'shot:'+other.id,label:'S'+other.id+' · '+(other.title || '已确认首帧'),
       src:v.file!,request:{frameSource:'generated',frameShotId:other.id}});
   }
-  const existing=assets.video[shot.id]?.input;
+  const existing=assets.video[shot.id]?.outdated ? undefined : assets.video[shot.id]?.input;
   const last=existing?.frameSource==='asset' ? 'asset:'+existing.assetId
     :existing?.frameSource==='original' ? 'original' :existing?.frameShotId ? 'shot:'+existing.frameShotId
     :existing?.firstFrameTask ? 'self' : '';

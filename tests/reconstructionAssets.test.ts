@@ -82,7 +82,7 @@ describe('project asset editing and references', () => {
     const ref = state.assets.role[roleId];
     expect(ref).toMatchObject({ status: 'completed', confirmed: true, cost: 0,
       input: { roleId, assetKind: 'scene', name: scene.name, uploaded: true } });
-    expect(await sharp(path.join(dir, id, ref.id + '.png')).metadata()).toMatchObject({ width: 576, height: 720, format: 'png' });
+    expect(await sharp(path.join(dir, id, ref.id + '.png')).metadata()).toMatchObject({ width: 32, height: 24, format: 'png' });
     await expect(fs.stat(req.file.path)).rejects.toMatchObject({ code: 'ENOENT' });
     const again = await upload(roleId, 'green');
     expect(again.assets.role[roleId].id).toBe(ref.id);
@@ -169,7 +169,7 @@ describe('project asset editing and references', () => {
     await expect(upload(roleId, 'red')).rejects.toMatchObject({ status: 409 });
   });
 
-  it('protects past successes even when the latest frame failed, but allows binding other shots', async () => {
+  it('keeps earlier candidates after failure and invalidates only frames using a changed image or binding', async () => {
     const roleId = newRole();
     const first = (await upload(roleId)).assets.role[roleId];
     const selected = (await upload(roleId, 'yellow')).assets.role[roleId];
@@ -177,14 +177,17 @@ describe('project asset editing and references', () => {
     const frameId = enqueue();
     expect(input(frameId).roles[0].taskId).toBe(selected.id);
     expect(() => db.updateCharacter(id, roleId, { ...scene, kind: 'prop' })).toThrow(/首帧/);
-    status(frameId, 'completed');
-    status(enqueue(), 'failed');
-    expect(() => db.removeCharacter(id, roleId)).toThrow(/首帧/);
-    expect(() => db.setShotCharacters(id, '01', [])).toThrow(/首帧/);
     expect(() => db.confirm(id, 'role', roleId, first.id)).toThrow(/首帧/);
     await expect(upload(roleId, 'blue')).rejects.toMatchObject({ status: 409 });
+    status(frameId, 'completed');
+    db.confirm(id, 'frame', '01', frameId);
+    status(enqueue(), 'failed');
+    expect(db.project(id).assets.frame['01'].id).toBe(frameId);
+    expect(db.confirm(id, 'role', roleId, first.id).versions.frame['01'][0]).toMatchObject({outdated:true,confirmed:false});
+    expect(db.confirm(id, 'role', roleId, selected.id).assets.frame['01'].confirmed).toBe(true);
+    expect((await upload(roleId, 'blue')).versions.frame['01'][0].outdated).toBe(true);
     const result = db.updateCharacter(id, roleId, { ...scene, shotIds: ['02'] });
-    expect(result.plan.shots.map((s: any) => s.characters)).toEqual([[roleId], [roleId]]);
-    expect(db.addCharacter(id, scene).plan.shots[0].characters).toEqual([roleId]);
+    expect(result.plan.shots.map((s: any) => s.characters)).toEqual([[], [roleId]]);
+    expect(db.removeCharacter(id, roleId).plan.characters).toHaveLength(0);
   });
 });

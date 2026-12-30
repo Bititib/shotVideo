@@ -6,7 +6,7 @@ import sharp from 'sharp';
 import { createStore, directorSettings, readDirector } from '../server/reconstruction-demo/store.mjs';
 import { createWorker } from '../server/reconstruction-demo/worker.mjs';
 import { ffmpeg } from '../server/reconstruction-demo/media.mjs';
-import { applyReplacements } from '../server/reconstruction-demo/replacements.mjs';
+import { applyReplacements, referencesForPart } from '../server/reconstruction-demo/replacements.mjs';
 import { decodeReplacementImages, publishReplacementImages } from '../server/reconstruction-demo/asset-reference.mjs';
 import { matchingSources } from '../server/reconstruction-demo/asset-frame.mjs';
 
@@ -100,7 +100,7 @@ describe('从原片创建的资产替换',()=>{
     expect(readdirSync(join(root,id))).toEqual([]);
   });
 
-  async function run(workflow:string,rows:any[]){
+  async function run(workflow:string,rows:any[],split=false){
     await ffmpeg(['-f','lavfi','-i','color=blue:s=96x64:r=10:d=2','-c:v','libx264',join(root,id,'source.mp4')]);
     const value={...director,replacements:rows};
     const request={workflow,analysisModel:model,automatic:true,requestKey,goal:8,limit:8,director:JSON.stringify(value)};
@@ -108,10 +108,14 @@ describe('从原片创建的资产替换',()=>{
     const transport=async(_ctx:any,r:any,mark:()=>void)=>{
       mark();phases.push(r.phase);
       const data=JSON.parse(r.prompt.split('\n输入数据\n').at(-1));
-      if(r.video)return JSON.stringify({characters:cast,shots:[
+      if(r.video)return JSON.stringify({characters:cast,shots:split?[
+        {start:0,end:1,title:'乘客',scene:'站台',action:'乘客走来',characters:['actor','platform']},
+        {start:1,end:2,title:'包装',scene:'站台',action:'红盒特写',characters:['gift','platform']},
+      ]:[
         {start:0,end:2,title:'乘客',scene:'站台',action:'乘客拿起红盒',characters:['actor','gift','platform']}]});
       if(r.phase.startsWith('人物归一'))return JSON.stringify({identities:[]});
       if(r.phase.startsWith('剧情窗口'))return JSON.stringify({parts:[{lastShot:data.last,title:'乘客',cutReason:'乘客离开'}]});
+      if(r.phase.startsWith('段落衔接'))return JSON.stringify({parts:[{through:data.events.length,title:'乘客',cutReason:'乘客离开'}]});
       if(r.phase.startsWith('全片统筹'))return JSON.stringify({continuity:'乘客拿起饼干。',scenes:['乘客离开']});
       if(r.phase.startsWith('导演编排')){
         expect(data.replacements).toEqual(rows);
@@ -145,7 +149,7 @@ describe('从原片创建的资产替换',()=>{
     expect(project.versions.role[actor.id]).toHaveLength(1);
     const file=join(root,id,image.id+'.png');
     expect(existsSync(file)).toBe(true);
-    expect(await sharp(file).metadata()).toMatchObject({format:'png',width:576,height:720});
+    expect(await sharp(file).metadata()).toMatchObject({format:'png',width:16,height:16});
     const part=project.segments[0];
     expect(part.references.find((c:any)=>c.id===actor.id)).toMatchObject({source:'asset',taskId:image.id,number:1});
     expect(part.references.find((c:any)=>c.id===gift.id)).toMatchObject({source:'text'});
@@ -210,5 +214,119 @@ describe('从原片创建的资产替换',()=>{
     expect(doc.director).toBeUndefined();
     expect(project.plan.characters.some((c:any)=>c.replacement)).toBe(false);
     expect(project.versions.role).toEqual({});
+  });
+  const video='offline-video-test';
+  async function analyzed(split=false){
+    const {project,doc}=await run('analysis',[],split);
+    store.configureModels(()=>({text:[{id:model,name:'测试',real:true}],segments:[
+      {id:video,real:true,resolutions:['720p'],segmentLimits:{duration:{mode:'options',values:split?[1]:[3,5]}}},
+      {id:'local-segment-preview',real:false},
+    ]}));
+    const person=project.plan.characters.find((r:any)=>r.name===change.from);
+    const item=project.plan.characters.find((r:any)=>r.kind==='product');
+    const replacements=[{...change,sourceRoleId:person.id},{...product,from:item.name,sourceRoleId:item.id}];
+    const request={version:doc.version,workflow:'adapt',analysisModel:model,requestKey:requestKey+'-rewrite',
+      production:{video,segment:true,resolution:'720p',durationRule:{max:999}},
+      director:{...director,strategy:'compose',auditAfter:true,replacements}};
+    return {request,project,doc,person,item};
+  }
+  it.each(['adapt','replicate'])('%s 从仅拉片结果按资产 ID 改编，不重复发送原片，沿用二审与模型规格',async workflow=>{
+    const {request,project,doc,person,item}=await analyzed();
+    request.workflow=workflow;
+    request.director.quality=workflow==='adapt';
+    const other=store.addCharacter(id,{name:person.name,appearance:'同名乘客',kind:'person',shotIds:['01']}).plan.characters.at(-1);
+    for(const role of [person,item,other]){
+      const version=store.referenceVersion(store.project(id),role.id);
+      store.attachReference(id,role.id,{taskId:'old-'+role.id,version,imageHash:'old-'+role.id});
+    }
+    const auth:string[]=[];
+    const job=store.enqueueDirector(id,request,(m:string)=>auth.push(m));
+    expect(store.enqueueDirector(id,request,()=>{throw Error('重复鉴权')}).id).toBe(job.id);
+    expect(auth.sort()).toEqual([model,video].sort());
+    expect(()=>store.updateCharacter(id,person.id,{...person,shotIds:['01']})).toThrow('正在替换');
+    const calls:any[]=[];
+    const worker=createWorker(store,{requestModel:async(_ctx:any,r:any,mark:()=>void)=>{
+      mark();calls.push(r);
+      const data=JSON.parse(r.prompt.split('\n输入数据\n').at(-1));
+      if(r.phase.startsWith('全片统筹'))return JSON.stringify({continuity:'乘客拿起饼干。',scenes:['乘客离开']});
+      if(r.phase.startsWith('导演审校'))return JSON.stringify({checked:data.ids,issues:[]});
+      return JSON.stringify({visual:'站台透光。',continuity:'车手离站。',shots:data.batch.map((s:any)=>({
+        id:s.id,description:'50mm 固定机位，平视中近景。',sound:'脚步声渐弱。',beats:[{end:s.end,action:'车手迈出车门。'}]}))});
+    }});
+    try{await worker.tick();await worker.idle()}finally{worker.stop()}
+    const status=store.directorStatus(id);
+    expect(status.status,status.error).toBe('completed');
+    expect(calls.some(r=>r.video)).toBe(false);
+    for(const phase of ['导演编排','导演审校']){
+      const call=calls.find(r=>r.phase.startsWith(phase));
+      expect(call?.images).toEqual([director.images[0].dataUrl]);
+      expect(JSON.parse(call.prompt.split('\n输入数据\n').at(-1)).replacements)
+        .toEqual(request.director.replacements.map((row:any)=>({...row,shotIds:['01']})));
+    }
+    const result=store.project(id);
+    expect(result.plan).toMatchObject({workflow,production:{segment:true,video},segmentFit:{model:video,rule:{max:5}}});
+    expect(result.plan.shots.map((s:any)=>s.id)).toEqual(project.plan.shots.map((s:any)=>s.id));
+    expect(result.segments[0].references).toEqual(expect.arrayContaining([
+      expect.objectContaining({id:person.id,name:change.to,source:'asset',taskId:result.assets.role[person.id].id}),
+      expect.objectContaining({id:other.id,name:person.name,source:'asset',taskId:'old-'+other.id}),
+      expect.objectContaining({id:item.id,name:product.to,source:'text'}),
+    ]));
+    expect(result.versions.role[person.id]).toHaveLength(2);
+    expect(result.assets.role[person.id].id).not.toBe('old-'+person.id);
+    const versions=store.sql.prepare('SELECT body FROM delivery_versions WHERE project=? ORDER BY version').all(id);
+    expect(JSON.parse(versions[0].body)).toEqual(doc);
+    expect(JSON.parse(versions[1].body)).toMatchObject({workflow,version:2,characters:doc.characters,shots:doc.shots});
+    expect(JSON.stringify([versions,result,status])).not.toContain('base64,');
+    expect(store.enqueueDirector(id,request,()=>{}).id).toBe(job.id);
+  });
+  it('付费请求前拒绝越权、跨项目、过期、重复选择和无效时长规格，可仅提交改编',async()=>{
+    const {request,person}=await analyzed();
+    const [row]=request.director.replacements;
+    const send=(rows:any[])=>store.enqueueDirector(id,{...request,director:{...request.director,replacements:rows}},()=>{});
+    for(const rows of [[{...row,sourceRoleId:'outside'}],[{...row,from:'过期角色'}],[{...row,kind:'product'}],
+      [row,{...row,tag:''}],[change]]) expect(()=>send(rows)).toThrow();
+    expect(()=>store.enqueueDirector(id,request,(id:string)=>{if(id===video)throw Error('无权限')})).toThrow('无权限');
+    expect(()=>store.enqueueDirector(id,{...request,production:{...request.production,resolution:'4K'}},()=>{})).toThrow('清晰度');
+    expect(store.directorStatus(id).status).toBe('idle');
+    const job=store.enqueueDirector(id,{...request,production:undefined},()=>{});
+    expect(job.status).toBe('queued');
+    expect(store.project(id).plan.characters.find((r:any)=>r.id===person.id).name).toBe(person.name);
+  });
+  it('复用已有拉片分镜按视频模型时长拆分生成计划，整段文稿和原始切点均保留',async()=>{
+    const {request,doc,person,item}=await analyzed(true);
+    const changes=request.director.replacements;
+    request.director={...request.director,quality:false,auditAfter:false};
+    const job=store.enqueueDirector(id,request,()=>{});
+    const worker=createWorker(store,{requestModel:async(_ctx:any,r:any,mark:()=>void)=>{
+      mark();
+      const data=JSON.parse(r.prompt.split('\n输入数据\n').at(-1));
+      return JSON.stringify({visual:'站台透光。',continuity:'商品特写。',shots:data.batch.map((s:any)=>({
+        id:s.id,description:'50mm 固定机位，平视中近景。',sound:'脚步声渐弱。',beats:[{end:s.end,action:'车手迈出车门。'}]}))});
+    }});
+    try{await worker.tick();await worker.idle()}finally{worker.stop()}
+    const status=store.directorStatus(id,job.id);
+    expect(status.status,status.error).toBe('completed');
+    const result=store.project(id);
+    expect(result.segments.map((s:any)=>[s.target,s.shotIds])).toEqual([[1,['01']],[1,['02']]]);
+    expect(result.segments[0].references.some((r:any)=>r.id===person.id)).toBe(true);
+    expect(result.segments[1].references.some((r:any)=>r.id===person.id)).toBe(false);
+    expect(result.segments[1].references.some((r:any)=>r.id===item.id)).toBe(true);
+    const v2=JSON.parse(store.sql.prepare('SELECT body FROM delivery_versions WHERE project=? AND version=2').get(id).body);
+    expect(v2.parts).toHaveLength(1);
+    expect(v2.shots).toEqual(doc.shots);
+    const config={images:director.images,replacements:[{...changes[0],shotIds:['01']}]};
+    expect(referencesForPart(config,{timeline:[{id:'02'}]}).images).toEqual([]);
+    expect(referencesForPart(config,{timeline:[{id:'01a'}]}).images).toEqual(director.images);
+  });
+  it('首个请求异常中断不覆盖已选对象，复用原任务编号继续前重新检查资产状态',async()=>{
+    const {request,project,person}=await analyzed();
+    request.production.video='local-segment-preview';
+    const job=store.enqueueDirector(id,request,()=>{});
+    const worker=createWorker(store,{requestModel:async()=>{throw Error('未连接上游')}});
+    try{await worker.tick();await worker.idle()}finally{worker.stop()}
+    expect(store.directorStatus(id,job.id).status).toBe('failed');
+    expect(store.project(id).plan).toEqual(project.plan);
+    store.updateCharacter(id,person.id,{...person,appearance:'用户手动修改',shotIds:['01']});
+    expect(()=>store.enqueueDirector(id,{resume:job.id},()=>{})).toThrow('资产或视频规格已变化');
   });
 });

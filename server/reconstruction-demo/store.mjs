@@ -4,7 +4,10 @@ import { directorRetryTarget } from './director-duration.mjs';
 import { buildSegmentPlan } from './segment-plan.mjs';
 import { modelSeconds, segmentProblem, segmentSeconds } from '../../shared/segmentGeneration.mjs';
 import { productionReader } from './production.mjs';
+import { currentCandidate, filmDependency, refreshDependencies, roleChanged, shotDependency } from './render-dependencies.mjs';
 import { videoFrameFile } from './video-frame.mjs';
+import { matchingSources } from './asset-frame.mjs';
+import { canReuseSource } from '../../shared/reconstructionSource.mjs';
 import { remainingShots } from './director-rewrite.mjs';
 import Database from 'better-sqlite3';
 import crypto from 'node:crypto';
@@ -12,6 +15,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { styles, generationModels, cameraMovements, aspectRatios, audioModes } from './fixtures.mjs';
 import { parsePlainScriptToPlan } from './script-parser.mjs';
+import { scriptWriter } from './script-writer.mjs';
+import { bannedHits } from '../../shared/storyTerms.mjs';
+import { linkStoryFaces, storyAppearance } from './story-assets.mjs';
 
 // Reference pixels are private queue input. Only the allowlisted text settings
 // can be carried over to a delivery, never a client-provided URL or extra keys.
@@ -211,6 +217,10 @@ export function createStore(root, { presentTask } = {}) {
     project TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL, created TEXT DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY(project,version)
   );
+  CREATE TABLE IF NOT EXISTS story_draft_versions (
+    project TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL, created TEXT DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(project,version)
+  );
   CREATE TABLE IF NOT EXISTS analysis_attempts (task_id TEXT PRIMARY KEY, phase TEXT NOT NULL, evidence TEXT);
   `);
   try { sql.exec("ALTER TABLE projects ADD COLUMN preset TEXT NOT NULL DEFAULT ''"); } catch {}
@@ -224,11 +234,11 @@ export function createStore(root, { presentTask } = {}) {
   const deliveryBody = sql.prepare('SELECT body FROM delivery_versions WHERE project=? AND version=?');
   let segmentCache;
   function readSegments(row, plan, assets, hasSource) {
-    if (!plan?.delivery || !plan.deliveryVersion) return [];
+    if (!plan?.delivery || !plan.deliveryVersion || (plan.storyWorkflow && !plan.screenplay?.confirmed)) return [];
     const key = JSON.stringify([row.id, plan.deliveryVersion, hasSource, row.style,
       Object.values(assets.role).filter(a => a.confirmed).map(a => a.id)]);
     if (segmentCache?.key === key && segmentCache.raw === row.plan) return JSON.parse(segmentCache.data);
-    const delivery = deliveryBody.get(row.id, plan.deliveryVersion);
+    const delivery = deliveryBody.get(row.id, plan.screenplay ? 1 : plan.deliveryVersion);
     if (!delivery) return [];
     const parts = buildSegmentPlan(plan, JSON.parse(delivery.body), assets, {
       hasSource, styleName: row.style === 'original' ? undefined : styles.find(style => style.id === row.style)?.name,
@@ -259,7 +269,7 @@ export function createStore(root, { presentTask } = {}) {
       if (task.kind === 'role') {
         const role = plan?.characters?.find(c => c.id === task.slot);
         if (!role) continue; // Keep deleted assets' receipts in storage only.
-        if ((input.assetRevision || 0) !== (role.assetRevision || 0)) {
+        if (roleChanged(input, role, row, plan)) {
           item.outdated = true;
           item.confirmed = false;
         }
@@ -270,32 +280,23 @@ export function createStore(root, { presentTask } = {}) {
       else (versions[task.kind][task.slot] ||= []).push(item);
     }
     // The selected (confirmed) version is the slot's current asset; without a selection, show the newest attempt.
-    for (const kind of Object.keys(versions)) {
-      for (const [slot, list] of Object.entries(versions[kind])) {
-        assets[kind][slot] = [...list].reverse().find(item => item.confirmed && item.status === 'completed') || list[list.length - 1];
+    for (const [slot, list] of Object.entries(versions.role)) assets.role[slot] = currentCandidate(list);
+    // The order follows the screenplay. Replacing a locked portrait only
+    // invalidates later stages that actually used that version.
+    for (const role of plan?.characters || []) {
+      if (!role.faceFrom || !versions.role[role.id]) continue;
+      const before = assets.role[role.faceFrom];
+      for (const item of versions.role[role.id]) {
+        if (!item.input.uploaded && (!before?.confirmed || before.id !== item.input.referenceTask)) {
+          item.outdated = true;
+          item.confirmed = false;
+        }
       }
+      assets.role[role.id] = currentCandidate(versions.role[role.id]);
     }
     const hasSource = fs.existsSync(path.join(root, id, 'source.mp4'));
     const segments = readSegments(row, plan, assets, hasSource);
-    const signatures = new Map(segments.map(part => [part.id, part.signature]));
-    for (const [slot, list] of Object.entries(versions.video)) {
-      for (const item of list) {
-        if (item.input.segment && signatures.get(slot) !== item.input.signature) {
-          item.confirmed = false;
-          item.outdated = true;
-        }
-      }
-      if (signatures.has(slot)) {
-        const valid = list.filter(item => !item.outdated);
-        assets.video[slot] = valid.find(item => item.confirmed) || valid.at(-1) || list.at(-1);
-      }
-    }
-    if (film?.input.segment) {
-      film.outdated = film.input.clips.length !== segments.length || segments.some((part, i) => {
-        const clip = assets.video[part.id];
-        return !clip?.confirmed || clip.id !== film.input.clips[i];
-      });
-    }
+    refreshDependencies(row, plan, versions, assets, segments, film);
     return { id, segments, title: plan?.title || row.name, plan, style: row.style, preset: row.preset || '',
       aspectRatio: row.aspect_ratio || '9:16', audioMode: row.audio_mode || 'original',
       userId: row.user_id || 0, orgId: row.org_id || null,
@@ -308,32 +309,55 @@ export function createStore(root, { presentTask } = {}) {
     return asset;
   }
   const slotInFlight = (id, kind, slot) => sql.prepare("SELECT id FROM tasks WHERE project=? AND kind=? AND slot=? AND status IN ('queued','running') ORDER BY rowid").all(id, kind, String(slot)).map(row => row.id);
-  // Inspect every candidate: the newest may have failed after another version succeeded.
+  const unresolved = v => ['queued', 'running', 'needs_review', 'result_error'].includes(v?.status);
+  function assertRenderIdle(id) {
+    if (sql.prepare("SELECT 1 FROM tasks WHERE project=? AND kind IN ('role','frame','video','film') " +
+        "AND status IN ('queued','running','needs_review','result_error') LIMIT 1").get(id)) {
+      throw error('仍有资产、视频或成片正在生成或待核实，请先核对任务');
+    }
+  }
+  // Completed candidates remain available in history. Only unfinished work
+  // holds its inputs, including cross-shot frame reuse and split story parts.
   function shotLocked(state, shotId) {
-    return ['frame', 'video'].some(kind => state.versions[kind][shotId]?.some(v => v.status !== 'failed'));
+    if (unresolved(state.film) || ['frame', 'video'].some(kind => state.versions[kind][shotId]?.some(unresolved)) ||
+        frameUsedByVideo(state, shotId)) return true;
+    const sources = state.plan.shots.find(s => s.id === shotId)?.productionSourceIds || [shotId.replace(/_\d+$/, '')];
+    return Object.values(state.versions.video).some(list => list.some(v =>
+      unresolved(v) && v.input.segment && (v.input.shotIds?.some(id => sources.includes(id)) ||
+        v.input.references?.some(ref => ref.shotId === shotId))));
   }
   function roleUsedByFrames(state, roleId) {
     // Text-only bindings are snapshotted. They must not prevent the user
     // from making this asset's first image for a later shot.
     if (state.plan.shots.some(s => s.characters.includes(roleId) && state.versions.frame[s.id]?.some(v =>
-      v.status !== 'failed' && !v.input.allowPartialAssets))) return true;
+      unresolved(v) && !v.input.allowPartialAssets))) return true;
     if (Object.values(state.versions.frame).some(versions => versions.some(v =>
-      v.status !== 'failed' && v.input.roles?.some(ref => ref.slot === roleId)))) return true;
+      unresolved(v) && v.input.roles?.some(ref => ref.slot === roleId)))) return true;
+    if (Object.entries(state.assets.frame).some(([shotId, frame]) => frame.confirmed &&
+        frame.input.roles?.some(ref => ref.slot === roleId) && frameUsedByVideo(state, shotId))) return true;
     return Object.values(state.versions.video).some(versions => versions.some(v =>
-      v.status !== 'failed' && v.input.frameSource === 'asset' && v.input.assetId === roleId));
+      unresolved(v) && v.input.frameSource === 'asset' && v.input.assetId === roleId));
   }
   function frameUsedByVideo(state, shotId) {
     return Object.entries(state.versions.video).some(([target, versions]) => versions.some(v =>
-      v.status !== 'failed' && (v.input.frameSource ?? 'generated') === 'generated' &&
+      unresolved(v) && !v.input.segment && (v.input.frameSource ?? 'generated') === 'generated' &&
       (v.input.frameShotId || target) === shotId));
   }
-  const unresolved = v => ['queued', 'running', 'needs_review', 'result_error'].includes(v?.status);
   function checkSegmentUse(state, roleId) {
+    if (state.plan?.screenplay && Object.values(state.versions.role).some(list => list.some(v =>
+      v.input.referenceRoleId === roleId && unresolved(v)))) throw error('后续造型正在使用这张参考图，请稍后修改');
+    if (sql.prepare("SELECT 1 FROM tasks WHERE project=? AND kind='director' AND status IN ('queued','running') " +
+        "AND EXISTS (SELECT 1 FROM json_each(input,'$.director.replacements') WHERE json_extract(value,'$.sourceRoleId')=?)")
+        .get(state.id,roleId)) throw error('导演稿正在替换该资产，请完成后再修改');
     if (Object.values(state.versions.video).some(list => list.some(v => v.input.segment && unresolved(v) &&
-        v.input.references.some(r => r.id === roleId)))) throw error('该资产关联的剧情段正在生成或待核实，请稍后修改');
-    if (state.film?.input.segment && unresolved(state.film)) throw error('正在合成分段视频，请稍后修改资产');
+        v.input.references?.some(r => r.id === roleId)))) throw error('该资产关联的剧情段正在生成或待核实，请稍后修改');
+    if (unresolved(state.film)) throw error('成片正在合成或待核实，请稍后修改资产');
+  }
+  function assertAssetStage(state) {
+    if ((state.plan?.storyWorkflow || state.plan?.screenplay) && !state.plan.screenplay?.confirmed) throw error('请先进入资产制作，载入原片底稿或已定稿剧本',409);
   }
   function editableRole(state, roleId) {
+    assertAssetStage(state);
     checkSegmentUse(state, roleId);
     const role = state.plan?.characters.find(c => c.id === roleId);
     if (!role) throw error('资产不存在', 404);
@@ -349,11 +373,14 @@ export function createStore(root, { presentTask } = {}) {
     sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify(state.plan), state.id);
   }
   function saveRole(state, body, roleId) {
+    assertAssetStage(state);
     if (!state.plan) throw error('请先完成视频拉片分析');
     const role = roleId ? editableRole(state, roleId) : null;
     const name = typeof body?.name === 'string' ? body.name.trim() : '';
-    const appearance = typeof body?.appearance === 'string' ? body.appearance.trim() : '';
-    const kind = body?.kind === undefined ? (role?.kind || 'person') : body.kind;
+    let appearance = typeof body?.appearance === 'string' ? body.appearance.trim() : '';
+    const story = state.plan.screenplay?.confirmed;
+    const vehicle = story && body?.kind === 'vehicle';
+    const kind = vehicle ? 'prop' : body?.kind === undefined ? (role?.kind || 'person') : body.kind;
     if (!['person', 'product', 'scene', 'prop'].includes(kind)) throw error('请选择有效的资产类型', 422);
     if (!name || name.length > 40) throw error('请输入 40 字以内的名称', 422);
     if (!appearance || appearance.length > 4800) throw error('请输入 4800 字以内的资产描述', 422);
@@ -366,10 +393,20 @@ export function createStore(root, { presentTask } = {}) {
     if (selected !== undefined && (typeof selected !== 'string' || (selected && !shotIds.includes(selected)))) {
       throw error('原片参考镜头必须来自关联镜头', 422);
     }
-    if (role && selected !== undefined && selected !== (role.referenceShotId || '') && roleUsedByFrames(state, roleId)) {
-      throw error('该资产已用于首帧，无法更换参考镜头');
-    }
     const wanted = new Set(shotIds);
+    const assetType = vehicle || (kind === 'prop' && (body.assetType ?? role?.assetType) === 'vehicle') ? 'vehicle' : kind;
+    const changesSubtype = story && role && assetType !== (role.assetType || role.kind);
+    if (story && role && (changesSubtype || name !== role.name) &&
+        role.storyDefault === role.appearance && appearance === role.appearance) {
+      appearance = storyAppearance(assetType, name, state.plan.screenplay.settings, role.stage);
+      role.storyDefault = appearance;
+    }
+    const changesRole = role && (changesSubtype || name !== role.name || appearance !== role.appearance || kind !== (role.kind || 'person') ||
+      (selected !== undefined && selected !== (role.referenceShotId || '')));
+    if (state.plan.shots.some(shot => {
+      const bound = role && shot.characters.includes(roleId);
+      return (Boolean(bound) !== wanted.has(shot.id) || (bound && changesRole)) && shotLocked(state, shot.id);
+    })) throw error('关联首帧或视频正在生成或待核实，请稍后修改资产或绑定');
     if (body.replaceRoleId !== undefined) {
       const sourceId = body.replaceRoleId;
       if (!role?.replacementPending || !role.replacement || !['person','product'].includes(kind) ||
@@ -384,7 +421,7 @@ export function createStore(root, { presentTask } = {}) {
       }
       if (roleUsedByFrames(state, sourceId) || roleUsedByFrames(state, roleId) ||
           state.plan.shots.some(s => (wanted.has(s.id) || s.characters.includes(roleId)) && shotLocked(state, s.id))) {
-        throw error('关联镜头已生成首帧或视频，无法替换资产');
+        throw error('关联首帧或视频正在生成或待核实，暂时无法替换资产');
       }
       role.aliases = [...new Set([...(role.aliases || []), original.name, ...(original.aliases || [])].filter(Boolean))];
       // Keep the old asset and its versions. Only change production bindings.
@@ -397,21 +434,29 @@ export function createStore(root, { presentTask } = {}) {
       const prefix = { person: 'role_', product: 'prod_', scene: 'scene_', prop: 'prop_' }[kind];
       roleId = prefix + crypto.randomUUID().slice(0, 8);
       state.plan.characters.push({ id: roleId, name, appearance, kind });
-    } else if (name !== role.name || appearance !== role.appearance || kind !== (role.kind || 'person')) {
-      if (roleUsedByFrames(state, roleId)) throw error('该资产已用于首帧，仅可修改其他镜头的绑定');
+    } else if (changesSubtype || name !== role.name || appearance !== role.appearance || kind !== (role.kind || 'person')) {
+      if (story && name !== role.name) role.storyOriginalName ||= role.name;
       Object.assign(role, { name, appearance, kind });
       const current = state.assets.role[roleId];
-      if (!(body.replaceRoleId && current?.confirmed && current.input.uploaded)) {
+      // An uploaded final image remains the visual authority when editing its
+      // label or material notes. A different asset kind needs a new lock.
+      const preserveUpload = (body.replaceRoleId || (story && !changesSubtype)) && current?.confirmed && current.input.uploaded;
+      if (!preserveUpload) {
         role.assetRevision = (role.assetRevision || 0) + 1;
         clearSelection(state.id, roleId);
       }
     }
     for (const shot of state.plan.shots) {
-      if (shotLocked(state, shot.id)) continue;
       if (!wanted.has(shot.id)) shot.characters = shot.characters.filter(id => id !== roleId);
       else if (!shot.characters.includes(roleId)) shot.characters.push(roleId);
     }
     const item = role || state.plan.characters.find(r => r.id === roleId);
+    if (story) {
+      if (!item.storyKey) item.storyManual = true;
+      item.assetType = assetType;
+      if (kind === 'product') item.textOnly = false;
+      linkStoryFaces(state.plan.characters);
+    }
     if (item.replacementPending && state.plan.shots.some(s => s.characters.includes(roleId))) {
       delete item.replacementPending;
       delete item.replacementReason;
@@ -426,8 +471,9 @@ export function createStore(root, { presentTask } = {}) {
   // Recheck the selection and asset revision after asynchronous image decoding.
   function referenceVersion(state, roleId) {
     const role = editableRole(state, roleId);
-    if (roleUsedByFrames(state, roleId)) throw error('该资产已用于首帧，无法替换参考图');
-    return JSON.stringify([role.assetRevision || 0, state.assets.role[roleId]?.id, state.versions.role[roleId]?.at(-1)?.id]);
+    if (roleUsedByFrames(state, roleId)) throw error('关联首帧或视频正在生成或待核实，暂时无法替换参考图');
+    return JSON.stringify([role.assetRevision || 0, state.assets.role[roleId]?.id, state.versions.role[roleId]?.at(-1)?.id,
+      state.plan.screenplay?.version, role.textOnly, role.name, role.appearance]);
   }
   function recordReference(state, roleId, taskId, imageHash) {
     const role = editableRole(state, roleId);
@@ -487,7 +533,9 @@ export function createStore(root, { presentTask } = {}) {
       const selected = requireConfirmed(frame, '请先确认该段生成的首帧');
       return { frameSource: 'generated', firstFrameTask: selected.id, ...(donor === shot.id ? {} : { frameShotId: donor }) };
     }
-    if (requested === 'original' || (requested === 'auto' && state.hasSource)) {
+    const safeOriginal = canReuseSource(state.plan, shot);
+    if (requested === 'original' && !safeOriginal) throw error('该镜头已替换人物或商品，请改用新资产图或制作首帧',422);
+    if (requested === 'original' || (requested === 'auto' && state.hasSource && safeOriginal)) {
       return { frameSource: 'original' };
     }
     let assetId = body.assetId;
@@ -505,7 +553,8 @@ export function createStore(root, { presentTask } = {}) {
     if (kind === 'director') throw error('请从分段交付发起导演稿任务', 422);
     if (['analysis','film'].includes(kind) && slot !== 'main') throw error('分析与成片只能使用项目主任务', 422);
     const state = project(id);
-    if (['role','frame','video'].includes(kind) && ['needs_review','result_error'].includes(latest(id, kind, slot)?.status)) {
+    if (['role','frame','video','film'].includes(kind) && sql.prepare("SELECT 1 FROM tasks WHERE project=? AND kind=? AND slot=? " +
+        "AND status IN ('needs_review','result_error') LIMIT 1").get(id, kind, String(slot))) {
       throw error('该位置已有待核实的生成记录，请先核对原任务', 409);
     }
     if (kind === 'analysis') {
@@ -516,8 +565,15 @@ export function createStore(root, { presentTask } = {}) {
       if (body.workflow!==undefined && (!automatic || !['analysis','adapt','replicate'].includes(body.workflow))) {
         throw error('请选择有效的视频创作流程',422);
       }
-      const delivery = automatic ? { automatic, ...(body.workflow ? {workflow:body.workflow}:{}), goal:Number(body.goal ?? 30), limit:Number(body.limit ?? 60),
+      const delivery = automatic ? { automatic,
+        ...(body.workflow==='analysis' && body.storyWorkflow===true ? {storyWorkflow:true} : {}),
+        ...(body.workflow ? {workflow:body.workflow}:{}), goal:Number(body.goal ?? 30), limit:Number(body.limit ?? 60),
         language: ['auto','zh','en','ja'].includes(body.language) ? body.language : 'auto' } : {};
+      // Older clients and jobs have no depth setting. They never opt in to extra paid phases.
+      if (delivery.storyWorkflow && body.depth !== undefined && body.analysisModel !== 'mock-local') {
+        if (!['basic','standard','professional'].includes(body.depth)) throw error('请选择有效的拉片深度',422);
+        delivery.depth=body.depth;
+      }
       if (automatic && (!(delivery.goal >= 1 && delivery.goal <= 600) || !(delivery.limit >= 1 && delivery.limit <= 600))) {
         throw error('参考时长和模型上限均需在 1–600 秒内', 422);
       }
@@ -560,6 +616,7 @@ export function createStore(root, { presentTask } = {}) {
         // A workflow switch may leave old form values on the client. Never
         // persist or forward reference pixels or schedule audit in analysis.
         const director=automatic && delivery.workflow!=='analysis' ? readDirector(body) : undefined;
+        if (director?.replacements?.some(row=>row.sourceRoleId)) throw error('请在完成拉片后选择已有资产',422);
         if (director?.strategy==='audit') throw error('仅审校需要已有的交付稿，请从分段交付发起',422);
         return {
           ...delivery, ...(automatic ? { pipeline: 4, directorRevision: 2, director } : {}), mode: 'website-text',
@@ -578,6 +635,14 @@ export function createStore(root, { presentTask } = {}) {
       return { ...selected, source: state.source };
     }
     if (!state.plan) throw error('请先完成拉片分析');
+    if (directorBusy(id)) throw error('导演稿正在生成，请完成后再制作素材或合成');
+    if (unresolved(state.film)) throw error('成片正在合成或待核实，请稍后再试');
+    assertAssetStage(state);
+    if (state.plan.screenplay) {
+      if (kind === 'frame' || (['video','film'].includes(kind) && body.segment !== true)) throw error('请按剧情分段制作视频',422);
+      if (kind === 'film' && state.segments.some(p => !p.directionReady)) throw error('请先完成全部分段导演稿',409);
+    }
+    if (kind === 'film') assertRenderIdle(id);
     if (kind === 'film' && body.segment === true) {
       if (!state.segments.length) throw error('请先完成剧情分段');
       const clips = state.segments.map(part => {
@@ -586,15 +651,18 @@ export function createStore(root, { presentTask } = {}) {
         if (!video.input.segment || video.input.signature !== part.signature) throw error('剧情段已更新，请重新生成');
         return video.id;
       });
-      const timeline = state.segments.map(({id, start, end, target}) => ({id, start, end, target}));
+      const timeline = state.segments.map(({id, start, end, target, directionCaptions}) => ({
+        id, start, end, target, ...(directionCaptions ? {directionCaptions} : {}),
+      }));
       const audioMode = audioModes.some(m => m.id === body.audioMode) ? body.audioMode : state.audioMode;
-      return { segment:true, clips, timeline, audioMode, duration:Number(timeline.reduce((sum, p) => sum + p.target, 0).toFixed(3)),
+      return { segment:true, clips, timeline, audioMode, captionDependency:filmDependency(state.plan.shots,state.plan.screenplay,timeline),
+        duration:Number(timeline.reduce((sum, p) => sum + p.target, 0).toFixed(3)),
         style:state.style, aspectRatio:state.aspectRatio, model:'本地 FFmpeg 合成' };
     }
     if (kind === 'film') {
       const clips = state.plan.shots.map(shot => requireConfirmed(state.assets.video[shot.id], '请先确认全部分镜视频'));
       const audioMode = body?.audioMode && audioModes.some(m => m.id === body.audioMode) ? body.audioMode : state.audioMode;
-      return { clips: clips.map(clip => clip.id), duration: state.plan.duration, style: state.style,
+      return { clips: clips.map(clip => clip.id), duration: state.plan.duration, style: state.style, captionDependency:filmDependency(state.plan.shots,state.plan.screenplay),
         aspectRatio: state.aspectRatio, audioMode, model: '本地 FFmpeg 合成' };
     }
     const current = state.assets[kind]?.[slot];
@@ -630,8 +698,17 @@ export function createStore(root, { presentTask } = {}) {
     const picked = pickModel(kind, body);
     if (kind === 'role') {
       const role = editableRole(state, slot);
-      if (roleUsedByFrames(state, slot)) throw error('该资产图已用于首帧，请新建项目尝试其他版本');
+      if (state.plan.screenplay?.confirmed && role.textOnly) throw error('请先将该资产切换为使用图片');
+      const [hit] = bannedHits(state.plan.screenplay?.settings?.banned, role.name + '｜' + prompt);
+      if (hit) throw error('请先在资产制作中替换禁词「' + hit + '」',422);
+      const parent = role.faceFrom && state.plan.characters.find(r => r.id === role.faceFrom);
+      const portrait = parent && state.assets.role[parent.id];
+      if (role.faceFrom && (!parent || parent.identityId !== role.identityId || parent.textOnly ||
+        !portrait?.confirmed || portrait.outdated)) throw error('请先锁定「' + (parent?.name || '上一阶段') + '」的人物图，再生成当前造型');
       const changed = prompt !== role.appearance;
+      if (roleUsedByFrames(state, slot) || (changed && state.plan.shots.some(s => s.characters.includes(slot) && shotLocked(state, s.id)))) {
+        throw error('关联首帧或视频正在生成或待核实，请稍后再制作该资产');
+      }
       const assetRevision = (role.assetRevision || 0) + Number(changed);
       // Quotes must not change the saved description or invalidate the active image.
       if (enqueuing && changed) {
@@ -639,14 +716,19 @@ export function createStore(root, { presentTask } = {}) {
         clearSelection(id, slot);
       }
       if (enqueuing && (changed || state.plan.delivery)) savePlan(state);
-      const referenceTask = !changed && current?.confirmed && current.input.uploaded ? current.id : null;
+      const referenceTask = portrait?.id || (!changed && current?.confirmed && current.input.uploaded ? current.id : null);
+      const sourceShots = referenceTask || !state.hasSource ? [] :
+        matchingSources(state.plan, slot).slice(0, picked.real ? 2 : 1).map(s => s.id);
       return { prompt, roleId: slot, name: role.name, assetKind: role.kind || 'person', assetRevision,
+        ...(parent ? { referenceRoleId: parent.id } : {}), ...(role.assetType ? { assetType: role.assetType } : {}),
+        aspectRatio: state.aspectRatio, referenceShotId: role.referenceShotId || '', sourceShots,
         ...(referenceTask ? { referenceTask } : {}), style: style.id, styleName: style.name, ...picked };
     }
     const shot = state.plan.shots.find(shot => shot.id === slot);
     if (!shot) throw error('片段不存在', 404);
+    const dependency = shotDependency(shot, kind, new Map(state.plan.characters.map(c => [c.id, c])));
     if (kind === 'frame') {
-      if (frameUsedByVideo(state, slot)) throw error('该首帧已用于视频');
+      if (frameUsedByVideo(state, slot)) throw error('引用该首帧的视频正在生成或待核实，请稍后再制作');
       if (enqueuing && prompt !== shot.framePrompt) {
         const nextShots = state.plan.shots.map(s => (s.id === slot ? { ...s, framePrompt: prompt } : s));
         sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify({ ...state.plan, shots: nextShots }), id);
@@ -662,12 +744,13 @@ export function createStore(root, { presentTask } = {}) {
         }
         return info;
       });
-      return { prompt, roles, ...(allowPartialAssets ? { allowPartialAssets, linkedAssets } : {}),
+      return { prompt, roles, shotDependency: dependency, aspectRatio:state.aspectRatio,
+        ...(allowPartialAssets ? { allowPartialAssets, linkedAssets } : {}),
         style: style.id, styleName: style.name, ...picked, crop: shot.crop,
-        roleCrop: shot.id === '01' ? { left: 100, top: 400, width: 400, height: 320 } : null, original: shot.id };
+        roleCrop: shot.id === '01' ? { left: 100, top: 400, width: 400, height: 320 } : null,
+        original: canReuseSource(state.plan, shot) ? shot.id : null };
     }
     if (kind === 'video') {
-      if (state.film && state.film.status !== 'failed') throw error('该分镜已用于合成');
       if (enqueuing && prompt !== shot.videoPrompt) {
         const nextShots = state.plan.shots.map(s => (s.id === slot ? { ...s, videoPrompt: prompt } : s));
         sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify({ ...state.plan, shots: nextShots }), id);
@@ -689,7 +772,7 @@ export function createStore(root, { presentTask } = {}) {
         const { name, kind, appearance } = editableRole(state, roleId);
         return { name, kind, appearance };
       });
-      return { prompt, linkedAssets, ...source, style: style.id, styleName: style.name,
+      return { prompt, linkedAssets, ...source, style: style.id, styleName: style.name, shotDependency:dependency, aspectRatio:state.aspectRatio,
         duration, camera: cam.id, cameraName: cam.name, ...picked };
     }
     throw error('无效的步骤', 422);
@@ -707,6 +790,10 @@ export function createStore(root, { presentTask } = {}) {
         const prior=latest(id,kind,slot);
         if (prior && (JSON.parse(prior.input).workflow || 'adapt')!==body.workflow) {
           throw error('该原片已启动其他流程，请打开原任务查看进度',409);
+        }
+        if (prior && body.depth!==undefined && body.storyWorkflow===true && body.analysisModel!=='mock-local' &&
+            JSON.parse(prior.input).depth!==body.depth) {
+          throw error('该原片已启动拉片，请沿用原分析深度，避免重复计费',409);
         }
       }
       const batch = sql.prepare("SELECT * FROM tasks WHERE project=? AND (request_key=? OR request_key GLOB ?) ORDER BY rowid").all(id, key, key + '#*');
@@ -730,9 +817,11 @@ export function createStore(root, { presentTask } = {}) {
       const count = body.count === undefined ? 1 : body.count;
       if (!Number.isInteger(count) || !allowed.includes(count)) throw error('生成数量不受所选模型支持', 422);
       const input = prepare(id, kind, slot, body, true);
+      if (kind === 'film') sql.prepare('UPDATE projects SET audio_mode=? WHERE id=?').run(input.audioMode, id);
       if (input.automatic && previous?.status === 'failed' && JSON.parse(previous.input).automatic) {
         const old = JSON.parse(previous.input);
         if (JSON.stringify(old.production) !== JSON.stringify(input.production) || old.modelId !== input.modelId || old.goal !== input.goal || old.limit !== input.limit || old.language !== input.language ||
+            (body.depth !== undefined && old.depth !== input.depth) ||
             ((body.director !== undefined || Object.keys(body).some(k=>/^director\d+$/.test(k))) &&
               JSON.stringify(old.director) !== JSON.stringify(input.director))) {
           throw error('恢复任务必须沿用原分析设置，避免重新扣费',409);
@@ -761,6 +850,7 @@ export function createStore(root, { presentTask } = {}) {
     return sql.transaction(()=>{
       const state=project(id);
       if(!state.segments.length)throw error('请先完成剧情分段',422);
+      assertAssetStage(state);
       const reset=body.restore===true;
       const model=activeCatalog().segments?.find(m=>m.id===body.model);
       if(!reset && !model)throw error('请选择可用的视频模型',422);
@@ -778,13 +868,13 @@ export function createStore(root, { presentTask } = {}) {
         }
         plan.segmentFit={model:model.id,resolution:body.resolution,rule};
       }
-      const doc=JSON.parse(deliveryBody.get(id,plan.deliveryVersion).body);
+      const doc=JSON.parse(deliveryBody.get(id,plan.screenplay ? 1 : plan.deliveryVersion).body);
       const next=buildSegmentPlan(plan,doc,state.assets,{hasSource:state.hasSource,
         styleName:state.style==='original'?undefined:styles.find(style=>style.id===state.style)?.name});
       const summary=next.map(p=>{
-        const replan = !reset && model?.real && p.durationProblem && !p.piece &&
+        const replan = !plan.screenplay && !reset && model?.real && p.durationProblem && !p.piece &&
           directorRetryTarget(doc,doc.parts[p.parentIndex],plan.segmentFit.rule);
-        return {parent:p.parentIndex,title:doc.parts[p.parentIndex].title,seconds:replan||p.target,
+        return {parent:p.parentIndex,title:plan.screenplay ? p.title : doc.parts[p.parentIndex].title,seconds:replan||p.target,
         first:p.shotIds[0],last:p.shotIds.at(-1),images:new Set(p.references.map(r=>r.number).filter(Boolean)).size,
         billed:!reset && model.real ? segmentSeconds(replan ? {...p,target:replan}:p,model,state.aspectRatio,body.resolution):p.target,
         rewrite:!!replan,
@@ -825,7 +915,58 @@ export function createStore(root, { presentTask } = {}) {
   function directorBusy(id) {
     return slotInFlight(id, 'director', 'main').length > 0;
   }
+  // Only the explicit post-analysis workflow may change production assets.
+  // Use the saved bindings and server-side model capabilities, never user
+  // supplied shot ranges, prices, image URLs or duration limits.
+  function directorCreation(id, request, director, doc, authorizeModel) {
+    const {workflow,production,index}=request;
+    const changes=director.replacements || [];
+    if (workflow===undefined) {
+      if (changes.length || production!==undefined) throw error('请从拉片结果选择复刻或改编',422);
+      return {};
+    }
+    if (!['adapt','replicate'].includes(workflow) || index!==undefined ||
+        (director.strategy && director.strategy!=='compose')) throw error('请选择全片复刻或改编',422);
+    const state=project(id);
+    if (!state.plan?.delivery || !state.plan.shots?.length) throw error('请先完成拉片分析');
+    if (unresolved(state.film) || Object.values(state.versions.video).some(list=>list.some(unresolved))) {
+      throw error('当前仍有视频或成片任务待处理，请先核实');
+    }
+    const protectedShots=new Set(doc.parts.filter(p=>p.locked).flatMap(p=>doc.shots.slice(p.first-1,p.last).map(s=>s.id)));
+    const snapshot=changes.map(row=>{
+      const roleId=row.sourceRoleId;
+      if (!roleId) throw error('请从拉片结果选择要替换的人物或商品',422);
+      const role=editableRole(state,roleId);
+      if ((role.kind || 'person')!==row.kind || role.replacementPending ||
+          (row.from && row.from!==role.name.replace(/\s+/gu,' ').trim())) throw error('所选原片资产与当前项目不一致，请重新选择',422);
+      const shots=state.plan.shots.filter(s=>s.characters.includes(roleId));
+      if (!shots.length) throw error('所选原片资产尚未关联分镜',422);
+      row.from=role.name;
+      row.shotIds=[...new Set(shots.flatMap(s=>s.productionSourceIds || [s.id.replace(/_\d+$/,'')]))];
+      if (roleUsedByFrames(state,roleId) || shots.some(s=>shotLocked(state,s.id)) ||
+          row.shotIds.some(shot=>protectedShots.has(shot))) throw error('所选资产关联镜头已锁定，请检查后再替换');
+      return [role, row.shotIds, state.assets.role[roleId]?.id];
+    });
+    const result={workflow};
+    if (production!==undefined) {
+      if (production?.segment!==true || !production.video) throw error('请选择分段视频模型',422);
+      const options={segment:true,model:production.video,resolution:production.resolution};
+      const models=generationList('video',options);
+      const picked=pickModel('video',options,models);
+      const model=models.find(m=>m.id===picked.modelId);
+      result.production={segment:true,video:picked.modelId,resolution:picked.resolution};
+      if (picked.real) {
+        authorizeModel(picked.modelId);
+        result.production.durationRule=videoRule(model,state.aspectRatio,picked.resolution);
+      } else if (picked.modelId!=='local-segment-preview') throw error('请选择可用的视频模型',422);
+    }
+    result.creationVersion=crypto.createHash('sha256').update(JSON.stringify([state.aspectRatio,snapshot,result.production])).digest('hex');
+    if (request.creationVersion && request.creationVersion!==result.creationVersion) throw error('资产或视频规格已变化，请刷新后重新提交');
+    return result;
+  }
   function enqueueDirector(id, body, authorizeModel) {
+    const plan=project(id).plan;
+    if (plan?.screenplay || plan?.storyWorkflow) throw error('请在分段导演稿与视频中编排定稿剧本',409);
     if (!body || typeof body !== 'object') throw error('请填写导演稿设置', 422);
     if (!authorizeModel) throw error('本地预览没有接入付费渠道', 422);
     return sql.transaction(() => {
@@ -860,7 +1001,11 @@ export function createStore(root, { presentTask } = {}) {
         throw error('所选分段不存在', 422);
       }
       if ((index === undefined ? parts : [parts[index]]).every(p => p.locked)) throw error('所选分段已锁定，请先解锁');
-      const fit=parts.some(p=>p.durationProblem) ? project(id).plan?.segmentFit : undefined;
+      const director=old?.director || directorSettings(body.director);
+      const creation=directorCreation(id,old || body,director,currentDoc,authorizeModel);
+      assertRenderIdle(id);
+      const fit=creation.production ? {model:creation.production.video,rule:creation.production.durationRule} :
+        parts.some(p=>p.durationProblem) ? project(id).plan?.segmentFit : undefined;
       const replan=old ? old.replan : fit?.rule?.mode==='options' ? fit : undefined;
       if ((index===undefined ? parts : [parts[index]]).every(p=>p.locked || (p.durationProblem && !directorRetryTarget(currentDoc,p,replan?.skip?.includes(parts.indexOf(p)) ? undefined : replan?.rule)))) {
         throw error('所选分段超出模型时长，请先调整切点或时长',422);
@@ -888,7 +1033,7 @@ export function createStore(root, { presentTask } = {}) {
       } else {
         const input = {
           automatic: true, pipeline: 4, directorRevision: 2, mode: 'website-text', modelId, model: model.name || modelId, real: true,
-          version, index, director: directorSettings(body.director),
+          version, index, director, ...creation, ...(creation.workflow ? {adaptationRevision:1} : {}),
           ...(strategy==='audit' && currentDoc.director?.quality?{reviewQuality:true}:{}), ...(replan?{replan}:{}),
         };
         if(input.reviewQuality)input.director.integrityRevision=3;
@@ -899,7 +1044,7 @@ export function createStore(root, { presentTask } = {}) {
     }).immediate();
   }
   return {
-    sql, root, project, latest, enqueue, enqueueBatch, error, enqueueDirector, directorStatus, directorBusy,
+    sql, root, project, latest, enqueue, enqueueBatch, error, enqueueDirector, directorStatus, directorBusy, assertRenderIdle,
     fitSegments,
     prepare(...args) {
       const input = prepare(...args);
@@ -943,8 +1088,17 @@ export function createStore(root, { presentTask } = {}) {
       return sql.transaction(() => {
         const state = project(id);
         if (!aspectRatios.some(r => r.id === ratio)) throw error('请选择受支持的画幅比例（9:16 / 16:9 / 1:1）', 422);
-        if (state.aspectRatio !== ratio && sql.prepare("SELECT 1 FROM tasks WHERE project=? AND kind IN ('frame','video','film') AND status!='failed'").get(id)) {
-          throw error('当前画幅已有生成分镜或成片，请新建项目切换画幅比例');
+        if (state.aspectRatio !== ratio && directorBusy(id)) throw error('正在生成导演稿，请稍后调整画幅');
+        if (state.aspectRatio !== ratio) {
+          assertRenderIdle(id);
+          // Keep pre-upgrade task receipts read-only. Those renders all used
+          // the then-locked project canvas, so one baseline covers the lot.
+          if (state.plan && !state.plan.legacyAspectRatio &&
+              sql.prepare("SELECT 1 FROM tasks WHERE project=? AND kind IN ('role','frame','video') " +
+                "AND status='completed' AND json_extract(input,'$.aspectRatio') IS NULL LIMIT 1").get(id)) {
+            state.plan.legacyAspectRatio = state.aspectRatio;
+            savePlan(state);
+          }
         }
         sql.prepare('UPDATE projects SET aspect_ratio=? WHERE id=?').run(ratio, id);
         return project(id);
@@ -952,8 +1106,9 @@ export function createStore(root, { presentTask } = {}) {
     },
     setAudioMode(id, mode) {
       return sql.transaction(() => {
-        project(id);
+        const state = project(id);
         if (!audioModes.some(m => m.id === mode)) throw error('请选择受支持的音轨模式', 422);
+        if (unresolved(state.film)) throw error('成片正在合成或待核实，请稍后修改音轨');
         sql.prepare('UPDATE projects SET audio_mode=? WHERE id=?').run(mode, id);
         return project(id);
       }).immediate();
@@ -971,6 +1126,7 @@ export function createStore(root, { presentTask } = {}) {
       }).immediate();
     },
     referenceVersion,
+    editableRole,
     attachReference(id, roleId, { taskId, imageHash, version }) {
       return sql.transaction(() => {
         const state = project(id);
@@ -978,8 +1134,15 @@ export function createStore(root, { presentTask } = {}) {
         const matching = imageHash && state.versions.role[roleId]?.find(v =>
           v.status === 'completed' && !v.outdated && v.input.uploaded && v.input.imageHash === imageHash &&
           fs.existsSync(path.join(root, id, v.id + '.png')));
-        if (matching?.confirmed) return { taskId: matching.id, roleId, project: state };
+        const role = state.plan.characters.find(r => r.id === roleId);
+        if (matching?.confirmed && !role.textOnly) return { taskId: matching.id, roleId, project: state };
         if (version !== currentVersion) throw error('资产或参考图已更新，请刷新后再试');
+        // Switch only after a successful decode and the concurrency check.
+        // A damaged file must leave the existing text-only choice intact.
+        if (state.plan.screenplay?.confirmed && role.textOnly) {
+          role.textOnly = false;
+          savePlan(state);
+        }
         if (matching) {
           clearSelection(id, roleId);
           sql.prepare('UPDATE tasks SET confirmed=1 WHERE id=?').run(matching.id);
@@ -1000,12 +1163,14 @@ export function createStore(root, { presentTask } = {}) {
     removeCharacter(id, roleId) {
       return sql.transaction(() => {
         const state = project(id);
-        editableRole(state, roleId);
+        const role = editableRole(state, roleId);
+        if (role.storyKey) throw error('请在剧情改编中移除剧本资产，或在资产制作中选择仅用文字');
         if (roleUsedByFrames(state, roleId) || state.plan.shots.some(shot =>
           shot.characters.includes(roleId) && shotLocked(state, shot.id))) {
           throw error('该资产已关联到制作中的首帧或视频，无法移除');
         }
         state.plan.characters = state.plan.characters.filter(c => c.id !== roleId);
+        if (state.plan.screenplay?.confirmed) linkStoryFaces(state.plan.characters);
         for (const shot of state.plan.shots) shot.characters = shot.characters.filter(cid => cid !== roleId);
         clearSelection(id, roleId);
         savePlan(state);
@@ -1018,7 +1183,7 @@ export function createStore(root, { presentTask } = {}) {
         if (!state.plan) throw error('请先完成视频拉片分析');
         const shot = state.plan.shots.find(s => s.id === shotId);
         if (!shot) throw error('镜头不存在', 404);
-        if (shotLocked(state, shotId)) throw error('该镜头已生成首帧或视频，无法修改资产绑定');
+        if (shotLocked(state, shotId)) throw error('首帧或视频正在生成或待核实，请稍后修改资产绑定');
         if (!Array.isArray(characterIds)) throw error('关联资产列表格式无效', 422);
         const validSet = new Set(state.plan.characters.map(c => c.id));
         const deduped = [...new Set(characterIds)].filter(cid => validSet.has(cid));
@@ -1033,157 +1198,14 @@ export function createStore(root, { presentTask } = {}) {
         return project(id);
       }).immediate();
     },
-    updateScript(id, body) {
-      return sql.transaction(() => {
-        const state = project(id);
-        if (!state.plan) throw error('请先完成视频拉片分析');
-        const title = typeof body?.title === 'string' ? body.title.trim() : state.plan.title;
-        if (!title || title.length > 150) throw error('请输入 150 字以内的片名', 422);
-        const hook = typeof body?.hook === 'string' ? body.hook.trim().slice(0, 2400) : (state.plan.hook || '');
-        const continuity = typeof body?.continuity === 'string' ? body.continuity.trim().slice(0, 2400) : (state.plan.continuity || '');
-        const patchById = new Map();
-        if (Array.isArray(body?.shots)) {
-          for (const item of body.shots) {
-            if (item && typeof item.id === 'string') patchById.set(item.id, item);
-          }
-        }
-        const nextShots = state.plan.shots.map(shot => {
-          const patch = patchById.get(shot.id);
-          if (!patch) return shot;
-          const nextTitle = typeof patch.title === 'string' && patch.title.trim() ? patch.title.trim().slice(0, 150) : shot.title;
-          const nextScene = typeof patch.scene === 'string' ? patch.scene.trim().slice(0, 200) : (shot.scene || '');
-          const nextAction = typeof patch.action === 'string' ? patch.action.trim().slice(0, 2400) : (shot.action || '');
-          const nextSpeaker = typeof patch.speaker === 'string' ? patch.speaker.trim().slice(0, 60) : (shot.speaker || '旁白');
-          const nextAudio = typeof patch.audio === 'string' ? patch.audio.trim().slice(0, 400) : (shot.audio || '');
-          const nextCaption = typeof patch.caption === 'string' ? patch.caption.trim().slice(0, 2400) : shot.caption;
-          const sceneChanged = nextScene !== (shot.scene || '');
-          const actionChanged = nextAction !== (shot.action || '');
-          const captionChanged = nextCaption !== (shot.caption || '');
-          let nextFramePrompt = typeof patch.framePrompt === 'string' && patch.framePrompt.trim()
-            ? patch.framePrompt.trim().slice(0, 2400)
-            : shot.framePrompt;
-          let nextVideoPrompt = typeof patch.videoPrompt === 'string' && patch.videoPrompt.trim()
-            ? patch.videoPrompt.trim().slice(0, 4800)
-            : shot.videoPrompt;
-          // Keep downstream frame/video prompts synced when user edits scene/action/caption in Step 2 without explicit prompt override
-          if (!(typeof patch.framePrompt === 'string' && patch.framePrompt.trim()) && (sceneChanged || actionChanged)) {
-            nextFramePrompt = `${nextScene ? `${nextScene}，` : ''}${nextAction || nextTitle}`.slice(0, 2400);
-          }
-          if (!(typeof patch.videoPrompt === 'string' && patch.videoPrompt.trim()) && (sceneChanged || actionChanged || captionChanged)) {
-            const dialogueSuffix = nextCaption ? `，人物开口说道：“${nextCaption}”（对白口型同步）` : '';
-            nextVideoPrompt = `${nextAction || nextTitle}${dialogueSuffix}`.slice(0, 4800);
-          }
-          return {
-            ...shot,
-            title: nextTitle,
-            scene: nextScene,
-            action: nextAction,
-            speaker: nextSpeaker,
-            audio: nextAudio,
-            caption: nextCaption,
-            framePrompt: nextFramePrompt,
-            videoPrompt: nextVideoPrompt,
-          };
-        });
-        const scriptText = typeof body?.scriptText === 'string' ? body.scriptText.slice(0, 20000) : (state.plan.scriptText || '');
-        const nextPlan = { ...state.plan, title, hook, continuity, scriptText, shots: nextShots };
-        sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify(nextPlan), id);
-        return project(id);
-      }).immediate();
-    },
-    rewriteScript(id, body) {
-      return sql.transaction(() => {
-        const state = project(id);
-        if (!state.plan) throw error('请先完成视频拉片分析');
-        const theme = typeof body?.theme === 'string' ? body.theme.trim() : '';
-        if (!theme || theme.length > 300) throw error('请输入 300 字以内的二创改写主题', 422);
-        const leadName = state.plan.characters[0]?.name || '主角';
-        const secondName = state.plan.characters[1]?.name || '';
-        const isCoffee = /咖啡|饮品|茶|品牌|广告/.test(theme);
-        const isSuspense = /悬疑|反转|侦探|秘密/.test(theme);
-        const nextTitle = isCoffee
-          ? `${theme.slice(0, 14)} · 质感短片`
-          : isSuspense
-            ? `${theme.slice(0, 14)} · 悬疑微短剧`
-            : `${theme.slice(0, 16)}（二创版）`;
-        const nextHook = isCoffee
-          ? `围绕「${theme}」，用 3 秒近景热气特写抓人眼球，中段聚焦${leadName}细品瞬间的满足感，结尾以暖光空镜留白强化品牌记忆。`
-          : `围绕「${theme}」，保留原片 ${state.plan.shots.length} 镜切镜节奏，通过开场细节设悬、人物情绪反转与结尾留白重新编排全片故事。`;
-        const nextContinuity = isCoffee
-          ? `暖木色调精品空间，柔和侧逆光勾勒蒸汽与器皿质感，${leadName}服装与手持杯具跨镜保持统一。`
-          : `沿用原片电影级冷暖对比光影，紧扣「${theme}」主题，保证${leadName}${secondName ? `与${secondName}` : ''}的装束、道具与情绪连贯推进。`;
-        const nextShots = state.plan.shots.map((shot, idx) => {
-          const isFirst = idx === 0;
-          const isLast = idx === state.plan.shots.length - 1;
-          if (isCoffee) {
-            const presets = [
-              {
-                title: '热气与手冲特写',
-                scene: '精品咖啡馆 · 吧台（内景/暖光）',
-                action: `${leadName}双手稳稳接过刚萃取好的手冲咖啡，细腻油脂与热气在暖色灯光下缓缓升腾，镜头贴近杯口细节。`,
-                speaker: '旁白',
-                caption: '有些风味，值得慢下来等三分钟',
-                audio: '水流注入咖啡粉的轻响、舒缓爵士钢琴',
-              },
-              {
-                title: '品鉴瞬间近景',
-                scene: '精品咖啡馆 · 窗边位（内景/暖光）',
-                action: `${leadName}将咖啡杯轻抬至唇边轻嗅香气，窗外微雨映衬室内暖光，嘴角露出克制而放松的笑意。`,
-                speaker: leadName,
-                caption: '第一口，就能喝出雨夜里的温度',
-                audio: '轻柔雨声、瓷杯轻碰声、温暖大提琴铺底',
-              },
-              {
-                title: '暖灯留白收尾',
-                scene: '精品咖啡馆 · 橱窗与吊灯（内景/夜）',
-                action: `镜头从桌上咖啡杯缓缓拉远，暖黄吊灯照亮品牌质感空间，雨夜街景虚化在窗外，画面从容定格。`,
-                speaker: '旁白',
-                caption: `${theme}，把好时光留在这一杯`,
-                audio: '舒缓钢琴尾音渐弱、环境留白',
-              },
-            ];
-            const p = presets[Math.min(idx, presets.length - 1)];
-            return {
-              ...shot,
-              ...p,
-              framePrompt: `${p.scene}。${p.action}`,
-              videoPrompt: `${isFirst ? '镜头缓慢推近。' : isLast ? '镜头平稳拉远定格。' : '镜头柔和微移跟随人物神态。'}${p.action}`,
-            };
-          }
-          const action = isFirst
-            ? `围绕「${theme}」开场：${leadName}${secondName ? `与${secondName}` : ''}在关键道具前短暂停驻，特写镜头迅速抛出核心悬念。`
-            : isLast
-              ? `围绕「${theme}」收尾：镜头缓缓拉远，光影明暗交替，留下耐人寻味的反转空间。`
-              : `围绕「${theme}」推进：${leadName}抬头望向画外方向，眼神在克制与迟疑之间切换，情绪推向转折点。`;
-          const caption = isFirst
-            ? `关于「${theme}」，一切从这一刻开始`
-            : isLast
-              ? `真相，远比看上去更安静`
-              : `她忽然意识到，这件事并不简单`;
-          return {
-            ...shot,
-            title: isFirst ? '开场悬念特写' : isLast ? '结尾反转留白' : `情绪推进 · 镜 ${shot.id}`,
-            scene: shot.scene || '电影感主场景（夜）',
-            action,
-            speaker: isFirst || isLast ? '旁白' : leadName,
-            audio: isFirst ? '环境底噪、低频悬疑音效切入' : isLast ? '音效骤停、余韵留白' : '心跳般轻缓节奏、环境氛围声',
-            caption,
-            framePrompt: `${shot.scene || '电影感主场景'}。${action}`,
-            videoPrompt: `${isFirst ? '镜头缓慢推近。' : isLast ? '镜头缓缓拉远。' : '镜头轻微跟移。'}${action}`,
-          };
-        });
-        const nextPlan = { ...state.plan, title: nextTitle, hook: nextHook, continuity: nextContinuity, scriptText: '', shots: nextShots };
-        sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify(nextPlan), id);
-        return project(id);
-      }).immediate();
-    },
+    ...scriptWriter({sql, project, error, assertRenderIdle}),
     mergeShotsForDuration(id, { allowedSeconds, maxSeconds, videoModel } = {}) {
       return sql.transaction(() => {
         const state = project(id);
+        if (state.plan?.screenplay || state.plan?.storyWorkflow) throw error('剧本保留原片镜头时码，请在分段视频中适配模型时长',409);
         if (!state.plan || !Array.isArray(state.plan.shots) || !state.plan.shots.length) throw error('请先完成视频拉片分析');
-        if (sql.prepare("SELECT 1 FROM tasks WHERE project=? AND kind IN ('video','film') AND status!='failed'").get(id)) {
-          throw error('已有生成中的分镜视频或成片，无法再合并分镜；请新建项目或在生成视频前合并');
-        }
+        assertRenderIdle(id);
+        if (directorBusy(id)) throw error('导演稿正在生成，请稍后合并分镜');
         const groups = packShotsByDuration(state.plan.shots, allowedSeconds, maxSeconds);
         const mergedShots = groups.map(group => buildMergedShot(group, state.plan.characters, allowedSeconds));
         const nextPlan = {
@@ -1199,9 +1221,8 @@ export function createStore(root, { presentTask } = {}) {
       return sql.transaction(() => {
         const state = project(id);
         if (!state.plan || !Array.isArray(state.plan.shots)) throw error('请先完成视频拉片分析');
-        if (sql.prepare("SELECT 1 FROM tasks WHERE project=? AND kind IN ('video','film') AND status!='failed'").get(id)) {
-          throw error('已有分镜视频或成片，无法合并分镜');
-        }
+        assertRenderIdle(id);
+        if (directorBusy(id)) throw error('导演稿正在生成，请稍后合并分镜');
         const idx = state.plan.shots.findIndex(s => s.id === String(shotId));
         if (idx < 0 || idx >= state.plan.shots.length - 1) throw error('当前已是最后一个分镜，无法继续向后合并', 422);
         const merged = buildMergedShot([state.plan.shots[idx], state.plan.shots[idx + 1]], state.plan.characters, allowedSeconds);
@@ -1222,6 +1243,7 @@ export function createStore(root, { presentTask } = {}) {
         if (!Number.isInteger(sec) || sec < 1 || sec > 60) throw error('视频时长须为 1–60 的整数秒', 422);
         const idx = state.plan.shots.findIndex(s => s.id === String(shotId));
         if (idx < 0) throw error('分镜不存在', 404);
+        if (directorBusy(id) || shotLocked(state, String(shotId))) throw error('镜头正在生成或待核实，请稍后修改时长');
         const nextShots = state.plan.shots.map((s, i) => (i === idx ? { ...s, targetDuration: sec } : s));
         sql.prepare('UPDATE projects SET plan=? WHERE id=?').run(JSON.stringify({ ...state.plan, shots: nextShots }), id);
         return project(id);
@@ -1231,8 +1253,9 @@ export function createStore(root, { presentTask } = {}) {
       return sql.transaction(() => {
         const state = project(id);
         if (!styles.some(option => option.id === style)) throw error('请选择可用风格', 422);
-        if (state.style !== style && sql.prepare("SELECT 1 FROM tasks WHERE project=? AND kind NOT IN ('analysis','director') AND status!='failed' AND NOT (kind='role' AND COALESCE(json_extract(input,'$.uploaded'),0)=1)").get(id)) {
-          throw error('当前风格已有生成素材，请新建项目切换风格');
+        if (state.style !== style) {
+          if (directorBusy(id)) throw error('导演稿正在生成，请稍后调整风格');
+          assertRenderIdle(id);
         }
         sql.prepare('UPDATE projects SET style=? WHERE id=?').run(style, id);
         return project(id);
@@ -1242,23 +1265,24 @@ export function createStore(root, { presentTask } = {}) {
     confirm(id, kind, slot, taskId) {
       return sql.transaction(() => {
         const state = project(id);
+        assertAssetStage(state);
         if (!['role', 'frame', 'video'].includes(kind)) throw error('该步骤不支持选择版本', 422);
         const row = sql.prepare('SELECT * FROM tasks WHERE id=? AND project=? AND kind=? AND slot=?').get(taskId, id, kind, String(slot));
         if (!row || row.status !== 'completed') throw error('请选择已生成完成的版本');
-        if (kind === 'role') {
-          const asset = state.versions.role[slot]?.find(v => v.id === row.id);
-          if (!asset || asset.outdated) throw error('资产描述已更改或资产已删除，不能选用旧图');
-        }
-        const segment = kind === 'video' && JSON.parse(row.input).segment;
-        if (segment && state.versions.video[slot]?.find(v => v.id === row.id)?.outdated) throw error('导演稿或资产已更新，不能选用旧视频');
+        const list = state.versions[kind][slot];
+        const asset = list?.find(v => v.id === row.id);
+        if (!asset || asset.outdated) throw error({
+          role:'资产描述已更改或资产已删除，不能选用旧图',
+          frame:'提示词或资产已更新，不能选用旧首帧',
+          video:'导演稿、首帧或资产已更新，不能选用旧视频',
+        }[kind]);
         if (row.confirmed) return state;
+        if (unresolved(state.film) || list.some(unresolved)) throw error('当前素材或成片正在生成或待核实，请稍后切换版本');
         if (kind === 'role') checkSegmentUse(state, String(slot));
-        const lockedReason = kind === 'role'
-          ? roleUsedByFrames(state, String(slot)) && '该资产图已用于首帧，无法切换版本'
-          : kind === 'frame'
-            ? frameUsedByVideo(state, String(slot)) && '该首帧已用于生成视频，无法切换版本'
-            : (segment ? unresolved(state.film) : (state.film && state.film.status !== 'failed')) && '该分镜视频已用于合成成片，无法切换版本';
-        if (lockedReason) throw error(lockedReason);
+        if ((kind === 'role' && roleUsedByFrames(state, String(slot))) ||
+            (kind === 'frame' && frameUsedByVideo(state, String(slot)))) {
+          throw error('关联首帧或视频正在生成或待核实，请稍后切换版本');
+        }
         sql.prepare('UPDATE tasks SET confirmed=0 WHERE project=? AND kind=? AND slot=?').run(id, kind, String(slot));
         sql.prepare('UPDATE tasks SET confirmed=1 WHERE id=?').run(row.id);
         return project(id);

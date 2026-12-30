@@ -33,6 +33,37 @@ afterEach(()=>{
 });
 
 describe('仅拉片分析的交付视图',()=>{
+  it('整段编辑器沿用逐镜手改，撤销和保存时不会无声覆盖单镜内容',async()=>{
+    const data=sample(2,'adapt');
+    Object.assign(data.shots[0],{manualPrompt:'改为左手缓慢推开车门'});
+    Object.assign(data.parts[0],{
+      timeline:[{id:'01'},{id:'02'}],
+      text:'0–2｜S01\n原先的右手动作\n小何 “你好，有人吗？”\n2–4｜S02\n街角远景',
+    });
+    const edits:any[]=[];
+    const api=vi.fn(async(url:string,body?:any)=>{
+      if(url!==endpoint)return {status:'idle'};
+      if(body)edits.push(body);
+      return data;
+    });
+    render(<AutoDelivery id="solo" api={api as any} models={models}/>);
+    fireEvent.click(await screen.findByRole('button',{name:'提示词'}));
+    const editor=await screen.findByLabelText('本段导演稿') as HTMLTextAreaElement;
+    expect(editor.value).toContain('改为左手缓慢推开车门');
+    expect(editor.value).toContain('你好，有人吗？');
+    expect(editor.value).not.toContain('原先的右手动作');
+    const revised=editor.value.replace('街角远景','街角全景');
+    fireEvent.change(editor,{target:{value:revised}});
+    fireEvent.click(button('撤销'));
+    expect(editor.value).toContain('改为左手缓慢推开车门');
+    expect(button('保存并保护').disabled).toBe(true);
+    fireEvent.change(editor,{target:{value:revised}});
+    vi.spyOn(window,'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    fireEvent.click(button('保存并保护'));
+    expect(edits).toHaveLength(0);
+    fireEvent.click(button('保存并保护'));
+    await waitFor(()=>expect(edits).toEqual([{action:'text',index:0,version:2,text:revised,includeShotEdits:true}]));
+  });
   it('逐镜输入、切换、保留未保存内容和单镜保存，刷新后沿用项目版本，清除后恢复分析原文',async()=>{
     const data=sample();
     Object.assign(data.shots[0],{videoPrompt:'原始车门动作'});

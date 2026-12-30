@@ -2,135 +2,173 @@
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { CreationDesk } from '../client/src/reconstruction-demo/CreationDesk';
+import { AfterAnalysis } from '../client/src/reconstruction-demo/AfterAnalysis';
 
 afterEach(cleanup);
 
 const controls=<label>视频模型<select aria-label="分段视频模型"><option>Video</option></select></label>;
-const resolution=<label>分辨率<select aria-label="分段视频分辨率"><option>1080p</option></select></label>;
-const timing={label:'5 / 10 秒',seconds:[10,5,5],real:true,controls,resolution};
+const resolutionPicker=<label>分辨率<select aria-label="分段视频分辨率"><option>720p</option></select></label>;
+const timing={name:'Video',model:'video',resolution:'720p',label:'5 / 10 秒',seconds:[5,10],real:true,controls,resolutionPicker};
 const props=()=>({
+  project:{id:'sample',hasSource:true,plan:{
+    characters:[
+      {id:'hero',kind:'person' as const,name:'阿亮',appearance:'黑衣'},
+      {id:'extra',kind:'person' as const,name:'路人',appearance:'白衣'},
+      {id:'coffee',kind:'product' as const,name:'罐装咖啡',appearance:'银色易拉罐'},
+      {id:'street',kind:'scene' as const,name:'街头',appearance:'阳光'},
+      {id:'watch',kind:'prop' as const,name:'手表',appearance:'金色'},
+    ],
+    shots:[{id:'01',characters:['hero','watch','street']},{id:'02',characters:['hero','coffee']}],
+  }},
   models:[{id:'gemini-auto',name:'Gemini',real:true},{id:'other',name:'另一模型',real:true}],
-  busy:'',embedded:true,stage:vi.fn(),launch:vi.fn(),segmented:true,productionReady:true,
-  production:<label>画面风格<select><option>写实</option></select></label>,videoTiming:timing,
-  source:{id:'sample',title:'clip.mp4',source:'/demo/projects/sample/source'},
+  version:1,disabled:false,allowDialogue:true,preview:false,videoTiming:timing,onStart:vi.fn(),
 });
 const choose=(name:string)=>fireEvent.click(screen.getByRole('radio',{name}));
 const button=(name:string)=>screen.getByRole('button',{name}) as HTMLButtonElement;
 const advanced=()=>screen.getByRole('button',{name:/高级设置/});
-const target=()=>screen.getByRole('combobox',{name:'导演稿每段目标时长'}) as HTMLSelectElement;
 const consent=()=>fireEvent.click(screen.getByRole('checkbox'));
+const category=(name:string)=>fireEvent.click(screen.getByRole('button',{name:new RegExp('^'+name)}));
+const replace=(name:string,to:string)=>{
+  fireEvent.click(button('替换'+name));
+  fireEvent.change(screen.getByLabelText('替换后的'+name),{target:{value:to}});
+};
 
-describe('根据选中模型编排整段导演稿',()=>{
-  it.each([['adapt','开始改编精修'],['replicate','开始全自动复刻']] as const)(
-    '%s 保持高级设置收起时自动选用最大可用时长并开启全片统筹和审校', (mode,action)=>{
-      const desk=props();
-      render(<CreationDesk {...desk} initialMode={mode}/>);
-      expect(advanced().getAttribute('aria-expanded')).toBe('false');
-      expect(screen.getByRole('combobox',{name:'分段视频模型'})).toBeTruthy();
-      expect(screen.queryByRole('spinbutton')).toBeNull();
-      expect(screen.queryByRole('switch')).toBeNull();
-      consent();
-      fireEvent.click(button(action));
-      expect(desk.launch).toHaveBeenCalledTimes(1);
-      const submitted=desk.launch.mock.calls[0][0];
-      expect(submitted).toMatchObject({workflow:mode,goal:10,limit:10,language:'auto',analysisModel:'gemini-auto'});
-      const director=JSON.parse(submitted.director);
-      expect(director).toMatchObject({quality:true,auditAfter:true,strategy:'compose'});
-      expect(director.adaptDialogue).toBeFalsy();
-      expect(desk.stage).not.toHaveBeenCalled();
-    });
-
-  it('仅拉片不请求导演稿，切换改编可选时长且沿用实际分析模型，不重传原片',()=>{
+describe('先拉片，再按原片资产与视频模型编排整段导演稿',()=>{
+  it.each([
+    ['改编','开始改编精修','adapt'],
+    ['复刻','开始全自动复刻','replicate'],
+  ])('%s沿用分析时的模型，默认自动审校和保留对白，不重新提交原片', (mode,action,workflow)=>{
     const desk=props();
-    render(<CreationDesk {...desk}/>);
-    expect(screen.getByText(/不生成导演稿或视频/)).toBeTruthy();
-    expect(screen.queryByLabelText('分段视频模型')).toBeNull();
-    expect(screen.queryByRole('combobox',{name:'分析模型'})).toBeNull();
-    expect(screen.queryByRole('combobox',{name:'原声语言'})).toBeNull();
-    expect(advanced().getAttribute('aria-expanded')).toBe('false');
-    consent();
-    fireEvent.click(button('开始拉片分析'));
-    expect(desk.launch).toHaveBeenCalledWith(expect.objectContaining({workflow:'analysis',goal:30,limit:60}));
-    expect(desk.launch.mock.calls[0][0].director).toBeUndefined();
-    choose('拉片改编精修');
+    render(<AfterAnalysis {...desk} analysisModel="other"/>);
+    choose(mode);
+    expect(screen.getAllByRole('combobox')).toHaveLength(1);
     expect(screen.getByRole('combobox',{name:'分段视频模型'})).toBeTruthy();
-    expect(screen.queryByRole('combobox',{name:'分段视频分辨率'})).toBeNull();
-    expect(screen.queryByRole('combobox',{name:'导演稿每段目标时长'})).toBeNull();
-    expect(screen.queryByRole('combobox',{name:'导演稿模式'})).toBeNull();
-    expect(screen.queryByRole('switch',{name:'允许改编对白'})).toBeNull();
-    expect(screen.getByText(/5 \/ 10 秒/)).toBeTruthy();
+    expect(screen.queryByLabelText('分段视频分辨率')).toBeNull();
+    expect(screen.queryByLabelText('导演稿模型')).toBeNull();
+    expect(button(action).disabled).toBe(true);
     fireEvent.click(advanced());
-    expect(advanced().getAttribute('aria-expanded')).toBe('true');
-    expect(screen.getByRole('combobox',{name:'分段视频分辨率'})).toBeTruthy();
-    expect(screen.getByText(/单段最长 10 秒/)).toBeTruthy();
-    const analysis=screen.getByRole('combobox',{name:'分析模型'}) as HTMLSelectElement;
-    expect(analysis.selectedOptions[0].textContent).toContain('Gemini');
-    expect(screen.getByText(/Gemini 将用于音画分析和整段导演稿编写/)).toBeTruthy();
-    expect(screen.queryByLabelText('单段导演稿最长多少秒')).toBeNull();
-    expect(Array.from(target().options,o=>o.value)).toEqual(['5','10']);
-    expect(target().value).toBe('10');
-    fireEvent.change(analysis,{target:{value:'other'}});
-    expect(analysis.selectedOptions[0].textContent).toContain('另一模型');
-    expect(screen.getByText(/另一模型 将用于音画分析和整段导演稿编写/)).toBeTruthy();
+    expect(screen.getByLabelText('分段视频分辨率')).toBeTruthy();
+    expect((screen.getByLabelText('导演稿模型') as HTMLSelectElement).value).toBe('other');
+    expect((screen.getByRole('switch',{name:'允许改编对白'}) as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(advanced());
     consent();
-    fireEvent.change(target(),{target:{value:'5'}});
+    fireEvent.click(button(action));
+    expect(desk.onStart).toHaveBeenCalledTimes(1);
+    const body=desk.onStart.mock.calls[0][0];
+    expect(body).toMatchObject({version:1,workflow,analysisModel:'other',
+      production:{segment:true,video:'video',resolution:'720p'},
+      director:{strategy:'compose',quality:true,auditAfter:true,brief:'',bindings:'',images:[]},
+    });
+    expect(body.director.adaptDialogue).toBeUndefined();
+    expect(body.director.replacements).toBeUndefined();
+    expect(body.file).toBeUndefined();
+  });
+
+  it('从已关联的原片资产选择人物和商品，按源 ID 绑定替换，场景道具仅展示',()=>{
+    const desk=props();
+    render(<AfterAnalysis {...desk}/>);
+    expect(button('替换路人').disabled).toBe(true);
+    expect(screen.getByRole('img',{name:'阿亮原片画面'}).getAttribute('src')).toBe('/demo/projects/sample/original/01');
+    replace('阿亮','女店长');
+    category('商品');
+    replace('罐装咖啡','绿茶');
+    category('场景');
+    expect(screen.getByText('街头')).toBeTruthy();
+    expect(screen.queryByRole('button',{name:'替换街头'})).toBeNull();
+    category('道具');
+    expect(screen.getByText('手表')).toBeTruthy();
+    expect(screen.queryByRole('button',{name:'替换手表'})).toBeNull();
+    fireEvent.change(screen.getByLabelText('改编要求'),{target:{value:'保留窗边光影'}});
+    consent();
+    fireEvent.click(button('开始改编精修'));
+    const director=desk.onStart.mock.calls[0][0].director;
+    expect(director).toMatchObject({quality:true,auditAfter:true,adaptDialogue:true,images:[]});
+    expect(director.replacements).toEqual([
+      {kind:'person',sourceRoleId:'hero',from:'阿亮',to:'女店长',tag:''},
+      {kind:'product',sourceRoleId:'coffee',from:'罐装咖啡',to:'绿茶',tag:''},
+    ]);
+    for(const name of ['保留窗边光影','阿亮','女店长','罐装咖啡','绿茶'])expect(director.brief).toContain(name);
+  });
+
+  it('缺少新设定和图时阻止提交，取消替换后不残留绑定或对白权限',()=>{
+    const desk=props();
+    render(<AfterAnalysis {...desk}/>);
+    fireEvent.click(button('替换阿亮'));
+    expect(screen.getByRole('alert').textContent).toContain('填写新设定或添加参考图');
+    expect(button('开始改编精修').disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('替换后的阿亮'),{target:{value:'李亮'}});
+    consent();
+    fireEvent.click(button('取消替换阿亮'));
     expect(button('开始改编精修').disabled).toBe(true);
     consent();
     fireEvent.click(button('开始改编精修'));
-    expect(desk.launch).toHaveBeenLastCalledWith(expect.objectContaining({
-      workflow:'adapt',analysisModel:'other',goal:5,limit:10,
-    }));
-    expect(desk.stage).not.toHaveBeenCalled();
+    const director=desk.onStart.mock.calls[0][0].director;
+    expect(director.replacements).toBeUndefined();
+    expect(director.adaptDialogue).toBeUndefined();
+    expect(director.brief).toBe('');
   });
 
-  it('全自动不重复渲染制作控件，规格变化自动切到固定时长并再次确认',()=>{
+  it('复刻沿用所选资产，尊重手动保留对白，不带改编要求，切回改编时保留已填表单',()=>{
     const desk=props();
-    const {rerender}=render(<CreationDesk {...desk} initialMode="replicate"/>);
-    expect(screen.getAllByLabelText('分段视频模型')).toHaveLength(1);
-    expect(screen.getByRole('combobox',{name:'分段视频模型'})).toBeTruthy();
-    expect(screen.queryByRole('combobox',{name:'画面风格'})).toBeNull();
-    expect(screen.queryByRole('combobox',{name:'分段视频分辨率'})).toBeNull();
+    render(<AfterAnalysis {...desk}/>);
+    replace('阿亮','李亮');
+    fireEvent.change(screen.getByLabelText('改编要求'),{target:{value:'改成冬季'}});
     fireEvent.click(advanced());
-    expect(screen.getByRole('combobox',{name:'画面风格'})).toBeTruthy();
-    expect(screen.getByRole('combobox',{name:'分段视频分辨率'})).toBeTruthy();
-    fireEvent.change(target(),{target:{value:'5'}});
+    const toggle=screen.getByRole('switch',{name:'允许改编对白'}) as HTMLInputElement;
+    expect(toggle.checked).toBe(true);
+    fireEvent.click(toggle);
     consent();
-    expect(button('开始全自动复刻').disabled).toBe(false);
-    rerender(<CreationDesk {...desk} videoTiming={{...timing,label:'8 秒',seconds:[8]}}/>);
-    expect(target().disabled).toBe(true);
-    expect(target().value).toBe('8');
+    choose('复刻');
     expect(button('开始全自动复刻').disabled).toBe(true);
+    expect(screen.queryByLabelText('改编要求')).toBeNull();
+    expect(screen.getByDisplayValue('李亮')).toBeTruthy();
     consent();
     fireEvent.click(button('开始全自动复刻'));
-    expect(desk.launch).toHaveBeenCalledWith(expect.objectContaining({workflow:'replicate',goal:8,limit:8}));
-    expect(JSON.parse(desk.launch.mock.calls[0][0].director)).toMatchObject({quality:true,strategy:'compose',auditAfter:true});
+    const director=desk.onStart.mock.calls[0][0].director;
+    expect(director.replacements).toEqual([{kind:'person',sourceRoleId:'hero',from:'阿亮',to:'李亮',tag:''}]);
+    expect(director.brief).not.toContain('改成冬季');
+    expect(director.adaptDialogue).toBeUndefined();
+    choose('改编');
+    expect(screen.getByDisplayValue('改成冬季')).toBeTruthy();
   });
 
-  it('真实模型无合法时长时禁用改编和复刻，仍可仅分析',()=>{
+  it('变更视频规格或导演稿模型须重新确认费用，真实模型无有效时长时阻止提交',()=>{
     const desk=props();
-    render(<CreationDesk {...desk} initialMode="adapt"
-      videoTiming={{...timing,label:'当前规格无可用时长',seconds:[]}}/>);
-    expect(screen.getByRole('alert').textContent).toContain('没有可用时长');
-    expect(button('开始改编精修').disabled).toBe(true);
-    choose('全自动复刻');
-    expect(button('开始全自动复刻').disabled).toBe(true);
-    choose('仅拉片分析');
+    const {rerender}=render(<AfterAnalysis {...desk}/>);
     consent();
-    expect(button('开始拉片分析').disabled).toBe(false);
-    expect(desk.launch).not.toHaveBeenCalled();
-  });
-
-  it('本地预演不虚构视频模型档位，保留自定义分段',()=>{
-    const desk=props();
-    render(<CreationDesk {...desk} initialMode="adapt"
-      videoTiming={{...timing,real:false,seconds:[],label:'原稿时长 · 本地预演'}}/>);
-    expect(screen.getByText(/本地预演/)).toBeTruthy();
-    expect(screen.queryByLabelText('导演稿每段目标时长')).toBeNull();
+    expect(button('开始改编精修').disabled).toBe(false);
+    const next={...timing,model:'other-video',resolution:'1080p',seconds:[8],label:'8 秒'};
+    rerender(<AfterAnalysis {...desk} videoTiming={next}/>);
+    expect(button('开始改编精修').disabled).toBe(true);
+    consent();
     fireEvent.click(advanced());
-    fireEvent.change(screen.getByLabelText('每段约多少秒'),{target:{value:'17'}});
+    fireEvent.change(screen.getByLabelText('导演稿模型'),{target:{value:'other'}});
+    expect(button('开始改编精修').disabled).toBe(true);
     consent();
     fireEvent.click(button('开始改编精修'));
-    expect(desk.launch).toHaveBeenCalledWith(expect.objectContaining({workflow:'adapt',goal:17,limit:60}));
+    expect(desk.onStart.mock.calls[0][0]).toMatchObject({
+      analysisModel:'other',production:{segment:true,video:'other-video',resolution:'1080p'},
+    });
+    rerender(<AfterAnalysis {...desk} videoTiming={{...timing,seconds:[]}}/>);
+    expect(screen.getByRole('alert').textContent).toContain('画幅或分辨率');
+    expect(button('开始改编精修').disabled).toBe(true);
+    choose('复刻');
+    expect(button('开始全自动复刻').disabled).toBe(true);
+  });
+
+  it('本地预览可调整已有资产和创作方式，变更后清除预览，绝不提交模型',()=>{
+    const desk=props();
+    render(<AfterAnalysis {...desk} preview/>);
+    category('商品');
+    replace('罐装咖啡','红茶');
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    fireEvent.click(button('预览创作方案'));
+    expect(screen.getByText(/罐装咖啡 → 红茶/)).toBeTruthy();
+    expect(screen.getByText(/未运行模型/)).toBeTruthy();
+    choose('复刻');
+    expect(screen.queryByText(/罐装咖啡 → 红茶/)).toBeNull();
+    fireEvent.click(button('预览创作方案'));
+    expect(screen.getByText(/罐装咖啡 → 红茶/)).toBeTruthy();
+    expect(desk.onStart).not.toHaveBeenCalled();
   });
 });

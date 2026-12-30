@@ -51,7 +51,7 @@ const places=[
   ['街道',/街道|街边|街头|人行道|路边|路沿|街景|街角/],['车内',/车厢内|车窗内|车内/],
   ...'厨房 卧室 书房 客厅 门廊 庭院 办公室 会议室 教室 医院 车间 工坊 仓库 公园 商场 车站 机场 海滩'.split(' ').map(name=>[name,new RegExp(name)]),
 ];
-function place(value,freeText=false) {
+export function place(value,freeText=false) {
   const first=text(value).split(/[，,。；;·｜|\n]/)[0];
   if(!valid(first)||/黑场|黑屏|纯黑|白场|空白画面|未知|待核|black screen|unknown|transition/i.test(first))return '';
   const area=freeText?value.slice(0,125).replace(/(?:窗外|门外|远处)[^，。；\n]*|[^，。；\n]*带回的同一/g,''):first;

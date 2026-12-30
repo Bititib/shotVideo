@@ -1,12 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Repeat1, Info, Download, FileArchive, Loader2, Save, Scissors, AlertCircle, Copy, ImagePlus, Clapperboard, Maximize2, Play, X } from 'lucide-react';
 import { MOBILE_IMAGE_ACCEPT, normalizeImageFile } from '../utils/imageNormalization';
+import { scriptWithShotEdits } from '../../../shared/segmentScript.mjs';
 import './automatic.css';
 
 type Model = { id:string; name:string; real?:boolean; rate?:number; billingType?:string; previewProjectId?:string; previewSourceId?:string };
 type Reference = {tag:string;description:string;dataUrl:string};
 type Director = {brief:string;bindings:string;images:Reference[];
-  replacements?:Array<{kind:'person'|'product';from:string;to:string;tag:string}>};
+  replacements?:Array<{kind:'person'|'product';from:string;to:string;tag:string;sourceRoleId?:string}>};
 const emptyDirector:Director={brief:'',bindings:'',images:[]};
 const maxImages=8;
 function cost(model?:Model) {
@@ -187,6 +188,8 @@ const isModel=(cue:AuthoredCue)=>cue.origin==='compose' || cue.origin==='supplem
 const reportTabs=(d:Doc)=>['分镜速览','逐句对白','人物','镜头与切点'].filter(name=>
   d.mode!=='local' || (name==='人物'?d.characters?.some(r=>!r.kind||r.kind==='person'):name==='逐句对白'?d.lines.length||d.screenText.length:true));
 const isReport=(doc:Doc,part:Part)=>doc.workflow==='analysis'||!!part.sourceOnly;
+const editorText=(doc:Doc,part:Part):string=>isReport(doc,part) ? part.text :
+  scriptWithShotEdits(part, doc.shots.slice(part.first-1, part.last));
 
 const shortTime=(value:number)=>stamp(value).replace(/\.000$/,'').replace(/(\.\d*?[1-9])0+$/,'$1');
 const isPlaceholder=(shot:Shot)=>/^按原片 .+ 秒的构图与动作复现，具体动作待核。$/.test(shot.action||'');
@@ -440,7 +443,7 @@ function RewritePanel({doc,index,models,cues,restarting,disabled,onCancel,onStar
   const available=doc.parts.filter(p=>!p.locked);
   const missing=cues.map((segment,i)=>doc.parts[i].locked?0:segment.filter(cue=>!isModel(cue)).length);
   const allMissing=missing.reduce((a,b)=>a+b,0);
-  const channels=models.filter(m=>m.real);
+  const channels=models.filter(m=>m.real && m.billingType!=='preview-only');
   const freshProject=doc.parts.every(p=>isReport(doc,p)&&!p.locked&&!hasWriting(p));
   const [all,setAll]=useState(!!current.locked||freshProject);
   const scope=all?available:[current];
@@ -484,7 +487,7 @@ function RewritePanel({doc,index,models,cues,restarting,disabled,onCancel,onStar
       </select></label>}
       <small>本次处理 {shots} 镜{all?'，跳过 '+(doc.parts.length-available.length)+' 个锁定段':''}</small>
       <label>精修模型<select value={model?.id||''} disabled={disabled||!channels.length} onChange={e=>{setSelection(e.target.value);setConsent(false);}}>
-        {!channels.length && <option value="">暂无可用模型</option>}
+        {!channels.length && <option value="">{models.some(m=>m.billingType==='preview-only')?'本地预览仅支持手动编辑':'暂无可用模型'}</option>}
         {channels.map(m=><option key={m.id} value={m.id}>{m.name}</option>)}
       </select></label>
       {!firstDraft && <label>编写方式<select value={strategy} disabled={disabled} onChange={e=>{setStrategy(e.target.value);setAuditAfter(false);setConsent(false);}}>
@@ -534,7 +537,51 @@ function RewritePanel({doc,index,models,cues,restarting,disabled,onCancel,onStar
   </section>;
 }
 
-export function AutoDelivery({id,api,models=[],onDirtyChange,onVersionChange}:{
+function RevisionDiff({endpoint,version,part,value,api}:{endpoint:string;version:number;part:Part;value:string;api:<T>(path:string)=>Promise<T>}) {
+  const modal=useRef<HTMLDialogElement>(null);
+  const [old,setOld]=useState<string>();
+  const [error,setError]=useState('');
+  const open=async()=>{
+    setError('');setOld(undefined);
+    modal.current?.showModal();
+    try {
+      const previous=await api<Doc>(endpoint+'?version='+(version-1));
+      const match=previous.parts.find(p=>p.first===part.first && p.last===part.last);
+      if(!match)throw Error('上一版的分段范围不同，请在版本与进度中查看。');
+      setOld(editorText(previous,match));
+    } catch(e){setError((e as Error).message);}
+  };
+  const left=old?.split('\n')||[],right=value.split('\n');
+  let start=0,end=0;
+  while(start<left.length && left[start]===right[start])start++;
+  while(end<Math.min(left.length,right.length)-start && left[left.length-1-end]===right[right.length-1-end])end++;
+  const pivot=right.slice(0,start+1).reverse().find(line=>/[｜|]\s*S\d+/.test(line));
+  function highlight(line:string,index:number){
+    const a=left[start+index]||'',b=right[start+index]||'';
+    if(a===b)return line;
+    let from=0,tail=0;
+    while(from<Math.min(a.length,b.length)&&a[from]===b[from])from++;
+    while(tail<Math.min(a.length,b.length)-from&&a[a.length-1-tail]===b[b.length-1-tail])tail++;
+    return <>{line.slice(0,from)}<mark>{line.slice(from,line.length-tail)}</mark>{line.slice(line.length-tail)}</>;
+  }
+  return <><button type="button" className="ss-compare" onClick={()=>void open()}>与 V{version-1} 对照</button>
+    <dialog ref={modal} className="ss-dialog" aria-label="本段修改对照">
+      <header><strong>本段修改对照</strong><button type="button" aria-label="关闭对照" onClick={()=>modal.current?.close()}><X/></button></header>
+      {error || (old===undefined?'读取上一版…':old===value?'本段导演稿与上一版相同。':<>
+        {pivot&&<p>{pivot.slice(0,80)}</p>}
+        <div>{[left,right].map((lines,n)=>{
+          const changed=lines.slice(start,lines.length-end);
+          return <section key={n}><b>{n?'当前稿':'上一版'} · V{version-1+n}</b>
+            {changed.length?changed.map((l,k)=><p key={k}>{highlight(l,k)}</p>):<p>此处无内容</p>}</section>;
+        })}</div></>)}
+    </dialog></>;
+}
+
+type SetupInfo={version:number;parts:number;allowDialogue:boolean;disabled:boolean;error:string;
+  onBack:()=>void;onDirty:(changed:boolean)=>void;onStart:(body:Action)=>void};
+export function AutoDelivery({id,api,models=[],onDirtyChange,onVersionChange,renderSetup,assetSummary,onReplicate,onAssets,onSource}:{
+  onAssets?:()=>void;onSource?:()=>void;
+  renderSetup?:(info:SetupInfo)=>React.ReactNode;assetSummary?:React.ReactNode;onReplicate?:()=>void;
   onDirtyChange?:(dirty:boolean)=>void;onVersionChange?:(version:number)=>void;id:string;api:<T>(endpoint:string,body?:object)=>Promise<T>;models?:Model[]}) {
   const endpoint='/projects/'+encodeURIComponent(id)+'/delivery';
   const [doc,setDoc]=useState<Doc|null>(null);
@@ -543,6 +590,16 @@ export function AutoDelivery({id,api,models=[],onDirtyChange,onVersionChange}:{
   const [flagsFirst,setFlagsFirst]=useState(false);
   const [saving,setBusy]=useState(false);
   const [open,setOpen]=useState(false);
+  const [setup,setSetup]=useState(()=>new URLSearchParams(window.location.search).get('stage')==='assets');
+  const [setupDirty,setSetupDirty]=useState(false);
+  const replicateJob=useRef<string>();
+  function showSetup(value:boolean){
+    const url=new URL(window.location.href);
+    if(value)url.searchParams.set('stage','assets');else url.searchParams.delete('stage');
+    window.history.replaceState(window.history.state,'',url);
+    setSetup(value);setOpen(false);setPostError('');
+    if(value&&video.current&&!video.current.paused)video.current.pause();
+  }
   const [job,setJob]=useState<DirectorJob>();
   const [submitting,setSubmitting]=useState(false);
   const [statusError,setStatusError]=useState('');
@@ -583,13 +640,20 @@ export function AutoDelivery({id,api,models=[],onDirtyChange,onVersionChange}:{
   const perPart=React.useMemo(()=>doc?.parts.map(part=>authoredCues(part,doc.shots))||[],[doc]);
   const audits=React.useMemo(()=>perPart.map((cues,n)=>auditCounts(cues,doc?.parts[n].directorReview)),[doc,perPart]);
   const p=doc?.parts[i];
-  const partDirty=p && p.text!==text;
+  const savedPart=React.useMemo(()=>doc && p ? editorText(doc,p) : '',[doc,p]);
+  const partDirty=p && savedPart!==text;
   const pending=Object.keys(drafts);
   const dirty=partDirty || pending.length>0;
   React.useEffect(()=>{
-    onDirtyChange?.(!!dirty || saving || submitting);
+    onDirtyChange?.(!!dirty || saving || submitting || setupDirty);
     return ()=>onDirtyChange?.(false);
-  },[dirty,saving,submitting,onDirtyChange]);
+  },[dirty,saving,submitting,setupDirty,onDirtyChange]);
+  useEffect(()=>{
+    if(replicateJob.current && job?.id===replicateJob.current && job.status==='completed' && doc){
+      replicateJob.current=undefined;
+      onReplicate?.();
+    }
+  },[job?.id,job?.status,doc?.version]);
   React.useEffect(()=>{
     if(doc?.version)onVersionChange?.(doc.version);
   },[doc?.version,id]);
@@ -608,7 +672,7 @@ export function AutoDelivery({id,api,models=[],onDirtyChange,onVersionChange}:{
     const part=d.parts[n];
     setOpen(false);
     const url=new URL(window.location.href);
-    if(url.searchParams.get('view')==='delivery' && (n>0 || url.searchParams.has('part'))){
+    if(url.searchParams.get('view')==='delivery' || n>0 || url.searchParams.has('part')){
       url.searchParams.set('part',String(n+1));
       window.history.replaceState(window.history.state,'',url);
     }
@@ -622,7 +686,7 @@ export function AutoDelivery({id,api,models=[],onDirtyChange,onVersionChange}:{
     if(!isReport(d,part)){
       try { saved=sessionStorage.getItem('auto-draft:'+id+':'+d.version+':'+n)||''; } catch {}
     }
-    setText(saved||part.text);setError('');setNotice(saved?'已恢复本标签页草稿':'');
+    setText(saved||editorText(d,part));setError('');setNotice(saved?'已恢复本标签页草稿':'');
   }
   function checkStatus(){
     setJob(undefined);setStatusError('');setRefresh(n=>n+1);
@@ -632,7 +696,9 @@ export function AutoDelivery({id,api,models=[],onDirtyChange,onVersionChange}:{
     if(waiting || dirty || review)return;
     setSubmitting(true);setPostError('');setNotice('');
     try {
-      await api<DirectorJob>(directorUrl,body);
+      const queued=await api<DirectorJob>(directorUrl,body);
+      if(body.workflow==='replicate')replicateJob.current=queued?.id;
+      if(setup)showSetup(false);
       setOpen(false);
     } catch(e){setPostError((e as Error).message);}
     finally {setSubmitting(false);checkStatus();}
@@ -676,6 +742,9 @@ export function AutoDelivery({id,api,models=[],onDirtyChange,onVersionChange}:{
         setStatusError('');
         setJob(result);
         if(result.status==='needs_review' || result.status==='result_error')setOpen(false);
+        if(running(result)||review||result.status==='needs_review'||result.status==='result_error'){
+          if(setup)showSetup(false);
+        }
         if(running(result)){
           setPostError('');setOpen(false);
           timer=window.setTimeout(poll,1800);
@@ -809,6 +878,10 @@ export function AutoDelivery({id,api,models=[],onDirtyChange,onVersionChange}:{
     if((partDirty && action.action!=='text') || (pending.length && action.action!=='shotPrompt')){setError('请先保存或撤销提示词草稿');return;}
     if(['merge','boundary','split','settings','line','restore','unlock'].includes(String(action.action)) &&
       !window.confirm('将保留当前版本并更新相关片段。确认继续？'))return;
+    if(action.action==='text' && shots.some(s=>s.manualPrompt)){
+      if(!window.confirm('本段含逐镜手改。保存后，以当前全文作为新导演稿，之前的逐镜稿可从历史版本恢复。确认合并？'))return;
+      action={...action,includeShotEdits:true};
+    }
     setBusy(true);setError('');setNotice('');
     try {
       const d=await api<Doc>(endpoint,{...action,index:i,version:doc.version});
@@ -817,7 +890,7 @@ export function AutoDelivery({id,api,models=[],onDirtyChange,onVersionChange}:{
         delete remaining[String(action.id)];
         keepDrafts(remaining,d.version);
         try{sessionStorage.removeItem(shotKey(id,doc.version));}catch{}
-        setVersion(d.version);setDoc(d);
+        setVersion(d.version);setDoc(d);setText(editorText(d,d.parts[i]));
         setNotice('S'+action.id+(action.text?' 已保存':' 已恢复')+' · V'+d.version);
         return;
       }
@@ -869,12 +942,23 @@ export function AutoDelivery({id,api,models=[],onDirtyChange,onVersionChange}:{
     if(!doc || busy || n===i)return;
     if(!partDirty || window.confirm('提示词尚未保存，确定切换片段？'))select(doc,n);
   }
+  const firstCreation=renderSetup&&doc.parts.every(part=>isReport(doc,part)&&!hasWriting(part))&&unlocked;
+  if(firstCreation && setup && !review && !running(job) && !dirty && !doc.parts.some(part=>part.locked)){
+    return <div className="delivery ad-work rv">
+      {renderSetup!({version:doc.version,parts:doc.parts.length,disabled:waiting,
+        allowDialogue:doc.lines.length>0&&!doc.lines.some(line=>line.approved)&&!doc.parts.some(part=>part.durationProblem),
+        error:postError||statusError,onDirty:setSetupDirty,
+        onBack:()=>{if(!setupDirty||window.confirm('放弃未提交的创作设置，返回分镜？'))onSource?onSource():showSetup(false);},
+        onStart:body=>void submitDirector(body)})}
+    </div>;
+  }
   return <div className="delivery ad-work rv">
-    <div className="dl-row dl-head">
+    <div className={'dl-row dl-head'+(onAssets&&!analysisOnly?' ss-heading':'')}>
       <div className="rv-title">
-        <h1>{analysisOnly?'分镜分析':'导演稿工作台'}</h1>
+        <h1>{analysisOnly?'分镜分析':onAssets?'剧情改编':'导演稿工作台'}</h1>
         <span>{shortTime(doc.media.duration)} · {several?doc.parts.length+' 段剧情 · ':''}{doc.shots.length} 个原片镜头{hasDirector?' · '+generatedCount+' 个导演稿镜头':''}</span>
       </div>
+      {onAssets&&!analysisOnly&&<button type="button" className="ss-next" disabled={!!dirty||waiting||review} onClick={onAssets}>进入资产制作 <ChevronRight/></button>}
       <input hidden ref={progress} type="file" accept=".json" aria-label="选择自动交付进度" onChange={async e=>{
         const file=e.target.files?.[0]; e.target.value='';
         if(!file)return;
@@ -887,10 +971,10 @@ export function AutoDelivery({id,api,models=[],onDirtyChange,onVersionChange}:{
           await edit({action:'restore',restoreVersion:saved.version});
         } catch(e){setError((e as Error).message);}
       }}/>
-      <button type="button" className="ad-director-toggle" aria-expanded={open} disabled={waiting||!!dirty||review||!unlocked}
+      <button type="button" className={firstCreation?'pa-manual':'ad-director-toggle'} aria-expanded={open} disabled={waiting||!!dirty||review||!unlocked}
         onClick={()=>{setOpen(!open);setPostError('');}}
         title={dirty?'请先保存或撤销草稿':unlocked?'基于已有分镜生成新版本':'所有段落已锁定，请先解除锁定'}>
-        <Clapperboard/>{open?'收起设置':analysisOnly?'继续改编精修':'精修导演稿'}</button>
+        <Clapperboard/>{open?'收起设置':firstCreation?'按段精修':analysisOnly?'继续改编精修':'精修导演稿'}</button>
       <details className="ad-history" onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))e.currentTarget.open=false;}}
         onKeyDown={e=>{if(e.key==='Escape'){e.currentTarget.open=false;e.currentTarget.querySelector('summary')?.focus();}}}>
         <summary>版本与进度 · V{doc.version}</summary>
@@ -913,6 +997,11 @@ export function AutoDelivery({id,api,models=[],onDirtyChange,onVersionChange}:{
           }
         }}>{pending.length} 镜未保存</button>:<span className="dl-warn">{failed?'请修复校验问题':'整段导演稿未保存'}</span>}
     </div>
+    {!!firstCreation&&!open&&!running(job)&&<div className="pa-banner">
+      {assetSummary}
+      <button type="button" disabled={waiting||!!dirty||review||doc.parts.some(part=>part.locked)} onClick={()=>showSetup(true)}
+        title={dirty?'请先保存或撤销修改':doc.parts.some(part=>part.locked)?'请先解除段落锁定':'选择要替换的资产和创作方式'}>选择资产与创作方式 <ChevronRight/></button>
+    </div>}
     {open && <RewritePanel doc={doc} index={i} models={models} cues={perPart} disabled={waiting || !!dirty || review}
       restarting={!!resume} onCancel={()=>setOpen(false)} onStart={body=>void submitDirector(body)}/>}
     {statusError?<div className="ad-gaps dl-row" role="alert">状态读取失败，正在自动查询原任务，不会自动重发。{statusError}
@@ -1030,7 +1119,8 @@ export function AutoDelivery({id,api,models=[],onDirtyChange,onVersionChange}:{
         </div>
         {!analysisOnly && tab==='提示词' && <div className="rv-saved">
           <span>本段目标 {sec(p.target)}</span>
-          <span>{p.locked?'文案已锁定':partDirty?'编辑中 · 未保存':pending.length?'请先保存分镜草稿':'已保存'}</span>
+          {doc.version>1 && !partDirty && <React.Fragment key={i+'-'+doc.version}><RevisionDiff endpoint={endpoint} version={doc.version} part={p} api={api} value={savedPart}/></React.Fragment>}
+          <span>{p.locked?'已保护手改内容':partDirty?'保存后需更新本段视频':pending.length?'请先保存分镜草稿':'已保存'}</span>
         </div>}
         <dialog className="ad-reader" ref={reader} aria-label="导演稿全文">
           <div className="dl-row">
@@ -1159,13 +1249,13 @@ export function AutoDelivery({id,api,models=[],onDirtyChange,onVersionChange}:{
           {visibleRisks.map((risk,n)=><p key={n}>{risk}</p>)}</details>}
         {error && <p role="alert">{error}</p>}
         {(p.locked || tab==='提示词' || saving || notice) && <div className="dl-row rv-actions">
-          {p.locked && <button type="button" disabled={busy} onClick={()=>void edit({action:'unlock'})}>解除锁定</button>}
+          {p.locked && <button type="button" disabled={busy} onClick={()=>void edit({action:'unlock'})}>解锁编辑</button>}
 
           {tab==='提示词' && <>
-            <button type="button" disabled={busy||!partDirty} onClick={()=>{setText(p.text);sessionStorage.removeItem(cache);}}>撤销</button>
-            <button type="button" disabled={busy||!partDirty} onClick={()=>void edit({action:'text',text})}><Save/>保存并锁定</button>
+            <button type="button" disabled={busy||!partDirty} onClick={()=>{setText(savedPart);sessionStorage.removeItem(cache);}}>撤销</button>
+            <button type="button" disabled={busy||!partDirty} onClick={()=>void edit({action:'text',text})}><Save/>保存并保护</button>
             <button type="button" onClick={()=>void copy()}><Copy/>复制全文</button>
-            <button type="button" className="dl-primary" disabled={dirty||!!p.errors.length} onClick={()=>saveText(p.text,filename(i)+'.txt')}><Download/>导出 TXT</button>
+            <button type="button" className="dl-primary" disabled={dirty||!!p.errors.length} onClick={()=>saveText(savedPart,filename(i)+'.txt')}><Download/>导出 TXT</button>
           </>}
           <span role="status">{saving?<><Loader2 className="spin"/> 正在校验修订…</>:notice}</span>
         </div>}

@@ -3,15 +3,19 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
 
+// Match the video preflight so a locked reference can be sent as stored.
+export const MAX_REFERENCE_PIXELS = 40_000_000;
+
 async function normalizeImage(file, store) {
   try {
-    const image = sharp(file);
+    const image = sharp(file, {limitInputPixels: MAX_REFERENCE_PIXELS});
     const meta = await image.metadata();
     if (!['jpeg', 'png', 'webp'].includes(meta.format) || meta.pages > 1) throw new Error('invalid image');
-    return await image.rotate()
-      .resize(576, 720, { fit: 'contain', background: { r: 245, g: 242, b: 234, alpha: 1 } })
-      .png().toBuffer();
-  } catch {
+    // Strip private metadata and apply EXIF orientation. Keep all image pixels
+    // and transparency; the adapter decides any model-specific input sizing.
+    return await image.rotate().png().toBuffer();
+  } catch (error) {
+    if (/pixel limit/i.test(error.message)) throw store.error('参考图超过 4000 万像素，请选择分辨率更低的图片', 422);
     throw store.error('请上传单张有效的 JPG / PNG / WebP 参考图', 422);
   }
 }

@@ -65,6 +65,19 @@ describe('per-source-shot prompt revisions',()=>{
     return {post,archive,worker};
   }
   const edit={version:1,action:'shotPrompt',index:0,id:'01',text:' 50mm 中景。\n转身时跟焦。  '};
+  it('requires consent before folding per-shot edits into a protected whole draft',async()=>{
+    const {post}=routes();
+    const prior=await post(edit);
+    const text=prior.parts[0].text.replace('推门','左手推门并保持50mm中景');
+    const body={action:'text',index:0,version:2,text};
+    await expect(post(body)).rejects.toThrow(/确认合并/);
+    const next=await post({...body,includeShotEdits:true});
+    expect(next.shots[0].manualPrompt).toBeUndefined();
+    expect(next.parts[0]).toMatchObject({locked:true,text});
+    expect(db.project(id).segments[0].prompt).toContain('左手推门并保持50mm中景');
+    expect(db.project(id).segments[0].prompt).not.toContain('转身时跟焦');
+    expect((await post({action:'restore',version:3,restoreVersion:2})).shots[0].manualPrompt).toBe(edit.text.trim());
+  });
   it('versions only the selected source shot, clears and restores its prompt, and exports a separate text file',async()=>{
     const {post,archive,worker}=routes();
     doc.audit={review:1,clips:2};

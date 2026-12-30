@@ -51,7 +51,8 @@ export async function unifyPeople(a,ask) {
   }
   if(renamed.size){
     const pattern=new RegExp([...renamed.keys()].sort((x,y)=>y.length-x.length).map(n=>n.replace(/[.*+?^{}$()|[\]\\]/g,'\\$&')).join('|'),'gu');
-    for(const s of a.shots)for(const key of ['speaker','title','action','stateIn','stateOut','subject','event','framePrompt','videoPrompt'])
+    for(const s of a.shots)for(const key of ['speaker','title','action','stateIn','stateOut','subject','event','framePrompt','videoPrompt',
+      'composition','gaze','emotion','propState','hand','beats','continuityNote','focus'])
       if(s[key])s[key]=s[key].replace(pattern,n=>renamed.get(n));
   }
 }

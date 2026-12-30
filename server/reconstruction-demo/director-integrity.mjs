@@ -1,4 +1,5 @@
 import { checkedMarkers } from './director-rewrite.mjs';
+import { adaptationGuide, adaptationProblem, promptRules } from './adaptation.mjs';
 
 // Inputs in this module are deliberately narrower than the delivery document.
 // Context shared between batches may contain source observations, never an old
@@ -131,6 +132,7 @@ export function integrityInstructions(doc,part,timeline=part.timeline||[],revisi
     return 'S'+first.id+'–'+last.id+' '+short(first.scene,13)+' / '+short(last.action,19);
   }).filter(Boolean);
   if(outline.length)guards.push('原片分段线索（改编前） '+outline.join('；').slice(0,850));
+  if(doc.adaptation)guards.push(adaptationGuide,JSON.stringify({adaptation:promptRules(doc.adaptation)}));
   if(adapting(intent)&&!replaceSouvenir(intent)){
     guards.push('替换范围仅限广告目标商品。区分剧情交易道具和广告商品，未展示实物时用空手示意，不因角色提及就让包装入画。前段、回忆和结尾呼应的同一物件统一身份，商品绑定不能覆盖无关道具。');
     const ids=(doc.shots||[]).filter(s=>souvenir.test(record(s))&&!replaceSouvenir(text(s.manualPrompt))).map(s=>'S'+s.id);
@@ -162,9 +164,11 @@ export function integrityIssues(doc,part,revision=2) {
   }
   for(const [i,{id,s}] of rows.entries()){
     const m=marks[i];
-    const body=part.text.slice(m.index+m[0].length,marks[i+1]?.index).split('\n【')[0]
-      .replace(/“[^”]*”/gu,'').split('同期声与衔接')[0].trim();
+    const rendered=part.text.slice(m.index+m[0].length,marks[i+1]?.index).split('\n【')[0];
+    const body=rendered.replace(/“[^”]*”/gu,'').split('同期声与衔接')[0].trim();
     const note=(category,reason)=>issues.push({id,category,reason});
+    const adaptationIssue=adaptationProblem(doc.adaptation,rendered);
+    if(adaptationIssue)note('改编',adaptationIssue);
     if(!body)continue;
     const t=part.timeline[i];
     for(const reason of timingIssues(body,t))note('动作',reason);

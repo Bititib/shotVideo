@@ -31,7 +31,9 @@ export function nearest(media, t) {
   return Math.abs(t - at(media, lo)) <= Math.abs(at(media, hi) - t) ? lo : hi;
 }
 
-export async function inspectSource(file, cwd) {
+// Historical projects may retain the source and V1 without the analysis
+// checkpoint. Reading presentation timestamps does not run shot detection.
+export async function sourceTimeline(file) {
   const info = await probe(file);
   const v = video(info), a = audio(info);
   if (!v) throw Error('原片没有视频流');
@@ -43,13 +45,18 @@ export async function inspectSource(file, cwd) {
   if (!(tick > 0 && tail > 0)) throw Error('无法确认末帧终点');
   pts.push(last + tail);
   const origin = pts[0] * tick, duration = (pts.at(-1) - pts[0]) * tick;
-  const m = {
+  return {
     pts, tick, origin, duration, count: rows.length, timeBase: v.time_base, fps: v.avg_frame_rate,
     vfr: pts.slice(1).some((p,i) => Math.abs((p-pts[i]) - (pts[1]-pts[0])) > 1),
     width:v.width, height:v.height, rotation:v.side_data_list?.find(s => s.rotation != null)?.rotation || Number(v.tags?.rotate || 0),
     audio: !!a, audioOffset: a ? (Number(a.start_time) || 0) - origin : null,
     formatStart: Number(info.format.start_time) || 0, candidates: [], pauses: [],
   };
+}
+
+export async function inspectSource(file, cwd) {
+  const m=await sourceTimeline(file);
+  const a=m.audio;
   const args = ['-i',file,'-vf',"setpts=PTS-STARTPTS,scale=192:-2,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=luminance.log,select='gt(scene,0.065)',metadata=print:key=lavfi.scene_score:file=scenes.log"];
   if (a) args.push('-af','asetpts=PTS-STARTPTS,silencedetect=n=-38dB:d=0.28,ametadata=print:file=pauses.log');
   await ff([...args,'-f','null','-'],cwd);
@@ -61,7 +68,7 @@ export async function inspectSource(file, cwd) {
   // Locate fades where there is no hard inter-frame jump. Cut at the first frame after the darkest plateau.
   const levels = await fs.readFile(path.join(cwd,'luminance.log'),'utf8');
   const y = Array.from(levels.matchAll(/YAVG=([\d.]+)/g), x=>Number(x[1]));
-  const flank=Math.max(3,Math.round(ratio(v.avg_frame_rate)*0.4));
+  const flank=Math.max(3,Math.round(ratio(m.fps)*0.4));
   for (let i=flank;i<Math.min(y.length,m.count)-flank;i++) {
     if (y[i]>24 || y[i]>y[i-1] || y[i]>=y[i+1] || y[i-flank]-y[i]<22 || y[i+flank]-y[i]<22) continue;
     const rise=Math.max(2,Math.round(flank/3));

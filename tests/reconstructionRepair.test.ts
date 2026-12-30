@@ -58,6 +58,117 @@ beforeEach(()=>{
 const wallet = () => (sqlite.prepare('SELECT balance FROM users WHERE id=1').get() as any).balance;
 const receipt = () => sqlite.prepare('SELECT amount,actual,state FROM billing_reservations').get();
 describe('reconstruction isolation and real ledger',()=>{
+  it.each(['complete','lost-image-receipt'])('runs standard source review through the authenticated website and Gemini queue (%s)',async mode=>{
+    // Use the site's own router, worker, Gemini serializer and ledger. Only
+    // the channel lookup and the external HTTP exchange are test doubles.
+    const video=path.join(mocks.store.root,'website-'+mode+'.mp4');
+    execFileSync('ffmpeg',['-loglevel','error','-f','lavfi','-i','color=blue:size=128x128:rate=10:duration=2','-an',video]);
+    sqlite.exec("UPDATE user_model_pricing SET billing_type='per_token',input_price=100,output_price=200");
+    const channels=vi.spyOn(ChannelService,'findChannelsForModel').mockReturnValue([{
+      type:'gemini',apiKey:'test',baseUrl:'https://gemini.invalid',modelMapping:{'sample-text':'gemini-website'},
+    }] as any);
+    const requests:{url:string;body:any}[]=[];
+    const realFetch=globalThis.fetch;
+    const network=vi.spyOn(globalThis,'fetch').mockImplementation(async(url:any,init?:any)=>{
+      if (String(url).startsWith(origin+'/'))return realFetch(url,init);
+      const body=JSON.parse(init.body);
+      requests.push({url:String(url),body});
+      if(mode==='lost-image-receipt' && requests.length===2)throw Error('image response interrupted');
+      const answers=[
+        {speechStatus:'no_speech',characters:[{id:'A',name:'司机'}],shots:[{
+          n:1,title:'留下地址',action:'司机手写地址',scene:'路口',characters:['A'],camera:'固定机位',shotSize:'近景',hand:'右手握笔',
+        }]},
+        {shots:[{id:'01',frameRefs:[1,2],evidence:'手指下有阴影',lighting:'左侧暖光',action:'不应覆盖首轮动作'}]},
+        {identities:[]},
+        {parts:[{lastShot:1,title:'写地址',cutReason:'停笔'}]},
+        {synopsis:'司机留下地址',scenes:[{index:1,event:'写地址后停笔'}],checks:[{shotId:'01',reason:'核对手部遮挡'}]},
+      ];
+      return Response.json({candidates:[{finishReason:'STOP',content:{parts:[{text:JSON.stringify(answers[requests.length-1])}]}}],
+        usageMetadata:{promptTokenCount:120,candidatesTokenCount:50}});
+    });
+    try {
+      const base='/api/video-reconstruction/projects/';
+      const file=new FormData();
+      file.append('file',new Blob([fs.readFileSync(video)],{type:'video/mp4'}),'fixture.mp4');
+      file.append('operationId','website-upload-'+mode);
+      file.append('staged','true');
+      const upload=await fetch(origin+base+'upload',{method:'POST',body:file,headers:auth(1)});
+      expect(upload.status).toBe(201);
+      const project=await upload.json();
+      expect(project.analysis).toBeNull();
+      expect(requests).toHaveLength(0);
+      expect(wallet()).toBe(10);
+      const generate=()=>post(base+project.id+'/analysis/main/generate',{
+        analysisModel:'sample-text',workflow:'analysis',storyWorkflow:true,automatic:true,language:'auto',goal:30,
+        limit:60,depth:'standard',requestKey:'analysis-'+project.id,
+      });
+      const submitted=await generate();
+      expect(submitted.status).toBe(200);
+      const queued=await submitted.json();
+      expect(queued.analysis.input).toMatchObject({mode:'website-text',pipeline:4,modelId:'sample-text',depth:'standard'});
+      expect((await (await generate()).json()).taskId).toBe(queued.taskId);
+      const success=mode==='complete';
+      await vi.waitFor(async()=>{
+        const state=await (await fetch(origin+base+project.id,{headers:auth(1)})).json();
+        expect(state.analysis.status,state.analysis.error).toBe(success?'completed':'needs_review');
+      },{timeout:12000});
+      const snapshot=()=>mocks.store.sql.prepare('SELECT body FROM delivery_versions WHERE project=? AND version=1').get(project.id).body;
+      const original=snapshot();
+      expect(JSON.parse(original).sourceQuality).toBeUndefined();
+      const report=origin+base+project.id+'/delivery?source=1';
+      expect((await fetch(report,{headers:auth(2)})).status).toBe(403);
+      const doc=await (await fetch(report,{headers:auth(1)})).json();
+      expect(doc.settings.depth).toBe('standard');
+      expect(doc.sourceQuality).toMatchObject({total:1,reviewed:success?1:0,flagged:1});
+      expect(doc.shots[0]).toMatchObject({action:'司机手写地址',hand:'右手握笔',hdReview:{status:success?'reviewed':'pending'}});
+      if(success){
+        expect(doc.shots[0].lighting).toBe('左侧暖光');
+        expect(doc.sourceQuality.shots[0].reasons).toContain('核对手部遮挡');
+        expect(doc.storyAnalysis.synopsis).toBe('司机留下地址');
+        const framesUrl=origin+base+project.id+'/delivery/source-frames/';
+        const before={balance:wallet(),calls:requests.length};
+        expect((await fetch(framesUrl+'01')).status).toBe(401);
+        expect((await fetch(framesUrl+'01',{headers:auth(2)})).status).toBe(403);
+        expect((await fetch(framesUrl+'99',{headers:auth(1)})).status).toBe(404);
+        const frames=await fetch(framesUrl+'01',{headers:auth(1)});
+        expect(frames.status).toBe(200);
+        expect(frames.headers.get('cache-control')).toContain('no-store');
+        const evidence=await frames.json();
+        expect(evidence.shotId).toBe('01');
+        expect(evidence.frames).toHaveLength(3);
+        for(const [i,frame] of [0,10,19].entries()){
+          const sample=evidence.frames[i];
+          expect(sample.frame).toBe(frame);
+          expect(sample.time).toBeCloseTo(frame/10,5);
+          expect(sample.cited).toBe(i<2);
+          expect(sample.src).toMatch(/^data:image\/jpeg;base64,\/9j\//);
+          expect(sample.src.split(',')[1]).toBe(requests[1].body.contents[0].parts[i].inlineData.data);
+        }
+        expect({balance:wallet(),calls:requests.length}).toEqual(before);
+      }
+      expect((await (await generate()).json()).taskId).toBe(queued.taskId);
+      expect(snapshot()).toBe(original);
+      const phases=['逐镜分析-01','高清复核-01',...(success?['人物归一-01','剧情窗口-01','全片连续性-01']:[])];
+      expect(requests).toHaveLength(phases.length);
+      for(const {url,body} of requests){
+        expect(url).toBe('https://gemini.invalid/v1beta/models/gemini-website:generateContent');
+        expect(body.generationConfig.responseMimeType).toBe('application/json');
+      }
+      const parts=requests.map(r=>r.body.contents[0].parts);
+      const media=parts.map(p=>p.flatMap((v:any)=>v.inlineData?[v.inlineData.mimeType]:[]));
+      expect(media[0]).toEqual(['video/mp4']);
+      expect(parts[0].at(-1).text).toContain('专业逐镜记录');
+      expect(media[1]).toEqual(Array(3).fill('image/jpeg'));
+      expect(media.slice(2).flat()).toHaveLength(0);
+      if(success)expect(parts.at(-1)[0].text).toContain('手指下有阴影');
+      const receipts=mocks.store.sql.prepare('SELECT phase,status FROM precision_steps WHERE task=? ORDER BY rowid').all(queued.taskId);
+      expect(receipts).toEqual(phases.map((phase,i)=>({phase,status:!success&&i===1?'sending':'received'})));
+      const charges=sqlite.prepare("SELECT json_extract(context,'$.taskId') AS id,actual,state FROM billing_reservations ORDER BY rowid").all();
+      expect(charges).toEqual(phases.map((phase,i)=>({id:queued.taskId+':'+phase,
+        ...(!success&&i===1?{state:'review',actual:null}:{state:'settled',actual:0.022})})));
+      expect(wallet()).toBeCloseTo(success?10-5*.022:10-.022-2.8,4);
+    } finally { network.mockRestore();channels.mockRestore(); }
+  },20000);
   it('uploads via the website queue, bills only logical model stages, versions edits and isolates downloads', async () => {
     const video=path.join(mocks.store.root,'automatic-upload.mp4');
     execFileSync('ffmpeg',['-loglevel','error','-f','lavfi','-i','testsrc2=size=128x128:rate=10:duration=2','-an',video]);

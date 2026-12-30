@@ -292,7 +292,9 @@
   overflow: hidden;
   box-shadow: 0 3px 12px rgb(14 23 55 / 2%);
 }
-.segment-studio .sv-editor header { padding: 12px 18px; border-bottom: 1px solid var(--border); }
+.segment-studio .sv-editor header { padding: 12px 18px; border-bottom: 1px solid var(--border); flex-wrap:wrap; gap:4px 10px; }
+.segment-studio .sv-editor header h3 { min-width:6em; }
+.segment-studio .sv-editor .sv-reset { margin-left:auto; font-size:12px; height:24px; color:var(--text-secondary); }
 .sv-origin {
   display:flex; gap:9px; align-items:center; flex-wrap:wrap; font-size:12px;
   padding:9px 18px 0; color:var(--text-secondary); overflow-wrap:anywhere;
@@ -387,4 +389,11 @@
   .sv-editor .sv-script { flex: none; max-height: 40dvh; }
   .segment-studio .sv-editor header { gap: 8px; }
   .segment-studio .sv-controls button { width: 38px; height: 38px; }
+}
+.segment-studio .sv-create { display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px;text-align:center;color:var(--text-secondary);min-height:200px; }
+.segment-studio .sv-create strong { font-size:16px;color:var(--text); }
+.segment-studio textarea.sv-script { margin:12px;resize:none;min-height:110px;min-width:0;max-width:calc(100% - 24px);border:1px solid var(--border);border-radius:10px;color:inherit;background:var(--surface);font-family:inherit; }
+.segment-studio textarea.sv-script:focus { outline:2px solid var(--primary); outline-offset:-1px; }
+@container (max-width:635px) {
+  .segment-studio textarea.sv-script { height:38dvh; min-height:220px; }
 }

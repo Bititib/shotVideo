@@ -53,6 +53,7 @@ export function segmentSeconds(part, model, ratio, resolution) {
 }
 
 export function segmentProblem(part, model, ratio, resolution) {
+  if (part?.directionReady === false) return part.qualityProblem || '请先生成本段导演稿';
   if (!part?.prompt?.trim() || !Number.isFinite(part.target) || part.target <= 0) return '请先补全本段导演稿和时长';
   if (!model) return '请选择分段视频模型';
   if (!model.real && model.id === 'local-segment-preview') return part.fitIssue || '';
@@ -74,7 +75,8 @@ export function segmentProblem(part, model, ratio, resolution) {
 }
 
 export function buildSegmentVideoPayload(input, referenceImages) {
-  if (!input.segment || !input.prompt || referenceImages.length !== segmentImageCount(input) || referenceImages.some(image => !image)) {
+  if (input.directionReady === false || !input.segment || !input.prompt ||
+      referenceImages.length !== segmentImageCount(input) || referenceImages.some(image => !image)) {
     throw Error('本段导演稿或参考图不完整');
   }
   return {
