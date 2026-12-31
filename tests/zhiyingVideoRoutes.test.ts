@@ -18,6 +18,10 @@ import { env } from '../server/config/env.js';
 import { ChannelService } from '../server/services/channelService.js';
 import { batchStore, tickVideoBatches } from '../server/services/videoBatchService.js';
 import videoRouter from '../server/routes/video.js';
+import channelsRouter from '../server/routes/channels.js';
+import { recordPublicModelReview } from '../server/services/publicModelMetadataService.js';
+import { getStandardDeveloperModels } from '../server/services/developerModelService.js';
+import { getModelSpecification } from '../server/services/modelRoutingService.js';
 import batchRouter from '../server/routes/videoBatches.js';
 import apiRouter from '../server/routes/v1.js';
 import { privateReferences } from '../server/middleware/privateReferences.js';
@@ -82,9 +86,30 @@ async function enableManual(row: Record<string, any> = manualCatalogRow) {
   db.insert(modelPricing).values({ modelPattern: manualId, billingType: 'per_call', inputPrice: 2 }).run();
 }
 
+function adminEditor() {
+  db.insert(users).values({ id: 2, username: 'editor', email: 'editor@example.test', passwordHash: 'unused', role: 'super_admin' }).run();
+  const authorization = 'Bearer ' + jwt.sign({ userId: 2, role: 'super_admin' }, env.JWT_SECRET);
+  const channelId = ChannelService.getChannels().find(c => c.type === 'zhiying')!.id;
+  const url = origin + '/api/admin/channels/' + channelId + '/zhiying-models';
+  return {
+    channelId,
+    async read(modelId: string) {
+      const response = await localFetch(url, { headers: { authorization } });
+      expect(response.status).toBe(200);
+      return (await response.json() as any[]).find(row => row.modelId === modelId);
+    },
+    rename(row: { modelId: string; version: string }, publicName: string, asUser = false) {
+      return localFetch(url + '/name', { method: 'PUT',
+        headers: { authorization: asUser ? 'Bearer ' + websiteToken : authorization, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ modelId: row.modelId, version: row.version, publicName }) });
+    },
+  };
+}
+
 beforeAll(async () => {
   const app = express();
   app.use(express.json());
+  app.use('/api/admin/channels', channelsRouter);
   app.use('/api/video', privateReferences, videoRouter);
   app.use('/api/video-batches', batchRouter);
   app.use('/v1', privateReferences, apiRouter);
@@ -254,6 +279,107 @@ it('preserves the external task ID and charges once for repeated submissions', a
   expect(await repeat.json()).toMatchObject({id:first.id,status:'completed',model:input.model});
   expect(created).toHaveLength(1);
   expect(created[0].payload).toMatchObject({model:line2,duration:7,aspect_ratio:'21:9'});
+  expect(tokenBalance()).toBe(98);
+});
+
+it.each([
+  { internal: manualId, old: manualId, upstream: manualUpstream },
+  { internal: line1, old: 'Lx-Seedance2.5-1', upstream: line1 },
+])('renames $old without changing routing, history, access or the idempotency key', async ({ internal, old, upstream }) => {
+  if (internal === manualId) await enableManual();
+  const model = db.select().from(models).where(eq(models.modelId, internal)).get()!;
+  recordPublicModelReview(model.id, true);
+  const editor = adminEditor(), next = 'Lx-Seedance-renamed';
+  const snapshot = () => ({
+    pricing: db.select().from(modelPricing).where(eq(modelPricing.modelPattern, internal)).get(),
+    mapping: ChannelService.getChannelRaw(editor.channelId)!.modelMapping,
+    spec: getModelSpecification(internal),
+    history: db.select().from(contents).all(),
+  });
+  const only = (id: string) => db.update(apiTokens).set({ allowedModels: JSON.stringify([id]) }).run();
+  only(old);
+  const input = { model: old, prompt: 'a calm sea' };
+  const original = await (await call('/v1/videos', input, 'rename-original')).json() as any;
+  expect(original).toMatchObject({ model: old, id: expect.stringMatching(/^task_req_/) });
+  await vi.waitFor(() => expect(db.select().from(contents).get()?.status).toBe('completed'));
+  const before = snapshot();
+  expect(JSON.parse(before.history[0].metadata)).toMatchObject({ publicModelName: old, upstreamModel: upstream });
+  const offline = vi.fn(() => new Response('catalog offline', { status: 503 }));
+  readCatalog = offline;
+  const saved = await editor.read(internal);
+  expect((await editor.rename(saved, next, true)).status).toBe(403);
+  expect((await editor.rename(saved, 'Lx-Seedance2.5-2')).status).toBe(409);
+  const renamed = await editor.rename(saved, next);
+  expect(renamed.status).toBe(200);
+  expect(await renamed.json()).toMatchObject({ modelId: internal, publicName: next, upstreamModel: upstream });
+  expect((await editor.rename(saved, 'Lx-Stale')).status).toBe(409);
+  expect(await editor.read(internal)).toMatchObject({ publicName: next, upstreamModel: upstream });
+  expect(snapshot()).toEqual(before);
+
+  const web = await (await call('/api/video/models')).json() as any[];
+  expect(web.find(m => m.id === internal)).toMatchObject({ name: next, canonical_id: next });
+  expect(getStandardDeveloperModels().items).toContainEqual(expect.objectContaining({ name: next, id: next, canonicalId: next }));
+  const api = await (await call('/v1/models')).json() as any;
+  expect(api.data.map((m: any) => [m.id, m.name, m.canonical_id])).toEqual([[next, next, next]]);
+  const price = { model: next, display_name: next, canonical_id: next, matched_pattern: next, unit_price: 2 };
+  expect((await (await call('/v1/pricing')).json() as any).data).toEqual([expect.objectContaining(price)]);
+  for (const name of [old, next]) expect(await (await call('/v1/pricing/' + name)).json()).toMatchObject(price);
+  const status = { id: original.id, status: 'completed', model: next };
+  expect(await (await call('/v1/videos/' + original.id)).json()).toMatchObject(status);
+  const replay = await call('/v1/videos', { ...input, model: next }, 'rename-original');
+  expect(replay.headers.get('X-Idempotency-Replayed')).toBe('true');
+  expect(await replay.json()).toMatchObject(status);
+  expect(created).toHaveLength(1);
+  expect(tokenBalance()).toBe(98);
+
+  for (const [allowed, requested] of [[old, next], [next, old]]) {
+    only(allowed);
+    const result = await call('/v1/videos', { ...input, model: requested }, 'fresh-' + requested);
+    expect(result.ok).toBe(true);
+    const task = await result.json() as any;
+    expect(task.model).toBe(next);
+    await vi.waitFor(async () => expect(await (await call('/v1/videos/' + task.id)).json()).toMatchObject({ status: 'completed', model: next }));
+  }
+  only('Lx-Seedance2.5-2');
+  for (const name of [old, next]) {
+    expect((await call('/v1/videos', { ...input, model: name }, 'forbidden-' + name)).status).toBe(403);
+    expect((await call('/v1/pricing/' + name)).status).toBe(404);
+  }
+  expect(created.map(task => task.payload.model)).toEqual([upstream, upstream, upstream]);
+  const receipts = db.select().from(contents).orderBy(contents.id).all();
+  expect(receipts.map(row => JSON.parse(row.metadata).publicModelName)).toEqual([old, next, next]);
+  expect(tokenBalance()).toBe(94);
+  expect(offline).not.toHaveBeenCalled();
+});
+
+it('keeps a reserved batch on the same route after two renames and accepts each public name for new quotes', async () => {
+  await enableManual();
+  const editor = adminEditor();
+  const batch = { name: 'rename', model: manualId, resolution: '720p', aspect_ratio: '16:9', video_length: 5,
+    autoRetry: false, maxRetries: 0, creatives: [{ prompt: 'sea', count: 1 }] };
+  const result = await (await call('/api/video-batches', { ...batch, requestKey: 'batch-rename-001', expectedUnitCost: 2 })).json() as any;
+  expect(result.items).toHaveLength(1);
+  for (const name of ['Lx-Intermediate', 'Lx-Final']) {
+    expect((await editor.rename(await editor.read(manualId), name)).status).toBe(200);
+  }
+  // An intermediate name is neither the original database key nor the current public ID.
+  db.update(apiTokens).set({ allowedModels: '["Lx-Intermediate"]' }).run();
+  expect((await (await call('/v1/models')).json() as any).data.map((item: any) => item.id)).toEqual(['Lx-Final']);
+  for (const model of [manualId, 'Lx-Intermediate', 'Lx-Final']) {
+    expect(await (await call('/v1/pricing/' + model)).json()).toMatchObject({ model: 'Lx-Final', unit_price: 2 });
+    expect(await (await call('/api/video-batches/quote', { ...batch, model })).json()).toMatchObject({ unitCost: 2 });
+    expect(await (await call('/api/video/validate', { model, prompt: 'sea' })).json()).toMatchObject({ valid: true, unitCost: 2 });
+  }
+  expireBatchUndoWindow(result);
+  await vi.waitFor(() => { tickVideoBatches(); expect(batchStore.item(result.items[0].id).status).toBe('completed'); });
+  expect(created.map(task => task.payload.model)).toEqual([manualUpstream]);
+  expect(accountBalance()).toBe(98);
+  expect(await (await call('/api/video/generate', { model: 'Lx-Final', prompt: 'blue sky' })).text()).toContain('"type":"complete"');
+  expect(created.map(task => task.payload.model)).toEqual([manualUpstream, manualUpstream]);
+  expect(accountBalance()).toBe(96);
+  const api = await call('/v1/videos', { model: 'Lx-Intermediate', prompt: 'cloud' });
+  expect(await api.json()).toMatchObject({ model: 'Lx-Final' });
+  await vi.waitFor(() => expect(db.select().from(contents).all().map(row => row.status)).toEqual(Array(3).fill('completed')));
   expect(tokenBalance()).toBe(98);
 });
 

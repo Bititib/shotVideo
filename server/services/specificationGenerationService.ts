@@ -36,7 +36,7 @@ import { normalizeSiYueTianMinimaxTask, pollSiYueTianMinimax, siYueTianVideoCred
 import { isMegabyChannel, normalizeMegabyTask, validateMegabyVideoInput, validateMegabyReferenceDurations } from './megabyVideoAdapter.js';
 import { MEGABY_MODEL_ROUTE_PREFIX } from '../../shared/channelModelConfiguration.js';
 import { isHussChannel, recoverHussSubmission, normalizeHussTask } from './hussVideoAdapter.js';
-import { publicApiModelId } from '../../shared/publicApiModelId.js';
+import { publicApiModelId } from './publicApiModelId.js';
 import { videoCapabilities, normalizeVideoParameters } from './videoCapabilities.js';
 import { isZonghengChannel, normalizeZonghengTask } from './zonghengAdapter.js';
 import { validateCanvasR2References } from './canvasR2References.js';
@@ -87,7 +87,7 @@ import { issueUploadUrl, mediaOwnerContext } from './uploadAccess.js';
 import { isMjChannel, mjBaseUrl, canResumeMjAsync, type MjAsyncImageState } from './mjAdapter.js';
 import { MJ_MODEL_ID } from '../../shared/mj.js';
 import { saveMjImageBatch, restoreCachedMjOriginal, type MjImageBatch } from './mjImageResults.js';
-import { resolvePublicModelId } from './publicModelNameService.js';
+import { resolvePublicModelId, zhiyingTokenAllows } from './publicModelNameService.js';
 import { batchContextForRequest, batchStore, markBatchSubmitting, recordBatchFailure } from './videoBatchService.js';
 import { claimVideoSubmission, acceptVideoSubmission, endVideoSubmission, releaseVideoSubmission, videoSubmissionPending, videoSubmissionPreparation } from './videoSubmissionGuard.js';
 import { v6kManualBinding } from './v6kApprovedBindings.js';
@@ -1273,7 +1273,7 @@ export async function handleSpecificationGeneration(req: Request, res: Response,
     const userId = token?.userId ?? (req as any).userId ?? 0;
     assertUserModelAccess(userId, modelId);
     if (token?.allowedModels?.length && !token.allowedModels.includes(modelId)
-      && !(isZhiyingVideoModel(modelId) && token.allowedModels.includes(publicApiModelId(modelId)))
+      && !(isZhiyingVideoModel(modelId) && zhiyingTokenAllows(token.allowedModels, model))
       && !spec.aliases.some(alias => token.allowedModels.includes(alias) && !checkAlias(spec, alias))) throw fail('Token 无权调用此模型', 403);
     const body = { ...req.body };
     const configuredFunAi = spec.routes.some(route => route.funai);
@@ -1407,7 +1407,7 @@ export async function handleSpecificationGeneration(req: Request, res: Response,
       title: request.prompt.slice(0, 200), inputText: request.prompt, status: 'queued', cost: batch ? 0 : quote.cost,
       metadata: { managedSpecification: true, ...(kind === 'image' && candidates.some(t => t.route.funai) ? { funAiImage: true } : {}), requestedModel: modelId, model: modelId, count: request.input.outputs, nativeImageOutputs,
         ...(editorPrompt && {editorPrompt}),
-        ...(isZhiyingVideoModel(modelId) ? { zhiyingOrder: true } : {}),
+        ...(isZhiyingVideoModel(modelId) ? { zhiyingOrder: true, publicModelName: publicApiModelId(modelId, model) } : {}),
         ...(modelId === KK_VIDEO_MODEL ? { kkLogicalRequestId: randomUUID() } : {}),
         ...snumomBilling,
         ...configuredSnumomBilling,

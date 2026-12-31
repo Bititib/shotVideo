@@ -1,7 +1,7 @@
 import { WANFENG_MODEL_ROUTE_PREFIX } from '../../shared/channelModelConfiguration.js';
 import { configuredZhiyingProfile } from './zhiyingModelRegistry.js';
 import { funAiModelKind, funAiModelLimits, funAiSaleModel, FUNAI_MODEL_PREFIX } from '../../shared/funAi.js';
-import { publicApiModelId } from '../../shared/publicApiModelId.js';
+import { publicApiModelId } from './publicApiModelId.js';
 import { allowsDuration, type ModelInputLimits, type ModelSpecification } from '../../shared/modelRouting.js';
 import { getZonghengVideoSpec } from '../../shared/zonghengVideo.js';
 import { existingModelLimits } from './modelInputPresets.js';

@@ -1,5 +1,7 @@
 import type { ModelInputLimits } from './modelRouting.js';
 
+export const ZHIYING_PUBLIC_NAME = /^Lx-[A-Za-z0-9][A-Za-z0-9._-]{0,115}$/;
+
 /** Relative paths only, reconstructed and validated by the server. */
 export type ZhiyingTransport = {
   createPath: string;
@@ -50,6 +52,9 @@ export type ZhiyingModelDraft = {
   routeEnabled: boolean;
 };
 export type ZhiyingModelConfiguration = ZhiyingModelDraft & {
+  /** The public name can change without replacing modelId in pricing, orders or routes. */
+  publicName?: string;
+  canRename?: boolean;
   removal?: {version:string; count:number};
   version: string; editable: boolean; reason?: string;
 };

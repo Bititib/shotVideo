@@ -1,4 +1,4 @@
-import { publicApiModelId } from '../../shared/publicApiModelId.js';
+import { publicApiModelId } from './publicApiModelId.js';
 import { eq } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { settings } from '../db/schema.js';
@@ -28,7 +28,7 @@ export function isReviewedPublicModel(model: PublicModel, reviewedIds: Set<numbe
   return !isChannelSyncDescription(model.description) || reviewedIds.has(model.id);
 }
 
-/** API identifiers never depend on editable names, and generated provenance is never public copy. */
+/** Public identity and copy exclude generated provenance and upstream details. */
 export function publicApiModelMetadata(model: Pick<PublicModel, 'modelId' | 'description'> & { provider?: string }, channelNames: string[] = []) {
   let description = isChannelSyncDescription(model.description) ? '' : model.description || '';
   const provider = model.provider && !['google', 'openai', 'anthropic', 'seedance', 'routing', 'test'].includes(model.provider) ? model.provider : '';
@@ -37,5 +37,6 @@ export function publicApiModelMetadata(model: Pick<PublicModel, 'modelId' | 'des
     description = description.replace(new RegExp(escaped, 'gi'), '');
   }
   description = description.replace(/^[\s·；;,，:：-]+|[\s·；;,，:：-]+$/g, '').replace(/ {2,}/g, ' ');
-  return { id: publicApiModelId(model.modelId), name: publicApiModelId(model.modelId), description };
+  const id = publicApiModelId(model.modelId, model);
+  return { id, name: id, description };
 }

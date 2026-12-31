@@ -96,6 +96,10 @@ export default function ChannelsPage() {
   const closeModelEditor = () => setModelEditor(null);
   const refreshChannelModels = () => { setModelsRevision(value => value + 1); void loadChannels(); };
   const detailChannel = channels.find(channel => channel.id === detail?.id) || detail;
+  const zhiyingName = (id: string) => {
+    const name = edit?.zhiyingPublicNames?.[id];
+    return typeof name === 'string' && name.trim() ? name : zhiyingVideoDisplayName(id) || id;
+  };
 
   const openChannelModels = (channel: typeof detail) => {
     setDetailEditing(false);
@@ -668,7 +672,7 @@ export default function ChannelsPage() {
                 填入 Suno API Key 后保存，会查询余额并同步该账号的 V6 系列模型。首次配置时，已有本站按次售价的模型会启用，其余模型可在关联模型与价格中设置。此操作只读取上游数据。
               </p>}
               {edit.type === 'huss' && <p className="text-xs leading-5 text-zinc-400">使用 HUSS API Key，同步该 Key 可用的已接入视频型号与 Midjourney V8.2。Midjourney 支持 1K/2K、一张普通参考图及风格参数；新模型需配置售价后启用。</p>}
-              {edit.type === ZHIYING_CHANNEL_TYPE && <p className="text-xs leading-5 text-zinc-400">保存智赢 API Key 后可同步 {ZHIYING_VIDEO_MODELS.map(zhiyingVideoDisplayName).join(' 和 ')}。新模型配置本站售价后可启用。</p>}
+              {edit.type === ZHIYING_CHANNEL_TYPE && <p className="text-xs leading-5 text-zinc-400">保存智赢 API Key 后可同步 {ZHIYING_VIDEO_MODELS.map(zhiyingName).join(' 和 ')}。新模型配置本站售价后可启用。</p>}
               {edit.type === 'mj' && <p className="text-xs leading-5 text-zinc-400">保存密钥后同步 MJ 图片模型，配置按次售价后启用。支持 1K、最多 6 张参考图；一次任务返回 4 张图片，仅收一次费用，结果自动保存到素材库。</p>}
               {edit.type === 'funai' && <p className="text-xs leading-5 text-zinc-400">保存渠道后，在“模型与参数”中手动添加图片或视频模型，也可以同步已接入的型号。手动添加的图片模型可设多个分辨率。新模型默认停用，请配置售价后启用。</p>}
               {edit.type === 'zongheng-v6k' && <p className="text-xs leading-5 text-zinc-400">填写 V6K 新站令牌并同步当前可用视频模型。新模型默认停用，请核对时长、清晰度及参考素材限制，并配置本站售价后启用；不导入旧站型号和旧站售价。</p>}
@@ -774,7 +778,7 @@ export default function ChannelsPage() {
                       const upstream = edit.mappingText.split('\n').find((line: string) => line.startsWith(id + ':'))?.slice(id.length + 1);
                       const mapped = Boolean(upstream);
                       return <tr key={id}>
-                        <td>{zhiyingVideoDisplayName(id) || id}</td><td><code>{upstream || id}</code></td>
+                        <td>{zhiyingName(id)}</td><td><code>{upstream || id}</code></td>
                         <td>{!mapped ? '待同步' : edit.modelsText.split('\n').includes(id) ? '已关联' : '暂不可用'}</td>
                       </tr>;
                     })}</tbody>

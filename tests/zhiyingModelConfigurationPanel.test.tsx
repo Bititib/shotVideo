@@ -6,9 +6,9 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import ZhiyingModelConfigurationPanel from '../client/src/components/ZhiyingModelConfigurationPanel';
 import { defaultRoutingLimits } from '../shared/modelRouting';
 
-const api = vi.hoisted(() => ({ list: vi.fn(), catalog: vi.fn(), save: vi.fn(), preview: vi.fn() }));
+const api = vi.hoisted(() => ({ list: vi.fn(), catalog: vi.fn(), save: vi.fn(), preview: vi.fn(), rename: vi.fn() }));
 vi.mock('../client/src/api/admin', () => ({ adminApi: { getZhiyingModelConfigurations: api.list, getZhiyingModelCatalog: api.catalog,
-  saveZhiyingModel: api.save, previewZhiyingModel: api.preview } }));
+  saveZhiyingModel: api.save, previewZhiyingModel: api.preview, renameZhiyingModel: api.rename } }));
 const limits = { ...defaultRoutingLimits(), defaultSeconds: 5, maxReferences: 30,
   duration: { mode: 'options' as const, min: 5, max: 10, step: 1, values: [5, 10] } };
 beforeEach(() => {
@@ -19,6 +19,75 @@ beforeEach(() => {
   api.save.mockImplementation(async (_id, draft) => ({ ...draft, version: 'saved', editable: true }));
 });
 afterEach(cleanup);
+
+it.each([
+  { modelId: 'Lx-Seedance2.6', oldName: 'Lx-Seedance2.6' },
+  { modelId: 'sd-2.5-fullblood', oldName: 'Lx-Seedance2.5-1' },
+])('renames $modelId without contacting the catalog and uses the new version on later edits', async ({ modelId, oldName }) => {
+  const source = { modelId, upstreamModel: 'real-upstream', limits, enabled: true, routeEnabled: true, editable: true, version: 'before' };
+  const renamed = { ...source, publicName: 'Lx-Movie-1', version: 'after' };
+  api.list.mockResolvedValue([source]);
+  api.rename.mockResolvedValue(renamed);
+  const onSaved = vi.fn();
+  render(<ZhiyingModelConfigurationPanel channelId={4} onClose={vi.fn()} onSaved={onSaved} />);
+  fireEvent.click(await screen.findByRole('button', { name: new RegExp(oldName) }));
+  const name = screen.getByLabelText('本站名称 / API 模型 ID');
+  expect(name).toBeEnabled();
+  expect(name).toHaveValue(oldName);
+  expect(screen.getByText('保存名称')).toBeDisabled();
+  fireEvent.change(name, { target: { value: renamed.publicName } });
+  expect(screen.getByText('更换上游 / 刷新参数')).toBeDisabled();
+  fireEvent.click(screen.getByText('保存名称'));
+  await screen.findByText(/名称已保存.*旧 API ID 仍可调用/);
+  expect(api.rename).toHaveBeenCalledExactlyOnceWith(4, { modelId, version: 'before', publicName: renamed.publicName });
+  expect(api.catalog).not.toHaveBeenCalled();
+  expect(api.save).not.toHaveBeenCalled();
+  expect(api.preview).not.toHaveBeenCalled();
+  expect(onSaved).toHaveBeenCalledOnce();
+  expect(api.list).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole('button', { name: new RegExp(oldName) })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /Lx-Movie-1/ })).toHaveAttribute('aria-current', 'true');
+  expect(screen.getByLabelText('本站名称 / API 模型 ID')).toHaveValue(renamed.publicName);
+  expect(screen.getByLabelText('已保存的智赢上游 ID')).toHaveValue(source.upstreamModel);
+  fireEvent.click(screen.getByText('更换上游 / 刷新参数'));
+  await screen.findByRole('option', { name: 'real-upstream' });
+  fireEvent.click(screen.getByText('校验并保存'));
+  await screen.findByText(/配置已保存/);
+  expect(api.save).toHaveBeenCalledWith(4, expect.objectContaining({ modelId, upstreamModel: source.upstreamModel }), 'after');
+  expect(screen.getByLabelText('本站名称 / API 模型 ID')).toHaveValue(renamed.publicName);
+});
+
+it('validates public names, reports conflicts, and protects unsaved names from navigation', async () => {
+  api.list.mockResolvedValue([{ modelId: 'Lx-Original', publicName: 'Lx-Current', upstreamModel: 'existing', limits,
+    enabled: true, routeEnabled: true, editable: true, version: 'old', removal: { count: 1, version: 'remove-old' } }]);
+  api.rename.mockRejectedValue(new Error('名称已被其他模型使用'));
+  const close = vi.fn(), saved = vi.fn();
+  render(<ZhiyingModelConfigurationPanel channelId={4} onClose={close} onSaved={saved} />);
+  fireEvent.click(await screen.findByRole('button', { name: /Lx-Current/ }));
+  const name = screen.getByLabelText('本站名称 / API 模型 ID');
+  expect(name).toHaveValue('Lx-Current');
+  fireEvent.change(name, { target: { value: 'Lx-中文' } });
+  expect(screen.getByText('保存名称')).toBeDisabled();
+  expect(screen.getByRole('alert')).toHaveTextContent('Lx-');
+  expect(screen.getByText('解除关联')).toBeDisabled();
+  expect(screen.getByText('删除自定义模型')).toBeDisabled();
+  fireEvent.change(name, { target: { value: 'Lx-InUse' } });
+  fireEvent.click(screen.getByText('保存名称'));
+  await screen.findByText('名称已被其他模型使用');
+  expect(name).toHaveValue('Lx-InUse');
+  expect(screen.getByRole('button', { name: /Lx-Current/ })).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+  expect(screen.getByRole('alertdialog')).toBeVisible();
+  expect(close).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('继续编辑'));
+  fireEvent.click(screen.getByText('还原名称'));
+  expect(name).toHaveValue('Lx-Current');
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(api.catalog).not.toHaveBeenCalled();
+  expect(saved).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+  expect(close).toHaveBeenCalledOnce();
+});
 
 it('reads only local configurations when opening and switching rows, and discards stale catalog responses', async () => {
   const row = { upstreamModel: 'stored', limits, enabled: true, routeEnabled: true, editable: true, version: 'old' };
@@ -37,6 +106,8 @@ it('reads only local configurations when opening and switching rows, and discard
   fireEvent.click(screen.getByRole('button', { name: /Lx-Second/ }));
   expect(signal.aborted).toBe(true);
   expect(screen.getByText('保留原配置')).toBeVisible();
+  expect(screen.getByLabelText('本站名称 / API 模型 ID')).toBeDisabled();
+  expect(screen.queryByText('保存名称')).not.toBeInTheDocument();
   expect(screen.queryByText('更换上游 / 刷新参数')).not.toBeInTheDocument();
   expect(api.catalog).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByText('添加新模型'));

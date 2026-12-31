@@ -2,7 +2,8 @@ import { musicModelAvailable } from './musicModelRegistry.js';
 import { getModelSpecifications, hiddenRouteModelIds } from './modelRoutingService.js';
 import { isRetiredVideoModel } from '../../shared/retiredVideoModels.js';
 import { reconnectedSnumomModels } from './snumomReconnectedModels.js';
-import { isZhiyingVideoModel, ZHIYING_CHANNEL_TYPE, zhiyingVideoSpec } from '../../shared/zhiyingVideo.js';
+import { ZHIYING_CHANNEL_TYPE } from '../../shared/zhiyingVideo.js';
+import { publicApiModelId } from './publicApiModelId.js';
 import { configuredZhiyingProfile } from './zhiyingModelRegistry.js';
 import { eq } from 'drizzle-orm';
 import { db, sqlite } from '../db/index.js';
@@ -36,6 +37,6 @@ export function getEnabledPublicModels(capability?: string, userId?: number | nu
       const quote = exactPrice(model.modelId, { count: 1, resolution: limits.resolutions[0], seconds: defaultDuration });
       return (quote.billingType === 'per_call' || quote.billingType === 'per_second') && Number.isFinite(quote.cost) && quote.cost >= 0;
     })
-    .map(model => model.provider === ZHIYING_CHANNEL_TYPE && isZhiyingVideoModel(model.modelId)
-      ? { ...model, displayName: zhiyingVideoSpec(model.modelId).displayName } : model);
+    .map(model => model.provider === ZHIYING_CHANNEL_TYPE
+      ? { ...model, displayName: publicApiModelId(model.modelId, model) } : model);
 }

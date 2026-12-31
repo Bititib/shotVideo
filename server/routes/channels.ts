@@ -14,7 +14,7 @@ import { listSiYueTianModelConfigurations, listSiYueTianVideoCatalog,
   previewSiYueTianModelRequest, saveSiYueTianModelConfiguration } from '../services/siYueTianModelConfigurationService.js';
 import { withPanelActions, removeChannelModelConfiguration, listAuthorizedChannelModels, listChannelModelConfigurations, previewAuthorizedChannelModelRequest, saveChannelModelConfiguration } from '../services/channelModelConfigurationService.js';
 
-import { listZhiyingModelConfigurations, listZhiyingCatalogOptions, previewZhiyingModelRequest, saveZhiyingModelConfiguration } from '../services/zhiyingModelConfigurationService.js';
+import { listZhiyingModelConfigurations, listZhiyingCatalogOptions, previewZhiyingModelRequest, renameZhiyingModel, saveZhiyingModelConfiguration } from '../services/zhiyingModelConfigurationService.js';
 
 const router = Router();
 router.use(authMiddleware, adminMiddleware);
@@ -181,6 +181,13 @@ router.get('/:id/zhiying-models/catalog', async (req, res) => {
 router.post('/:id/zhiying-models/preview', async (req, res) => {
   try { res.json(await previewZhiyingModelRequest(Number(req.params.id), req.body?.draft)); }
   catch (error) { channelOperationError(res, error); }
+});
+router.put('/:id/zhiying-models/name', (req, res) => {
+  try {
+    const channelId = Number(req.params.id);
+    const { modelId, publicName, version } = req.body ?? {};
+    res.json(withPanelActions(channelId, renameZhiyingModel(channelId, modelId, publicName, version)));
+  } catch (error) { channelOperationError(res, error); }
 });
 router.put('/:id/zhiying-models', async (req, res) => {
   try { res.json(withPanelActions(Number(req.params.id), await saveZhiyingModelConfiguration(Number(req.params.id), req.body?.draft, req.body?.version))); }

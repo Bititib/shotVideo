@@ -637,6 +637,7 @@ export default function ContentsPage() {
                   const upstreamTaskId = getUpstreamTaskId(meta);
                   const title = item.title || item.inputText || '(无提示词)';
                   const isVideo = item.type === 'video';
+                  const modelLabel = isVideo && typeof meta.publicModelName === 'string' && meta.publicModelName || item.modelId || '未知模型';
                   const channel = getRowChannel(item, meta, routingInfo);
                   const specification = getSpecification(meta);
 
@@ -654,7 +655,7 @@ export default function ContentsPage() {
                         {routingInfo?.routed && <div className="mt-0.5 text-xs text-cyan-400">已分流</div>}
                       </td>
                       <td className="px-3 py-3 text-sm text-zinc-200">
-                        <span className="block truncate" title={item.modelId || '未知模型'}>{item.modelId || '未知模型'}</span>
+                        <span className="block truncate" title={modelLabel}>{modelLabel}</span>
                       </td>
                       <td className="px-3 py-3">
                         <div className="text-sm font-medium text-zinc-200">{getTypeLabel(item.type)}{meta.source === 'api' ? ' · API' : ''}</div>
@@ -938,7 +939,8 @@ export default function ContentsPage() {
                     </div>
                     <div className="bg-white/[0.03] rounded-lg p-3">
                       <div className="text-zinc-500 mb-1">模型</div>
-                      <div className="text-white break-all">{previewItem.modelId || '未知'}</div>
+                      <div className="text-white break-all">{previewItem.type === 'video' && typeof previewMeta.publicModelName === 'string'
+                        && previewMeta.publicModelName || previewItem.modelId || '未知'}</div>
                     </div>
                     <div className="bg-white/[0.03] rounded-lg p-3">
                       <div className="text-zinc-500 mb-1">渠道</div>

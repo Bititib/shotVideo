@@ -10,6 +10,7 @@ import { channelCatalogBindings, pruneChannelCatalogBindings } from './channelCa
 import { configuredSyncBindings } from './modelSyncScope.js';
 import { isSupportedChannelType } from '../../shared/channelTypes.js';
 import { isConfiguredZhiyingModel as isZhiyingVideoModel } from './zhiyingModelRegistry.js';
+import { publicApiModelId } from './publicApiModelId.js';
 import { WANFENG_BASE_URL, wanfengBaseUrl } from '../../shared/wanfengVideo.js';
 import { ZHIYING_CHANNEL_TYPE, zhiyingApiBase } from '../../shared/zhiyingVideo.js';
 import { isApipathChannel, apipathBase } from './apipathAdapter.js';
@@ -240,6 +241,9 @@ export class ChannelService {
 
       return {
         ...channel,
+        ...(channel.type === ZHIYING_CHANNEL_TYPE ? {
+          zhiyingPublicNames: Object.fromEntries(Object.keys(parseJsonObject(channel.modelMapping)).map(id => [id, publicApiModelId(id)])),
+        } : {}),
         ...(channel.type === 'apipath' ? {
           apipathImageKey: maskApiKey(apipathKeys(channel.id).find(k => k.kind === 'image' && k.status === 1)?.apiKey || ''),
           apipathVideoKey: maskApiKey(apipathKeys(channel.id).find(k => k.kind === 'video' && k.status === 1)?.apiKey || ''),

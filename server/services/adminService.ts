@@ -700,6 +700,8 @@ export class AdminService {
 
     const updates: Record<string, any> = {};
     const nextModelId = data.modelId !== undefined ? String(data.modelId).trim() : model.modelId;
+    if (model.provider === 'zhiying' && data.displayName !== undefined && data.displayName !== model.displayName)
+      throw { status: 409, message: '请在智赢「模型与参数」中修改本站名称，前端和本站 API 会同步更新' };
     if (!nextModelId) throw { status: 400, message: '模型 ID 不能为空' };
     if (nextModelId !== model.modelId) {
       if (getModelSpecifications().some(s => s.modelId === model.modelId || s.aliases.includes(model.modelId) || s.routes.some(r => r.executionModel === model.modelId))) throw { status: 409, message: '该模型已关联统一规格，请先解除关联；公开规格 API ID 保存后应保持稳定' };

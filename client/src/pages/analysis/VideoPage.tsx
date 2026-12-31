@@ -76,6 +76,7 @@ interface VideoTask {
     seconds: number;
     aspect_ratio: string;
     model: string;
+    publicModelName?: string;
     reference_images?: string[];
     reference_video?: string | null;
     reference_videos?: string[];
@@ -1648,6 +1649,7 @@ export default function VideoPage() {
         seconds: duration,
         aspect_ratio: aspectRatio,
         model: selectedModel,
+        ...(currentModel?.strictReferences && { publicModelName: currentModel.name }),
         reference_images: referenceImages,
         reference_videos: referenceVideos,
         audio_urls: referenceAudios,
@@ -2688,7 +2690,10 @@ export default function VideoPage() {
               <div className="rounded-xl border border-[#dec5a7] bg-[#fbf2e7] p-4">
                 <div className="flex items-center justify-between gap-3 text-xs">
                   <span className="font-medium text-[#725442]">失败模型</span>
-                  <code className="max-w-[70%] truncate rounded-md bg-[#ead8c4] px-2 py-1 text-[11px] text-[#7c3f29]">{zhiyingVideoDisplayName(feedbackTask.metadata.model) ?? feedbackTask.metadata.model}</code>
+                  <code className="max-w-[70%] truncate rounded-md bg-[#ead8c4] px-2 py-1 text-[11px] text-[#7c3f29]">
+                    {typeof feedbackTask.metadata.publicModelName === 'string' && feedbackTask.metadata.publicModelName.trim()
+                      || zhiyingVideoDisplayName(feedbackTask.metadata.model) || feedbackTask.metadata.model}
+                  </code>
                 </div>
                 <p className="mt-3 max-h-24 overflow-y-auto whitespace-pre-wrap text-xs leading-relaxed text-[#a04432]">{generationProblemSummary(feedbackTask.error)}</p>
               </div>

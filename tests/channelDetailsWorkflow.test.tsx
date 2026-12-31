@@ -227,6 +227,21 @@ describe('channel details and model sync workflow', () => {
     expect(screen.queryByPlaceholderText(/grok-imagine-video/)).toBeNull();
   });
 
+  it('shows renamed Zhiying public IDs while retaining the saved upstream and channel status', async () => {
+    const builtin = 'sd-2.5-fullblood', custom = 'Lx-Seedance2.6';
+    vi.mocked(adminApi.getChannels).mockResolvedValue([{ ...base, name: 'Vx-智赢', type: 'zhiying',
+      supportedModels: [custom], modelMapping: { [builtin]: 'sd-line', [custom]: 'seedance-2.6-1080p-rush' },
+      zhiyingPublicNames: { [builtin]: 'Lx-New-1', [custom]: 'Lx-New-2' } }]);
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: '查看Vx-智赢详情' }));
+    fireEvent.click(await screen.findByRole('button', { name: '编辑配置' }));
+    const mappings = within(screen.getByRole('region', { name: '智赢模型映射' }));
+    expect(mappings.getByRole('row', { name: 'Lx-New-1 sd-line 暂不可用' })).toBeVisible();
+    expect(mappings.getByRole('row', { name: 'Lx-New-2 seedance-2.6-1080p-rush 已关联' })).toBeVisible();
+    expect(screen.getByText(/可同步 Lx-New-1 和 Lx-Seedance2.5-2/)).toBeVisible();
+    expect(mappings.queryByText(custom)).toBeNull();
+  });
+
   it('edits Apipath Sunburst 1K, 2K and 4K prices inside one model', async () => {
     const id = 'gpt-image-2-5-sunburst';
     vi.mocked(adminApi.getChannels).mockResolvedValue([{ ...base, name: 'Vx-魅影', type: 'apipath', supportedModels: [id] }]);

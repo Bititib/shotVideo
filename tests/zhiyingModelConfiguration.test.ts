@@ -1,6 +1,8 @@
 import { zhiyingCatalogProfile } from '../server/services/zhiyingCatalogProfile.js';
 import { validateZhiyingVideoInput } from '../shared/zhiyingVideo.js';
 import { configuredZhiyingProfile } from '../server/services/zhiyingModelRegistry.js';
+import { renameZhiyingModel } from '../server/services/zhiyingModelConfigurationService.js';
+import { resolveApiModelId } from '../server/services/publicModelNameService.js';
 import { decemberRows } from './helpers/zhiyingDecemberModels.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sqlite } from '../server/db/index.js';
@@ -152,6 +154,62 @@ it('previews without generating, saves the public name and real mapping disabled
   expect(sqlite.prepare('SELECT is_active FROM models WHERE model_id=?').get(manualId)).toEqual({ is_active: 1 });
   for (const [url, init] of wire.mock.calls as any[]) { expect(url).toBe('https://zhiyingai.xyz/v1/models'); expect(init.method || 'GET').toBe('GET'); }
 });
+it('keeps public names through a later upstream change and reserves all aliases for the same product', async () => {
+  const original = await installManualZhiying(channelId);
+  const oldBinding = zhiyingBindings(sqlite);
+  const next = 'Lx-Seedance2.6-HD';
+  const before = ChannelService.getChannelRaw(channelId);
+  wire.mockClear();
+  const renamed = renameZhiyingModel(channelId, manualId, next, original.version);
+  expect(renamed).toMatchObject({ publicName: next, modelId: manualId, upstreamModel: manualUpstream });
+  expect(wire).not.toHaveBeenCalled();
+  expect(zhiyingBindings(sqlite)).toEqual(oldBinding);
+  expect(ChannelService.getChannelRaw(channelId)).toEqual(before);
+  expect(ChannelService.getChannels().find(row => row.id === channelId)?.zhiyingPublicNames?.[manualId]).toBe(next);
+  await expect(saveZhiyingModelConfiguration(channelId, manualDraft(), original.version)).rejects.toThrow(/变化/);
+  const upstreamModel = 'replacement-line';
+  catalog = { data: [{ ...manualCatalogRow, id: upstreamModel }, manualCatalogRow] };
+  const switched = await saveZhiyingModelConfiguration(channelId, { ...manualDraft(), upstreamModel }, renamed.version);
+  expect(switched.publicName).toBe(next);
+  expect((await ChannelService.syncModels(channelId)).models).toContain(manualId);
+  const current = listZhiyingModelConfigurations(channelId)[0];
+  expect(current).toMatchObject({ publicName: next, modelId: manualId, upstreamModel });
+  renameZhiyingModel(channelId, manualId, 'Lx-Last', current.version);
+  const other = await saveZhiyingModelConfiguration(channelId, { ...manualDraft(), modelId: 'Lx-Other' }, null);
+  expect(() => renameZhiyingModel(channelId, other.modelId, next, other.version)).toThrow(/别名/);
+  const latest = listZhiyingModelConfigurations(channelId).find(row => row.modelId === manualId)!;
+  const restored = renameZhiyingModel(channelId, manualId, manualId, latest.version);
+  expect(restored.publicName).toBe(manualId);
+  for (const name of [next, 'Lx-Last', manualId]) expect(resolveApiModelId(name)).toBe(manualId);
+});
+
+it('refuses invalid names, conflicting prices and an unrelated channel without changing the original configuration', async () => {
+  const saved = await installManualZhiying(channelId);
+  const other = ChannelService.createChannel({ name: '备用', type: 'zhiying', baseUrl: 'https://zhiyingai.org', apiKey: 'other' });
+  sqlite.prepare("INSERT INTO model_pricing(model_pattern,billing_type,input_price) VALUES('Lx-HasPrice','per_call',9)").run();
+  wire.mockClear();
+  for (const name of ['Lx-', 'Lx-中文', 'Other', 'Lx-A/B', 'Lx-HasPrice', 'Lx-Seedance2.5-1'])
+    expect(() => renameZhiyingModel(channelId, manualId, name, saved.version)).toThrow();
+  expect(() => renameZhiyingModel(other, manualId, 'Lx-Other', saved.version)).toThrow();
+  expect(listZhiyingModelConfigurations(channelId)).toEqual([saved]);
+  expect(wire).not.toHaveBeenCalled();
+});
+
+it('allows a shared built-in name to change while leaving all routes read-only and intact', async () => {
+  const other = ChannelService.createChannel({ name: '备用', type: 'zhiying', baseUrl: 'https://zhiyingai.org', apiKey: 'other' });
+  const id = 'sd-2.5-fullblood';
+  catalog = { data: [{ id, media_type: 'video', status: 'available' }] };
+  for (const channel of [channelId, other]) await ChannelService.syncModels(channel);
+  const [original] = listZhiyingModelConfigurations(channelId);
+  expect(original).toMatchObject({ canRename: true, editable: false });
+  const spec = getModelSpecification(id);
+  expect(spec?.routes).toHaveLength(2);
+  renameZhiyingModel(channelId, id, 'Lx-Shared', original.version);
+  expect(listZhiyingModelConfigurations(other)[0]).toMatchObject({ publicName: 'Lx-Shared', editable: false });
+  expect(getModelSpecification(id)).toEqual(spec);
+  expect(resolveApiModelId('Lx-Seedance2.5-1')).toBe(id);
+});
+
 it('withdraws unavailable models without deleting their approved mapping, then restores new routing on recovery', async () => {
   await installManualZhiying(channelId);
   catalog = { data: [], unavailable: [{ id: manualUpstream }] };

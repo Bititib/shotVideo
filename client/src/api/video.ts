@@ -74,6 +74,12 @@ const PERSISTED_MODEL_CACHE_KEY = 'video-models-cache-v1';
 let videoModelCache: { token: string; expiresAt: number; data: VideoModel[] } | null = null;
 let videoModelRequest: { token: string; promise: Promise<VideoModel[]> } | null = null;
 
+export function invalidateVideoModelCache() {
+  videoModelCache = null;
+  videoModelRequest = null;
+  try { localStorage.removeItem(PERSISTED_MODEL_CACHE_KEY); } catch { /* storage unavailable */ }
+}
+
 /** Return the last successful public model list immediately while prices refresh in the background. */
 export function getCachedVideoModels(): VideoModel[] {
   if (typeof localStorage === 'undefined') return [];
@@ -107,6 +113,8 @@ export async function fetchVideoModels(force = false): Promise<VideoModel[]> {
 
   const promise = requestModelList<VideoModel>('/api/video/models', token, isGenerationModel)
     .then((data) => {
+      // A response begun before an admin rename must not repopulate either cache.
+      if (videoModelRequest?.promise !== promise) return data;
       videoModelCache = { token: cacheKey, expiresAt: Date.now() + MODEL_CACHE_TTL_MS, data };
       if ((localStorage.getItem('token') || '') === cacheKey) persistVideoModels(data, cacheKey);
       return data;

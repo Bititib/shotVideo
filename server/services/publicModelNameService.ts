@@ -1,5 +1,7 @@
 import { FUNAI_MODEL_PREFIX } from '../../shared/funAi.js';
 import { zhiyingVideoDisplayName, ZHIYING_CHANNEL_TYPE } from '../../shared/zhiyingVideo.js';
+import { ZHIYING_PUBLIC_NAME } from '../../shared/zhiyingModelConfiguration.js';
+import { publicApiModelId } from './publicApiModelId.js';
 import { isRetiredVideoModel } from '../../shared/retiredVideoModels.js';
 import { canonicalZonghengModelId } from '../../shared/zonghengVideo.js';
 import { normalizeMjModelId } from '../../shared/mj.js';
@@ -29,6 +31,25 @@ export function forgetPublicModelNames(id: number) {
   if (!Object.values(saved).includes(id)) return;
   const value = JSON.stringify(Object.fromEntries(Object.entries(saved).filter(([, owner]) => owner !== id)));
   db.update(settings).set({value}).where(eq(settings.key, ALIAS_KEY)).run();
+}
+
+/** A restricted token may have been issued under any previous public ID. */
+export function zhiyingTokenAllows(allowed: string[], model: Model): boolean {
+  if (model.provider !== ZHIYING_CHANNEL_TYPE) return false;
+  const initialName = fixedPublicName(model);
+  if (allowed.includes(model.modelId) || allowed.includes(publicApiModelId(model.modelId, model))
+    || initialName && allowed.includes(initialName)) return true;
+  const saved = aliases();
+  return allowed.some(name => ZHIYING_PUBLIC_NAME.test(name) && saved[name] === model.id);
+}
+
+/** Only normalize confirmed Zhiying public IDs for pre-routing operations such as request deduplication. */
+export function resolveZhiyingAlias(value: string): string {
+  if (typeof value !== 'string' || !ZHIYING_PUBLIC_NAME.test(value)) return value;
+  const modelId = resolvePublicModelId(value);
+  if (modelId === value) return value;
+  const model = db.select({ provider: models.provider }).from(models).where(eq(models.modelId, modelId)).get();
+  return model?.provider === ZHIYING_CHANNEL_TYPE ? modelId : value;
 }
 
 export class PublicModelNameError extends Error {
@@ -72,7 +93,8 @@ export function publicModelName(model: Pick<Model, 'modelId' | 'displayName'>): 
 
 export function validatePublicModelName(modelId: string, name: string, excludeId?: number) {
   if (typeof name !== 'string' || !name.trim()) throw new PublicModelNameError('模型名称必须是非空文本');
-  if (name !== modelId && modelId.startsWith('Lx-') && zhiyingBindings(sqlite).some(row => row.modelId === modelId))
+  if (name !== modelId && modelId.startsWith('Lx-') && zhiyingBindings(sqlite).some(row => row.modelId === modelId)
+    && name !== publicApiModelId(modelId))
     throw new PublicModelNameError('智赢后台添加的模型名称必须与本站 API 模型 ID 一致');
   const rows = db.select().from(models).all();
   const saved = aliases();

@@ -1,4 +1,5 @@
 import { api as client } from './client';
+import { invalidateVideoModelCache } from './video';
 import type { MinikeyModelConfiguration, MinikeyModelDraft, MinikeyCatalogOption } from '../../../shared/minikeyModelConfiguration';
 import { api as contentApiClient } from './client';
 import {
@@ -171,6 +172,11 @@ export const adminApi = {
   },
 
   getZhiyingModelConfigurations(id: number) { return api.get<ZhiyingModelConfiguration[]>(`/admin/channels/${id}/zhiying-models`); },
+  async renameZhiyingModel(id: number, body: { modelId: string; version: string; publicName: string }) {
+    const saved = await api.put<ZhiyingModelConfiguration>(`/admin/channels/${id}/zhiying-models/name`, body);
+    invalidateVideoModelCache();
+    return saved;
+  },
   getMinikeyModelConfigurations(id: number) { return api.get<MinikeyModelConfiguration[]>(`/admin/channels/${id}/minikey-models`); },
   getMinikeyModelCatalog(id: number) { return api.get<MinikeyCatalogOption[]>(`/admin/channels/${id}/minikey-models/catalog`); },
   previewMinikeyModel(id: number, draft: MinikeyModelDraft) { return client.post<object>(`/admin/channels/${id}/minikey-models/preview`, {draft}); },

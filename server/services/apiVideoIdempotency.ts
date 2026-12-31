@@ -6,6 +6,7 @@ import { noteSiYueTianReplay } from './siYueTianSubmissionAudit.js';
 import { createApiVideoRequestStore, type ApiVideoRequestRecord } from './apiVideoRequestStore.js';
 import { publicGenerationError } from '../../shared/generationMessages.js';
 import { zhiyingVideoDisplayName, zhiyingVideoInternalId } from '../../shared/zhiyingVideo.js';
+import { resolveZhiyingAlias } from './publicModelNameService.js';
 
 const context = Symbol('apiVideoRequest');
 type VideoRequest = Request & { [context]?: string };
@@ -30,8 +31,9 @@ async function apiVideoFingerprints(req: Request) {
   }
   const body = req.body || {};
   const hashBody = (value: unknown) => createHash('sha256').update(canonical({ body: value, files })).digest('hex');
-  const internal = zhiyingVideoInternalId(body.model);
-  if (!internal) return { fingerprint: hashBody(body) };
+  const resolved = resolveZhiyingAlias(body.model);
+  const internal = zhiyingVideoInternalId(resolved);
+  if (!internal) return { fingerprint: hashBody(resolved === body.model ? body : { ...body, model: resolved }) };
   return {
     fingerprint: hashBody({ ...body, model: internal }),
     // Existing requests may already have used the model's display name.

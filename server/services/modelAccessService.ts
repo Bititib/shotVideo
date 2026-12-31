@@ -1,6 +1,6 @@
 import { SUNO_CHANNEL_TYPE } from '../../shared/sunoMusic.js';
-import { publicApiModelId } from '../../shared/publicApiModelId.js';
-import { resolvePublicModelId } from './publicModelNameService.js';
+import { publicApiModelId } from './publicApiModelId.js';
+import { resolvePublicModelId, zhiyingTokenAllows } from './publicModelNameService.js';
 import { ChannelService } from './channelService.js';
 import { filterUserModels } from './userModelAccessService.js';
 import { getEnabledPublicModels } from './modelCatalogService.js';
@@ -30,7 +30,7 @@ export function getAccessibleModels(token: { allowedModels: string[]; userId?: n
   const reviewed = reviewedPublicModelIds();
   return registeredModels.filter(model => isReviewedPublicModel(model, reviewed))
     .filter(model => {
-      const publicId = publicApiModelId(model.modelId);
+      const publicId = publicApiModelId(model.modelId, model);
       if (includeLegacy || publicId === model.modelId) return true;
       try { return resolvePublicModelId(publicId) === model.modelId; } catch { return false; }
     })
@@ -40,7 +40,7 @@ export function getAccessibleModels(token: { allowedModels: string[]; userId?: n
       return spec ? inspectModelRoutes(spec, undefined, activeChannels).some(route => !route.reasons.length) : routable.has(model.modelId);
     })
     .filter(model => (token.allowedModels.length === 0 || token.allowedModels.includes(model.modelId)
-      || model.provider === ZHIYING_CHANNEL_TYPE && token.allowedModels.includes(publicApiModelId(model.modelId))
+      || model.provider === ZHIYING_CHANNEL_TYPE && zhiyingTokenAllows(token.allowedModels, model)
       || specMap.get(model.modelId)?.aliases.some(alias => token.allowedModels.includes(alias) && !checkAlias(specMap.get(model.modelId)!, alias))));
 }
 
@@ -48,6 +48,6 @@ export function getAccessibleModelIds(token: { allowedModels: string[]; userId?:
   return getAccessibleModels(token, true).map(model => model.modelId);
 }
 
-export function callableModelId(model: { modelId: string }): string {
-  return publicApiModelId(model.modelId);
+export function callableModelId(model: { modelId: string; provider?: string; displayName?: string }): string {
+  return publicApiModelId(model.modelId, model);
 }

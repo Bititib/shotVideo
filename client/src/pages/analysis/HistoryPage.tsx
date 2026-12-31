@@ -80,6 +80,13 @@ function parseMetadata(value: string | null | undefined): Record<string, any> {
   try { return JSON.parse(value || '{}'); } catch { return {}; }
 }
 
+function historyModelLabel(item: ContentItem, metadata: Record<string, any>) {
+  // Keep the name used at submission even if the public model is renamed again.
+  const name = metadata.publicModelName;
+  if (item.type === 'video' && typeof name === 'string' && name.trim()) return name;
+  return zhiyingVideoDisplayName(item.modelId) || item.modelId || '未记录';
+}
+
 function getTypeConfig(type: string) {
   switch (type) {
     case 'video': return { label: '视频', icon: Film, tone: 'is-video' };
@@ -468,7 +475,7 @@ export default function HistoryPage({works=false}:{works?:boolean} = {}) {
           const itemMeta = parseMetadata(item.metadata);
           const billing = getBillingRecord(item, itemMeta);
           const displayStatus = itemMeta.cancelledBeforeSubmission ? 'cancelled' : works && itemMeta.requiresReview ? 'review' : item.status;
-          const modelLabel = zhiyingVideoDisplayName(item.modelId) || item.modelId || '未记录';
+          const modelLabel = historyModelLabel(item, itemMeta);
           const original = readEditorPrompt(itemMeta.editorPrompt)?.prompt;
           const rowTitle = original?.slice(0,200) || item.title || item.inputText || `未命名记录 #${item.id}`;
           return (
@@ -561,7 +568,7 @@ export default function HistoryPage({works=false}:{works?:boolean} = {}) {
                   <h3>任务信息</h3>
                   <dl>
                     <div><dt>内容类型</dt><dd>{config.label}</dd></div>
-                    <div><dt>使用模型</dt><dd>{zhiyingVideoDisplayName(selected.modelId) || selected.modelId || '未记录'}</dd></div>
+                    <div><dt>使用模型</dt><dd>{historyModelLabel(selected, metadata)}</dd></div>
                     <div><dt>实扣费用</dt><dd>¥{Number(selected.cost || 0).toFixed(3)}</dd></div>
                     <div><dt>计费 / 退款记录</dt><dd className={billing.kind === 'refunded' ? 'is-refunded' : undefined}>{billing.detailLabel}</dd></div>
                     {billing.kind === 'refunded' && billing.refundedAt && (

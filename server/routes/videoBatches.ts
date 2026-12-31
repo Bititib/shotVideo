@@ -2,6 +2,7 @@ import { videoForArchive } from '../services/r2VideoDelivery.js';
 import { verifiedEditorPrompt } from '../../shared/editorPrompt.js';
 import { isConfiguredZhiyingModel as isZhiyingVideoModel } from '../services/zhiyingModelRegistry.js';
 import { getModelSpecification } from '../services/modelRoutingService.js';
+import { resolveZhiyingAlias } from '../services/publicModelNameService.js';
 import { RETIRED_VIDEO_MODEL_MESSAGE } from '../../shared/retiredVideoModels.js';
 import { isBlockedRetiredVideoModel } from '../services/snumomReconnectedModels.js';
 import type { PricingSnapshot } from '../services/pricingService.js';
@@ -54,6 +55,7 @@ const handle = (fn: (req: TierRequest, res: Response) => any) => (req: TierReque
 
 export function validateBatchInput(body: any): VideoBatchInput {
   if (!body || typeof body.model !== 'string' || !body.model) throw new Error('请选择视频模型');
+  body = { ...body, model: resolveZhiyingAlias(body.model) };
   // Preserve typed extras through quote, durable batch settings and worker dispatch.
   // The normal /video/validate preflight checks the current model schema before reservation.
   const zhiying = isZhiyingVideoModel(body.model);

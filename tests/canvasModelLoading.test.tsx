@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import GeneratorPanel from '../client/src/canvas/GeneratorPanel';
 import { useAuthStore } from '../client/src/stores/authStore';
-import { fetchVideoModels } from '../client/src/api/video';
+import { fetchVideoModels, getCachedVideoModels } from '../client/src/api/video';
+import { adminApi } from '../client/src/api/admin';
 import { MODEL_LIST_TIMEOUT_MS } from '../client/src/api/modelListRequest';
 vi.mock('../client/src/hooks/useVideoQuote', () => ({ useVideoQuote: () => ({ quote: null, loading: false, error: '', refresh: vi.fn() }) }));
 const video = { id: 'test-video', name: '可用视频', description: '', available: true, rates: { '720p': 1 }, allowedSeconds: [5] };
@@ -25,6 +26,28 @@ async function mount(kind: 'image' | 'video' | 'audio' = 'video') {
 const trigger = () => screen.getByRole('button', { name: '生成模型' });
 async function switchTo(kind: string) { await act(async () => { fireEvent.change(screen.getByLabelText('创作类型'), { target: { value: kind } }); }); }
 describe('canvas catalog recovery through the real model API clients', () => {
+  it('clears the video menu on rename and ignores an older list response that arrives afterwards', async () => {
+    const modelId = 'Lx-Original', publicName = 'Lx-Renamed';
+    const old = { ...video, id: modelId, name: modelId };
+    let release!: (response: Response) => void;
+    const requested = vi.fn()
+      .mockResolvedValueOnce(Response.json([old]))
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { release = resolve; }))
+      .mockResolvedValueOnce(Response.json({ modelId, publicName }))
+      .mockResolvedValueOnce(Response.json([{ ...old, name: publicName }]));
+    vi.stubGlobal('fetch', requested);
+    await fetchVideoModels();
+    expect(getCachedVideoModels()[0].name).toBe(modelId);
+    const inFlight = fetchVideoModels(true);
+    await adminApi.renameZhiyingModel(1, { modelId, version: 'test', publicName });
+    expect(getCachedVideoModels()).toEqual([]);
+    expect((await fetchVideoModels())[0].name).toBe(publicName);
+    release(Response.json([old]));
+    await inFlight;
+    expect(getCachedVideoModels()[0].name).toBe(publicName);
+    expect((await fetchVideoModels())[0].name).toBe(publicName);
+    expect(requested).toHaveBeenCalledTimes(4);
+  });
   it('measures the first model menu without moving the composer through normal document flow', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => Response.json([video])));
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {

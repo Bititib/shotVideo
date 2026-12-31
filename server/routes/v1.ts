@@ -11,7 +11,8 @@ import { sendVideoFile } from '../services/videoRangeDelivery.js';
 import { isImage2proChannel, image2proBase } from '../services/image2proAdapter.js';
 import { createMusicTask, getMusicTask, getMusicTaskByRequest, listMusicTasks, musicFile, processMusicTask, type MusicOwner } from '../services/musicGenerationService.js';
 import { prepareMediaSubmission } from '../../shared/mediaReferences.js';
-import { publicApiModelId } from '../../shared/publicApiModelId.js';
+import { publicApiModelId } from '../services/publicApiModelId.js';
+import type { PublicModelPricing } from '../services/pricingService.js';
 import { ZHIYING_CHANNEL_TYPE } from '../../shared/zhiyingVideo.js';
 import { preparePrivateReferences } from '../middleware/privateReferences.js';
 import { publicApiModelMetadata } from '../services/publicModelMetadataService.js';
@@ -692,6 +693,12 @@ router.get('/models', (req: Request, res: Response) => {
   });
 });
 
+function publicPrice(row: PublicModelPricing) {
+  const model = publicApiModelId(row.model);
+  return { ...row, model, display_name: model, canonical_id: model,
+    matched_pattern: row.matched_pattern === row.model && model.startsWith('Lx-') ? model : row.matched_pattern };
+}
+
 /** GET /v1/pricing — 返回当前 Token 可用模型的公开价格。 */
 router.get('/pricing', (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'private, no-store');
@@ -705,7 +712,7 @@ router.get('/pricing', (req: Request, res: Response) => {
   res.json({
     object: 'list',
     currency: 'CNY',
-    data: PricingService.getPublicPricingForModels(modelList, token.userId ?? null).map(row => ({ ...row, model: publicApiModelId(row.model), display_name: publicApiModelId(row.model), canonical_id: publicApiModelId(row.model) })),
+    data: PricingService.getPublicPricingForModels(modelList, token.userId ?? null).map(publicPrice),
   });
 });
 
@@ -733,7 +740,7 @@ router.get('/pricing/:model', (req: Request, res: Response) => {
     });
   }
 
-  res.json({ ...pricing, model: publicApiModelId(pricing.model), display_name: publicApiModelId(pricing.model), canonical_id: publicApiModelId(pricing.model) });
+  res.json(publicPrice(pricing));
 });
 
 /** GET /v1/billing/balance — 余额查询 */
