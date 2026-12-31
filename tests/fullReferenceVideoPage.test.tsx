@@ -58,6 +58,29 @@ it('restores and sends all 30 images, 10 videos and 10 audios with the independe
   expect(mocks.generate.mock.calls[0][0].reference_videos).toEqual(videos);expect(mocks.generate.mock.calls[0][0].audio_urls).toEqual(audios);
 });
 
+it('renders new ratios and requires a valid duration after selecting a different resolution', async () => {
+  const { limits } = zhiyingVideoSpec(ZHIYING_VIDEO_MODELS[0]);
+  const id = 'Lx-Seedance-new';
+  mocks.list.mockResolvedValue([{ id, name: id, available: true, strictReferences: true, promptMax: 2000,
+    routingLimits: { ...limits, ratios: ['16:9', '32:9'], resolutions: ['720p','2K'], defaultSeconds: 5 },
+    validationRules: { durationsByResolution: { '720p': [5, 8], '2K': [10] } }, allowedSeconds: [5,8,10],
+    rates: { '720p': 1, '2K': 2 }, billingType: 'per_call' }]);
+  render(<MemoryRouter><VideoPage/></MemoryRouter>);
+  await screen.findByRole('button', { name: '5 秒' });
+  fireEvent.click(screen.getByRole('button', { name: '16:9' }));
+  fireEvent.click(screen.getByRole('button', { name: '32:9' }));
+  fireEvent.click(screen.getByRole('button', { name: '720p' }));
+  fireEvent.click(screen.getByRole('button', { name: '2K' }));
+  fireEvent.click(screen.getByRole('button', { name: '请选择时长' }));
+  expect(screen.queryByRole('button', { name: '8 秒' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '10 秒' }));
+  fireEvent.change(document.querySelector('textarea')!, { target: { value: '光影' } });
+  fireEvent.click(screen.getByRole('button', { name: '开始生成视频' }));
+  await waitFor(() => expect(mocks.generate.mock.calls[0]?.[0]).toMatchObject({
+    model: id, resolution: '2K', aspect_ratio: '32:9', video_length: 10,
+  }));
+});
+
 it('uses each Zhiying model default on selection and exposes only its supported references', async () => {
   mocks.list.mockResolvedValue(ZHIYING_VIDEO_MODELS.map(id => {
     const { displayName, limits } = zhiyingVideoSpec(id);

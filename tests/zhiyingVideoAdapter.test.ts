@@ -1,4 +1,4 @@
-import { decemberRows, full26Row } from './helpers/zhiyingDecemberModels.js';
+import { decemberRows, full26Row, primeRow } from './helpers/zhiyingDecemberModels.js';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import sharp from 'sharp';
 import { randomBytes } from 'node:crypto';
@@ -30,6 +30,39 @@ const inline = (mime: string, buf: Buffer) => 'data:' + mime + ';base64,' + buf.
 
 beforeEach(() => { vi.resetAllMocks(); vi.stubGlobal('fetch', request); });
 afterEach(() => vi.unstubAllGlobals());
+
+it('validates Prime adaptive and uploaded bytes using the saved catalog, before creation', async () => {
+  const profile = zhiyingCatalogProfile(primeRow);
+  expect(profile.fileMaxBytes).toEqual({ image: 29999999, video: 33554432, audio: 15000000 });
+  expect(profile.imagesTotalBytes).toBe(52428800);
+  const data = { model: primeRow.id, prompt: 'a calm ocean' };
+  await expect(prepareZhiyingVideo(channel, { ...data, input: { ratio: 'adaptive' } }, { profile })).rejects.toThrow(/参考视频/);
+  expect(request).not.toHaveBeenCalled();
+  request.mockImplementation(async () => json({ id: 'file_abcdefghijklmnop' }, 201));
+  vi.mocked(probeVideoBufferDuration).mockResolvedValue(2);
+  expect(await prepareZhiyingVideo(channel, { ...data, input: { ratio: 'adaptive', videos: [inline('video/mp4', video)] } },
+    { profile })).toMatchObject({ aspect_ratio: 'adaptive', duration: 45, reference_videos: ['file_abcdefghijklmnop'] });
+  const small = zhiyingCatalogProfile({ ...primeRow, reference_limits_bytes: { ...primeRow.reference_limits_bytes, images_total: img.length } });
+  await expect(prepareZhiyingVideo(channel, { ...data, input: { images: Array(2).fill(inline('image/png', img)) } },
+    { profile: small })).rejects.toThrow(/图片合计大小/);
+  expect(request.mock.calls.every(([url]) => String(url).endsWith('/v1/files'))).toBe(true);
+});
+
+it('honors structured media limits for new IDs and never infers extra wire fields from video support', async () => {
+  const row = { ...primeRow, id: 'muse', create_endpoint: '/v1/generations', status_endpoint: '/v1/generations/{task_id}',
+    content_endpoint: undefined, reference_video_duration_min: 3, reference_video_duration_max: 5,
+    reference_video_duration_total_max: 7, reference_audio_total_max_seconds: 19 };
+  const profile = zhiyingCatalogProfile(row);
+  expect(profile.audioDurationTotalMax).toBe(19);
+  const prepare = (count: number) => prepareZhiyingVideo(channel, { model: row.id, prompt: 'sea',
+    input: { videos: Array(count).fill(inline('video/mp4', video)) } }, { profile });
+  request.mockImplementation(async () => json({ id: 'file_abcdefghijklmnop' }, 201));
+  vi.mocked(probeVideoBufferDuration).mockResolvedValueOnce(2).mockResolvedValueOnce(6).mockResolvedValue(4);
+  await expect(prepare(1)).rejects.toThrow(/少于 3 秒/);
+  await expect(prepare(1)).rejects.toThrow(/超过 5 秒/);
+  await expect(prepare(2)).rejects.toThrow(/超过 7 秒/);
+  expect(await prepare(1)).not.toHaveProperty('reference_video_duration_total');
+});
 
 it('fits website images to the live catalog before /files and keeps the same ordered file IDs', async () => {
   const profile = zhiyingCatalogProfile(full26Row);

@@ -1,4 +1,6 @@
 import { zhiyingCatalogProfile } from '../server/services/zhiyingCatalogProfile.js';
+import { validateZhiyingVideoInput } from '../shared/zhiyingVideo.js';
+import { configuredZhiyingProfile } from '../server/services/zhiyingModelRegistry.js';
 import { decemberRows } from './helpers/zhiyingDecemberModels.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sqlite } from '../server/db/index.js';
@@ -52,7 +54,7 @@ it('does not accept undocumented resolution/ratio tokens or conflicting endpoint
     }
   }
   catalog = { data: [{ ...novemberZhiyingRows[1], id: 'unknown-video' }] };
-  expect((await listZhiyingCatalogOptions(channelId)).options[0].reason).toContain('尚未适配');
+  expect((await listZhiyingCatalogOptions(channelId)).options[0].profile?.limits.ratios).toContain('adaptive');
 });
 
 it.each(documentedZhiyingRows)('registers documented $id without an endpoint field, preserving its own limits and upstream mapping', async row => {
@@ -82,12 +84,15 @@ it('does not use known-model exceptions to override a different explicit endpoin
   expect((await listZhiyingCatalogOptions(channelId)).options[0].profile).toBeUndefined();
 });
 
-it('accepts zero byte limits only for unsupported media and rejects unsupported discount capabilities', async () => {
+it('accepts zero byte limits only for unsupported media and rejects unuploadable file protocols', async () => {
   const row = documentedZhiyingRows.find(row => row.id === 'seedance-2.5-discount')!;
   for (const change of [
     { reference_file_max_bytes: { image: 0, video: 0, audio: 0 } },
     { reference_limits: { images: 9, videos: 1, audios: 0 } },
     { reference_file_max_bytes: { image: 31457280, video: -1, audio: 0 } },
+    { reference_input_types: ['https_url'] },
+    { reference_image_input_types: ['https_url'] },
+    { reference_limits_bytes: { file_id: 0 } },
   ]) {
     catalog = { data: [{ ...row, ...change }] };
     expect((await listZhiyingCatalogOptions(channelId)).options[0].profile).toBeUndefined();
@@ -173,11 +178,53 @@ it.each([
   await expect(installManualZhiying(channelId)).rejects.toThrow();
   expect(getModelSpecification(manualId)).toBeUndefined(); expect(zhiyingBindings(sqlite)).toEqual([]);
 });
-it('reports unknown contracts and mismatched resolution-duration combinations as unavailable for configuration', async () => {
+it('rejects unknown transports and persists per-resolution durations without inventing combinations', async () => {
   catalog = { data: [{ ...manualCatalogRow, id: 'future-video', create_endpoint: '/v2/jobs' },
-    { ...manualCatalogRow, id: 'unequal-durations', resolutions: { '720p': { durations: [5] }, '1080p': { durations: [10] } } }] };
+    { ...manualCatalogRow, id: 'unequal-durations', resolutions: { '720p': { durations: [5, 11] }, '2K': { durations: [10] } } }] };
   const result = await listZhiyingCatalogOptions(channelId);
-  expect(result.options).toHaveLength(2); expect(result.options.every(row => row.reason && !row.profile)).toBe(true);
+  expect(result.options).toHaveLength(2);
+  expect(result.options[0].profile).toBeUndefined();
+  const limits = result.options[1].profile!.limits;
+  expect(limits.duration.values).toEqual([5, 10, 11]);
+  const draft = { ...manualDraft(), upstreamModel: 'unequal-durations', limits };
+  await expect(saveZhiyingModelConfiguration(channelId, { ...draft, limits: { ...limits, defaultSeconds: 10 } }, null))
+    .rejects.toThrow(/匹配第一项/);
+  await saveZhiyingModelConfiguration(channelId, draft, null);
+  const profile = configuredZhiyingProfile(manualId)!;
+  expect(validateZhiyingVideoInput(manualId, 'test', { ...input, resolution: '2k', seconds: 10 }, profile)).toEqual([]);
+  expect(validateZhiyingVideoInput(manualId, 'test', { ...input, seconds: 10 }, profile)).toEqual(['720p 不支持 10 秒视频']);
+  expect((await ChannelService.syncModels(channelId)).models).toContain(manualId);
+  catalog.data[1].resolutions = { '720p': { durations: [5] }, '2K': { durations: [10, 11] } };
+  expect((await ChannelService.syncModels(channelId)).models).not.toContain(manualId);
+});
+
+it('uses updated catalog limits even for an old model family and only changes the snapshot after a valid save', async () => {
+  const row = documentedZhiyingRows.find(row => row.id === 'seedance-2.0-fast-discount')!;
+  catalog = { data: [{ ...row, prompt_max: 45000, aspect_ratios: ['auto', 'adaptive', '16:9', '32:9'],
+    reference_limits: { images: 15, videos: 2, audios: 1, total: 16 }, reference_file_max_bytes: 33554432,
+    resolutions: { '720p': { durations: [5, 15, 24] }, '2k': { durations: [5, 15, 24] } }, default_duration: 15 }] };
+  const option = (await listZhiyingCatalogOptions(channelId)).options[0];
+  const draft = { ...manualDraft(), upstreamModel: row.id, limits: option.profile!.limits };
+  const saved = await saveZhiyingModelConfiguration(channelId, draft, null);
+  expect(configuredZhiyingProfile(manualId)).toMatchObject({ promptMax: 45000, limits: { maxImages: 15, maxReferences: 16 } });
+  catalog.data[0].prompt_max = 1500;
+  wire.mockClear();
+  expect(listZhiyingModelConfigurations(channelId)[0].promptMax).toBe(45000);
+  expect(wire).not.toHaveBeenCalled();
+  await expect(saveZhiyingModelConfiguration(channelId, { ...draft, promptMax: 45000 }, saved.version)).rejects.toThrow(/提示词/);
+  expect(configuredZhiyingProfile(manualId)?.promptMax).toBe(45000);
+  await saveZhiyingModelConfiguration(channelId, draft, saved.version);
+  expect(configuredZhiyingProfile(manualId)?.promptMax).toBe(1500);
+  expect(wire.mock.calls.every(([, init]) => init.cache === 'no-store')).toBe(true);
+});
+
+it('validates the reported mixed prompt budget independently from a narrower local cap', async () => {
+  catalog = { data: [{ ...manualCatalogRow, prompt_max: 20, prompt_max_non_ascii: 10 }] };
+  await saveZhiyingModelConfiguration(channelId, { ...manualDraft(), promptMax: 15 }, null);
+  const saved = configuredZhiyingProfile(manualId)!;
+  expect(validateZhiyingVideoInput(manualId, 'a'.repeat(10) + '文'.repeat(5), input, saved)).toEqual([]);
+  expect(validateZhiyingVideoInput(manualId, 'a'.repeat(9) + '文'.repeat(6), input, saved).join()).toContain('混排');
+  expect(validateZhiyingVideoInput(manualId, 'a'.repeat(16), input, saved).join()).toContain('15');
 });
 it('rejects exceeding provider limits, naming conflicts and stale saves atomically', async () => {
   const draft = manualDraft();

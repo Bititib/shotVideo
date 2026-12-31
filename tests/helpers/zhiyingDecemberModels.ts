@@ -14,6 +14,21 @@ export const full26Row = {
   status_endpoint: '/v1/seedance26-line1-full/generations/{task_id}',
   content_endpoint: '/v1/seedance26-line1-full/generations/{task_id}/content',
 };
+// Structured fields from the provider's /v1/models example. The MP4 URL
+// allowance is larger than the file_id allowance, including on Prime.
+export const primeRow = {
+  id: 'happywan-prime', media_type: 'video', status: 'available', available: true,
+  prompt_min: 1, prompt_max: 25000, default_resolution: '720p', default_duration: 45,
+  resolutions: Object.fromEntries(['480p','720p','1080p'].map(r => [r, { durations: Array.from({ length: 44 }, (_, i) => i + 2) }])),
+  aspect_ratios: ['16:9','9:16','1:1','21:9','4:3','3:4','adaptive'],
+  reference_limits: { images: 50, videos: 10, audios: 10, total: 70 },
+  reference_file_max_bytes: 33554432,
+  reference_limits_bytes: { image: 29999999, video: 50000000, images_total: 52428800, audio: 15000000, file_id: 33554432 },
+  reference_input_types: ['file_id','https_url'],
+  create_endpoint: '/v1/happywan-prime/generations',
+  status_endpoint: '/v1/happywan-prime/generations/{task_id}',
+  content_endpoint: '/v1/happywan-prime/generations/{task_id}/content',
+};
 export const decemberRows = [
   {
     id: "sd-2.5-fullblood-line1",
@@ -109,4 +124,5 @@ export const decemberRows = [
     content_endpoint: "/v1/generations/{task_id}/content",
   },
   full26Row,
+  primeRow,
 ];

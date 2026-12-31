@@ -1,4 +1,4 @@
-import { decemberRows } from './helpers/zhiyingDecemberModels.js';
+import { decemberRows, full26Row } from './helpers/zhiyingDecemberModels.js';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import express from 'express';
 import jwt from 'jsonwebtoken';
@@ -41,11 +41,14 @@ const localFetch = globalThis.fetch;
 const token = 'sk-zhiying-local-test';
 const websiteToken = jwt.sign({ userId: 1, role: 'user' }, env.JWT_SECRET);
 const [line1, line2] = ZHIYING_VIDEO_MODELS;
+const legacy26Row = { ...manualCatalogRow, id: 'seedance-2.6-line1', create_endpoint: '/v1/seedance26-line1/generations',
+  status_endpoint: '/v1/seedance26-line1/generations/{task_id}' };
 const originalPort = env.PORT;
 let server: Server, origin: string;
 const created: Array<{ payload: Record<string, any>; key: string | null }> = [];
 const uploaded: Buffer[] = [];
 let reject: boolean;
+let readCatalog: () => Response;
 
 function call(path: string, body?: object, key?: string) {
   return localFetch(origin + path, {
@@ -99,6 +102,8 @@ beforeEach(async () => {
   uploaded.length = 0;
   vi.mocked(probeVideoBufferDuration).mockReset().mockResolvedValue(1);
   reject = false;
+  readCatalog = () => Response.json({ data: [...ZHIYING_VIDEO_MODELS.map(id => ({id, media_type:'video', status:'available'})),
+    manualCatalogRow, ...documentedZhiyingRows, ...novemberZhiyingRows, ...decemberRows] });
   db.insert(tiers).values({ id: 1, name: 'test', displayName: 'test', dailyQuota: -1, allowedFeatures: '["video"]' }).run();
   db.insert(users).values({ id: 1, username: 'test', email: 'video@example.test', passwordHash: 'unused', balance: 100 }).run();
   db.insert(apiTokens).values({ id: 1, userId: 1, tokenKey: token, name: 'test', balance: 100 }).run();
@@ -106,7 +111,7 @@ beforeEach(async () => {
     const target = new URL(url);
     if (target.origin === origin) return localFetch(url, init);
     if (target.origin !== ZHIYING_BASE_URL) throw new Error('Unexpected test destination: ' + target.origin);
-    if (target.pathname === '/v1/models') return Response.json({ data: [...ZHIYING_VIDEO_MODELS.map(id => ({id, media_type:'video', status:'available'})), manualCatalogRow, ...documentedZhiyingRows, ...novemberZhiyingRows, ...decemberRows] });
+    if (target.pathname === '/v1/models') return readCatalog();
     if (target.pathname === '/v1/files' && init?.method === 'POST') {
       const file = (init.body as FormData).get('file') as Blob;
       uploaded.push(Buffer.from(await file.arrayBuffer()));
@@ -114,7 +119,7 @@ beforeEach(async () => {
     }
     if (target.pathname.endsWith('/generations') && init?.method === 'POST') {
       const payload = JSON.parse(String(init.body));
-      const path = decemberRows.find(row => row.id === payload.model)?.create_endpoint || '/v1/generations';
+      const path = [legacy26Row, ...decemberRows].find(row => row.id === payload.model)?.create_endpoint || '/v1/generations';
       if (target.pathname !== path) throw new Error('Incorrect model path: ' + target.pathname);
       created.push({payload, key: new Headers(init.headers).get('Idempotency-Key')});
       if (reject) return Response.json({ error: { code: 'insufficient_points', message: '测试渠道积分不足', request_id: 'req_balance' } }, {status:402});
@@ -442,37 +447,75 @@ it('uses the original credential for a legacy API download without a route snaps
   expect(tokenBalance()).toBe(98);
 });
 
-it('rechecks a restored legacy route and hides upstream identity on a catalog error', async () => {
-  const old = { ...manualCatalogRow, id: 'seedance-2.6-line1', create_endpoint: '/v1/seedance26-line1/generations',
-    status_endpoint: '/v1/seedance26-line1/generations/{task_id}' };
-  vi.mocked(fetch).mockResolvedValueOnce(Response.json({data:[old]}));
-  await enableManual(old);
-  const input={model:manualId,prompt:'A calm ocean at sunrise.'};
-  vi.mocked(fetch).mockResolvedValueOnce(Response.json({error:{code:'unavailable',message:'seedance-2.6-line1 原线路维护'}},{status:503}));
-  const failed=await call('/v1/videos',input);
-  const reason=await failed.text();
-  expect(reason).toContain('原线路维护');
-  expect(reason).not.toContain(old.id);
-  expect(reason).not.toContain('智赢');
-  vi.mocked(fetch).mockResolvedValueOnce(Response.json({data:[old]}));
-  expect(await (await call('/api/video/validate',input)).json()).toMatchObject({valid:true});
-  expect(tokenBalance()).toBe(100); expect(created).toHaveLength(0);
+it('serves and enforces resolution-specific options locally for quotes, website and API submissions', async () => {
+  const row = { ...manualCatalogRow, id: 'future-matrix', aspect_ratios: ['32:9', 'adaptive'],
+    resolutions: { '720p': { durations: [5, 8] }, '2K': { durations: [10] } } };
+  readCatalog = () => Response.json({ data: [row] });
+  await enableManual(row);
+  const offline = vi.fn(() => new Response('offline', { status: 503 }));
+  readCatalog = offline;
+  const info = (await (await call('/api/video/models')).json() as any[]).find(m => m.id === manualId);
+  expect(info.validationRules.durationsByResolution).toEqual({ '720p': [5, 8], '2K': [10] });
+  expect(JSON.stringify(info)).not.toContain(row.id);
+  const input = { model: manualId, resolution: '2k', video_length: 5, aspect_ratio: '32:9', prompt: 'sea' };
+  for (const endpoint of ['/api/video/quote', '/api/video/validate', '/api/video/generate', '/v1/videos']) {
+    const response = await call(endpoint, input);
+    expect(response.status).toBe(400);
+  }
+  expect(db.select().from(contents).all()).toHaveLength(0);
+  expect(accountBalance()).toBe(100); expect(tokenBalance()).toBe(100);
+  const allowed = { ...input, video_length: 10 };
+  expect((await call('/api/video/quote', allowed)).ok).toBe(true);
+  const response = await call('/v1/videos', allowed);
+  expect(response.ok).toBe(true);
+  await vi.waitFor(() => expect(db.select().from(contents).get()?.status).toBe('completed'));
+  expect(created).toHaveLength(1);
+  expect(created[0].payload).toMatchObject({ resolution: '2K', duration: 10, aspect_ratio: '32:9', model: row.id });
+  expect(offline).not.toHaveBeenCalled();
 });
 
-it.each(['/api/video/validate','/api/video/generate','/v1/videos','/api/video-batches'])('blocks missing 2.6 line before charging or uploading at %s', async endpoint => {
-  const old = { ...manualCatalogRow, id: 'seedance-2.6-line1', create_endpoint: '/v1/seedance26-line1/generations',
-    status_endpoint: '/v1/seedance26-line1/generations/{task_id}' };
-  vi.mocked(fetch).mockResolvedValueOnce(Response.json({data:[old]}));
-  await enableManual(old);
-  const input = { model: manualId, resolution:'720p', aspect_ratio:'16:9', video_length: 5 };
-  const creative = {prompt:'A calm ocean at sunrise.', reference_images:['data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB']};
-  const result = await call(endpoint, endpoint === '/api/video-batches' ? { ...input, name:'old', autoRetry:false, maxRetries:0,
-    creatives:[{...creative,count:1}], requestKey:'missing-line-test', expectedUnitCost:2 } : {...input,...creative});
-  expect(result.ok).toBe(false);
-  expect(await result.text()).toContain('当前目录已无法确认');
+it.each([legacy26Row, full26Row].flatMap(row => ['/api/video/validate', '/api/video/generate', '/v1/videos', '/api/video-batches']
+  .map(endpoint => ({ row, endpoint }))))
+('validates and runs $row.id from the saved profile with the catalog offline at $endpoint', async ({ row, endpoint }) => {
+  const catalog = vi.fn(() => Response.json({ data: [row] }));
+  readCatalog = catalog;
+  await enableManual(row);
+  expect(catalog).toHaveBeenCalledTimes(1);
+  catalog.mockClear().mockImplementation(() => new Response('catalog offline', { status: 503 }));
+
+  const submit = (video_length: number) => {
+    const input = { model: manualId, resolution: '720p', aspect_ratio: '16:9', video_length };
+    const creative = { prompt: 'A calm ocean at sunrise.', reference_images: ['data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB'] };
+    return call(endpoint, endpoint === '/api/video-batches' ? { ...input, name: 'snapshot', autoRetry: false, maxRetries: 0,
+      creatives: [{ ...creative, count: 1 }], requestKey: 'snapshot-batch-test-' + video_length, expectedUnitCost: 2 } : { ...input, ...creative });
+  };
+  const invalid = await submit(31);
+  expect(invalid.status).toBe(400);
   expect(db.select().from(contents).all()).toHaveLength(0);
   expect(uploaded).toHaveLength(0); expect(created).toHaveLength(0);
   expect(accountBalance()).toBe(100); expect(tokenBalance()).toBe(100);
+
+  const result = await submit(5);
+  expect(result.ok).toBe(true);
+  if (endpoint === '/api/video/validate') {
+    expect(await result.json()).toMatchObject({ valid: true, unitCost: 2 });
+    expect(created).toHaveLength(0);
+    expect(uploaded).toHaveLength(0);
+    expect(accountBalance()).toBe(100);
+  } else {
+    if (endpoint === '/api/video-batches') {
+      const batch = await result.json() as any;
+      expireBatchUndoWindow(batch);
+      await vi.waitFor(() => { tickVideoBatches(); expect(batchStore.item(batch.items[0].id).status).toBe('completed'); });
+    } else {
+      await result.text();
+      await vi.waitFor(() => expect(db.select().from(contents).get()?.status).toBe('completed'));
+    }
+    expect(created).toHaveLength(1);
+    expect(created[0].payload).toMatchObject({ model: row.id, duration: 5, resolution: '720p', reference_images: ['file_1'] });
+    expect(endpoint === '/v1/videos' ? tokenBalance() : accountBalance()).toBe(98);
+  }
+  expect(catalog).not.toHaveBeenCalled();
 });
 
 it.each([manualCatalogRow, ...documentedZhiyingRows, ...novemberZhiyingRows, ...decemberRows].flatMap(row => ['/api/video/generate', '/v1/videos'].map(endpoint => ({ row, endpoint }))))

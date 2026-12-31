@@ -2,6 +2,7 @@ import { sqlite } from '../db/index.js';
 import { isZhiyingVideoModel, zhiyingVideoSpec } from '../../shared/zhiyingVideo.js';
 import type { ZhiyingModelProfile } from '../../shared/zhiyingModelConfiguration.js';
 import { zhiyingBindings } from './zhiyingModelBindings.js';
+import { getModelSpecification } from './modelRoutingService.js';
 
 export function isConfiguredZhiyingModel(id: unknown): id is string {
   return isZhiyingVideoModel(id) || typeof id === 'string' && id.startsWith('Lx-') && zhiyingBindings(sqlite).some(row => row.modelId === id);
@@ -14,11 +15,13 @@ export function builtinZhiyingProfile(id: string): ZhiyingModelProfile | undefin
     referenceMode: true, directProcessing: true };
 }
 export function configuredZhiyingProfile(modelId: string, channelId?: number, upstreamModel?: string) {
-  if (isZhiyingVideoModel(modelId)) return upstreamModel === undefined || upstreamModel === modelId ? builtinZhiyingProfile(modelId) : undefined;
-  // Administrator-created IDs are validated as Lx- at registration. Other channels do not consult this registry.
-  if (typeof modelId !== 'string' || !modelId.startsWith('Lx-')) return;
-  const binding = zhiyingBindings(sqlite).find(row => row.modelId === modelId
-    && (channelId === undefined || row.channelId === channelId));
+  const builtin = isZhiyingVideoModel(modelId);
+  if (!builtin && (typeof modelId !== 'string' || !modelId.startsWith('Lx-'))) return;
+  const bindings = zhiyingBindings(sqlite).filter(row => row.modelId === modelId);
+  // A second channel must not change the first route's defaults for a legacy product.
+  if (builtin && channelId === undefined && bindings.length) channelId = getModelSpecification(modelId)?.routes[0]?.channelId;
+  const binding = bindings.find(row => channelId === undefined || row.channelId === channelId);
   if (binding) return upstreamModel === undefined || upstreamModel === binding.upstreamModel ? binding.profile : undefined;
-  return undefined;
+  // Old installations and ID-only catalogs predate saved profiles.
+  if (builtin && (upstreamModel === undefined || upstreamModel === modelId)) return builtinZhiyingProfile(modelId);
 }

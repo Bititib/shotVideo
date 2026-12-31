@@ -174,6 +174,7 @@ router.get('/:id/zhiying-models', (req, res) => {
   catch (error) { channelOperationError(res, error); }
 });
 router.get('/:id/zhiying-models/catalog', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
   try { res.json(await listZhiyingCatalogOptions(Number(req.params.id))); }
   catch (error) { channelOperationError(res, error); }
 });

@@ -27,7 +27,7 @@ import {
   getHmStudioAdditionalVideoModel, HM_STUDIO_ADDITIONAL_VIDEO_MODEL_IDS, HM_STUDIO_MINIMAX_H3_MODEL, isHmStudioDefaultV20Model,
   HM_STUDIO_SEEDANCE_V20_933_MODEL, HM_STUDIO_SEEDANCE_V25_101010_MODEL, HM_STUDIO_SEEDANCE_V25_301010_MODEL,
 } from '../../../../shared/hmStudioVideo';
-import { isZhiyingVideoModel, zhiyingVideoDisplayName } from '../../../../shared/zhiyingVideo';
+import { isZhiyingVideoModel, validateZhiyingVideoInput, zhiyingVideoDisplayName } from '../../../../shared/zhiyingVideo';
 import { useGenerationHandoff } from '../../utils/studioHandoff';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
@@ -1122,7 +1122,8 @@ export default function VideoPage() {
 
   const videoQuote = useVideoQuote(selectedModel, resolution, duration, Boolean(quoteUser && currentModel), referenceVideos);
   const sdMiniRequiredSeconds = snumomSdMiniSecondsForResolution(resolution);
-  const DURATIONS = currentModel?.routingLimits ? (currentModel.allowedSeconds || []).map(value => ({ value, label: value + ' 秒' })) : selectedModel === SNUMOM_SD_MINI_MODEL
+  const resolutionSeconds = currentModel?.validationRules?.durationsByResolution?.[resolution];
+  const DURATIONS = currentModel?.routingLimits ? (resolutionSeconds ?? currentModel.allowedSeconds ?? []).map(value => ({ value, label: value + ' 秒' })) : selectedModel === SNUMOM_SD_MINI_MODEL
     ? ALL_DURATIONS.filter(d => d.value === sdMiniRequiredSeconds)
     : currentModel?.allowedSeconds
     ? ALL_DURATIONS.filter(d => currentModel.allowedSeconds!.includes(d.value))
@@ -1139,7 +1140,10 @@ export default function VideoPage() {
       ? [{ value: '720p', label: '720p' }, { value: '1080p', label: '1080p' }]
       : [{ value: '480p', label: '480p' }, { value: '720p', label: '720p' }];
 
-  const ASPECT_RATIOS = currentModel?.routingLimits ? [...ALL_ASPECT_RATIOS, { value: 'adaptive', label: '自适应', icon: Monitor }, { value: 'auto', label: '自动', icon: Monitor }].filter(r => currentModel.routingLimits!.ratios.includes(r.value)) : getHmStudioAdditionalVideoModel(selectedModel)?.ratios
+  const ASPECT_RATIOS = currentModel?.strictReferences && currentModel.routingLimits
+    ? currentModel.routingLimits.ratios.map(value => ALL_ASPECT_RATIOS.find(r => r.value === value)
+      ?? { value, label: value === 'auto' ? '自动' : value, icon: Monitor })
+    : currentModel?.routingLimits ? [...ALL_ASPECT_RATIOS, { value: 'auto', label: '自动', icon: Monitor }].filter(r => currentModel.routingLimits!.ratios.includes(r.value)) : getHmStudioAdditionalVideoModel(selectedModel)?.ratios
     ? ALL_ASPECT_RATIOS.filter(ratio => getHmStudioAdditionalVideoModel(selectedModel)!.ratios!.includes(ratio.value))
     : isLongxiaModel(selectedModel)
     ? ALL_ASPECT_RATIOS.filter(ratio => LONGXIA_RATIOS.includes(ratio.value))
@@ -1169,6 +1173,8 @@ export default function VideoPage() {
     if (currentModel) durationModel.current = currentModel.id;
     if (newModel && currentModel.routingLimits?.defaultSeconds !== undefined) {
       setDuration(currentModel.routingLimits.defaultSeconds);
+      if (currentModel.validationRules?.durationsByResolution && !resolutionSeconds?.includes(currentModel.routingLimits.defaultSeconds))
+        setResolution(currentModel.routingLimits.resolutions[0]);
     } else if (selectedModel === SNUMOM_SD_MINI_MODEL && duration !== sdMiniRequiredSeconds) {
       setDuration(sdMiniRequiredSeconds);
     } else if (currentModel?.allowedSeconds && !currentModel.allowedSeconds.includes(duration)) {
@@ -1180,7 +1186,7 @@ export default function VideoPage() {
     if (resolutionFamily && nativeTt25Resolution && nativeTt25Resolution !== resolution) {
       setResolution(nativeTt25Resolution);
     } else if (!validResolutions.includes(resolution)) {
-      setResolution(validResolutions[validResolutions.length - 1] || '720p');
+      setResolution(currentModel?.strictReferences && currentModel.routingLimits?.resolutions[0] || validResolutions[validResolutions.length - 1] || '720p');
     }
     if (isOmniModel) {
       if (aspectRatio !== '16:9' && aspectRatio !== '9:16') {
@@ -1586,7 +1592,12 @@ export default function VideoPage() {
       if (errors.length) { setError(errors.join('；')); return; }
     }
     if (currentModel?.routingLimits) {
-      const reasons = routingMismatches(currentModel.routingLimits, { images: referenceImages.length, videos: referenceVideos.length, audios: referenceAudios.length, outputs: 1, seconds: duration, resolution, ratio: aspectRatio, firstFrame: Boolean(firstFrame), lastFrame: Boolean(lastFrame) }, 'video');
+      const input = { images: referenceImages.length, videos: referenceVideos.length, audios: referenceAudios.length, outputs: 1,
+        seconds: duration, resolution, ratio: aspectRatio, firstFrame: Boolean(firstFrame), lastFrame: Boolean(lastFrame) };
+      const reasons = currentModel.strictReferences && currentModel.promptMax
+        ? validateZhiyingVideoInput(selectedModel, submissionPrompt(editorPrompt).trim(), input,
+          { ...currentModel.validationRules, limits: currentModel.routingLimits, promptMax: currentModel.promptMax })
+        : routingMismatches(currentModel.routingLimits, input, 'video');
       if (reasons.length) { setError(reasons.join('；')); return; }
       if (currentModel.available === false) { setError('该规格暂时没有可用线路'); return; }
     }
@@ -2218,7 +2229,8 @@ export default function VideoPage() {
                 <div data-ref-tab={phone ? mobileTab : undefined} className="ph-video-controls flex items-center gap-2 px-4 py-2 border-b border-white/[0.04] flex-wrap rounded-t-2xl">
                   {phone && <strong className="ph-param-label">生成参数</strong>}
                   <CustomSelect value={aspectRatio} onChange={setAspectRatio} options={ASPECT_RATIOS} />
-                  <CustomSelect value={duration} onChange={(v: number) => setDuration(v)} options={DURATIONS} />
+                  <CustomSelect value={resolutionSeconds && !resolutionSeconds.includes(duration) ? '请选择时长' : duration}
+                    onChange={(v: number) => setDuration(v)} options={DURATIONS} />
                   <CustomSelect value={resolution} onChange={(value: string) => {
                     const variant = resolutionFamily?.resolutionModels?.[value];
                     if (variant && !variant.available) return;

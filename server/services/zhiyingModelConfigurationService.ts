@@ -4,8 +4,8 @@ import { eq } from 'drizzle-orm';
 import { db, sqlite } from '../db/index.js';
 import { channels, models } from '../db/schema.js';
 import { allowsDuration, type ModelInputLimits } from '../../shared/modelRouting.js';
-import { isZhiyingVideoModel } from '../../shared/zhiyingVideo.js';
-import type { ZhiyingCatalogOption, ZhiyingModelConfiguration, ZhiyingModelDraft } from '../../shared/zhiyingModelConfiguration.js';
+import { isZhiyingVideoModel, zhiyingVideoDisplayName } from '../../shared/zhiyingVideo.js';
+import type { ZhiyingCatalogOption, ZhiyingModelConfiguration, ZhiyingModelDraft, ZhiyingModelProfile } from '../../shared/zhiyingModelConfiguration.js';
 import { fetchZhiyingVideoModels } from './zhiyingCatalogService.js';
 import { zhiyingCatalogProfile } from './zhiyingCatalogProfile.js';
 import { getModelSpecification, getModelSpecifications, saveModelSpecification, validateLimits } from './modelRoutingService.js';
@@ -23,8 +23,13 @@ function configuration(channel: ReturnType<typeof getChannel>, modelId: string) 
   const spec = getModelSpecification(modelId), route = spec?.routes.find(r => r.channelId === channel.id);
   const binding = zhiyingBindings(sqlite).find(row => row.channelId === channel.id && row.modelId === modelId);
   const detached = detachedPanelModel(model,'zhiying',spec);
-  const reason = isZhiyingVideoModel(modelId) ? '原有两条专线由同步管理，请在关联模型中配置售价和开关'
-    : model && !detached && (model.provider !== 'zhiying' || !binding || !route || spec?.routes.length !== 1) ? '此模型包含其他关联，请保留原配置' : undefined;
+  const builtin = isZhiyingVideoModel(modelId);
+  // An existing single-route legacy line can now be reconfigured without
+  // renaming its database ID or the Lx- name used by clients and pricing.
+  const reason = builtin && (!model || !route || route.executionModel !== modelId || !binding && route.upstreamModel !== modelId)
+    ? '请先同步原有专线，再修改其上游'
+    : model && !detached && (model.provider !== 'zhiying' || !builtin && !binding || !route || spec?.routes.length !== 1)
+      ? '此模型包含其他关联，请保留原配置' : undefined;
   const version = createHash('sha256').update(JSON.stringify([channel.updatedAt, channel.supportedModels, channel.modelMapping, model, spec, binding])).digest('hex');
   return { detached, model, spec, route, binding, version, reason };
 }
@@ -51,7 +56,7 @@ export async function listZhiyingCatalogOptions(channelId: number): Promise<{ op
   return { options, warnings: catalog.warnings };
 }
 function checkDraft(draft: ZhiyingModelDraft) {
-  if (!draft || typeof draft.modelId !== 'string' || !/^Lx-[A-Za-z0-9][A-Za-z0-9._-]{0,115}$/.test(draft.modelId)
+  if (!draft || typeof draft.modelId !== 'string' || !isZhiyingVideoModel(draft.modelId) && !/^Lx-[A-Za-z0-9][A-Za-z0-9._-]{0,115}$/.test(draft.modelId)
     || typeof draft.upstreamModel !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._/-]{0,239}$/.test(draft.upstreamModel)
     || typeof draft.enabled !== 'boolean' || typeof draft.routeEnabled !== 'boolean') throw fail('本站名称须为 Lx- 开头的英文型号，并选择有效上游模型');
   validateLimits(draft.limits);
@@ -59,7 +64,8 @@ function checkDraft(draft: ZhiyingModelDraft) {
     throw fail('此协议支持普通参考素材，每次生成一条视频');
   return draft;
 }
-function checkSubset(limits: ModelInputLimits, upstream: ModelInputLimits) {
+function checkSubset(limits: ModelInputLimits, profile: ZhiyingModelProfile) {
+  const { limits: upstream, durationsByResolution } = profile;
   const duration = limits.duration;
   const seconds = duration.mode === 'options' ? duration.values : duration.mode === 'fixed' ? [duration.min]
     : Array.from({ length: Math.floor((duration.max - duration.min) / duration.step) + 1 }, (_, i) => duration.min + i * duration.step);
@@ -68,13 +74,21 @@ function checkSubset(limits: ModelInputLimits, upstream: ModelInputLimits) {
     || ['maxImages', 'maxVideos', 'maxAudios'].some(k => limits[k as 'maxImages'] > upstream[k as 'maxImages'])
     || limits.maxReferences === undefined || limits.maxReferences > upstream.maxReferences!
     || limits.maxReferences < limits.minImages || limits.defaultSeconds === undefined) throw fail('本站参数必须在当前上游目录允许范围内，且填写默认时长和素材合计上限');
+  if (durationsByResolution) {
+    const allowed = limits.resolutions.map(r => durationsByResolution[r]);
+    if (!allowed[0].includes(limits.defaultSeconds) || allowed.some(values => !values.some(n => seconds.includes(n)))
+      || seconds.some(n => !allowed.some(values => values.includes(n))))
+      throw fail('时长需匹配所选清晰度，默认时长需匹配第一项清晰度');
+  }
+  if (profile.adaptiveRequiresVideo && limits.ratios.includes('adaptive') && !limits.maxVideos)
+    throw fail('adaptive 比例需要开放参考视频，或从本站比例中移除 adaptive');
 }
 async function checkedProfile(channelId: number, draft: ZhiyingModelDraft) {
   checkDraft(draft);
   const { options } = await listZhiyingCatalogOptions(channelId);
   const option = options.find(row => row.id === draft.upstreamModel);
   if (!option?.profile) throw fail(option?.reason || '当前 Key 可用目录未返回该上游模型', 409);
-  checkSubset(draft.limits, option.profile.limits);
+  checkSubset(draft.limits, option.profile);
   const upstream = option.profile;
   if (draft.expectedPath !== undefined && draft.expectedPath !== upstream.transport?.createPath)
     throw fail('上游接口已变更，请重新读取目录并选择型号', 409);
@@ -99,12 +113,13 @@ export async function saveZhiyingModelConfiguration(channelId: number, value: Zh
     const live = getChannel(channelId), current = configuration(live, draft.modelId);
     if (live.apiKey !== channel.apiKey || live.baseUrl !== channel.baseUrl || current.version !== original.version || current.reason)
       throw fail('授权查询期间配置已变化，请重新打开后保存', 409);
-    validatePublicModelName(draft.modelId, draft.modelId, current.model?.id);
+    validatePublicModelName(draft.modelId, zhiyingVideoDisplayName(draft.modelId) ?? draft.modelId, current.model?.id);
     if (!current.model && (resolveApiModelId(draft.modelId) !== draft.modelId || current.spec
       || getModelSpecifications().some(s => s.aliases.includes(draft.modelId)))) throw fail('本站名称已被其他产品或别名占用', 409);
     if (!current.model) db.insert(models).values({ modelId: draft.modelId, displayName: draft.modelId, provider: 'zhiying',
       capabilities: '["video"]', isActive: 0, description: '后台添加的智赢视频模型，请配置本站售价后启用。' }).run();
-    else db.update(models).set({ displayName: draft.modelId }).where(eq(models.id, current.model.id)).run();
+    else if (!isZhiyingVideoModel(draft.modelId))
+      db.update(models).set({ displayName: draft.modelId }).where(eq(models.id, current.model.id)).run();
     const same = current.route?.upstreamModel === draft.upstreamModel;
     saveModelSpecification({ modelId: draft.modelId, kind: 'video', enabled: draft.enabled, aliases: current.spec?.aliases ?? [], limits: draft.limits,
       routes: [{ id: current.route?.id ?? randomUUID(), channelId, executionModel: draft.modelId, upstreamModel: draft.upstreamModel,

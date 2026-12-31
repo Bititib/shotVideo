@@ -1,5 +1,6 @@
 import { routingMismatches, type ModelInputLimits, type RoutingInput } from './modelRouting.js';
 import { zhiyingReferenceMentions } from './zhiyingReferences.js';
+import type { ZhiyingModelProfile } from './zhiyingModelConfiguration.js';
 
 export const ZHIYING_BASE_URL = 'https://zhiyingai.org';
 const ZHIYING_OFFICIAL_ORIGINS = [ZHIYING_BASE_URL, 'https://zhiyingai.xyz'];
@@ -48,12 +49,29 @@ export function zhiyingVideoSpec(id: ZhiyingVideoModel) {
   return { ...products[id], defaultDuration, limits };
 }
 
-export function validateZhiyingVideoInput(model: string, prompt: string, input: RoutingInput, profile?: { limits: ModelInputLimits; promptMax: number; promptMin?: number }): string[] {
+export type ZhiyingValidationRules = Pick<ZhiyingModelProfile, 'promptMin' | 'promptMaxAscii' | 'promptMaxNonAscii'
+  | 'durationsByResolution' | 'adaptiveRequiresVideo'>;
+type ValidationProfile = ZhiyingValidationRules & Pick<ZhiyingModelProfile, 'limits' | 'promptMax'>;
+export function validateZhiyingVideoInput(model: string, prompt: string, input: RoutingInput, profile?: ValidationProfile): string[] {
   const { limits, promptMax } = profile ?? zhiyingVideoSpec(model as ZhiyingVideoModel);
   const reasons = routingMismatches(limits, input, 'video');
+  if (profile?.durationsByResolution) {
+    const resolution = limits.resolutions.find(r => r.toLowerCase() === input.resolution.toLowerCase());
+    if (resolution && !profile.durationsByResolution[resolution]?.includes(input.seconds))
+      reasons.push(`${resolution} 不支持 ${input.seconds} 秒视频`);
+  }
+  if (profile?.adaptiveRequiresVideo && input.ratio === 'adaptive' && !input.videos)
+    reasons.push('adaptive 比例需要参考视频，请添加视频或更换比例');
   if (!prompt.trim()) reasons.push('请输入视频描述');
   if (profile?.promptMin && Array.from(prompt.trim()).length < profile.promptMin) reasons.push('提示词至少 ' + profile.promptMin + ' 个字符');
-  if (Array.from(prompt).length > promptMax) reasons.push(`${model} 提示词最多 ${promptMax} 个字符`);
+  const characters = Array.from(prompt);
+  if (characters.length > promptMax) reasons.push(`${model} 提示词最多 ${promptMax} 个字符`);
+  else if (profile?.promptMaxNonAscii) {
+    const ascii = characters.filter(c => c.charCodeAt(0) < 128).length;
+    const a = profile.promptMaxAscii ?? promptMax, b = profile.promptMaxNonAscii;
+    if (ascii * b + (characters.length - ascii) * a > a * b)
+      reasons.push(`提示词混排超限，英文最多 ${a} 个字符，非 ASCII 字符最多 ${b} 个，混排按比例折算`);
+  }
   // Canvas emits these one-based labels after resolving stable node bindings.
   // Copied prompts can retain a label after its media was removed; never submit
   // that dangling reference as if uploading the remaining files made it valid.

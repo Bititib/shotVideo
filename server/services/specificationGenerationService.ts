@@ -14,7 +14,7 @@ import { logSiYueTianSettlement, saveSiYueTianTrace } from './siYueTianSubmissio
 import type { SiYueTianSubmissionTrace } from '../../shared/siYueTianSubmissionTrace.js';
 import { CHANNEL_MODEL_ROUTE_PREFIX } from '../../shared/channelModelConfiguration.js';
 import { isConfiguredZhiyingModel as isZhiyingVideoModel } from './zhiyingModelRegistry.js';
-import { checkZhiyingLegacyLine, normalizeZhiyingRequest, assertZhiyingOriginalChannel, zhiyingPayloadHash } from './zhiyingVideoExecution.js';
+import { normalizeZhiyingRequest, assertZhiyingOriginalChannel, zhiyingPayloadHash } from './zhiyingVideoExecution.js';
 import { createZhiyingVideo } from './zhiyingVideoAdapter.js';
 import { findVideoSubmissionReceipt } from './videoSubmissionReceiptService.js';
 import { videoRequestNotSent } from './videoSubmissionErrors.js';
@@ -1339,7 +1339,6 @@ export async function handleSpecificationGeneration(req: Request, res: Response,
       canvasOwner=undefined;
     }
     if (kind === 'video') { try { validateSpecificationVideoParameters(request, candidates); } catch (error: any) { throw fail(error.message); } }
-    if (kind === 'video' && isZhiyingVideoModel(modelId)) await checkZhiyingLegacyLine(candidates);
     if (kind === 'image') {
       for (const target of candidates) if (target.route.funai) {
         try { validateFunAiImageRequest(target.route.upstreamModel, request, target.route); }

@@ -7,6 +7,10 @@ import { ZHIYING_BASE_URL, ZHIYING_VIDEO_MODELS, validateZhiyingVideoInput, zhiy
 import { sqlite } from '../server/db/index.js';
 import { ensureUserModelTables } from '../server/db/userModelMigration.js';
 import { ChannelService } from '../server/services/channelService.js';
+import { listZhiyingModelConfigurations, saveZhiyingModelConfiguration } from '../server/services/zhiyingModelConfigurationService.js';
+import { zhiyingBindings } from '../server/services/zhiyingModelBindings.js';
+import { configuredZhiyingProfile } from '../server/services/zhiyingModelRegistry.js';
+import { manualCatalogRow, manualDraft } from './helpers/zhiyingManualModel.js';
 import { getModelSpecification, saveModelSpecification, selectModelRoutes } from '../server/services/modelRoutingService.js';
 import { quoteVideoRequest } from '../server/services/videoQuoteService.js';
 import { getEnabledPublicModels } from '../server/services/modelCatalogService.js';
@@ -80,6 +84,7 @@ describe('智赢渠道目录', () => {
       .toEqual([{model_id:line1}, {model_id:line2}]);
     for (const [url, init] of fetchPage.mock.calls) {
       expect(url).toBe(ZHIYING_BASE_URL + '/v1/models');
+      expect(init?.cache).toBe('no-store');
       expect(init?.method || 'GET').toBe('GET');
       expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer ' + key);
     }
@@ -91,6 +96,95 @@ describe('智赢渠道目录', () => {
       expect(resolveApiModelId(displayName)).toBe(id);
       expect(getModelSpecification(id)).toMatchObject({ limits, routes: [{ upstreamModel: id, executionModel: id, costUnit: 'unknown', cost: null, limits }] });
     }
+  });
+
+  it('uses the structured catalog when a built-in is first added, without reverting to the old limits on the next sync', async () => {
+    const row = { ...manualCatalogRow, id: line1, prompt_max: 32000, default_duration: 12, default_resolution: '1440p',
+      resolutions: { '1440p': { durations: [12, 17] }, '720p': { durations: [12, 17] } },
+      create_endpoint: '/v1/new-line/generations', status_endpoint: '/v1/new-line/generations/{task_id}' };
+    fetchPage.mockImplementation(async () => Response.json({ data: [row] }));
+    expect(await ChannelService.syncModels(channelId)).toEqual({ count: 1, added: 1, models: [line1] });
+    const saved = configuredZhiyingProfile(line1, channelId, line1)!;
+    expect(saved).toMatchObject({ promptMax: 32000, limits: { defaultSeconds: 12, resolutions: ['1440p', '720p'],
+      duration: { values: [12, 17] } }, transport: { createPath: row.create_endpoint } });
+    expect(configuredZhiyingProfile(line1)).toEqual(saved);
+    expect(getModelSpecification(line1)).toMatchObject({ limits: saved.limits, routes: [{ limits: saved.limits }] });
+    expect(configuredZhiyingProfile(line1, channelId, line2)).toBeUndefined();
+    expect(fetchPage).toHaveBeenCalledTimes(1);
+    // The union of supported durations did not change, but one sold combination disappeared.
+    fetchPage.mockImplementationOnce(async () => Response.json({ data: [{ ...row, resolutions: {
+      ...row.resolutions, '1440p': { durations: [12] },
+    } }] }));
+    const changed = await ChannelService.syncModels(channelId);
+    expect(changed.models).toEqual([]);
+    expect(changed.warnings?.join(' ')).toContain('参数已变化');
+    expect(configuredZhiyingProfile(line1, channelId, line1)).toEqual(saved);
+    expect((await ChannelService.syncModels(channelId)).models).toEqual([line1]);
+  });
+
+  it('does not invent a static fallback for malformed or ambiguous capabilities', async () => {
+    const row = { ...manualCatalogRow, id: line2 };
+    fetchPage.mockImplementationOnce(async () => Response.json({ data: [row, row, { ...row, id: line1, aspect_ratios: [] }] }));
+    const result = await ChannelService.syncModels(channelId);
+    expect(result.models).toEqual([]);
+    expect(result.warnings).toHaveLength(2);
+    expect(getModelSpecification(line1)).toBeUndefined();
+    expect(getModelSpecification(line2)).toBeUndefined();
+    expect(zhiyingBindings(sqlite)).toEqual([]);
+  });
+
+  it('keeps historical sales data while withholding an incompatible new endpoint until explicit configuration', async () => {
+    await ChannelService.syncModels(channelId);
+    const original = getModelSpecification(line1);
+    fetchPage.mockImplementationOnce(async () => Response.json({ data: [{ ...manualCatalogRow, id: line1,
+      create_endpoint: '/v1/changed/generations', status_endpoint: '/v1/changed/generations/{task_id}' }] }));
+    const result = await ChannelService.syncModels(channelId);
+    expect(result.models).toEqual([]);
+    expect(result.warnings?.join(' ')).toContain('参数已变化');
+    expect(getModelSpecification(line1)).toEqual(original);
+    expect(zhiyingBindings(sqlite)).toEqual([]);
+    expect(listZhiyingModelConfigurations(channelId).find(row => row.upstreamModel === line1)?.editable).toBe(true);
+  });
+
+  it('keeps legacy profiles scoped to their own channel when a new channel supplies structured limits', async () => {
+    await ChannelService.syncModels(channelId);
+    const second = ChannelService.createChannel({ name: '备用', type: 'zhiying', baseUrl: ZHIYING_BASE_URL, apiKey: 'test-other-key' });
+    fetchPage.mockImplementationOnce(async () => Response.json({ data: [{ ...manualCatalogRow, id: line2, create_endpoint: undefined }] }));
+    expect((await ChannelService.syncModels(second)).models).toEqual([line2]);
+    expect(configuredZhiyingProfile(line2, second, line2)?.limits.defaultSeconds).toBe(5);
+    expect(configuredZhiyingProfile(line2, channelId, line2)?.limits.defaultSeconds).toBe(30);
+    expect(configuredZhiyingProfile(line2)?.limits.defaultSeconds).toBe(30);
+    expect(getModelSpecification(line2)?.limits).toEqual(zhiyingVideoSpec(line2).limits);
+  });
+
+  it('discards an old sync response if a concurrent administrator changed only the saved parameters', async () => {
+    fetchPage.mockImplementation(async () => Response.json({ data: [{ ...manualCatalogRow, id: line1 }] }));
+    await ChannelService.syncModels(channelId);
+    const [saved] = listZhiyingModelConfigurations(channelId);
+    fetchPage.mockImplementationOnce(async () => {
+      await saveZhiyingModelConfiguration(channelId, { ...saved, promptMax: 12345 }, saved.version);
+      return Response.json({ data: [] });
+    });
+    await expect(ChannelService.syncModels(channelId)).rejects.toThrow(/配置已变更/);
+    expect(configuredZhiyingProfile(line1)?.promptMax).toBe(12345);
+    expect(JSON.parse(ChannelService.getChannelRaw(channelId)!.supportedModels)).toEqual([line1]);
+  });
+
+  it('checks the selected upstream after an administrator switches a built-in, including when the old ID is available', async () => {
+    await ChannelService.syncModels(channelId);
+    sqlite.prepare('INSERT INTO model_pricing(model_pattern,billing_type,input_price) VALUES(?,?,?)').run(line1, 'per_call', 3.9);
+    const original = listZhiyingModelConfigurations(channelId).find(row => row.upstreamModel === line1)!;
+    fetchPage.mockImplementation(async () => Response.json({ data: [...catalog().data, manualCatalogRow] }));
+    await saveZhiyingModelConfiguration(channelId, { ...manualDraft(), modelId: original.modelId }, original.version);
+    expect((await ChannelService.syncModels(channelId)).models).toEqual([line1, line2]);
+    expect(configuredZhiyingProfile(line1, channelId, line1)).toBeUndefined();
+    expect(configuredZhiyingProfile(line1, channelId, manualCatalogRow.id)?.limits.defaultSeconds).toBe(5);
+    fetchPage.mockImplementationOnce(async () => Response.json(catalog()));
+    expect((await ChannelService.syncModels(channelId)).models).toEqual([line2]);
+    expect(JSON.parse(ChannelService.getChannelRaw(channelId)!.modelMapping)[line1]).toBe(manualCatalogRow.id);
+    expect(getModelSpecification(line1)?.routes[0].upstreamModel).toBe(manualCatalogRow.id);
+    expect(resolveApiModelId('Lx-Seedance2.5-1')).toBe(line1);
+    expect(sqlite.prepare('SELECT input_price FROM model_pricing WHERE model_pattern=?').get(line1)).toEqual({ input_price: 3.9 });
   });
 
   it('requires explicit sale pricing before quote and preserves the configured sale and switches across syncs', async () => {

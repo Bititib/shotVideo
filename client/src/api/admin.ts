@@ -175,7 +175,9 @@ export const adminApi = {
   getMinikeyModelCatalog(id: number) { return api.get<MinikeyCatalogOption[]>(`/admin/channels/${id}/minikey-models/catalog`); },
   previewMinikeyModel(id: number, draft: MinikeyModelDraft) { return client.post<object>(`/admin/channels/${id}/minikey-models/preview`, {draft}); },
   saveMinikeyModel(id: number, draft: MinikeyModelDraft, version: string | null) { return api.put<MinikeyModelConfiguration>(`/admin/channels/${id}/minikey-models`, {draft,version}); },
-  getZhiyingModelCatalog(id: number) { return api.get<{options: ZhiyingCatalogOption[]; warnings: string[]}>(`/admin/channels/${id}/zhiying-models/catalog`); },
+  getZhiyingModelCatalog(id: number, signal?: AbortSignal) {
+    return client.get<{options: ZhiyingCatalogOption[]; warnings: string[]}>(`/admin/channels/${id}/zhiying-models/catalog`, { cache: 'no-store', signal });
+  },
   previewZhiyingModel(id: number, draft: ZhiyingModelDraft) { return client.post<{method: string; path: string; body: object}>(`/admin/channels/${id}/zhiying-models/preview`, { draft }); },
   saveZhiyingModel(id: number, draft: ZhiyingModelDraft, version: string | null) { return api.put<ZhiyingModelConfiguration>(`/admin/channels/${id}/zhiying-models`, { draft, version }); },
 

@@ -1,25 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { RouteCandidate } from './modelRoutingService.js';
-import { publicApiErrorReason } from './publicApiDiagnostics.js';
 import { isConfiguredZhiyingModel as isZhiyingVideoModel, configuredZhiyingProfile } from './zhiyingModelRegistry.js';
-
-// The legacy 2.6 line disappeared from the live catalog. Check new work only.
-// Never redirect a saved order (or its idempotency key) to the full-parameter line.
-export async function checkZhiyingLegacyLine(candidates: RouteCandidate[]) {
-  for (const { channel, route } of candidates) {
-    if (channel.type !== 'zhiying' || route.upstreamModel !== 'seedance-2.6-line1') continue;
-    const { fetchZhiyingVideoModels } = await import('./zhiyingCatalogService.js');
-    const { available, rows } = await fetchZhiyingVideoModels(channel, true).catch(error => {
-      const reason = publicApiErrorReason(error.message, [route.upstreamModel, channel.name, '智赢'].filter(Boolean));
-      throw Object.assign(new Error('读取视频型号目录失败，本次未提交生成。' + reason), { status: 502 });
-    });
-    const matches = rows.filter(row => row.id === route.upstreamModel);
-    const saved = configuredZhiyingProfile(route.executionModel, channel.id, route.upstreamModel);
-    if (!available.includes(route.upstreamModel) || matches.length !== 1 || !saved?.transport
-      || matches[0].create_endpoint !== saved.transport.createPath || matches[0].status_endpoint !== saved.transport.queryPath)
-      throw Object.assign(new Error('当前目录已无法确认该视频专线，请联系管理员重新选择上游型号。本次未提交生成。'), { status: 503 });
-  }
-}
 
 const referenceAliases = {
   reference_images: ['reference_images', 'image_urls', 'image_url', 'images', 'image_refs', 'reference_image_urls', 'Ingredients_images'],
@@ -55,7 +35,7 @@ export function normalizeZhiyingRequest(body: Record<string, any>, defaultSecond
     if (durations.some(key => !['number','string'].includes(typeof body[key]) || !Number.isSafeInteger(Number(body[key])) || Number(body[key]) <= 0)
       || new Set(durations.map(key => Number(body[key]))).size !== 1) throw new Error('视频时长字段必须一致且为正整数秒');
     body.video_length = Number(body[durations[0]]);
-  } else body.video_length = defaultSeconds ?? configuredZhiyingProfile(body.model)?.limits.defaultSeconds;
+  } else body.video_length = defaultSeconds ?? profile?.limits.defaultSeconds;
   for (const key of ['aspect_ratio','ratio','resolution','output_resolution']) {
     if (body[key] !== undefined && (typeof body[key] !== 'string' || !body[key].trim())) throw new Error(key + ' 必须为有效文本');
   }

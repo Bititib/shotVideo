@@ -2,7 +2,7 @@ import { WANFENG_MODEL_ROUTE_PREFIX } from '../../shared/channelModelConfigurati
 import { configuredZhiyingProfile } from './zhiyingModelRegistry.js';
 import { funAiModelKind, funAiModelLimits, funAiSaleModel, FUNAI_MODEL_PREFIX } from '../../shared/funAi.js';
 import { publicApiModelId } from '../../shared/publicApiModelId.js';
-import type { ModelInputLimits, ModelSpecification } from '../../shared/modelRouting.js';
+import { allowsDuration, type ModelInputLimits, type ModelSpecification } from '../../shared/modelRouting.js';
 import { getZonghengVideoSpec } from '../../shared/zonghengVideo.js';
 import { existingModelLimits } from './modelInputPresets.js';
 import { getModelSpecification } from './modelRoutingService.js';
@@ -103,8 +103,17 @@ export function videoCapabilities(modelId: string, specification?: ModelSpecific
   const properties = Object.fromEntries(Object.entries(first.properties).filter(([key, rule]) =>
     schemas.every(schema => JSON.stringify(schema.properties[key]) === JSON.stringify(rule))));
   const zhiyingProfile = configuredZhiyingProfile(modelId);
+  // Expose only restrictions on the public selection. Transport, filenames,
+  // channel and upstream IDs stay on the server.
+  const durationsByResolution = zhiyingProfile?.durationsByResolution;
+  const validationRules = zhiyingProfile && {
+    promptMin: zhiyingProfile.promptMin, promptMaxAscii: zhiyingProfile.promptMaxAscii,
+    promptMaxNonAscii: zhiyingProfile.promptMaxNonAscii, adaptiveRequiresVideo: zhiyingProfile.adaptiveRequiresVideo,
+    durationsByResolution: durationsByResolution && routingLimits && Object.fromEntries(routingLimits.resolutions.map(r =>
+      [r, durationsByResolution[r]?.filter(seconds => allowsDuration(routingLimits.duration, seconds)) ?? []])),
+  };
   return { canonical_id: publicApiModelId(modelId), capabilityVersion: 1,
-    ...(zhiyingProfile ? { strictReferences: true, promptMax: zhiyingProfile.promptMax } : {}),
+    ...(zhiyingProfile ? { strictReferences: true, promptMax: zhiyingProfile.promptMax, validationRules } : {}),
     routingLimits, parameterNote: spec?.routes.some(r => r.upstreamModel === HAYA_MO_MODEL)
       ? '图片、视频和音频合计最多16项；提示词最多45000字符；单个素材最多30 MiB。' : ids.length === 1 ? parameterNotes[ids[0]] : undefined,
     parameterEnumLabels: Object.fromEntries(Object.entries(properties).filter(([, rule]) => rule.enumLabels).map(([key, rule]) => [key, rule.enumLabels])),

@@ -181,7 +181,8 @@ export async function prepareZhiyingVideo(channel: Channel, request: Request, op
   const defaultDuration = limits.defaultSeconds;
   const images = input.images ?? [], videos = input.videos ?? [], audios = input.audios ?? [];
   for (const group of [images, videos, audios]) if (!Array.isArray(group) || group.some(item => typeof item !== 'string' || !item)) throw new Error('参考素材列表无效');
-  const resolution = (input.resolution ?? limits.resolutions[0]).toLowerCase();
+  const requestedResolution = input.resolution ?? limits.resolutions[0];
+  const resolution = limits.resolutions.find(r => r.toLowerCase() === requestedResolution.toLowerCase()) ?? requestedResolution;
   const duration = input.seconds ?? defaultDuration, ratio = input.ratio ?? limits.ratios[0];
   const invalid = validateZhiyingVideoInput(model, prompt, { ...input, seconds: duration, resolution, ratio, outputs: input.outputs ?? 1,
     firstFrame: input.firstFrame ?? false, lastFrame: input.lastFrame ?? false, images: images.length, videos: videos.length, audios: audios.length }, profile);
@@ -199,6 +200,8 @@ export async function prepareZhiyingVideo(channel: Channel, request: Request, op
       if (src.startsWith('data:')) remaining -= Buffer.byteLength(src.slice(src.indexOf(',') + 1), 'base64');
     }
   }
+  // Images are uploaded first. Their own combined cap need not include audio or video.
+  remaining = Math.min(remaining, profile?.imagesTotalBytes ?? Infinity);
   for (const [kind, values, field] of [
     ['image', images, 'reference_images'], ['video', videos, 'reference_videos'], ['audio', audios, 'reference_audios'],
   ] as const) {
@@ -223,6 +226,8 @@ export async function prepareZhiyingVideo(channel: Channel, request: Request, op
           }
         }
         totalBytes += bytes.length;
+        if (kind === 'image' && profile?.imagesTotalBytes && totalBytes > profile.imagesTotalBytes)
+          throw new Error('参考图片合计大小超过该型号上限');
         if (profile?.totalBytes && totalBytes > profile.totalBytes) throw new Error('参考素材合计大小超过该型号上限');
         const formats = kind === 'audio' ? profile?.audioFormats : kind === 'video' ? profile?.videoFormats : profile?.imageFormats;
         if (formats && !formats.includes(extensions[mime])) throw new Error('此型号要求参考素材格式为 ' + formats.join(' / '));

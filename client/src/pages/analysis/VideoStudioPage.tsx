@@ -185,8 +185,9 @@ export default function VideoStudioPage() {
   // Existing segments define the project format. A new project's first segment can use the chosen model's defaults.
   const resolution = !segments.length && limits && !limits.resolutions.includes(projectResolution) ? limits.resolutions[0] : projectResolution;
   const ratio = !segments.length && limits && !limits.ratios.includes(projectRatio) ? limits.ratios[0] : projectRatio;
-  const DURATIONS = limits && currentModel?.allowedSeconds
-    ? currentModel.allowedSeconds.map(value => ({ value, label: value + 's' })) : selectedModel === SNUMOM_SD_MINI_MODEL
+  const allowedSeconds = currentModel?.validationRules?.durationsByResolution?.[resolution] ?? currentModel?.allowedSeconds;
+  const DURATIONS = limits && allowedSeconds
+    ? allowedSeconds.map(value => ({ value, label: value + 's' })) : selectedModel === SNUMOM_SD_MINI_MODEL
     ? ALL_DURATIONS.filter(d => d.value === 10)
     : currentModel?.allowedSeconds
     ? ALL_DURATIONS.filter(d => currentModel.allowedSeconds!.includes(d.value))
@@ -194,12 +195,12 @@ export default function VideoStudioPage() {
 
   // Auto-correct duration when model changes
   useEffect(() => {
-    if (limits?.defaultSeconds && currentModel?.allowedSeconds?.includes(limits.defaultSeconds)) {
+    if (limits?.defaultSeconds && allowedSeconds?.includes(limits.defaultSeconds)) {
       setDuration(limits.defaultSeconds);
     } else if (selectedModel === SNUMOM_SD_MINI_MODEL && duration !== 10) {
       setDuration(10);
-    } else if (currentModel?.allowedSeconds && !currentModel.allowedSeconds.includes(duration)) {
-      setDuration(currentModel.allowedSeconds[0]);
+    } else if (allowedSeconds?.length && !allowedSeconds.includes(duration)) {
+      setDuration(allowedSeconds[0]);
     }
   }, [selectedModel, limits?.defaultSeconds]);
 
@@ -289,7 +290,8 @@ export default function VideoStudioPage() {
     if (referenceImages.length > maxRefs) { setError(`当前模型最多支持 ${maxRefs} 张参考图，请移除多余图片`); return; }
     if ((isZhiyingVideoModel(selectedModel) || currentModel?.strictReferences)) {
       const reasons = validateZhiyingVideoInput(selectedModel, prompt.trim(), { images: referenceImages.length, videos: 0,
-        audios: 0, outputs: 1, seconds: duration, ratio, resolution, firstFrame: false, lastFrame: false }, currentModel?.promptMax && currentModel.routingLimits ? { limits: currentModel.routingLimits, promptMax: currentModel.promptMax } : undefined);
+        audios: 0, outputs: 1, seconds: duration, ratio, resolution, firstFrame: false, lastFrame: false }, currentModel?.promptMax && currentModel.routingLimits
+        ? { ...currentModel.validationRules, limits: currentModel.routingLimits, promptMax: currentModel.promptMax } : undefined);
       if (reasons.length) { setError(reasons.join('；')); return; }
     }
     pendingImages.current = true;

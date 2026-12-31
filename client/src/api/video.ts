@@ -7,6 +7,7 @@ import type { VideoModelStatus } from '../../../shared/videoModelStatus';
 
 export interface VideoModel {
   strictReferences?: boolean;
+  validationRules?: import('../../../shared/zhiyingVideo').ZhiyingValidationRules;
   promptMax?: number;
   routingLimits?: ModelInputLimits;
   id: string;

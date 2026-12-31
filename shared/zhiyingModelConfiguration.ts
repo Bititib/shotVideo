@@ -11,10 +11,17 @@ export type ZhiyingModelProfile = {
   limits: ModelInputLimits;
   promptMax: number;
   promptMin?: number;
+  /** The provider's mixed text budget is independent of the site's character cap. */
+  promptMaxNonAscii?: number;
+  promptMaxAscii?: number;
+  adaptiveRequiresVideo?: boolean;
+  /** Present only if the upstream does not offer the same durations at every resolution. */
+  durationsByResolution?: Record<string, number[]>;
   localPromptLimit?: boolean;
   localDefaults?: string[];
   transport?: ZhiyingTransport;
   totalBytes?: number;
+  imagesTotalBytes?: number;
   audioDurationMin?: number;
   audioDurationMax?: number;
   audioDurationTotalMax?: number;

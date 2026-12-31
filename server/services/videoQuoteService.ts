@@ -8,6 +8,7 @@ import { normalizeSnumomMuseRequestBody } from './snumomWanAdapter.js';
 import { models } from '../db/schema.js';
 import { resolvePublicModelId } from './publicModelNameService.js';
 import { getModelSpecification } from './modelRoutingService.js';
+import { configuredZhiyingProfile } from './zhiyingModelRegistry.js';
 import { existingModelLimits } from './modelInputPresets.js';
 import { PricingService } from './pricingService.js';
 import { assertUserModelAccess } from './userModelAccessService.js';
@@ -30,6 +31,8 @@ export function quoteVideoRequest(body: any, userId?: number, probedReferenceSec
   const resolution = limits?.resolutions.find(r => r.toLowerCase() === body.resolution.toLowerCase()) || body.resolution;
   if (limits) {
     if (!limits.resolutions.includes(resolution)) throw fail('该模型不支持所选分辨率');
+    const pairs = row.provider === 'zhiying' && configuredZhiyingProfile(model)?.durationsByResolution;
+    if (pairs && !pairs[resolution]?.includes(seconds)) throw fail(`${resolution} 不支持 ${seconds} 秒视频`);
     const d = limits.duration;
     if (!(d.mode === 'fixed' ? seconds === d.min : d.mode === 'options' ? d.values.includes(seconds)
       : seconds >= d.min && seconds <= d.max && Math.abs((seconds-d.min)/d.step - Math.round((seconds-d.min)/d.step)) < 1e-8)) throw fail('该模型不支持所选时长');
