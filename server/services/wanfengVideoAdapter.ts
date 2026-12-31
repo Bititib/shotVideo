@@ -1,6 +1,6 @@
 import { mediaFetch } from './mediaTransport.js';
 import { createHash } from 'node:crypto';
-import { wanfengBaseUrl, wanfengVideoLimits } from '../../shared/wanfengVideo.js';
+import { wanfengBaseUrl } from '../../shared/wanfengVideo.js';
 import { diagnosticJson, responseDiagnostic, transportDiagnostic, upstreamDiagnostic } from './upstreamDiagnostic.js';
 
 type Channel = { baseUrl: string; apiKey: string; timeout?: number };
@@ -20,7 +20,8 @@ export const wanfengTaskUrl = (channel: Channel, id: string) =>
   wanfengBaseUrl(channel.baseUrl) + '/v1/videos/' + encodeURIComponent(id);
 
 export function buildWanfengVideoPayload(input: Input) {
-  if (!wanfengVideoLimits(input.model)) throw new Error('晚风公开视频目录中没有该上游型号');
+  // Generation uses the validated, saved route. A docs outage must not interrupt a paid task.
+  if (!input.model?.trim() || input.model === '*') throw new Error('晚风渠道未配置有效的上游型号');
   const { images, videos, audios, firstFrame, lastFrame } = input;
   return {
     model: input.model, prompt: input.prompt, duration: input.seconds, resolution: input.resolution,

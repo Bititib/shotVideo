@@ -10,7 +10,8 @@ import apiRoutes from '../server/routes/v1.js';
 import videoRoutes from '../server/routes/video.js';
 import { batchStore, tickVideoBatches } from '../server/services/videoBatchService.js';
 import { handleSpecificationGeneration, resumeSpecificationTasks } from '../server/services/specificationGenerationService.js';
-import { WANFENG_BASE_URL, wanfengVideoLimits } from '../shared/wanfengVideo.js';
+import { defaultRoutingLimits } from '../shared/modelRouting.js';
+import { WANFENG_BASE_URL } from '../shared/wanfengVideo.js';
 
 vi.mock('../server/db/index.js', async () => (await import('./helpers/memoryDatabase.js')).createMemoryDatabase());
 vi.mock('../server/services/videoLocalizationService.js', () => ({
@@ -19,8 +20,20 @@ vi.mock('../server/services/videoLocalizationService.js', () => ({
 
 const localFetch = globalThis.fetch;
 const modelId = 'seedance-configured-test';
+const upstreamId = 'future-model-30参';
+const row = {
+  model_name: upstreamId, source_status: 'active', source_groups: ['v1-video'],
+  capabilities: {
+    duration_min_seconds: 4, duration_max_seconds: 30, allowed_durations: [],
+    aspect_ratios: ['16:9', '21:9'], resolutions: ['720p', '1080p', '4k'],
+    max_reference_images: 30, max_reference_videos: 10, max_reference_audios: 10,
+    generation_modes: ['text-to-video', 'all-reference'],
+  },
+};
 const draft = {
-  modelId, displayName: 'Seedance 测试', kind: 'video', upstreamModel: 'sd2.5', limits: wanfengVideoLimits('sd2.5'),
+  modelId, displayName: 'Seedance 测试', kind: 'video', upstreamModel: upstreamId,
+  limits: { ...defaultRoutingLimits(), ratios: ['16:9', '21:9'], resolutions: ['720p', '1080p', '4k'],
+    maxImages: 30, maxVideos: 10, maxAudios: 10, firstFrame: true, lastFrame: true },
 };
 const distributorMessage = 'No available channel for model ' + draft.upstreamModel
   + ' under group default: the model is claimed by a task plugin, which has no enabled channel serving it (distributor)';
@@ -30,6 +43,8 @@ let origin: string;
 let userId: number;
 let userAuth: string;
 let configUrl: string;
+let adminAuth: string;
+const getConfig = (suffix = '') => localFetch(origin + configUrl + suffix, { headers: { Authorization: adminAuth } });
 
 function addUser(username: string, role: string) {
   const id = Number(db.insert(users).values({ username, email: username + '@example.test', role, passwordHash: 'unused', balance: 100 }).run().lastInsertRowid);
@@ -44,6 +59,7 @@ const balance = () => db.select().from(users).where(eq(users.id, userId)).get()!
 beforeAll(async () => {
   const tierId = Number(db.insert(tiers).values({ name: 'free', displayName: 'Test', allowedFeatures: '["video"]', dailyQuota: -1 }).run().lastInsertRowid);
   const admin = addUser('wanfeng-admin', 'super_admin');
+  adminAuth = admin.auth;
   ({ id: userId, auth: userAuth } = addUser('wanfeng-user', 'user'));
   const app = express();
   app.use(express.json());
@@ -60,14 +76,18 @@ beforeAll(async () => {
   expect(initial.ok, await initial.clone().text()).toBe(true);
   const config = await initial.json() as any;
   expect(config).toMatchObject({ protocol: 'wanfeng', canAdd: true, models: [] });
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: [row,
+    { ...row, model_name: 'other', capabilities: { ...row.capabilities, max_reference_videos: 0 } },
+  ] })));
   const unsupported = await post(configUrl, admin.auth, { version: config.version,
-    draft: { ...draft, upstreamModel: 'sd2.5-flash' } }, 'PUT');
+    draft: { ...draft, upstreamModel: 'other' } }, 'PUT');
   expect(unsupported.status).toBe(400);
   const preview = await post(configUrl + '/preview', admin.auth, { draft, sample: { seconds: 5, videos: 1 } });
-  expect(await preview.json()).toMatchObject({ path: '/v1/videos', body: { model: 'sd2.5', duration: 5, videos: [expect.any(String)] } });
+  expect(await preview.json()).toMatchObject({ path: '/v1/videos', body: { model: upstreamId, duration: 5, videos: [expect.any(String)] } });
   const saved = await post(configUrl, admin.auth, { version: config.version, draft }, 'PUT');
   expect(saved.ok, await saved.clone().text()).toBe(true);
-  expect(await saved.json()).toMatchObject({ models: [{ modelId, upstreamModel: 'sd2.5', enabled: false }] });
+  expect(await saved.json()).toMatchObject({ models: [{ modelId, upstreamModel: upstreamId, enabled: false }] });
+  vi.unstubAllGlobals();
   const enabled = db.update(models).set({ isActive: 1 }).where(eq(models.modelId, modelId)).returning().get();
   db.insert(tierModelAccess).values({ tierId, modelId: enabled.id }).run();
   db.insert(modelPricing).values({ modelPattern: modelId, billingType: 'per_call', inputPrice: 2 }).run();
@@ -76,6 +96,71 @@ afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 afterAll(async () => {
   if (server) { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
   sqlite.close();
+});
+
+it('refreshes the public list on every read without exposing the Key, retaining IDs, limits and price on delisting', async () => {
+  const before = await (await getConfig()).json() as any;
+  const next = { ...row, model_name: 'new', capabilities: { ...row.capabilities, allowed_durations: ['15'] } };
+  const feed = vi.fn().mockResolvedValueOnce(Response.json({ data: [row] }))
+    .mockImplementation(async () => Response.json({ data: [next] }));
+  vi.stubGlobal('fetch', feed);
+  const first = await getConfig('/catalog');
+  expect(first.headers.get('cache-control')).toContain('no-store');
+  expect(await first.json()).toEqual([{ id: upstreamId, kind: 'video', limits: draft.limits }]);
+  expect(await (await getConfig('/catalog')).json()).toMatchObject([
+    { id: 'new', limits: { duration: { mode: 'fixed', min: 15, max: 15 } } },
+  ]);
+  const sync = await post(configUrl.replace('/model-configurations', '/sync-models'), adminAuth, {});
+  expect(await sync.json()).toMatchObject({ count: 1, added: 0, models: ['new'], warnings: expect.arrayContaining([expect.stringContaining(upstreamId)]) });
+  expect((await post(configUrl + '/preview', adminAuth, { draft })).status).toBe(409);
+  expect((await post(configUrl, adminAuth, { draft, version: before.version }, 'PUT')).status).toBe(409);
+  expect(feed).toHaveBeenCalledTimes(5);
+  for (const [url, init] of feed.mock.calls) {
+    expect(url).toBe('https://pro666.top/docs-api/export.json');
+    expect(init.cache).toBe('no-store');
+    expect(new Headers(init.headers).has('Authorization')).toBe(false);
+    expect(JSON.stringify(init)).not.toContain('upstream-test-key');
+  }
+  expect(await (await getConfig()).json()).toEqual(before);
+  expect(db.select().from(modelPricing).where(eq(modelPricing.modelPattern, modelId)).get()?.inputPrice).toBe(2);
+});
+
+it('rejects changed limits on preview and save, then updates a mapped model without changing its price or status', async () => {
+  const before = await (await getConfig()).json() as any;
+  const current = { ...row, capabilities: { ...row.capabilities, max_reference_videos: 6, allowed_durations: ['15', '5', '10'] } };
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: [current] })));
+  expect((await post(configUrl + '/preview', adminAuth, { draft })).status).toBe(400);
+  expect((await post(configUrl, adminAuth, { draft, version: before.version }, 'PUT')).status).toBe(400);
+  const [entry] = await (await getConfig('/catalog')).json() as any;
+  expect(entry.limits.duration).toMatchObject({ mode: 'options', values: [5, 10, 15] });
+  const changed = { ...draft, limits: entry.limits };
+  const preview = await post(configUrl + '/preview', adminAuth, { draft: changed, sample: { seconds: 10, resolution: '4k', ratio: '21:9', firstFrame: true, lastFrame: true } });
+  expect(await preview.json()).toMatchObject({ body: { model: upstreamId, duration: 10, resolution: '4k', aspect_ratio: '21:9', first_image: expect.any(String), last_image: expect.any(String) } });
+  const saved = await post(configUrl, adminAuth, { draft: changed, version: before.version }, 'PUT');
+  expect(await saved.json()).toMatchObject({ models: [{ modelId, upstreamModel: upstreamId, limits: entry.limits, enabled: true }] });
+  expect(db.select().from(modelPricing).where(eq(modelPricing.modelPattern, modelId)).get()).toMatchObject({ billingType: 'per_call', inputPrice: 2 });
+});
+
+it('isolates invalid entries and rejects bad responses without fallback or writes', async () => {
+  const before = await (await getConfig()).json();
+  const bad = { ...row, model_name: 'broken', capabilities: { ...row.capabilities, max_reference_audios: null } };
+  const ref = { ...row, source_description: '素材合计最多15个，至少需要1张参考图', capabilities: { ...row.capabilities, generation_modes: ['all-reference'] } };
+  vi.stubGlobal('fetch', vi.fn()
+    .mockResolvedValueOnce(Response.json({ data: [bad, ref, { ...row, model_name: 'old', source_status: 'inactive' }] }))
+    .mockResolvedValueOnce(Response.json({ data: [] }))
+    .mockResolvedValueOnce(new Response('<html>error</html>'))
+    .mockResolvedValueOnce(Response.json({ error: { code: 'maintenance', message: 'offline' } }, { status: 503 }))
+    .mockRejectedValueOnce(new Error('network unavailable')));
+  expect(await (await getConfig('/catalog')).json()).toMatchObject([
+    { id: 'broken', unavailableReason: expect.stringContaining('参考音频') },
+    { id: upstreamId, limits: { minImages: 1, maxReferences: 15 } },
+  ]);
+  for (const reason of ['未返回有效', '非 JSON', 'HTTP 503 code=maintenance', 'network unavailable']) {
+    const response = await getConfig('/catalog');
+    expect(response.status).toBe(502);
+    expect(await response.text()).toContain(reason);
+  }
+  expect(await (await getConfig()).json()).toEqual(before);
 });
 
 it('submits the mapped video from the website and preserves the creation identifier', async () => {
@@ -87,13 +172,13 @@ it('submits the mapped video from the website and preserves the creation identif
     return Response.json({ id: 'task_web', task_id: 'vid_internal', status: 'completed' });
   });
   vi.stubGlobal('fetch', upstream);
-  const result = await post('/api/video/generate', userAuth, { ...input, model_parameters: { generate_audio: false } });
+  const result = await post('/api/video/generate', userAuth, { ...input, resolution: '4k', aspect_ratio: '21:9', model_parameters: { generate_audio: false } });
   expect(result.ok, await result.clone().text()).toBe(true);
   await result.text();
   expect(last()).toMatchObject({ status: 'completed', cost: 2 });
   expect(JSON.parse(last().metadata).upstreamResultUrl).toBe(WANFENG_BASE_URL + '/v1/videos/task_web/content');
   expect(upstream.mock.calls.map(([url]) => url)).toEqual([WANFENG_BASE_URL + '/v1/videos', WANFENG_BASE_URL + '/v1/videos/task_web']);
-  expect(JSON.parse(String(upstream.mock.calls[0][1]?.body))).toMatchObject({ model: 'sd2.5', duration: 5, generateAudio: false });
+  expect(JSON.parse(String(upstream.mock.calls[0][1]?.body))).toMatchObject({ model: upstreamId, duration: 5, resolution: '4k', aspect_ratio: '21:9', generateAudio: false });
   expect(receiptAtQuery).toMatchObject({ upstreamTaskId: 'task_web', wanfengReceipt: { id: 'task_web' } });
   expect(balance()).toBe(before - 2);
 });

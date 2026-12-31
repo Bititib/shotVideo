@@ -117,6 +117,7 @@ router.get('/:id/model-configurations', (req, res) => {
 });
 
 router.get('/:id/model-configurations/catalog', async (req, res) => {
+  res.setHeader('Cache-Control', 'private, no-store');
   try { res.json(await listAuthorizedChannelModels(Number(req.params.id))); }
   catch (error) { channelOperationError(res, error); }
 });

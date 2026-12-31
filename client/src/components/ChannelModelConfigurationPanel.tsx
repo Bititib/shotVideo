@@ -110,19 +110,25 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
   async function loadCatalog() {
     setBusy(true);
     setError('');
+    if (wanfeng) { setCatalog(null); setPreview(null); setNotice(''); }
     try { setCatalog(await adminApi.getAuthorizedChannelModels(channelId)); }
     catch (err) { setError((err as Error).message); }
     finally { setBusy(false); }
   }
 
-  function applyImageParameters() {
+  function applyCatalogParameters() {
     const entry = catalog?.find(row => row.id === draft?.upstreamModel);
     if (!draft || !entry?.limits) return;
     setDraft({ ...draft, limits: entry.limits });
     setResolutions(entry.limits.resolutions.join(','));
     setRatios(entry.limits.ratios.join(','));
     setPreview(null);
-    setNotice('已填写查询参数，请检查来源说明后保存。');
+    if (wanfeng) {
+      setSeconds(entry.limits.duration.values.join(','));
+      setSample({});
+      setError('');
+      setNotice('已填入最新参数，保存后生效。本站映射和售价不变。');
+    } else setNotice('已填写查询参数，请检查来源说明后保存。');
   }
 
   async function showPreview() {
@@ -136,6 +142,7 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
   }
 
   async function sync() {
+    if (wanfeng && draft) return loadCatalog();
     setBusy(true);
     setNotice('');
     setError('');
@@ -225,8 +232,11 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
   const showMediaLimits = Boolean(protocol?.multimedia && draft?.kind === 'video' || huss || image2pro
     || (muye || pokoo || maxforai || xdeal || hmstudio) && draft?.kind === 'video' || apipath && (!manual || draft?.kind === 'video'));
   const chooseFromCatalog = huss || apipath && !manual || image2pro || muye || pokoo || maxforai || xdeal || wanfeng || yinhe || asyncVideo || data?.protocol === 'megaby' || snumom;
-  const upstreamPricing = catalog?.find(entry => entry.id === draft?.upstreamModel)?.upstreamPricing;
-  const availableModels = image2pro || apipath || huss || muye || pokoo || maxforai || xdeal || yinhe ? catalog : catalog?.filter(entry => !data?.models.some(row => row.modelId !== selected?.modelId && row.upstreamModel === entry.id));
+  const catalogEntry = catalog?.find(entry => entry.id === draft?.upstreamModel);
+  const upstreamPricing = catalogEntry?.upstreamPricing;
+  const upstreamLimits = wanfeng ? catalogEntry?.limits : undefined;
+  const mappedElsewhere = new Set(data?.models.filter(row => row.modelId !== selected?.modelId).map(row => row.upstreamModel));
+  const availableModels = wanfeng || image2pro || apipath || huss || muye || pokoo || maxforai || xdeal || yinhe ? catalog : catalog?.filter(entry => !mappedElsewhere.has(entry.id));
 
   function setFunAiKind(kind: MediaKind, usePreset = false) {
     if (!draft) return;
@@ -311,17 +321,28 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
                     }
                     if (!entry || !entry.limits && entry.kind !== 'text' && !snumom) return;
                     const limits = entry.limits ?? (snumom && draft.kind === 'video' ? draft.limits : defaultRoutingLimits());
-                    if (snumom) setSample({});
-                    setDraft({ ...draft, upstreamModel: entry.id, limits, ...(huss ? {kind:entry.kind!,...(!selected ? {modelId:entry.id === 'Midjourney V8.2' ? entry.id : draft.modelId,displayName:draft.displayName || entry.id} : {})} : apipath ? {kind:entry.kind!} : image2pro || muye || pokoo || maxforai || xdeal ? {kind:entry.kind!,...(!selected ? {modelId:draft.modelId || entry.id,displayName:draft.displayName || entry.id} : {})} : yinhe ? (!selected ? {modelId:draft.modelId || entry.id,displayName:draft.displayName || entry.id} : {}) : snumom ? {modelId:entry.id,displayName:entry.id,kind:entry.kind ?? 'video',snumom:entry.kind==='image' ? undefined : draft.snumom} : {}) });
+                    if (snumom || wanfeng) setSample({});
+                    if (wanfeng) { setNotice(''); setError(''); }
+                    const identity = wanfeng && !selected ? {
+                      modelId: draft.modelId && draft.modelId !== draft.upstreamModel ? draft.modelId
+                        : /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,119}$/.test(entry.id) ? entry.id : '',
+                      displayName: draft.displayName && draft.displayName !== draft.upstreamModel ? draft.displayName : entry.id,
+                    } : {};
+                    setDraft({ ...draft, ...identity, upstreamModel: entry.id, limits, ...(huss ? {kind:entry.kind!,...(!selected ? {modelId:entry.id === 'Midjourney V8.2' ? entry.id : draft.modelId,displayName:draft.displayName || entry.id} : {})} : apipath ? {kind:entry.kind!} : image2pro || muye || pokoo || maxforai || xdeal ? {kind:entry.kind!,...(!selected ? {modelId:draft.modelId || entry.id,displayName:draft.displayName || entry.id} : {})} : yinhe ? (!selected ? {modelId:draft.modelId || entry.id,displayName:draft.displayName || entry.id} : {}) : snumom ? {modelId:entry.id,displayName:entry.id,kind:entry.kind ?? 'video',snumom:entry.kind==='image' ? undefined : draft.snumom} : {}) });
                     if (image2pro && selected) setNotice(entry.kind !== (selected.capabilities.includes('text') ? 'text' : selected.capabilities.includes('video') ? 'video' : 'image') ? '跨类型保存后模型将停用；原售价保留，请核对计费方式后再启用。历史任务继续查询原任务。' : '已带入上游参数。本站 ID 和名称可编辑，售价保留；历史任务继续查询原任务。');
                     setResolutions(limits.resolutions.join(','));
                     setRatios(limits.ratios.join(','));
                     setSeconds(limits.duration.values.join(','));
                   }}>
                   <option value="" disabled>{wanfeng ? '读取公开目录后选择' : '读取授权目录后选择'}</option>
-                  {selected?.upstreamModel && !availableModels?.some(entry => entry.id === selected.upstreamModel) &&
+                  {wanfeng && draft.upstreamModel && !availableModels?.some(entry => entry.id === draft.upstreamModel) &&
+                    <option value={draft.upstreamModel}>{draft.upstreamModel}{catalog ? '（当前未列出）' : ''}</option>}
+                  {!wanfeng && selected?.upstreamModel && !availableModels?.some(entry => entry.id === selected.upstreamModel) &&
                     <option value={selected.upstreamModel}>{selected.upstreamModel}</option>}
-                  {availableModels?.map(entry => <option key={entry.id} value={entry.id} disabled={Boolean(entry.unavailableReason) || huss && data?.models.some(row=>row.modelId!==selected?.modelId&&row.upstreamModel===entry.id)}>{entry.id}{entry.unavailableReason ? '（暂不可配置）' : ''}{apipath && !entry.limits ? '（需手填规格）' : ''}</option>)}
+                  {availableModels?.map(entry => <option key={entry.id} value={entry.id}
+                    disabled={Boolean(entry.unavailableReason) || (huss || wanfeng) && mappedElsewhere.has(entry.id)}>
+                    {entry.id}{wanfeng && mappedElsewhere.has(entry.id) ? '（已映射）' : ''}{entry.unavailableReason ? '（暂不可配置）' : ''}{apipath && !entry.limits ? '（需手填规格）' : ''}
+                  </option>)}
                 </select> : <input className={field} value={draft.upstreamModel} required list={catalog ? 'channel-model-catalog' : undefined}
                   onChange={event => {
                     if (funai) setNotice('');
@@ -349,13 +370,19 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
               {image2pro && <p className="v6k-field-help">本站 ID、显示名称和上游均可编辑；模型类型由所选授权上游决定。跨类型保存后会停用，请核对本站计费后重新启用。</p>}
               {draft.kind === 'text' && <p className="v6k-field-help">支持 Chat Completions 多轮消息、流式、输出长度和采样参数；新模型默认停用，配置售价后在模型管理中启用。</p>}
               <div>
-                {!manual && <button type="button" className={button} onClick={() => void loadCatalog()}>{wanfeng ? '读取晚风公开型号' : '读取已授权的上游型号'}</button>}
-                {huss && catalog?.some(e=>e.unavailableReason) && <details open className="v6k-field-help">
+                {!manual && <button type="button" className={button} disabled={busy} onClick={() => void loadCatalog()}>{wanfeng ? '读取晚风公开型号' : '读取已授权的上游型号'}</button>}
+                {(huss || wanfeng) && catalog?.some(e=>e.unavailableReason) && <details open className="v6k-field-help">
                   <summary>暂不可配置型号及具体原因（{catalog.filter(e=>e.unavailableReason).length}）</summary>
                   <ul>{catalog.filter(e=>e.unavailableReason).map(e=><li key={e.id}><strong>{e.id}</strong>：{e.unavailableReason}</li>)}</ul>
                 </details>}
                 {huss && <p className="v6k-field-help">展示当前 Key 的完整授权列表。视频参数读取实时统一能力目录；未返回可用能力的型号会标注原因。选择后自动填写规格；新模型默认停用，售价另行设置。已删除的本站模型不会被同步恢复。</p>}
-                {wanfeng && <p className="v6k-field-help">公开目录用于配置模型，实际可用型号取决于晚风 Key 的权限。</p>}
+                {upstreamLimits && <button type="button" className={button} disabled={busy} onClick={applyCatalogParameters}>应用最新参数</button>}
+                {wanfeng && <p className="v6k-field-help">选择型号后自动填写参数。已映射的型号可应用最新参数后保存。实际可用型号取决于晚风 Key 的权限。</p>}
+                {wanfeng && catalog && draft.upstreamModel && !catalogEntry && <p className="v6k-field-help" role="alert">晚风当前公开目录未列出此型号，原映射和售价已保留。</p>}
+                {upstreamLimits && <p className="v6k-field-help">
+                  上游当前参数　{durationText(upstreamLimits.duration)} 秒 · {upstreamLimits.resolutions.join(' / ')} · {upstreamLimits.ratios.join(' / ')} · 参考图 {upstreamLimits.minImages}–{upstreamLimits.maxImages} 张 · 视频最多 {upstreamLimits.maxVideos} 段 · 音频最多 {upstreamLimits.maxAudios} 段
+                  {upstreamLimits.maxReferences !== undefined && ' · 素材合计最多 ' + upstreamLimits.maxReferences + ' 项'}
+                </p>}
                 {funai && <p className="v6k-field-help">本站 ID 不加 funai- 前缀。请按上游说明选择协议并填写规格，保存时不会校验上游授权。多个分辨率和比例用逗号分隔。
                   {funAiVideo ? '首尾帧计入参考图上限，不能与普通参考图混用。' : '支持 1K、2K、4K。'}</p>}
                 {manual && !funai && <p className="v6k-field-help">填写上游原始型号，按模型说明填写规格。保存后使用渠道 API Key，新模型默认停用。</p>}
@@ -363,7 +390,7 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
                 {catalog && !manual && <>
                   {!chooseFromCatalog && <datalist id="channel-model-catalog">{availableModels?.map(({ id }) => <option key={id} value={id} />)}</datalist>}
                   <p className="v6k-field-help" role="status">{availableModels?.length
-                    ? huss ? `已授权 ${availableModels.length} 个型号，其中 ${availableModels.filter(e=>!e.unavailableReason).length} 个具备可配置协议。` : `可选 ${availableModels.length} 个型号。请确认所选型号支持当前生成协议。` : wanfeng ? '公开目录里暂无可添加的型号。' : '授权目录里暂无可添加的型号。'}</p>
+                    ? wanfeng ? `晚风公开目录共 ${availableModels.length} 个型号。` : huss ? `已授权 ${availableModels.length} 个型号，其中 ${availableModels.filter(e=>!e.unavailableReason).length} 个具备可配置协议。` : `可选 ${availableModels.length} 个型号。请确认所选型号支持当前生成协议。` : wanfeng ? '公开目录里暂无可添加的型号。' : '授权目录里暂无可添加的型号。'}</p>
                 </>}
               </div>
               {image2pro && upstreamPricing && <section className="v6k-section" aria-label="上游价格参考">
@@ -385,7 +412,7 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
                 <p>查询时间：{catalog.find(row => row.id === draft.upstreamModel)!.imageEvidence!.checkedAt}</p>
                 <ul>{catalog.find(row => row.id === draft.upstreamModel)!.imageEvidence!.notes.map((note, i) => <li key={i}>{note}</li>)}</ul>
                 <p>新型号选择时自动填写；已有配置读取后不会覆盖，点击下方按钮才应用。保存后生效。</p>
-                <button type="button" className={button} onClick={applyImageParameters}>填入查询参数</button>
+                <button type="button" className={button} onClick={applyCatalogParameters}>填入查询参数</button>
               </section>}
               {draft.kind !== 'text' && <section className="v6k-section">
                 <div className="v6k-section-heading"><h4>规格与素材</h4>
@@ -481,7 +508,7 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
             {draft.kind !== 'text' && <div className="v6k-sample-grid">
               {draft.kind === 'video' && <label>样例时长<input className={field} type="number" min="1" value={sample.seconds ?? ''}
                 onChange={event => { setPreview(null); setSample({ ...sample, seconds: event.target.value ? Number(event.target.value) : undefined }); }} /></label>}
-              {(funai || muye || huss || image2pro || apipath) && draft.kind === 'video' && <>
+              {(funai || muye || huss || image2pro || wanfeng || apipath) && draft.kind === 'video' && <>
                 {draft.limits.firstFrame && <label><input type="checkbox" checked={sample.firstFrame??false} onChange={event=>{
                   setPreview(null);
                   setSample({ ...sample, firstFrame: event.target.checked, ...(funAiVideo && !event.target.checked ? { lastFrame: false } : {}) });

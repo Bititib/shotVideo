@@ -799,6 +799,15 @@ export class ChannelService {
 
   static async syncModels(id: number): Promise<{ count: number; added: number; models: string[]; warnings?: string[] }> {
     const original=this.getChannelRaw(id);
+    if (original?.type === 'wanfeng') {
+      const { wanfengVideoCatalog } = await import('./wanfengCatalogService.js');
+      const entries = await wanfengVideoCatalog();
+      const models = entries.map(entry => entry.id);
+      const missing = [...new Set(Object.values(parseJsonObject(original.modelMapping)))].filter(id => !models.includes(id));
+      const warnings = ['晚风公开目录已刷新。请在“模型与参数”选择型号并应用最新参数，原映射、售价和启用状态均已保留。'];
+      if (missing.length) warnings.push('公开目录未列出已映射的型号：' + missing.join('、'));
+      return { count: models.length, added: 0, models, warnings };
+    }
     if(original?.type===SUNO_CHANNEL_TYPE) {
       if(!original.apiKey?.trim())throw {status:400,message:'请先为渠道添加 API Key'};
       const {syncSunoMusicModels}=await import('./musicModelRegistry.js');
@@ -826,10 +835,6 @@ export class ChannelService {
     if (isApipathChannel(channel)) return (await import('./apipathCatalogService.js')).syncApipathModels(channel);
     if (!channel.apiKey) throw { status: 400, message: '请先为渠道添加 API Key' };
     if(channel.type==='image2pro'){const {syncImage2proModels}=await import('./image2proCatalogService.js');return syncImage2proModels(channel);}
-    if (channel.type === 'wanfeng') {
-      const models = [...(channelCatalogBindings(sqlite, channel)?.keys() ?? [])];
-      return { count: models.length, added: 0, models, warnings: ['请在“模型与参数”从晚风公开目录选择型号并保存映射。'] };
-    }
     if (channel.type === 'minikey') {
       const { listMinikeyModelConfigurations, listMinikeyCatalogOptions } = await import('./minikeyModelConfigurationService.js');
       await listMinikeyCatalogOptions(id);

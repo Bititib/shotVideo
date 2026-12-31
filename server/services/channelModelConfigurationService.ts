@@ -18,7 +18,7 @@ import { enrichImage2proCatalog } from './image2proPublicCapabilities.js';
 import { image2proModels } from './image2proAdapter.js';
 import { image2proLimits, image2proMediaSupported, image2proImageOptions, validImage2proRatio, validImage2proResolution } from './image2proCapabilities.js';
 import { image2proImagePath, buildImage2proVideoPayload, buildImage2proImagePayload } from './image2proPayload.js';
-import { wanfengVideoCatalog, wanfengVideoLimits } from '../../shared/wanfengVideo.js';
+import { wanfengVideoCatalog } from './wanfengCatalogService.js';
 import { allowsDuration } from '../../shared/modelRouting.js';
 import { buildWanfengVideoPayload } from './wanfengVideoAdapter.js';
 import { yinheCatalog, yinheInputLimits } from './yinheCatalogService.js';
@@ -389,19 +389,6 @@ function validateDraft(draft: ChannelModelDraft, protocol?: ChannelVideoProtocol
   if (protocol === 'newtoken' && (limits.maxImages > 9 || limits.maxVideos > 3 || limits.maxAudios > 3)) {
     throw fail('NewToken Seedance 最多支持 9 图、3 视频、3 音频');
   }
-  if (protocol === 'wanfeng') {
-    const supported = wanfengVideoLimits(draft.upstreamModel);
-    if (!supported) throw fail('请从晚风公开视频目录选择上游型号');
-    const { duration } = limits;
-    const seconds = duration.mode === 'options' ? duration.values : duration.mode === 'fixed' ? [duration.min]
-      : Array.from({ length: Math.floor((duration.max - duration.min) / duration.step) + 1 }, (_, i) => duration.min + i * duration.step);
-    if (!seconds.length || !seconds.every(value => allowsDuration(supported.duration, value))
-      || limits.maxImages > supported.maxImages || limits.maxVideos > supported.maxVideos || limits.maxAudios > supported.maxAudios
-      || limits.resolutions.some(value => !supported.resolutions.includes(value)) || limits.ratios.some(value => !supported.ratios.includes(value))) {
-      throw fail('配置超出该晚风模型支持的时长、画幅、分辨率或素材数量');
-    }
-    return;
-  }
   if (protocol && protocol !== 'newtoken') {
     if (!limits.ratios.every(ratio => /^[1-9]\d{0,3}:[1-9]\d{0,3}$/.test(ratio))) throw fail('请填写有效画幅');
     if (protocol === 'megaby') {
@@ -422,6 +409,23 @@ function validateDraft(draft: ChannelModelDraft, protocol?: ChannelVideoProtocol
   }
 }
 
+function validateWanfengDraft(draft: ChannelModelDraft, entry?: ChannelModelCatalogEntry) {
+  if (!entry) throw fail('晚风当前公开目录未列出此型号，请重新读取。原映射和售价已保留。', 409);
+  const supported = entry.limits;
+  if (!supported || entry.unavailableReason) throw fail(entry.unavailableReason || '晚风未公布此型号的参数', 409);
+  const limits = draft.limits, { duration } = limits;
+  const seconds = duration.mode === 'options' ? duration.values : duration.mode === 'fixed' ? [duration.min]
+    : Array.from({ length: Math.floor((duration.max - duration.min) / duration.step) + 1 }, (_, i) => duration.min + i * duration.step);
+  if (!seconds.every(value => allowsDuration(supported.duration, value))
+    || limits.minImages < supported.minImages || limits.maxImages > supported.maxImages
+    || limits.maxVideos > supported.maxVideos || limits.maxAudios > supported.maxAudios
+    || supported.maxReferences !== undefined && (limits.maxReferences ?? limits.maxImages + limits.maxVideos + limits.maxAudios) > supported.maxReferences
+    || limits.firstFrame && !supported.firstFrame || limits.lastFrame && !supported.lastFrame
+    || limits.resolutions.some(value => !supported.resolutions.includes(value)) || limits.ratios.some(value => !supported.ratios.includes(value))) {
+    throw fail('配置超出晚风当前公布的时长、画幅、分辨率或素材限制，请读取并核对最新参数');
+  }
+}
+
 export function previewChannelModelRequest(channelId: number, draft: ChannelModelDraft, sample: V6kRequestSample = {}): ChannelModelRequestPreview {
   const channel = getChannel(channelId), protocol = channel.type === 'funai' ? 'funai' : getChannelVideoProtocol(channel);
   if (!protocol && !allowsStandardChannelModelConfiguration(sqlite, channel)) throw fail('此渠道尚未开放后台新增型号', 409);
@@ -437,9 +441,9 @@ export function previewChannelModelRequest(channelId: number, draft: ChannelMode
   if (!sample || typeof sample !== 'object' || Array.isArray(sample)) throw fail('预览参数无效');
   const seconds = sample.seconds ?? limits.defaultSeconds ?? (rule.mode === 'options' ? rule.values[0] : rule.min);
   const ratio = sample.ratio ?? limits.ratios[0], resolution = sample.resolution ?? limits.resolutions[0];
-  const frames = protocol === 'snumom' || protocol === 'funai';
+  const frames = protocol === 'snumom' || protocol === 'funai' || protocol === 'wanfeng';
   const firstFrame = frames ? sample.firstFrame ?? false : false, lastFrame = frames ? sample.lastFrame ?? false : false;
-  const images = sample.images ?? (protocol === 'funai' && firstFrame ? 0 : limits.minImages), videos = sample.videos ?? 0, audios = sample.audios ?? 0;
+  const images = sample.images ?? (protocol === 'wanfeng' ? Math.max(0, limits.minImages - Number(firstFrame) - Number(lastFrame)) : protocol === 'funai' && firstFrame ? 0 : limits.minImages), videos = sample.videos ?? 0, audios = sample.audios ?? 0;
   if(typeof firstFrame!=='boolean'||typeof lastFrame!=='boolean')throw fail('首尾帧参数无效');
   if(protocol==='snumom' && (lastFrame&&!firstFrame || (firstFrame||lastFrame)&&(images||videos||audios)))throw fail('首尾帧不能和普通素材混用，尾帧需要首帧');
   if (![images, videos, audios].every(count => Number.isSafeInteger(count) && count >= 0) || !Number.isSafeInteger(seconds)
@@ -469,7 +473,8 @@ export function previewChannelModelRequest(channelId: number, draft: ChannelMode
   if (protocol === 'mjnewapi') return preview('/v1/videos', buildMjNewApiVideoPayload({ model, prompt, duration: seconds, aspectRatio: ratio, resolution, ...media }));
   if (protocol === 'newtoken') return preview('/v1/videos', buildNewTokenVideoPayload({ model: NEWTOKEN_SEEDANCE_PROTOCOL_MODEL, upstreamModel: model, prompt, duration: seconds, aspectRatio: ratio, ...media }));
   if (protocol === 'megaby') return preview('/v1/videos', buildMegabyVideoPayload({ model, prompt, seconds, ratio, resolution, ...media, firstFrame: '', lastFrame: '' }, true));
-  if (protocol === 'wanfeng') return preview('/v1/videos', buildWanfengVideoPayload({ model, prompt, seconds, ratio, resolution, ...media, firstFrame: '', lastFrame: '' }));
+  if (protocol === 'wanfeng') return preview('/v1/videos', buildWanfengVideoPayload({ model, prompt, seconds, ratio, resolution, ...media,
+    firstFrame: firstFrame ? 'https://example.invalid/first.jpg' : '', lastFrame: lastFrame ? 'https://example.invalid/last.jpg' : '' }));
   if (protocol === 'yinhe') return preview('/v1/videos/generations', {
     model, prompt, duration: seconds, resolution, ratio,
     ...(media.images.length ? { reference_images: media.images } : {}),
@@ -563,6 +568,7 @@ export async function saveChannelModelConfiguration(channelId: number, draft: Ch
   const catalogEntry = channel.type === 'funai' || channel.type === 'hmstudio' || manualProtocol
     ? { id: draft.upstreamModel, kind: draft.kind as 'video' | 'image', limits: draft.limits }
     : manual ? manualApipathEntry(channelId, draft) : (await fetchCatalog(channel)).find(entry => entry.id === draft.upstreamModel);
+  if (protocol === 'wanfeng') validateWanfengDraft(draft, catalogEntry);
   if (!catalogEntry) throw fail('该上游型号未出现在此 Key 的授权目录中，或不支持在此添加', 409);
   if (channel.type === 'huss') { try { validateHussConfiguration(draft,catalogEntry); } catch(error:any) { throw fail(error.message,409); } }
   if (channel.type === 'muye') validateMuyeDraft(draft, catalogEntry);
@@ -842,6 +848,11 @@ export async function previewAuthorizedChannelModelRequest(channelId: number, dr
         audios: audios ? urls(audios, 'mp3') : undefined,
       }),
     };
+  }
+  if (channel.type === 'wanfeng') {
+    const preview = previewChannelModelRequest(channelId, draft, sample);
+    validateWanfengDraft(draft, (await fetchCatalog(channel)).find(entry => entry.id === draft.upstreamModel));
+    return preview;
   }
   if (channel.type !== 'image2pro') return previewChannelModelRequest(channelId, draft, sample);
   validateDraft(draft, undefined, true);

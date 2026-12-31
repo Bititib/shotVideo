@@ -144,7 +144,7 @@ export const adminApi = {
   testAllGeminiKeys() { return api.post<any>('/admin/gemini-keys/test-all'); },
   syncGeminiPoolModels() { return api.post<any>('/admin/gemini-keys/sync-models'); },
   getChannelModelConfigurations(id: number) { return client.get<ChannelModelConfigurations>(`/admin/channels/${id}/model-configurations`, { cache: 'no-store' }); },
-  getAuthorizedChannelModels(id: number) { return api.get<ChannelModelCatalogEntry[]>(`/admin/channels/${id}/model-configurations/catalog`); },
+  getAuthorizedChannelModels(id: number) { return client.get<ChannelModelCatalogEntry[]>(`/admin/channels/${id}/model-configurations/catalog`, { cache: 'no-store' }); },
   previewChannelModelRequest(id: number, draft: ChannelModelDraft, sample: V6kRequestSample) {
     return api.post<ChannelModelRequestPreview>(`/admin/channels/${id}/model-configurations/preview`, { draft, sample });
   },
