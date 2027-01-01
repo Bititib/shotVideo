@@ -342,8 +342,8 @@ export default function ModelHubPage() {
   };
 
   return (
-    <div className="lx-commercial-page h-full overflow-y-auto px-5 sm:px-8 pt-7 pb-16">
-      <div className="max-w-[1200px] mx-auto space-y-6">
+    <div className="lx-commercial-page h-full overflow-y-auto px-3.5 sm:px-8 pt-4 sm:pt-7 pb-16">
+      <div className="max-w-[1200px] mx-auto space-y-5 sm:space-y-6">
         {/* Header */}
         <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div className="space-y-1.5">
@@ -396,7 +396,7 @@ export default function ModelHubPage() {
 
         {/* Filter & Search Bar */}
         <section className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div className="flex items-center gap-2 flex-wrap" role="tablist" aria-label="模型分类">
+          <div className="flex items-center gap-1.5 sm:gap-2 flex-nowrap overflow-x-auto [&::-webkit-scrollbar]:hidden pb-0.5" role="tablist" aria-label="模型分类">
             {(
               [
                 { id: 'all', label: '全部模型' },
@@ -414,7 +414,7 @@ export default function ModelHubPage() {
                   role="tab"
                   aria-selected={active}
                   onClick={() => setCategory(tab.id)}
-                  className={`lx-pill px-3.5 py-1.5 rounded-full text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer ${
+                  className={`lx-pill px-3.5 py-1.5 rounded-full text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                     active ? 'is-active' : ''
                   }`}
                 >
@@ -425,7 +425,7 @@ export default function ModelHubPage() {
             })}
           </div>
 
-          <div className="flex items-center gap-2.5 flex-wrap">
+          <div className="flex items-center gap-2 sm:gap-2.5 flex-wrap">
             <div className="inline-flex items-center rounded-xl p-0.5 lx-composer" role="group" aria-label="成功率统计时间段">
               {SUCCESS_RATE_WINDOWS.map((w) => (
                 <button
@@ -453,7 +453,7 @@ export default function ModelHubPage() {
               <span>仅看可用</span>
             </label>
 
-            <div className="lx-composer rounded-xl px-3 py-1.5 flex items-center gap-2 min-w-[210px] sm:min-w-[260px]">
+            <div className="lx-composer rounded-xl px-3 py-1.5 flex items-center gap-2 w-full sm:w-auto sm:min-w-[260px]">
               <Search className="w-3.5 h-3.5 lx-muted shrink-0" />
               <input
                 type="text"

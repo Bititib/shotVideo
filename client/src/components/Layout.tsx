@@ -127,6 +127,36 @@ const STUDIO_SWITCH_TABS = [
   { to: '/app/chat', label: '大模型对话' },
 ];
 
+const MOBILE_BOTTOM_TABS: Array<{
+  id: string;
+  to: string;
+  label: string;
+  icon: typeof Compass;
+  matchPaths: string[];
+  exact?: boolean;
+}> = [
+  { id: 'explore', to: '/', label: '探索', icon: Compass, matchPaths: ['/', '/app'], exact: true },
+  {
+    id: 'studio',
+    to: '/app/video',
+    label: '生成',
+    icon: Sparkles,
+    matchPaths: ['/app/video', '/app/image-gen', '/app/video-batch', '/app/music', '/app/chat'],
+  },
+  { id: 'clone', to: '/app/video-reconstruction', label: '复刻', icon: Repeat2, matchPaths: ['/app/video-reconstruction'] },
+  { id: 'canvas', to: '/app/canvas', label: '画布', icon: Layers3, matchPaths: ['/app/canvas'] },
+];
+
+const MOBILE_HIDE_BOTTOM_NAV_PREFIXES = [
+  '/app/video',
+  '/app/image-gen',
+  '/app/tts',
+  '/app/comic-drama',
+  '/app/canvas',
+  '/app/music',
+  '/app/chat',
+];
+
 const TOOLS_SWITCH_TABS = [
   { to: '/app/ecom-hub', label: '电商中心' },
   { to: '/app/general', label: '通用视频分析' },
@@ -201,7 +231,22 @@ export default function Layout({ children }: { children?: React.ReactNode }) {
     return () => window.removeEventListener('click', close);
   }, [userPopoverOpen]);
 
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileNavOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [mobileNavOpen]);
+
   const handleLogout = () => {
+    setMobileNavOpen(false);
     setUserPopoverOpen(false);
     logout();
     navigate('/');
@@ -223,8 +268,14 @@ export default function Layout({ children }: { children?: React.ReactNode }) {
     (t) => location.pathname === t.to || location.pathname.startsWith(t.to + '/')
   );
   const activeTopTabs = isStudioSubpage ? STUDIO_SWITCH_TABS : isToolSubpage ? TOOLS_SWITCH_TABS : null;
+  const hideMobileBottomNav = MOBILE_HIDE_BOTTOM_NAV_PREFIXES.some(
+    (p) => location.pathname === p || location.pathname.startsWith(p + '/')
+  );
+  const isAssetsActive =
+    location.pathname.startsWith('/app/works') || location.pathname.startsWith('/app/history');
 
   const openAssets = () => {
+    setMobileNavOpen(false);
     if (!isAuthenticated) {
       openLoginModal('/app/works');
       return;
@@ -233,6 +284,7 @@ export default function Layout({ children }: { children?: React.ReactNode }) {
   };
 
   const handleRechargeClick = () => {
+    setMobileNavOpen(false);
     setUserPopoverOpen(false);
     if (contactInfo.contact_wechat || contactInfo.contact_qq) {
       setShowContact(true);
@@ -245,16 +297,16 @@ export default function Layout({ children }: { children?: React.ReactNode }) {
   const userInitial = (user?.username || user?.email || 'U')[0].toUpperCase();
 
   return (
-    <div className="earth-app-shell lx-bg min-h-screen md:h-screen md:overflow-hidden flex flex-col md:flex-row relative transition-colors duration-200">
+    <div className="earth-app-shell lx-bg min-h-dvh md:h-screen md:overflow-hidden flex flex-col md:flex-row relative transition-colors duration-200">
       {/* ── Mobile Top Bar ── */}
-      <div className="md:hidden sticky top-0 z-40 h-14 flex items-center justify-between px-4 border-b lx-rail lx-border shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <header className="md:hidden sticky top-0 z-40 min-h-[52px] pt-[env(safe-area-inset-top)] flex items-center justify-between px-3 border-b lx-border bg-[var(--lx-rail)]/95 backdrop-blur-md shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
             aria-label="打开导航菜单"
             aria-expanded={mobileNavOpen}
             onClick={() => setMobileNavOpen(true)}
-            className="w-9 h-9 rounded-xl lx-pill flex items-center justify-center"
+            className="w-9 h-9 rounded-xl lx-pill flex items-center justify-center shrink-0"
           >
             <Menu className="w-4 h-4" />
           </button>
@@ -263,14 +315,14 @@ export default function Layout({ children }: { children?: React.ReactNode }) {
             onClick={() => navigate('/')}
             className="flex items-center gap-2 min-w-0"
           >
-            <div className="w-8 h-8 rounded-xl flex items-center justify-center bg-indigo-500/15 border lx-border">
-              <BrandMark size={24} />
+            <div className="w-7 h-7 rounded-lg flex items-center justify-center bg-indigo-500/15 border lx-border shrink-0">
+              <BrandMark size={20} />
             </div>
             <span className="text-sm font-semibold truncate">灵序 AI</span>
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={toggleTheme}
@@ -283,6 +335,7 @@ export default function Layout({ children }: { children?: React.ReactNode }) {
             <button
               type="button"
               onClick={() => navigate('/app/profile')}
+              aria-label="个人中心"
               className="w-8 h-8 rounded-full bg-gradient-to-br from-indigo-500 to-purple-600 text-white text-xs font-bold flex items-center justify-center"
             >
               {userInitial}
@@ -297,26 +350,32 @@ export default function Layout({ children }: { children?: React.ReactNode }) {
             </button>
           )}
         </div>
-      </div>
+      </header>
 
       {/* ── Mobile Slide-Out Drawer ── */}
       {mobileNavOpen && (
-        <div className="fixed inset-0 z-50 md:hidden flex">
+        <div
+          className="fixed inset-0 z-50 md:hidden flex"
+          role="dialog"
+          aria-modal="true"
+          aria-label="主导航菜单"
+        >
           <div
             className="fixed inset-0 bg-black/60 backdrop-blur-xs"
             onClick={() => setMobileNavOpen(false)}
           />
-          <aside className="relative z-10 w-64 max-w-[82vw] h-full lx-rail border-r lx-border p-4 flex flex-col justify-between">
-            <div className="space-y-4 overflow-y-auto">
+          <aside className="relative z-10 w-72 max-w-[84vw] h-full lx-rail border-r lx-border px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] flex flex-col justify-between gap-3">
+            <div className="space-y-3.5 overflow-y-auto min-h-0 pr-0.5">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2.5">
                   <div className="w-9 h-9 rounded-xl flex items-center justify-center bg-indigo-500/15 border lx-border">
-                    <BrandMark size={28} />
+                    <BrandMark size={26} />
                   </div>
                   <span className="font-semibold text-sm">灵序 AI</span>
                 </div>
                 <button
                   type="button"
+                  aria-label="关闭导航菜单"
                   onClick={() => setMobileNavOpen(false)}
                   className="w-8 h-8 rounded-lg lx-pill flex items-center justify-center"
                 >
@@ -324,7 +383,7 @@ export default function Layout({ children }: { children?: React.ReactNode }) {
                 </button>
               </div>
 
-              <nav className="flex flex-col gap-1">
+              <nav className="flex flex-col gap-0.5" aria-label="移动主导航">
                 {visibleRail.map((item) => {
                   const active = isRailItemActive(item);
                   return (
@@ -343,31 +402,118 @@ export default function Layout({ children }: { children?: React.ReactNode }) {
                 <button
                   type="button"
                   onClick={openAssets}
-                  className="px-3 py-2.5 rounded-xl flex items-center gap-3 text-xs lx-nav-btn text-left"
+                  className={`px-3 py-2.5 rounded-xl flex items-center gap-3 text-xs text-left ${
+                    isAssetsActive ? 'lx-nav-btn is-active' : 'lx-nav-btn'
+                  }`}
                 >
                   <FolderOpen className="w-4 h-4 shrink-0" />
                   <span>我的资产库</span>
                 </button>
               </nav>
+
+              {isAuthenticated && (
+                <div className="pt-2.5 border-t lx-border space-y-0.5 text-xs">
+                  <NavLink
+                    to="/app/profile"
+                    className="w-full px-3 py-2 rounded-xl lx-nav-btn flex items-center gap-2.5"
+                  >
+                    <User className="w-4 h-4 shrink-0" />
+                    <span>个人中心与账单</span>
+                  </NavLink>
+                  <NavLink
+                    to="/app/docs"
+                    className="w-full px-3 py-2 rounded-xl lx-nav-btn flex items-center gap-2.5"
+                  >
+                    <Code2 className="w-4 h-4 shrink-0" />
+                    <span>开发者 API 密钥</span>
+                  </NavLink>
+                  <NavLink
+                    to="/app/plugins"
+                    className="w-full px-3 py-2 rounded-xl lx-nav-btn flex items-center gap-2.5"
+                  >
+                    <Download className="w-4 h-4 shrink-0" />
+                    <span>插件下载</span>
+                  </NavLink>
+                  {(user?.role === 'admin' || user?.role === 'super_admin') && (
+                    <NavLink
+                      to="/admin"
+                      className="w-full px-3 py-2 rounded-xl lx-nav-btn flex items-center gap-2.5 text-amber-400"
+                    >
+                      <Shield className="w-4 h-4 shrink-0" />
+                      <span>管理后台</span>
+                    </NavLink>
+                  )}
+                  {user?.org && (user?.role === 'org_owner' || user?.role === 'org_admin') && (
+                    <NavLink
+                      to="/org"
+                      className="w-full px-3 py-2 rounded-xl lx-nav-btn flex items-center gap-2.5 text-teal-400"
+                    >
+                      <Building2 className="w-4 h-4 shrink-0" />
+                      <span>团队管理</span>
+                    </NavLink>
+                  )}
+                  {(contactInfo.contact_wechat || contactInfo.contact_qq) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileNavOpen(false);
+                        setShowContact(true);
+                        localStorage.removeItem('hide_contact');
+                      }}
+                      className="w-full px-3 py-2 rounded-xl lx-nav-btn flex items-center gap-2.5 text-left"
+                    >
+                      <MessageCircle className="w-4 h-4 shrink-0" />
+                      <span>在线客服与充值</span>
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
-            <div className="pt-3 border-t lx-border space-y-2 text-xs">
+            <div className="pt-3 border-t lx-border space-y-2.5 text-xs shrink-0">
               {isAuthenticated ? (
                 <>
-                  <div className="flex items-center justify-between px-2 py-1.5">
-                    <span className="truncate font-medium">{user?.username || user?.email}</span>
-                    <span className="text-emerald-400 font-semibold tabular-nums">
-                      ¥{user?.balance?.toFixed(2) ?? '0.00'}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between px-2">
-                    <NavLink to="/app/profile" className="lx-muted hover:text-current">
-                      个人中心
-                    </NavLink>
-                    <button type="button" onClick={handleLogout} className="text-rose-400">
-                      退出登录
+                  <div className="rounded-xl p-2.5 lx-pill flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="truncate font-medium text-xs">{user?.username || user?.email}</div>
+                      <div className="text-emerald-400 font-semibold tabular-nums text-[11px] mt-0.5">
+                        余额 ¥{user?.balance?.toFixed(2) ?? '0.00'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleRechargeClick}
+                      className="lx-send-btn px-3 py-1 rounded-full text-[11px] font-semibold shrink-0"
+                    >
+                      充值
                     </button>
                   </div>
+                  {user?.tier && user.tier.dailyQuota !== -1 && (
+                    <div className="space-y-1 px-1">
+                      <div className="flex justify-between text-[11px] lx-muted">
+                        <span>今日用量</span>
+                        <span className="tabular-nums">
+                          {user.usedToday} / {user.tier.dailyQuota}
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 rounded-full lx-pill overflow-hidden">
+                        <div
+                          className="h-full bg-indigo-500 rounded-full transition-all"
+                          style={{
+                            width: `${Math.min(100, (user.usedToday / user.tier.dailyQuota) * 100)}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    className="w-full px-3 py-2 rounded-xl text-rose-400 hover:bg-rose-500/10 flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>退出登录</span>
+                  </button>
                 </>
               ) : (
                 <button
@@ -649,7 +795,7 @@ export default function Layout({ children }: { children?: React.ReactNode }) {
       >
         {/* Studio / Tools Sub-navigation Pill Bar */}
         {activeTopTabs && (
-          <div className="h-11 px-5 border-b lx-border flex items-center justify-between gap-3 shrink-0 z-20">
+          <div className="h-11 px-3 sm:px-5 border-b lx-border flex items-center justify-between gap-3 shrink-0 z-20">
             <div className="flex items-center gap-1.5 text-xs overflow-x-auto [&::-webkit-scrollbar]:hidden">
               {activeTopTabs.map((tab) => {
                 const active =
@@ -660,7 +806,7 @@ export default function Layout({ children }: { children?: React.ReactNode }) {
                     to={tab.to}
                     onMouseEnter={() => preloadRoute(tab.to)}
                     onFocus={() => preloadRoute(tab.to)}
-                    className={`px-3 py-1 rounded-full lx-pill ${active ? 'is-active' : ''}`}
+                    className={`px-3 py-1 rounded-full whitespace-nowrap shrink-0 lx-pill ${active ? 'is-active' : ''}`}
                   >
                     {tab.label}
                   </NavLink>
@@ -668,24 +814,72 @@ export default function Layout({ children }: { children?: React.ReactNode }) {
               })}
             </div>
             {isAuthenticated && (
-              <span className="text-xs lx-muted tabular-nums hidden sm:inline">
+              <span className="text-xs lx-muted tabular-nums hidden sm:inline shrink-0">
                 余额 ¥{user?.balance?.toFixed(2) ?? '0.00'}
               </span>
             )}
           </div>
         )}
 
-        <div className="relative z-10 flex-1 min-h-0 md:overflow-y-auto">
+        <div
+          className={`relative z-10 flex-1 min-h-0 md:overflow-y-auto ${
+            hideMobileBottomNav ? '' : 'pb-[calc(64px+env(safe-area-inset-bottom))] md:pb-0'
+          }`}
+        >
           {children ?? <Outlet />}
         </div>
       </main>
 
+      {/* ── Mobile Bottom Tab Navigation (auto-hidden on bottom-composer workspaces) ── */}
+      {!hideMobileBottomNav && (
+        <nav
+          aria-label="移动端快捷导航"
+          className="md:hidden fixed bottom-0 inset-x-0 z-40 border-t lx-border bg-[var(--lx-rail)]/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)]"
+        >
+          <div className="grid grid-cols-5 h-14 px-1">
+            {MOBILE_BOTTOM_TABS.map((tab) => {
+              const active = tab.exact
+                ? tab.matchPaths.includes(location.pathname)
+                : tab.matchPaths.some((p) => location.pathname === p || location.pathname.startsWith(p + '/'));
+              return (
+                <NavLink
+                  key={tab.id}
+                  to={tab.to}
+                  className={`flex flex-col items-center justify-center gap-0.5 text-[10px] leading-tight transition-colors ${
+                    active ? 'text-indigo-400 font-semibold' : 'lx-muted'
+                  }`}
+                >
+                  <tab.icon className={`w-[19px] h-[19px] ${active ? 'stroke-[2.2]' : 'stroke-[1.7]'}`} />
+                  <span>{tab.label}</span>
+                </NavLink>
+              );
+            })}
+            <button
+              type="button"
+              onClick={openAssets}
+              className={`flex flex-col items-center justify-center gap-0.5 text-[10px] leading-tight transition-colors ${
+                isAssetsActive ? 'text-indigo-400 font-semibold' : 'lx-muted'
+              }`}
+            >
+              <FolderOpen className={`w-[19px] h-[19px] ${isAssetsActive ? 'stroke-[2.2]' : 'stroke-[1.7]'}`} />
+              <span>资产</span>
+            </button>
+          </div>
+        </nav>
+      )}
+
       <MascotPet visible={petVisible} onHide={() => togglePet(false)} />
 
-      {/* ── Floating Customer Service Card (left-anchored so it never collides with MascotPet) ── */}
+      {/* ── Floating Customer Service Card (responsive mobile sheet + desktop left-anchored card) ── */}
       {showContact && (contactInfo.contact_wechat || contactInfo.contact_qq) && (
-        <div className="fixed bottom-4 left-[84px] z-[999] hidden md:flex flex-col gap-3 items-start pointer-events-none">
-          <div className="pointer-events-auto w-72 lx-composer rounded-2xl p-4 relative flex flex-col gap-2.5">
+        <div
+          className={`fixed z-[999] flex flex-col gap-3 items-stretch md:items-start pointer-events-none inset-x-3 md:inset-x-auto md:bottom-4 md:left-[84px] ${
+            hideMobileBottomNav
+              ? 'bottom-[calc(14px+env(safe-area-inset-bottom))]'
+              : 'bottom-[calc(70px+env(safe-area-inset-bottom))]'
+          }`}
+        >
+          <div className="pointer-events-auto w-full md:w-72 lx-composer rounded-2xl p-4 relative flex flex-col gap-2.5">
             <button
               type="button"
               onClick={() => {

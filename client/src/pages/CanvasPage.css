@@ -844,17 +844,18 @@
   .studio-shell.studio-node-first .studio-export {width:44px;height:42px;justify-content:center}
   .studio-shell.studio-node-first .studio-welcome {width:calc(100% - 32px);top:calc(50% - 12px);max-height:calc(100dvh - var(--phone-space) - 80px);overflow:auto;touch-action:pan-y}
   .studio-shell.studio-node-first .studio-welcome .studio-start-actions button {font-size:13px;min-height:44px;padding:0 10px}
-  .studio-shell.studio-node-first .studio-welcome .studio-start-actions button:not(:first-child) {color:#374431!important}
+  .studio-shell.studio-node-first .studio-welcome .studio-start-actions button:not(:first-child) {color:var(--s-ink)!important}
+  .studio-shell.studio-node-first.studio-dark .studio-welcome .studio-start-actions button:not(:first-child) {color:#e5e7eb!important;border-color:rgba(255,255,255,0.14)!important;background:rgba(255,255,255,0.06)!important}
   .studio-shell.studio-node-first .studio-template-grid button {min-height:60px}
   .studio-shell.studio-node-first .studio-template-grid small,.studio-shell.studio-node-first .studio-welcome-tip {font-size:12px}
-  .studio-phone-dock {display:grid;grid-template-columns:1.1fr .8fr 1.45fr .8fr;position:absolute;bottom:calc(10px + env(safe-area-inset-bottom));left:12px;right:12px;padding:7px;gap:3px;background:#f7f8f1;color:#344332;border:1px solid #b2b7aa;border-radius:20px;z-index:15;box-shadow:0 8px 25px #0002}
-  .studio-dark .studio-phone-dock {background:#202226;color:#fff;border-color:#424449}
-  .studio-phone-dock button {display:flex;flex-direction:column;justify-content:center;align-items:center;gap:4px;font-size:12px;min-height:50px}
-  .studio-phone-dock .studio-phone-create {background:#d5e2be;color:#24301e!important;border-radius:13px;font-weight:650;font-size:15px}
+  .studio-phone-dock {display:grid;grid-template-columns:1.1fr .8fr 1.45fr .8fr;position:absolute;bottom:calc(10px + env(safe-area-inset-bottom));left:12px;right:12px;padding:6px;gap:4px;background:rgba(255,255,255,0.95);color:#111827;border:1px solid rgba(15,23,42,0.12);border-radius:18px;z-index:15;backdrop-filter:blur(14px);box-shadow:0 10px 28px rgba(15,23,42,0.14)}
+  .studio-dark .studio-phone-dock {background:rgba(18,20,28,0.94);color:#f5f6fa;border-color:rgba(255,255,255,0.12);box-shadow:0 12px 32px rgba(0,0,0,0.48)}
+  .studio-phone-dock button {display:flex;flex-direction:column;justify-content:center;align-items:center;gap:4px;font-size:12px;min-height:50px;border-radius:12px}
+  .studio-phone-dock .studio-phone-create {background:linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%);color:#ffffff!important;border-radius:13px;font-weight:650;font-size:14px;box-shadow:0 6px 18px rgba(99,102,241,0.34)}
   .studio-shell.studio-node-first:not([data-tools]) :is(.studio-rail,.studio-zoom,.studio-header-tools),
   .studio-shell.studio-node-first .studio-bottom-left,.studio-shell.studio-node-first .studio-minimap {display:none!important}
-  .studio-shell.studio-node-first[data-tools] :is(.studio-rail,.studio-zoom,.studio-header-tools) {display:flex;flex-direction:row;position:fixed;inset:auto 12px var(--phone-space);padding:5px;gap:4px;z-index:17;transform:none;width:auto;max-width:none;height:auto;overflow-x:auto;justify-content:start;pointer-events:auto;border-radius:14px;background:#f7f8f1}
-  .studio-shell.studio-node-first.studio-dark[data-tools] :is(.studio-rail,.studio-zoom,.studio-header-tools) {background:#202226}
+  .studio-shell.studio-node-first[data-tools] :is(.studio-rail,.studio-zoom,.studio-header-tools) {display:flex;flex-direction:row;position:fixed;inset:auto 12px var(--phone-space);padding:5px;gap:4px;z-index:17;transform:none;width:auto;max-width:none;height:auto;overflow-x:auto;justify-content:start;pointer-events:auto;border-radius:14px;background:rgba(255,255,255,0.96);border:1px solid rgba(15,23,42,0.1);box-shadow:0 8px 24px rgba(15,23,42,0.12)}
+  .studio-shell.studio-node-first.studio-dark[data-tools] :is(.studio-rail,.studio-zoom,.studio-header-tools) {background:rgba(18,20,28,0.96);border-color:rgba(255,255,255,0.12);box-shadow:0 10px 28px rgba(0,0,0,0.45)}
   .studio-shell.studio-node-first[data-tools] :is(.studio-header,.studio-header-actions) {backdrop-filter:none!important;transform:none!important;overflow:visible}
   .studio-shell.studio-node-first[data-tools] .studio-rail {bottom:calc(var(--phone-space) + 58px)}
   .studio-shell.studio-node-first[data-tools] .studio-header-tools {bottom:calc(var(--phone-space) + 116px);justify-content:space-around}

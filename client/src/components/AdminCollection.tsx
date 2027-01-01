@@ -45,8 +45,8 @@ export default function AdminCollection<T>({
   const sortableCols = columns.map((column, index) => ({ column, index })).filter(entry => Boolean(entry.column.sort));
 
   const toolbar = (
-    <div className={`admin-list-tools flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 ${mode === 'table' && !listItem ? 'border-b border-[var(--lx-border)] bg-transparent' : 'admin-panel mb-3'}`}>
-      <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[220px]">
+    <div className={`admin-list-tools flex flex-wrap items-center justify-between gap-2 px-3 sm:px-3.5 py-2.5 ${mode === 'table' && !listItem ? 'border-b border-[var(--lx-border)] bg-transparent' : 'admin-panel mb-3'}`}>
+      <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0 sm:min-w-[220px]">
         {toolbarStart ? toolbarStart : <span className="text-xs text-[var(--lx-muted)] tabular-nums">共 {items.length} 条</span>}
       </div>
       <div className="flex flex-wrap items-center gap-2 shrink-0">

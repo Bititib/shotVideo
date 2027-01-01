@@ -11,6 +11,7 @@ import { generationProblemSummary } from '../../../../shared/generationMessages'
 import { modelAvailabilityMessage } from '../../../../shared/upstreamAvailability';
 import { startPolling } from '../../utils/polling';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { Image as ImageIcon, ArrowUpRight, Pencil, Plus, ChevronDown, SlidersHorizontal, Download, RotateCcw, Loader2, AlertCircle, Monitor, Smartphone, RectangleHorizontal, X, Maximize2, Trash2 } from 'lucide-react';
 import './ImageGenPage.css';
 import { ImageThumbnail } from '../../components/MediaPreview';
@@ -200,10 +201,17 @@ function parseImageRecords(items: any[]) {
   return { loadedHistory, recoveredBatches };
 }
 function SettingSelect({ label, value, options, onChange }: { label: string; value: string | number; options: { value: string | number; label: string }[]; onChange: (value: any) => void }) {
+  const safeOptions = options.length > 0 ? options : [{ value: '', label: '加载模型…' }];
   return (
     <label className="ig-field"><span>{label}</span><div className="ig-select-wrap">
-      <select aria-label={label} value={value} onChange={e => onChange(typeof value === 'number' ? Number(e.target.value) : e.target.value)}>
-        {options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+      <select
+        className="appearance-none"
+        style={{ appearance: 'none', WebkitAppearance: 'none', MozAppearance: 'none', backgroundImage: 'none' }}
+        aria-label={label}
+        value={value}
+        onChange={e => onChange(typeof value === 'number' ? Number(e.target.value) : e.target.value)}
+      >
+        {safeOptions.map(option => <option key={String(option.value)} value={option.value}>{option.label}</option>)}
       </select><ChevronDown size={15} aria-hidden="true" />
     </div></label>
   );
@@ -271,6 +279,43 @@ export default function ImageGenPage({initialPrompt='',initialNamedReferences,in
   const styles = ['自然','胶片','插画','水彩'];
   const styleTag = /【风格：(自然|胶片|插画|水彩)】/;
   const [expanded,setExpanded]=useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [advancedPos, setAdvancedPos] = useState<{ left: number; bottom: number }>({ left: 12, bottom: 96 });
+  const advancedTriggerRef = useRef<HTMLButtonElement>(null);
+  const advancedPopoverRef = useRef<HTMLDivElement>(null);
+
+  const updateAdvancedPos = useCallback(() => {
+    const trigger = advancedTriggerRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    const vw = document.documentElement.clientWidth || window.innerWidth;
+    const vh = document.documentElement.clientHeight || window.innerHeight;
+    const popWidth = 224;
+    const left = Math.max(12, Math.min(rect.right - popWidth, vw - popWidth - 12));
+    const bottom = Math.max(12, vh - rect.top + 10);
+    setAdvancedPos({ left, bottom });
+  }, []);
+
+  useEffect(() => {
+    if (!advancedOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (advancedTriggerRef.current?.contains(target) || advancedPopoverRef.current?.contains(target)) return;
+      setAdvancedOpen(false);
+    };
+    const handleKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setAdvancedOpen(false); };
+    const handleReposition = () => updateAdvancedPos();
+    document.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKey);
+    window.addEventListener('resize', handleReposition);
+    window.addEventListener('scroll', handleReposition, true);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKey);
+      window.removeEventListener('resize', handleReposition);
+      window.removeEventListener('scroll', handleReposition, true);
+    };
+  }, [advancedOpen, updateAdvancedPos]);
   const guard = useAuthGuard();
   const pricingUserId = useAuthStore(state => state.user?.id);
   const [models, setModels] = useState<ImageModel[]>(getCachedImageModels);
@@ -981,14 +1026,41 @@ export default function ImageGenPage({initialPrompt='',initialNamedReferences,in
             ]} />
             <SettingSelect label="画面比例" value={aspectRatio} onChange={setAspectRatio} options={managedLimits ? managedLimits.ratios.map(ratio => ({ value: ratio, label: ratio })) : ASPECT_RATIOS} />
             {(managedLimits?.outputsPerTask || selectedModel === HUSS_MJ_MODEL) ? <div className="ig-fixed-setting"><span>每次出图</span><strong>{selectedModel === HUSS_MJ_MODEL ? '4 张候选图 · 按次计费' : '按实际结果 · 按次计费'}</strong></div> : <SettingSelect label="生成数量" value={imageCount} onChange={setImageCount} options={managedLimits ? COUNT_OPTIONS.filter(option => option.value <= managedLimits.maxOutputs) : COUNT_OPTIONS} />}
-            <details className="ig-advanced"><summary aria-label="画质设置" title="画质设置"><SlidersHorizontal size={17} />{phone && (managedLimits || selectedModel==='gpt-image-2-mingfei' ? managedLimits?.resolutions.length===1 ? managedLimits.resolutions[0] : mingFeiResolution : '画质')}</summary><div className="ig-settings">
-            {selectedModel === 'gpt-image-2' && !managedLimits && <SettingSelect label="输出画质" value={pidoiQuality} onChange={setPidoiQuality} options={PIDOI_QUALITY_OPTIONS} />}
-            {Boolean(managedLimits?.qualities.length) && <SettingSelect label="生成质量" value={managedQuality} onChange={setManagedQuality} options={managedLimits!.qualities.map(quality => ({ value: quality, label: quality }))} />}
-            {managedLimits?.resolutions.length === 1 && <div className="ig-fixed-setting"><span>输出分辨率</span><strong>{managedLimits.resolutions[0]}</strong></div>}
-            {managedLimits && managedLimits.resolutions.length > 1 && <SettingSelect label="输出分辨率" value={mingFeiResolution} onChange={setMingFeiResolution} options={managedLimits.resolutions.map(resolution => ({ value: resolution, label: resolution }))} />}
-            {selectedModel === 'gpt-image-2-mingfei' && !managedLimits && <><SettingSelect label="生成质量" value={mingFeiQuality} onChange={setMingFeiQuality} options={MINGFEI_QUALITY_OPTIONS} /><SettingSelect label="输出分辨率" value={mingFeiResolution} onChange={setMingFeiResolution} options={MINGFEI_RESOLUTION_OPTIONS} /></>}
-              {!managedLimits && !['gpt-image-2','gpt-image-2-mingfei'].includes(selectedModel) && <span className="ig-default-quality">默认画质</span>}
-            </div></details>
+            <div className="ig-advanced">
+              <button
+                ref={advancedTriggerRef}
+                type="button"
+                className={`ig-advanced-trigger${advancedOpen ? ' is-open' : ''}`}
+                aria-label="画质设置"
+                aria-expanded={advancedOpen}
+                aria-haspopup="dialog"
+                title="画质设置"
+                onClick={() => {
+                  if (!advancedOpen) updateAdvancedPos();
+                  setAdvancedOpen(v => !v);
+                }}
+              >
+                <SlidersHorizontal size={16} />
+                {phone && <span>{managedLimits || selectedModel==='gpt-image-2-mingfei' ? managedLimits?.resolutions.length===1 ? managedLimits.resolutions[0] : mingFeiResolution : '画质'}</span>}
+              </button>
+              {createPortal(
+                <div
+                  ref={advancedPopoverRef}
+                  className={`ig-settings ig-settings-portal${advancedOpen ? ' is-open' : ''}`}
+                  role={advancedOpen ? 'dialog' : undefined}
+                  aria-label={advancedOpen ? '画质设置面板' : undefined}
+                  style={advancedOpen ? { position: 'fixed', left: advancedPos.left, bottom: advancedPos.bottom, zIndex: 1200 } : undefined}
+                >
+                  {selectedModel === 'gpt-image-2' && !managedLimits && <SettingSelect label="输出画质" value={pidoiQuality} onChange={setPidoiQuality} options={PIDOI_QUALITY_OPTIONS} />}
+                  {Boolean(managedLimits?.qualities.length) && <SettingSelect label="生成质量" value={managedQuality} onChange={setManagedQuality} options={managedLimits!.qualities.map(quality => ({ value: quality, label: quality }))} />}
+                  {managedLimits?.resolutions.length === 1 && <div className="ig-fixed-setting"><span>输出分辨率</span><strong>{managedLimits.resolutions[0]}</strong></div>}
+                  {managedLimits && managedLimits.resolutions.length > 1 && <SettingSelect label="输出分辨率" value={mingFeiResolution} onChange={setMingFeiResolution} options={managedLimits.resolutions.map(resolution => ({ value: resolution, label: resolution }))} />}
+                  {selectedModel === 'gpt-image-2-mingfei' && !managedLimits && <><SettingSelect label="生成质量" value={mingFeiQuality} onChange={setMingFeiQuality} options={MINGFEI_QUALITY_OPTIONS} /><SettingSelect label="输出分辨率" value={mingFeiResolution} onChange={setMingFeiResolution} options={MINGFEI_RESOLUTION_OPTIONS} /></>}
+                  {!managedLimits && !['gpt-image-2','gpt-image-2-mingfei'].includes(selectedModel) && <span className="ig-default-quality">默认画质</span>}
+                </div>,
+                document.body
+              )}
+            </div>
             <div className="ig-submit-section">{!phone && displayRate !== undefined && <span className="ig-estimate" title="预计费用">¥{(Number(displayRate) * (selectedModel === HUSS_MJ_MODEL || managedLimits?.outputsPerTask ? 1 : imageCount)).toFixed(2)}</span>}
               <button type="submit" className="ig-submit" disabled={!canGenerate} aria-label={activeBatchCount >= MAX_CONCURRENT_BATCHES ? '已达到并发批次上限' : generationMode === 'image' ? '开始改图' : '开始生成图片'} title="Enter 生成"><ArrowUpRight size={20} /><span>{phone ? (generationMode==='image'?'开始改图':'生成图片') : '生成'}{phone && displayRate!==undefined && Number.isFinite(Number(displayRate)) && ' · ¥'+(Number(displayRate)*(selectedModel===HUSS_MJ_MODEL || managedLimits?.outputsPerTask ? 1 : imageCount)).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:6})}</span></button>
             </div>

@@ -68,17 +68,18 @@ export default function OrgMembersPage() {
   };
 
   return (
-    <div className="p-8 max-w-5xl mx-auto">
-      <div className="flex items-center justify-between mb-6">
-        <h1 className="text-2xl font-bold text-white">👥 成员管理</h1>
-        <button onClick={() => setShowCreate(true)} className="flex items-center gap-1.5 px-4 py-2.5 bg-teal-600 hover:bg-teal-500 rounded-xl text-sm font-medium transition-colors">
+    <div className="p-4 sm:p-8 max-w-5xl mx-auto">
+      <div className="flex items-center justify-between gap-3 mb-5 sm:mb-6">
+        <h1 className="text-xl sm:text-2xl font-bold text-white">👥 成员管理</h1>
+        <button onClick={() => setShowCreate(true)} className="flex items-center gap-1.5 px-3.5 sm:px-4 py-2 sm:py-2.5 bg-teal-600 hover:bg-teal-500 rounded-xl text-xs sm:text-sm font-medium transition-colors shrink-0">
           <UserPlus className="w-4 h-4" /> 添加员工
         </button>
       </div>
 
       {/* Members Table */}
       <div className="bg-white/[0.03] border border-white/5 rounded-2xl overflow-hidden">
-        <table className="w-full text-sm">
+        <div className="overflow-x-auto">
+        <table className="w-full min-w-[540px] text-sm">
           <thead>
             <tr className="border-b border-white/5 bg-white/[0.01]">
               <th className="text-left py-3.5 px-5 text-[10px] font-medium text-zinc-500 uppercase tracking-wider">成员</th>
@@ -133,11 +134,12 @@ export default function OrgMembersPage() {
             ))}
           </tbody>
         </table>
+        </div>
       </div>
 
       {/* Create Member Modal */}
       {showCreate && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50" onClick={() => setShowCreate(false)}>
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 z-50" onClick={() => setShowCreate(false)}>
           <div className="bg-[#1a1a1a] border border-white/10 rounded-2xl p-6 w-full max-w-sm" onClick={e => e.stopPropagation()}>
             <h3 className="text-lg font-semibold text-white mb-1">添加新员工</h3>
             <p className="text-xs text-zinc-500 mb-5">为组织创建一个新的成员账号</p>

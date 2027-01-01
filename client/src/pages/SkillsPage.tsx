@@ -474,12 +474,12 @@ export default function SkillsPage() {
   }, [runningSkill, runnerValues, runnerExtraNote]);
 
   return (
-    <div className="lx-commercial-page h-full overflow-y-auto px-5 sm:px-8 pt-7 pb-16">
-      <div className="max-w-6xl mx-auto space-y-5">
+    <div className="lx-commercial-page h-full overflow-y-auto px-3.5 sm:px-8 pt-4 sm:pt-7 pb-16">
+      <div className="max-w-6xl mx-auto space-y-4 sm:space-y-5">
         {/* Header */}
         <div className="flex items-start sm:items-center justify-between flex-wrap gap-3">
           <div>
-            <h1 className="text-2xl font-semibold tracking-tight flex items-center gap-2">
+            <h1 className="text-xl sm:text-2xl font-semibold tracking-tight flex items-center gap-2">
               <Sparkles className="w-5 h-5 text-indigo-400" />
               <span>Skill 创作广场</span>
             </h1>
@@ -525,12 +525,12 @@ export default function SkillsPage() {
 
         {/* Tabs + Search + Category Filters */}
         <div className="flex flex-col gap-3">
-          <div className="flex items-center justify-between flex-wrap gap-3">
-            <div className="inline-flex p-1 rounded-full lx-card gap-1">
+          <div className="flex items-center justify-between flex-wrap gap-2.5 sm:gap-3">
+            <div className="inline-flex p-1 rounded-full lx-card gap-1 overflow-x-auto max-w-full [&::-webkit-scrollbar]:hidden">
               <button
                 type="button"
                 onClick={() => setActiveTab('plaza')}
-                className={`px-4 py-1.5 rounded-full text-xs font-medium transition-colors cursor-pointer ${
+                className={`px-3.5 sm:px-4 py-1.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                   activeTab === 'plaza' ? 'lx-send-btn' : 'lx-muted hover:text-current'
                 }`}
               >
@@ -539,7 +539,7 @@ export default function SkillsPage() {
               <button
                 type="button"
                 onClick={() => setActiveTab('mine')}
-                className={`px-4 py-1.5 rounded-full text-xs font-medium transition-colors cursor-pointer ${
+                className={`px-3.5 sm:px-4 py-1.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                   activeTab === 'mine' ? 'lx-send-btn' : 'lx-muted hover:text-current'
                 }`}
               >
@@ -548,7 +548,7 @@ export default function SkillsPage() {
               <button
                 type="button"
                 onClick={() => navigate('/app/community')}
-                className="px-4 py-1.5 rounded-full text-xs font-medium transition-colors cursor-pointer lx-muted hover:text-current"
+                className="px-3.5 sm:px-4 py-1.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer lx-muted hover:text-current"
               >
                 社区成片广场 →
               </button>

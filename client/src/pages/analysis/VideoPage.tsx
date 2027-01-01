@@ -435,28 +435,81 @@ const isVertical = (ratio?: string) => ['9:16', '3:4', '2:3'].includes(ratio || 
 
 function CustomSelect({ value, options, onChange }: any) {
   const [isOpen, setIsOpen] = useState(false);
+  const [menuPos, setMenuPos] = useState<{ left: number; bottom: number; minWidth: number }>({ left: 8, bottom: 80, minWidth: 96 });
   const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const h = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) setIsOpen(false); };
-    document.addEventListener('mousedown', h); return () => document.removeEventListener('mousedown', h);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  const computeMenuPos = useCallback(() => {
+    const el = triggerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const vw = document.documentElement.clientWidth || window.innerWidth;
+    const vh = document.documentElement.clientHeight || window.innerHeight;
+    const minWidth = Math.max(96, Math.round(rect.width));
+    const estWidth = Math.max(minWidth, 136);
+    const left = Math.max(8, Math.min(rect.left, vw - estWidth - 8));
+    const bottom = Math.max(8, vh - rect.top + 8);
+    setMenuPos({ left, bottom, minWidth });
   }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (ref.current?.contains(target) || menuRef.current?.contains(target)) return;
+      setIsOpen(false);
+    };
+    const handleKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setIsOpen(false); };
+    const handleViewport = () => computeMenuPos();
+    document.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKey);
+    window.addEventListener('resize', handleViewport);
+    window.addEventListener('scroll', handleViewport, true);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKey);
+      window.removeEventListener('resize', handleViewport);
+      window.removeEventListener('scroll', handleViewport, true);
+    };
+  }, [isOpen, computeMenuPos]);
+
   const selected = options.find((o: any) => o.value === value);
   return (
     <div className="relative" ref={ref}>
-      <button onClick={() => setIsOpen(!isOpen)}
-        className={`flex items-center gap-2 rounded-lg px-3 py-2 text-[11px] text-[#654838] transition-colors border bg-[#f8efe3] hover:bg-[#f1e1cf] ${isOpen ? 'border-[#b86a44] shadow-[0_0_0_3px_rgba(184,106,68,0.10)]' : 'border-[#e2cfb8]'}`}>
-        {selected?.icon && <selected.icon className="w-3.5 h-3.5 text-[#a45736]" />}
-        {selected?.label || value}
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-expanded={isOpen}
+        onClick={() => {
+          if (!isOpen) computeMenuPos();
+          setIsOpen((prev) => !prev);
+        }}
+        className={`flex items-center gap-1.5 rounded-lg px-2.5 sm:px-3 py-1.5 sm:py-2 text-[11px] text-[var(--lx-text)] transition-colors border bg-[var(--lx-pill)] hover:bg-[var(--lx-pill-hover)] whitespace-nowrap ${isOpen ? 'border-[var(--earth-primary)] shadow-[0_0_0_3px_color-mix(in_srgb,var(--earth-primary)_16%,transparent)]' : 'border-[var(--lx-border)]'}`}
+      >
+        {selected?.icon && <selected.icon className="w-3.5 h-3.5 text-[var(--earth-primary)] shrink-0" />}
+        <span>{selected?.label || value}</span>
+        <ChevronDown className="w-3 h-3 opacity-60 shrink-0" />
       </button>
-      {isOpen && (
-        <div className="absolute bottom-full left-0 mb-2 min-w-full w-max bg-[#fffaf2] border border-[#d5b996] rounded-xl shadow-[0_18px_45px_rgba(78,48,31,0.18)] p-1.5 z-50 flex flex-col max-h-[240px] overflow-y-auto [&::-webkit-scrollbar]:hidden" style={{ scrollbarWidth: 'none' }}>
+      {isOpen && createPortal(
+        <div
+          ref={menuRef}
+          style={{ position: 'fixed', left: menuPos.left, bottom: menuPos.bottom, minWidth: menuPos.minWidth, scrollbarWidth: 'none' }}
+          className="w-max max-w-[calc(100vw-16px)] bg-[var(--lx-surface)] border border-[var(--lx-border-strong)] rounded-xl shadow-2xl p-1.5 z-[1200] flex flex-col max-h-[240px] overflow-y-auto [&::-webkit-scrollbar]:hidden"
+        >
           {options.map((o: any) => (
-            <button key={o.value} disabled={o.disabled} onClick={() => { onChange(o.value); setIsOpen(false); }}
-              className={`flex items-center gap-2 px-3 py-2 rounded-lg text-left text-[11px] transition-colors ${value === o.value ? 'bg-[#ead4bf] text-[#7c3f29] font-semibold' : 'text-[#6f594a] hover:text-[#7c3f29] hover:bg-[#f5e8d8]'}`}>
-              {o.icon && <o.icon className="w-3.5 h-3.5" />}{o.label}
+            <button
+              key={o.value}
+              type="button"
+              disabled={o.disabled}
+              onClick={() => { onChange(o.value); setIsOpen(false); }}
+              className={`flex items-center gap-2 px-3 py-2 rounded-lg text-left text-[11px] whitespace-nowrap transition-colors disabled:opacity-40 ${value === o.value ? 'bg-[var(--earth-primary-soft)] text-[var(--earth-primary)] font-semibold' : 'text-[var(--lx-text)] hover:bg-[var(--lx-pill-hover)]'}`}
+            >
+              {o.icon && <o.icon className="w-3.5 h-3.5 shrink-0" />}{o.label}
             </button>
           ))}
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );
@@ -2244,8 +2297,8 @@ export default function VideoPage() {
                   </button>
                   <div className="group relative flex items-center">
                     <HelpCircle className="w-3.5 h-3.5 text-zinc-500 hover:text-zinc-300 transition-colors cursor-help" />
-                    <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-64 max-md:w-44 p-3 bg-[#fffaf2] border border-[#d5b996] rounded-xl shadow-[0_16px_38px_rgba(78,48,31,0.16)] text-[10px] text-[#70594a] leading-normal pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity z-50">
-                      <p className="font-semibold text-[#9b5335] mb-1 flex items-center gap-1">⚠️ 避免使用多格拼图</p>
+                    <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 w-64 max-md:w-44 p-3 bg-[var(--lx-surface)] border border-[var(--lx-border-strong)] rounded-xl shadow-2xl text-[10px] text-[var(--lx-muted)] leading-normal pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity z-50">
+                      <p className="font-semibold text-[var(--earth-primary)] mb-1 flex items-center gap-1">⚠️ 避免使用多格拼图</p>
                       视频模型推荐使用连贯的单镜头画面。使用九宫格等拼图会导致生成失败或变形。如果上传了拼图，可使用参考图上的 <Scissors className="w-3 h-3 inline text-indigo-400" /> 按钮智能切分。
                     </div>
                   </div>
@@ -2345,7 +2398,7 @@ export default function VideoPage() {
                       value={promptOptimizeMode}
                       onChange={e => setPromptOptimizeMode(e.target.value as VideoPromptOptimizeMode)}
                       disabled={optimizingPrompt}
-                      className="rounded-md border border-[#dcc8b2] bg-[#faf3ea] px-2 py-0.5 text-[11px] text-[#5e4638] focus:outline-none focus:border-[#b86a44] cursor-pointer"
+                      className="rounded-md border border-[var(--lx-border-strong)] bg-[var(--lx-pill)] px-2 py-0.5 text-[11px] text-[var(--lx-text)] focus:outline-none focus:border-[var(--earth-primary)] cursor-pointer"
                     >
                       {VIDEO_PROMPT_MODES.map(m => (
                         <option key={m.id} value={m.id}>{m.label}</option>
@@ -2356,7 +2409,7 @@ export default function VideoPage() {
                       disabled={optimizingPrompt || !prompt.trim()}
                       onClick={handleOptimizeVideoPrompt}
                       title="按 Seedance 2.5 / WAN 3.0 导演规范重写为多镜头、强运镜动态提示词，并自动过滤敏感词"
-                      className="flex items-center gap-1 rounded-md border border-[#c98b63]/50 bg-[#f6e7d8] hover:bg-[#edd4be] disabled:opacity-50 px-2.5 py-0.5 text-[11px] font-medium text-[#7c3f29] transition-colors cursor-pointer select-none"
+                      className="flex items-center gap-1 rounded-md border border-[var(--earth-primary)]/35 bg-[var(--earth-primary-soft)] hover:brightness-110 disabled:opacity-50 px-2.5 py-0.5 text-[11px] font-medium text-[var(--earth-primary)] transition-colors cursor-pointer select-none"
                     >
                       {optimizingPrompt ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
                       <span>{optimizingPrompt ? '导演优化中…' : 'AI 导演优化'}</span>
@@ -2388,10 +2441,10 @@ export default function VideoPage() {
                   <div className={`${phone
                     ? 'fixed left-3 top-[calc(108px+env(safe-area-inset-top))] !w-[calc(100vw-24px)] max-h-[calc(100dvh-188px)] overflow-y-auto overscroll-contain'
                     : 'absolute bottom-full left-4 mb-3 w-80 max-w-[calc(100%_-_2rem)]'
-                  } bg-[#fffaf2] border border-[#cfae8c] rounded-2xl shadow-[0_22px_55px_rgba(78,48,31,0.20)] p-3 z-50`}>
-                    <div className="flex items-center justify-between px-1 pb-3 border-b border-[#e1cdb4] mb-3">
-                      <span className="text-xs font-semibold text-[#543b2d]">选择素材引用 <span className="text-[#a45736]">(@)</span></span>
-                      <button aria-label="关闭素材选择" onClick={() => setShowAssetPicker(false)} className="!min-w-7 !min-h-7 w-7 h-7 rounded-lg flex items-center justify-center text-[#8d725f] hover:text-[#7c3f29] hover:bg-[#f0dfcc]"><X className="w-3.5 h-3.5" /></button>
+                  } bg-[var(--lx-surface)] text-[var(--lx-text)] border border-[var(--lx-border-strong)] rounded-2xl shadow-2xl p-3 z-50`}>
+                    <div className="flex items-center justify-between px-1 pb-3 border-b border-[var(--lx-border)] mb-3">
+                      <span className="text-xs font-semibold text-[var(--lx-text)]">选择素材引用 <span className="text-[var(--earth-primary)]">(@)</span></span>
+                      <button aria-label="关闭素材选择" onClick={() => setShowAssetPicker(false)} className="!min-w-7 !min-h-7 w-7 h-7 rounded-lg flex items-center justify-center text-[var(--lx-muted)] hover:text-[var(--lx-text)] hover:bg-[var(--lx-pill-hover)]"><X className="w-3.5 h-3.5" /></button>
                     </div>
 
                     {/* 第一部分：已上传素材列表 (直接在文本中@引用) */}
@@ -2606,7 +2659,7 @@ export default function VideoPage() {
                   </div>
                 )}
 
-                {phone && <div className="flex justify-end order-[-6]">{smartReference}</div>}
+                {phone && <div className="flex justify-end px-3 pt-2">{smartReference}</div>}
                 <div className="ph-video-prompt relative flex-1 flex min-h-[80px]" data-expanded={phone && isMaximized || undefined}>
                   {phone && <button type="button" className="ph-expand absolute top-1 right-1 z-10 grid place-items-center h-9 w-9" aria-label={isMaximized?'收起输入框':'展开输入框'} onClick={()=>setIsMaximized(v=>!v)}>{isMaximized?<Minimize2 size={17}/>:<Maximize2 size={17}/>}</button>}
                   {/* 背景高亮层 */}
@@ -2647,7 +2700,7 @@ export default function VideoPage() {
                 {phone && <button className="ph-generate" type="button" aria-label="开始生成视频" disabled={importingImages || matching.pending || matchingAssets || replicationLoading || unavailableRequestedModel || !prompt.trim() || Boolean(quoteUser && (!videoQuote.quote || videoQuote.loading))} onClick={handleGenerate}>
                   <Sparkles size={19}/>生成视频{quoteUser && videoQuote.quote && !videoQuote.loading && ' · ¥'+videoQuote.quote.cost.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:6})}
                 </button>}
-                <div aria-live="polite" className="ph-video-quote flex flex-wrap items-center justify-between gap-2 px-2 pt-2 text-xs text-[#765b47]">
+                <div aria-live="polite" className="ph-video-quote flex flex-wrap items-center justify-between gap-2 px-3 pb-2.5 pt-1 text-xs text-[var(--lx-muted)]">
                   <span>{!quoteUser ? '登录后可查看本次费用' : videoQuote.loading ? '正在预估费用…' : videoQuote.quote ? <>本次预计消费 <strong>¥{videoQuote.quote.cost.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 6 })}</strong> · {videoQuote.quote.billingType === 'per_second' ? '¥' + videoQuote.quote.rate.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 6 }) + '/秒 × ' + videoQuote.quote.seconds + ' 秒' : '按条计费，1 条视频'}</> : videoQuote.error || '请选择模型与参数'}</span>
                   {videoQuote.error && <button type="button" className="min-h-11 underline" onClick={videoQuote.refresh}>重新预估</button>}
                 </div>
@@ -2669,51 +2722,51 @@ export default function VideoPage() {
       )}
 
       {feedbackTask && createPortal(
-        <div className="fixed inset-0 z-[1200] flex items-center justify-center bg-[#302721]/60 p-4 backdrop-blur-sm" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setFeedbackTask(null); }}>
-          <section role="dialog" aria-modal="true" aria-labelledby="feedback-dialog-title" className="w-full max-w-lg overflow-hidden rounded-2xl border border-[#d9bea0] bg-[#fffaf2] shadow-[0_28px_80px_rgba(57,39,27,0.28)]">
-            <div className="flex items-start justify-between border-b border-[#e2ccb1] px-6 py-5">
+        <div className="fixed inset-0 z-[1200] flex items-center justify-center bg-black/65 p-3 sm:p-4 backdrop-blur-sm" role="presentation" onMouseDown={(e) => { if (e.target === e.currentTarget) setFeedbackTask(null); }}>
+          <section role="dialog" aria-modal="true" aria-labelledby="feedback-dialog-title" className="w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-2xl border border-[var(--earth-line-strong)] bg-[var(--earth-surface-raised)] text-[var(--earth-ink)] shadow-[var(--shadow-raised)]">
+            <div className="flex items-start justify-between border-b border-[var(--earth-line)] px-4 sm:px-6 py-4 sm:py-5">
               <div className="flex items-start gap-3">
-                <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#f2ddc8] text-[#a45736]">
+                <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--earth-primary-soft)] text-[var(--earth-primary)]">
                   <MessageSquareWarning className="h-4.5 w-4.5" />
                 </span>
                 <div>
-                  <h3 id="feedback-dialog-title" className="text-base font-semibold text-[#4c3328]">反馈模型故障</h3>
-                  <p className="mt-1 text-xs text-[#876b59]">错误信息和任务编号会自动发送给管理员。</p>
+                  <h3 id="feedback-dialog-title" className="text-base font-semibold text-[var(--earth-ink)]">反馈模型故障</h3>
+                  <p className="mt-1 text-xs text-[var(--earth-muted)]">错误信息和任务编号会自动发送给管理员。</p>
                 </div>
               </div>
-              <button onClick={() => setFeedbackTask(null)} aria-label="关闭反馈弹窗" className="rounded-lg p-1.5 text-[#9a7a65] transition-colors hover:bg-[#ead8c4] hover:text-[#6b412f]">
+              <button onClick={() => setFeedbackTask(null)} aria-label="关闭反馈弹窗" className="rounded-lg p-1.5 text-[var(--earth-muted)] transition-colors hover:bg-[var(--lx-pill-hover)] hover:text-[var(--earth-ink)]">
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="space-y-4 px-6 py-5">
-              <div className="rounded-xl border border-[#dec5a7] bg-[#fbf2e7] p-4">
+            <div className="space-y-4 px-4 sm:px-6 py-4 sm:py-5">
+              <div className="rounded-xl border border-[var(--earth-line)] bg-[var(--earth-surface-soft)] p-3.5 sm:p-4">
                 <div className="flex items-center justify-between gap-3 text-xs">
-                  <span className="font-medium text-[#725442]">失败模型</span>
-                  <code className="max-w-[70%] truncate rounded-md bg-[#ead8c4] px-2 py-1 text-[11px] text-[#7c3f29]">
+                  <span className="font-medium text-[var(--earth-muted)]">失败模型</span>
+                  <code className="max-w-[70%] truncate rounded-md bg-[var(--lx-pill-hover)] px-2 py-1 text-[11px] text-[var(--earth-primary)]">
                     {typeof feedbackTask.metadata.publicModelName === 'string' && feedbackTask.metadata.publicModelName.trim()
                       || zhiyingVideoDisplayName(feedbackTask.metadata.model) || feedbackTask.metadata.model}
                   </code>
                 </div>
-                <p className="mt-3 max-h-24 overflow-y-auto whitespace-pre-wrap text-xs leading-relaxed text-[#a04432]">{generationProblemSummary(feedbackTask.error)}</p>
+                <p className="mt-3 max-h-24 overflow-y-auto whitespace-pre-wrap text-xs leading-relaxed text-[var(--earth-danger)]">{generationProblemSummary(feedbackTask.error)}</p>
               </div>
 
               <label className="block">
-                <span className="mb-2 block text-xs font-semibold text-[#725442]">补充说明 <span className="font-normal text-[#a58a77]">（选填）</span></span>
+                <span className="mb-2 block text-xs font-semibold text-[var(--earth-ink)]">补充说明 <span className="font-normal text-[var(--earth-muted)]">（选填）</span></span>
                 <textarea
                   value={feedbackDescription}
                   onChange={(e) => setFeedbackDescription(e.target.value.slice(0, 1000))}
                   rows={4}
                   placeholder="例如：重复尝试次数、使用了哪些参考素材，或期望管理员如何协助……"
-                  className="w-full resize-none rounded-xl border border-[#dec5a7] bg-[#fffdf8] px-3.5 py-3 text-sm text-[#4c3328] outline-none transition focus:border-[#b86a44] focus:ring-4 focus:ring-[#b86a44]/10 placeholder:text-[#b19a89]"
+                  className="w-full resize-none rounded-xl border border-[var(--earth-line-strong)] bg-[var(--earth-surface-soft)] px-3.5 py-3 text-sm text-[var(--earth-ink)] outline-none transition focus:border-[var(--earth-primary)] placeholder:text-[var(--earth-muted)]"
                 />
-                <span className="mt-1 block text-right text-[10px] text-[#a58a77]">{feedbackDescription.length}/1000</span>
+                <span className="mt-1 block text-right text-[10px] text-[var(--earth-muted)]">{feedbackDescription.length}/1000</span>
               </label>
             </div>
 
-            <div className="flex gap-3 border-t border-[#e2ccb1] bg-[#fbf3e8] px-6 py-4">
-              <button onClick={() => setFeedbackTask(null)} className="flex-1 rounded-xl border border-[#dec5a7] bg-[#fffaf2] py-2.5 text-xs font-medium text-[#684f40] transition hover:bg-[#efe0cf]">取消</button>
-              <button onClick={handleSubmitFeedback} disabled={feedbackSubmitting} className="flex-1 rounded-xl border border-[#8f4027] bg-[#a64f30] py-2.5 text-xs font-semibold text-white shadow-[0_6px_16px_rgba(145,65,39,0.2)] transition hover:bg-[#8f4027] disabled:cursor-wait disabled:opacity-60">
+            <div className="flex gap-3 border-t border-[var(--earth-line)] bg-[var(--earth-surface-soft)] px-4 sm:px-6 py-4">
+              <button onClick={() => setFeedbackTask(null)} className="flex-1 rounded-xl border border-[var(--earth-line-strong)] bg-[var(--earth-surface-raised)] py-2.5 text-xs font-medium text-[var(--earth-ink)] transition hover:bg-[var(--lx-pill-hover)]">取消</button>
+              <button onClick={handleSubmitFeedback} disabled={feedbackSubmitting} className="flex-1 rounded-xl lx-send-btn py-2.5 text-xs font-semibold text-white transition disabled:cursor-wait disabled:opacity-60">
                 <span className="flex items-center justify-center gap-1.5"><Send className="h-3.5 w-3.5" />{feedbackSubmitting ? '提交中…' : '提交给管理员'}</span>
               </button>
             </div>

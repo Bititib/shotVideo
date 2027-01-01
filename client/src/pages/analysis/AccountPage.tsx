@@ -80,9 +80,9 @@ export default function AccountPage() {
   ] : [];
 
   return (
-    <div className="flex flex-col lg:flex-row h-full">
-      <div className="w-full lg:w-[380px] shrink-0 h-fit lg:h-full lg:overflow-y-auto border-r border-white/5 bg-black [&::-webkit-scrollbar]:hidden" style={{ scrollbarWidth: 'none' }}>
-        <div className="p-6 flex flex-col min-h-full">
+    <div className="flex flex-col lg:flex-row min-h-full lg:h-full">
+      <div className="w-full lg:w-[380px] shrink-0 h-fit lg:h-full lg:overflow-y-auto border-b lg:border-b-0 lg:border-r border-white/5 bg-black [&::-webkit-scrollbar]:hidden" style={{ scrollbarWidth: 'none' }}>
+        <div className="p-4 sm:p-6 flex flex-col min-h-full">
           <h2 className="text-xl font-semibold text-white mb-6 flex items-center gap-3">
             <Users className="w-6 h-6 text-zinc-300" /> 开始账号全方位分析
           </h2>
@@ -110,7 +110,7 @@ export default function AccountPage() {
                     {previewUrls.map((url, i) => (
                       <div key={i} className="relative aspect-square rounded-lg overflow-hidden bg-black/50 group border border-white/5">
                         <img src={url} className="w-full h-full object-cover" />
-                        <button onClick={e => { e.stopPropagation(); removeFile(i); }} className="absolute top-1 right-1 bg-red-500/80 p-1 rounded-full opacity-0 group-hover:opacity-100 transition-opacity"><X className="w-3 h-3" /></button>
+                        <button onClick={e => { e.stopPropagation(); removeFile(i); }} className="absolute top-1 right-1 bg-red-500/80 p-1 rounded-full opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"><X className="w-3 h-3" /></button>
                       </div>
                     ))}
                   </div>
@@ -138,7 +138,7 @@ export default function AccountPage() {
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-6 [&::-webkit-scrollbar]:hidden" style={{ scrollbarWidth: 'none' }}>
+      <div className="flex-1 overflow-y-auto p-4 sm:p-6 [&::-webkit-scrollbar]:hidden" style={{ scrollbarWidth: 'none' }}>
         {isAnalyzing ? <LoadingOverlay message="AI 正在全方位深度分析..." /> : result ? (
           <div className="max-w-4xl mx-auto space-y-6">
             {sections.map((s, i) => (

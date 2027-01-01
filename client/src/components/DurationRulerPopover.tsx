@@ -92,7 +92,7 @@ export default function DurationRulerPopover({
   };
 
   return (
-    <div className="absolute left-1/2 -translate-x-1/2 top-full mt-1.5 w-[160px] h-[34px] rounded-lg lx-composer z-40 overflow-hidden select-none flex items-center">
+    <div className="absolute left-0 sm:left-1/2 sm:-translate-x-1/2 top-full mt-1.5 w-[160px] max-w-[calc(100vw-2rem)] h-[34px] rounded-lg lx-composer z-40 overflow-hidden select-none flex items-center">
       {/* Scrollable ruler window */}
       <div className="relative flex-1 h-full overflow-hidden">
         {/* Center fixed indigo needle */}

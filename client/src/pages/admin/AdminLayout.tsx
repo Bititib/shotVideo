@@ -84,19 +84,39 @@ export default function AdminLayout() {
   return (
     <div className="admin-shell min-h-screen flex flex-col md:flex-row">
       {/* Sidebar */}
-      <aside className="admin-sidebar w-full md:w-60 shrink-0 flex flex-col md:h-screen sticky top-0 z-40">
-        <div className="p-4 md:p-5 flex-1 min-h-0 flex flex-col">
-          <div className="flex items-center gap-3 mb-4 md:mb-5 shrink-0">
-            <div className="admin-brand-mark w-9 h-9 rounded-xl flex items-center justify-center" aria-hidden="true">
-              <BrandMark />
+      <aside className="admin-sidebar w-full md:w-60 shrink-0 flex flex-col md:h-screen sticky top-0 z-40 pt-[env(safe-area-inset-top)] md:pt-0">
+        <div className="px-3.5 py-3 md:p-5 flex-1 min-h-0 flex flex-col">
+          <div className="flex items-center justify-between gap-2 mb-3 md:mb-5 shrink-0">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="admin-brand-mark w-8 h-8 md:w-9 md:h-9 rounded-xl flex items-center justify-center shrink-0" aria-hidden="true">
+                <BrandMark />
+              </div>
+              <div className="min-w-0">
+                <h1 className="admin-brand-title text-sm font-bold truncate">管理后台</h1>
+                <p className="admin-brand-subtitle text-[10px] truncate">{user?.email}</p>
+              </div>
             </div>
-            <div className="min-w-0">
-              <h1 className="admin-brand-title text-sm font-bold">管理后台</h1>
-              <p className="admin-brand-subtitle text-[10px] truncate">{user?.email}</p>
+            <div className="flex items-center gap-1 md:hidden shrink-0">
+              {phone && (
+                <button
+                  type="button"
+                  className="ph-return admin-quiet-action !min-h-[34px] px-2.5 py-1 rounded-lg text-xs inline-flex items-center gap-1"
+                  onClick={() => navigate('/')}
+                >
+                  <ArrowLeft size={14} />返回首页
+                </button>
+              )}
+              <button
+                type="button"
+                aria-label="退出登录"
+                onClick={() => { logout(); navigate('/login'); }}
+                className="admin-quiet-action is-danger !min-h-[34px] px-2 py-1 rounded-lg text-xs inline-flex items-center"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
             </div>
           </div>
 
-          {phone && <button className="ph-return" onClick={()=>navigate('/')}><ArrowLeft size={16}/>返回首页</button>}
           <nav className="admin-nav flex md:flex-col gap-1.5 md:gap-4 overflow-x-auto md:overflow-y-auto pb-1 md:pb-2 flex-1 min-h-0" aria-label="管理员导航">
             {adminNavGroups.map(group => (
               <div key={group.title} className="admin-nav-group flex md:flex-col gap-1.5 md:gap-0.5 shrink-0">

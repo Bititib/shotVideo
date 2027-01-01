@@ -34,22 +34,22 @@ export default function OrgContentsPage() {
   const totalPages = Math.ceil(data.total / pageSize);
 
   return (
-    <div className="p-8 max-w-6xl mx-auto">
-      <div className="flex items-center justify-between mb-6">
-        <h1 className="text-2xl font-bold text-white">📁 团队内容</h1>
+    <div className="p-4 sm:p-8 max-w-6xl mx-auto">
+      <div className="flex items-center justify-between gap-2 mb-5 sm:mb-6">
+        <h1 className="text-xl sm:text-2xl font-bold text-white">📁 团队内容</h1>
         <span className="text-xs text-zinc-500">共 {data.total} 条内容</span>
       </div>
 
       {/* Filters */}
-      <div className="flex items-center gap-3 mb-5">
-        <div className="relative flex-1 max-w-xs">
+      <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-3 mb-5">
+        <div className="relative flex-1 sm:max-w-xs">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-500" />
           <input type="text" value={search} onChange={e => { setSearch(e.target.value); setPage(1); }} placeholder="搜索标题..." className="w-full bg-white/5 border border-white/10 rounded-xl pl-9 pr-4 py-2 text-sm text-white focus:outline-none focus:border-teal-500/50 placeholder:text-zinc-600" />
         </div>
-        <div className="flex gap-1.5">
-          <button onClick={() => { setTypeFilter(''); setPage(1); }} className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${!typeFilter ? 'bg-white/10 text-white' : 'text-zinc-400 hover:text-white hover:bg-white/5'}`}>全部</button>
+        <div className="flex gap-1.5 overflow-x-auto [&::-webkit-scrollbar]:hidden pb-0.5">
+          <button onClick={() => { setTypeFilter(''); setPage(1); }} className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${!typeFilter ? 'bg-white/10 text-white' : 'text-zinc-400 hover:text-white hover:bg-white/5'}`}>全部</button>
           {Object.entries(typeConfig).map(([key, cfg]) => (
-            <button key={key} onClick={() => { setTypeFilter(key); setPage(1); }} className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${typeFilter === key ? 'bg-white/10 text-white' : 'text-zinc-400 hover:text-white hover:bg-white/5'}`}>
+            <button key={key} onClick={() => { setTypeFilter(key); setPage(1); }} className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${typeFilter === key ? 'bg-white/10 text-white' : 'text-zinc-400 hover:text-white hover:bg-white/5'}`}>
               {cfg.label}
             </button>
           ))}

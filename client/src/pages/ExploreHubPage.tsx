@@ -401,6 +401,11 @@ export default function ExploreHubPage() {
     toastTimerRef.current = window.setTimeout(() => setToastMsg(null), 2000);
   };
 
+  const scrollToTop = () => {
+    scrollContainerRef.current?.scrollTo?.({ top: 0, behavior: 'smooth' });
+    window.scrollTo?.({ top: 0, behavior: 'smooth' });
+  };
+
   const handleSelectSkill = (skill: UserSkill) => {
     mountSkill(skill);
     setMode(skill.mode);
@@ -412,7 +417,7 @@ export default function ExploreHubPage() {
       setMedia({ ...media, image: [...media.image, { value: src }] });
     if (!prompt.trim()) setPrompt(skill.promptTemplate);
     setShowSkillMenu(false);
-    scrollContainerRef.current?.scrollTo?.({ top: 0, behavior: 'smooth' });
+    scrollToTop();
     showToast(`已挂载 ${skill.name}`);
   };
 
@@ -503,7 +508,7 @@ export default function ExploreHubPage() {
     setMode(item.mode);
     setAspectRatio(item.aspectRatio);
     setMedia(homeMedia(item.imageUrl));
-    scrollContainerRef.current?.scrollTo?.({ top: 0, behavior: 'smooth' });
+    scrollToTop();
     showToast('已带入同款参考图与提示词');
   };
 
@@ -587,10 +592,10 @@ export default function ExploreHubPage() {
   };
 
   return (
-    <div ref={scrollContainerRef} className="lx-commercial-page h-full overflow-y-auto px-5 sm:px-8 pt-4 pb-16">
-      <div className="max-w-[1280px] mx-auto space-y-7">
+    <div ref={scrollContainerRef} className="lx-commercial-page h-full overflow-y-auto px-3.5 sm:px-8 pt-2 sm:pt-4 pb-16">
+      <div className="max-w-[1280px] mx-auto space-y-5 sm:space-y-7">
         {/* 1. Luminous Semi-Circular Arc Hero + Spacious Flagship Composer */}
-        <section className="flex flex-col items-center pt-4 sm:pt-7 pb-2 space-y-5">
+        <section className="flex flex-col items-center pt-1.5 sm:pt-7 pb-1 sm:pb-2 space-y-3.5 sm:space-y-5">
           <div className="lx-hero-arc-stage">
             <div className="lx-hero-arc-glow" aria-hidden="true" />
             <svg
@@ -636,20 +641,20 @@ export default function ExploreHubPage() {
               <circle cx="440" cy="88" r="2.2" fill="#e0e7ff" opacity="0.85" />
             </svg>
 
-            <span className="lx-hero-eyebrow mb-3">
+            <span className="lx-hero-eyebrow mb-2 sm:mb-3">
               <Sparkles className="w-3 h-3" />
               <span>LINGXU AI · 多模态创作引擎</span>
             </span>
-            <h1 className="lx-hero-title text-3xl sm:text-[42px] font-bold tracking-[0.04em] leading-tight">
+            <h1 className="lx-hero-title text-[25px] sm:text-[42px] font-bold tracking-[0.04em] leading-tight">
               灵感成序，即刻出片
             </h1>
-            <p className="relative z-10 mt-2.5 text-xs sm:text-sm lx-muted max-w-xl">
+            <p className="relative z-10 mt-1.5 sm:mt-2.5 text-xs sm:text-sm lx-muted max-w-xl px-1">
               一句话驱动视频生成、商业出图与多角色漫剧，粘贴爆款链接一键拆解复刻
             </p>
           </div>
 
           <div className="w-full max-w-[880px] mx-auto">
-            <div className="lx-composer lx-composer-hero rounded-[24px] p-4 sm:p-5 space-y-3.5 relative z-20">
+            <div className="lx-composer lx-composer-hero rounded-[20px] sm:rounded-[24px] p-3 sm:p-5 space-y-2.5 sm:space-y-3.5 relative z-20">
               {activeSkill && (
                 <div className="flex items-center justify-between px-3 py-1 rounded-full bg-indigo-500/15 border border-indigo-400/25 text-indigo-400 text-xs w-fit gap-2">
                   <span>⚡ {activeSkill.name}</span>
@@ -666,7 +671,7 @@ export default function ExploreHubPage() {
 
               {referenceIssue && <p role="alert" className="text-xs text-amber-500">{referenceIssue}，请移除多余的素材或切换模型</p>}
 
-              <div className="flex items-start gap-3.5">
+              <div className="flex items-start gap-2.5 sm:gap-3.5">
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -678,7 +683,7 @@ export default function ExploreHubPage() {
                 <button type="button" disabled={!canUpload || reading || matching.pending}
                   onClick={() => fileInputRef.current?.click()}
                   title={canUpload ? '上传首帧或参考图，单张 ≤500 MB，自动压缩' : limits.image ? '参考素材已达上限' : '当前模型不支持上传参考图'}
-                  className="shrink-0 w-11 h-11 rounded-xl lx-pill flex items-center justify-center border lx-border cursor-pointer disabled:opacity-40 mt-0.5">
+                  className="shrink-0 w-10 h-10 sm:w-11 sm:h-11 rounded-xl lx-pill flex items-center justify-center border lx-border cursor-pointer disabled:opacity-40 mt-0.5">
                   <Plus className="w-5 h-5" />
                 </button>
 
@@ -694,7 +699,7 @@ export default function ExploreHubPage() {
                     }
                   }}
                   placeholder="描述画面（支持上传参考图），或粘贴抖音/TikTok/YouTube 链接一键拆解..."
-                  className="w-full min-h-[82px] max-h-44 resize-none bg-transparent border-0 outline-none text-sm sm:text-[15px] leading-relaxed placeholder:text-[var(--lx-muted)] py-1.5"
+                  className="w-full min-h-[76px] sm:min-h-[82px] max-h-44 resize-none overflow-y-hidden sm:overflow-y-auto bg-transparent border-0 outline-none text-[15px] leading-snug sm:leading-relaxed placeholder:text-[var(--lx-muted)] py-1 sm:py-1.5"
                   style={{ color: 'var(--lx-text)' }}
                 />
               </div>
@@ -722,7 +727,7 @@ export default function ExploreHubPage() {
                 </div>
               )}
 
-              <div className="flex items-center justify-between pt-3 border-t lx-border gap-2">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between pt-2.5 sm:pt-3 border-t lx-border gap-2.5">
                 <div className="flex items-center gap-1.5 text-xs flex-wrap relative">
                 <div className="relative" onClick={(e) => e.stopPropagation()}>
                   <button
@@ -802,7 +807,7 @@ export default function ExploreHubPage() {
                   </button>
 
                   {showModelMenu && (
-                    <div className="absolute left-0 top-full mt-2 w-72 rounded-2xl lx-composer p-2 z-40 space-y-1 text-xs">
+                    <div className="absolute left-0 top-full mt-2 w-[min(18rem,calc(100vw-2.5rem))] rounded-2xl lx-composer p-2 z-40 space-y-1 text-xs">
                       <div className="px-2.5 py-1 text-[11px] lx-muted flex items-center justify-between">
                         <span>选择{mode === 'video' ? '视频' : '图片'}模型</span>
                         <button
@@ -877,7 +882,7 @@ export default function ExploreHubPage() {
                           e.currentTarget.scrollLeft += e.deltaY;
                         }
                       }}
-                      className="absolute left-1/2 -translate-x-1/2 top-full mt-2 p-2 rounded-2xl lx-composer z-40 flex items-center gap-1.5 whitespace-nowrap overflow-x-auto max-w-[min(320px,85vw)]"
+                      className="absolute left-0 sm:left-1/2 sm:-translate-x-1/2 top-full mt-2 p-2 rounded-2xl lx-composer z-40 flex items-center gap-1.5 whitespace-nowrap overflow-x-auto max-w-[min(320px,calc(100vw-2.5rem))]"
                     >
                       {supportedRatios.map((r) => {
                         const active = aspectRatio === r.id;
@@ -1021,7 +1026,7 @@ export default function ExploreHubPage() {
                   </button>
 
                   {showSkillMenu && (
-                    <div className="absolute left-0 top-full mt-2 w-64 rounded-2xl lx-composer p-2 z-40 space-y-1 text-xs">
+                    <div className="absolute left-0 top-full mt-2 w-[min(16rem,calc(100vw-2.5rem))] rounded-2xl lx-composer p-2 z-40 space-y-1 text-xs">
                       <div className="px-2.5 py-1 text-[11px] lx-muted flex items-center justify-between">
                         <span>选择创作配方</span>
                         <button
@@ -1078,7 +1083,7 @@ export default function ExploreHubPage() {
                 onClick={handleSubmit}
                 title={mode === 'image' ? '带入参数进入图片工作台生成' : '带入参数进入视频工作台生成'}
                 aria-label="开始生成"
-                className="lx-send-btn disabled:opacity-50 disabled:cursor-not-allowed h-10 px-5 rounded-full flex items-center justify-center gap-1.5 shrink-0 cursor-pointer text-xs font-semibold"
+                className="lx-send-btn disabled:opacity-50 disabled:cursor-not-allowed h-10 w-full sm:w-auto px-5 rounded-full flex items-center justify-center gap-1.5 shrink-0 cursor-pointer text-xs font-semibold"
               >
                 <span>去生成</span>
                 <ArrowUp className="w-3.5 h-3.5 stroke-[2.4]" />
@@ -1089,14 +1094,14 @@ export default function ExploreHubPage() {
         </section>
 
         {/* 2. 4 Clean Minimal Feature Cards */}
-        <section className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <section className="grid grid-cols-2 md:grid-cols-4 gap-2.5 sm:gap-3">
           {/* Card 1: 视频创作工作台 */}
           <div
             role="button"
             tabIndex={0}
             onClick={() => navigate('/app/video-reconstruction')}
             onKeyDown={(e) => e.key === 'Enter' && navigate('/app/video-reconstruction')}
-            className="lx-card group relative rounded-2xl overflow-hidden h-[108px] cursor-pointer"
+            className="lx-card group relative rounded-2xl overflow-hidden h-[92px] sm:h-[108px] cursor-pointer"
           >
             <img
               src="/showcase/ecom-perfume.jpg"
@@ -1104,12 +1109,12 @@ export default function ExploreHubPage() {
               className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
             />
             <div className="lx-card-vignette absolute inset-0" />
-            <div className="absolute inset-x-3.5 bottom-3 flex items-end justify-between">
-              <div>
-                <div className="text-white font-semibold text-[14px] leading-snug tracking-tight">视频创作工作台</div>
-                <div className="text-white/75 text-[11px] mt-0.5">拉片分析、改编精修与复刻</div>
+            <div className="absolute inset-x-2.5 sm:inset-x-3.5 bottom-2.5 sm:bottom-3 flex items-end justify-between gap-1.5">
+              <div className="min-w-0">
+                <div className="text-white font-semibold text-[13px] sm:text-[14px] leading-snug tracking-tight truncate">视频创作工作台</div>
+                <div className="text-white/75 text-[10px] sm:text-[11px] mt-0.5 truncate">拉片分析、改编精修与复刻</div>
               </div>
-              <span className="lx-glass-badge w-6 h-6 rounded-full flex items-center justify-center text-[11px] opacity-0 group-hover:opacity-100 group-hover:bg-white group-hover:text-black transition-all">
+              <span className="lx-glass-badge w-6 h-6 rounded-full flex items-center justify-center text-[11px] shrink-0 opacity-90 md:opacity-0 md:group-hover:opacity-100 group-hover:bg-white group-hover:text-black transition-all">
                 →
               </span>
             </div>
@@ -1121,7 +1126,7 @@ export default function ExploreHubPage() {
             tabIndex={0}
             onClick={() => navigate('/app/canvas')}
             onKeyDown={(e) => e.key === 'Enter' && navigate('/app/canvas')}
-            className="lx-card group relative rounded-2xl overflow-hidden h-[108px] cursor-pointer"
+            className="lx-card group relative rounded-2xl overflow-hidden h-[92px] sm:h-[108px] cursor-pointer"
           >
             <img
               src="/showcase/ecom-coffee.jpg"
@@ -1129,12 +1134,12 @@ export default function ExploreHubPage() {
               className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
             />
             <div className="lx-card-vignette absolute inset-0" />
-            <div className="absolute inset-x-3.5 bottom-3 flex items-end justify-between">
-              <div>
-                <div className="text-white font-semibold text-[14px] leading-snug tracking-tight">多模态画布</div>
-                <div className="text-white/75 text-[11px] mt-0.5">节点自由连线</div>
+            <div className="absolute inset-x-2.5 sm:inset-x-3.5 bottom-2.5 sm:bottom-3 flex items-end justify-between gap-1.5">
+              <div className="min-w-0">
+                <div className="text-white font-semibold text-[13px] sm:text-[14px] leading-snug tracking-tight truncate">多模态画布</div>
+                <div className="text-white/75 text-[10px] sm:text-[11px] mt-0.5 truncate">节点自由连线</div>
               </div>
-              <span className="lx-glass-badge w-6 h-6 rounded-full flex items-center justify-center text-[11px] opacity-0 group-hover:opacity-100 group-hover:bg-white group-hover:text-black transition-all">
+              <span className="lx-glass-badge w-6 h-6 rounded-full flex items-center justify-center text-[11px] shrink-0 opacity-90 md:opacity-0 md:group-hover:opacity-100 group-hover:bg-white group-hover:text-black transition-all">
                 →
               </span>
             </div>
@@ -1146,7 +1151,7 @@ export default function ExploreHubPage() {
             tabIndex={0}
             onClick={() => navigate('/app/comic-drama')}
             onKeyDown={(e) => e.key === 'Enter' && navigate('/app/comic-drama')}
-            className="lx-card group relative rounded-2xl overflow-hidden h-[108px] cursor-pointer"
+            className="lx-card group relative rounded-2xl overflow-hidden h-[92px] sm:h-[108px] cursor-pointer"
           >
             <div className="w-full h-full grid grid-cols-3 gap-0.5 bg-black/40">
               <img
@@ -1169,12 +1174,12 @@ export default function ExploreHubPage() {
               />
             </div>
             <div className="lx-card-vignette absolute inset-0" />
-            <div className="absolute inset-x-3.5 bottom-3 flex items-end justify-between">
-              <div>
-                <div className="text-white font-semibold text-[14px] leading-snug tracking-tight">AI 漫剧工坊</div>
-                <div className="text-white/75 text-[11px] mt-0.5">跨镜角色锁脸</div>
+            <div className="absolute inset-x-2.5 sm:inset-x-3.5 bottom-2.5 sm:bottom-3 flex items-end justify-between gap-1.5">
+              <div className="min-w-0">
+                <div className="text-white font-semibold text-[13px] sm:text-[14px] leading-snug tracking-tight truncate">AI 漫剧工坊</div>
+                <div className="text-white/75 text-[10px] sm:text-[11px] mt-0.5 truncate">跨镜角色锁脸</div>
               </div>
-              <span className="lx-glass-badge w-6 h-6 rounded-full flex items-center justify-center text-[11px] opacity-0 group-hover:opacity-100 group-hover:bg-white group-hover:text-black transition-all">
+              <span className="lx-glass-badge w-6 h-6 rounded-full flex items-center justify-center text-[11px] shrink-0 opacity-90 md:opacity-0 md:group-hover:opacity-100 group-hover:bg-white group-hover:text-black transition-all">
                 →
               </span>
             </div>
@@ -1186,7 +1191,7 @@ export default function ExploreHubPage() {
             tabIndex={0}
             onClick={() => navigate('/app/ecom-hub')}
             onKeyDown={(e) => e.key === 'Enter' && navigate('/app/ecom-hub')}
-            className="lx-card group relative rounded-2xl overflow-hidden h-[108px] cursor-pointer"
+            className="lx-card group relative rounded-2xl overflow-hidden h-[92px] sm:h-[108px] cursor-pointer"
           >
             <div className="w-full h-full grid grid-cols-2 gap-0.5 bg-black/40">
               <img
@@ -1201,12 +1206,12 @@ export default function ExploreHubPage() {
               />
             </div>
             <div className="lx-card-vignette absolute inset-0" />
-            <div className="absolute inset-x-3.5 bottom-3 flex items-end justify-between">
-              <div>
-                <div className="text-white font-semibold text-[14px] leading-snug tracking-tight">电商带货中心</div>
-                <div className="text-white/75 text-[11px] mt-0.5">换景批量矩阵</div>
+            <div className="absolute inset-x-2.5 sm:inset-x-3.5 bottom-2.5 sm:bottom-3 flex items-end justify-between gap-1.5">
+              <div className="min-w-0">
+                <div className="text-white font-semibold text-[13px] sm:text-[14px] leading-snug tracking-tight truncate">电商带货中心</div>
+                <div className="text-white/75 text-[10px] sm:text-[11px] mt-0.5 truncate">换景批量矩阵</div>
               </div>
-              <span className="lx-glass-badge w-6 h-6 rounded-full flex items-center justify-center text-[11px] opacity-0 group-hover:opacity-100 group-hover:bg-white group-hover:text-black transition-all">
+              <span className="lx-glass-badge w-6 h-6 rounded-full flex items-center justify-center text-[11px] shrink-0 opacity-90 md:opacity-0 md:group-hover:opacity-100 group-hover:bg-white group-hover:text-black transition-all">
                 →
               </span>
             </div>
@@ -1214,9 +1219,9 @@ export default function ExploreHubPage() {
         </section>
 
         {/* 3. Balanced 4:5 Editorial Gallery Grid */}
-        <section ref={gallerySectionRef} className="space-y-4">
+        <section ref={gallerySectionRef} className="space-y-3.5 sm:space-y-4">
           <div className="flex items-center justify-between flex-wrap gap-2">
-            <div className="flex items-center gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5 sm:gap-2 flex-nowrap overflow-x-auto [&::-webkit-scrollbar]:hidden max-w-full pb-0.5">
               {(
                 [
                   { id: 'all', label: '精选' },
@@ -1230,7 +1235,7 @@ export default function ExploreHubPage() {
                   key={tab.id}
                   type="button"
                   onClick={() => setCategory(tab.id)}
-                  className={`px-3.5 py-1.5 rounded-full text-xs lx-pill cursor-pointer ${
+                  className={`px-3.5 py-1.5 rounded-full text-xs shrink-0 whitespace-nowrap lx-pill cursor-pointer ${
                     category === tab.id ? 'is-active' : ''
                   }`}
                 >
@@ -1313,16 +1318,16 @@ export default function ExploreHubPage() {
                       onClick={(e) => void handleToggleLike(work, e)}
                       aria-label={work.likedByMe ? '取消点赞' : '点赞'}
                       className={`lx-glass-badge absolute top-2.5 right-2.5 px-2 py-0.5 rounded-full text-[10px] inline-flex items-center gap-1 cursor-pointer transition-opacity ${
-                        work.likedByMe ? 'text-rose-400 opacity-100' : 'opacity-0 group-hover:opacity-100'
+                        work.likedByMe ? 'text-rose-400 opacity-100' : 'opacity-95 md:opacity-0 md:group-hover:opacity-100'
                       }`}
                     >
                       <Heart className={`w-2.5 h-2.5 ${work.likedByMe ? 'fill-current' : ''}`} />
                       <span>{work.likesCount}</span>
                     </button>
                   )}
-                  <div className="absolute inset-x-3 bottom-2.5 flex items-center justify-between gap-2">
+                  <div className="absolute inset-x-2.5 sm:inset-x-3 bottom-2.5 flex items-center justify-between gap-2">
                     <span className="text-white/95 text-[12px] font-medium truncate">{item.title}</span>
-                    <span className="px-2 py-0.5 rounded-full bg-white text-black text-[10px] font-semibold opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                    <span className="px-2 py-0.5 rounded-full bg-white text-black text-[10px] font-semibold opacity-95 md:opacity-0 md:group-hover:opacity-100 transition-opacity shrink-0">
                       {work ? (work.allowRemix ? '同款' : '观看') : item.skill ? '配方' : '同款'}
                     </span>
                   </div>
@@ -1336,21 +1341,21 @@ export default function ExploreHubPage() {
 
       {previewWork && (
         <div
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4"
           onClick={() => setPreviewWork(null)}
         >
           <div
-            className="w-full max-w-3xl rounded-3xl lx-composer overflow-hidden grid grid-cols-1 md:grid-cols-12 text-xs"
+            className="w-full max-w-3xl max-h-[90dvh] overflow-y-auto md:overflow-hidden rounded-2xl sm:rounded-3xl lx-composer grid grid-cols-1 md:grid-cols-12 text-xs"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="md:col-span-7 bg-black flex items-center justify-center min-h-[280px] max-h-[75vh]">
+            <div className="md:col-span-7 bg-black flex items-center justify-center min-h-[200px] sm:min-h-[280px] max-h-[45dvh] md:max-h-[75vh]">
               {previewWork.mediaType === 'video' ? (
-                <video src={previewWork.mediaUrl} controls autoPlay className="w-full h-full max-h-[75vh] object-contain" />
+                <video src={previewWork.mediaUrl} controls autoPlay className="w-full h-full max-h-[45dvh] md:max-h-[75vh] object-contain" />
               ) : (
-                <img src={previewWork.mediaUrl} alt={previewWork.title} className="w-full h-full max-h-[75vh] object-contain" />
+                <img src={previewWork.mediaUrl} alt={previewWork.title} className="w-full h-full max-h-[45dvh] md:max-h-[75vh] object-contain" />
               )}
             </div>
-            <div className="md:col-span-5 p-5 flex flex-col gap-3.5">
+            <div className="md:col-span-5 p-4 sm:p-5 flex flex-col gap-3.5">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <h2 className="text-base font-semibold truncate">{previewWork.title}</h2>
@@ -1409,7 +1414,7 @@ export default function ExploreHubPage() {
       {toastMsg && (
         <div
           role="status"
-          className="fixed bottom-6 right-6 z-50 px-4 py-2 rounded-full bg-indigo-600 text-white text-xs font-medium shadow-lg"
+          className="fixed bottom-[calc(74px+env(safe-area-inset-bottom))] md:bottom-6 inset-x-4 md:inset-x-auto md:right-6 z-50 px-4 py-2 rounded-full bg-indigo-600 text-white text-xs font-medium shadow-lg text-center"
         >
           {toastMsg}
         </div>

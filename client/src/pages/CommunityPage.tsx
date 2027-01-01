@@ -113,12 +113,12 @@ export default function CommunityPage() {
   };
 
   return (
-    <div className="lx-commercial-page h-full overflow-y-auto px-5 sm:px-8 pt-7 pb-16">
-      <div className="max-w-6xl mx-auto space-y-5">
+    <div className="lx-commercial-page h-full overflow-y-auto px-3.5 sm:px-8 pt-4 sm:pt-7 pb-16">
+      <div className="max-w-6xl mx-auto space-y-4 sm:space-y-5">
         {/* Header */}
         <div className="flex items-start sm:items-center justify-between flex-wrap gap-3">
           <div>
-            <h1 className="text-2xl font-semibold tracking-tight flex items-center gap-2">
+            <h1 className="text-xl sm:text-2xl font-semibold tracking-tight flex items-center gap-2">
               <Flame className="w-5 h-5 text-indigo-400" />
               <span>创作者社区</span>
             </h1>
@@ -147,14 +147,14 @@ export default function CommunityPage() {
         </div>
 
         {/* Filters & Sort */}
-        <div className="flex items-center justify-between flex-wrap gap-3">
-          <div className="flex items-center gap-1.5 flex-wrap">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
+          <div className="flex items-center gap-1.5 flex-nowrap overflow-x-auto [&::-webkit-scrollbar]:hidden pb-0.5">
             {CATEGORY_TABS.map((tab) => (
               <button
                 key={tab.id}
                 type="button"
                 onClick={() => setCategory(tab.id)}
-                className={`px-3.5 py-1.5 rounded-full text-xs lx-pill cursor-pointer ${
+                className={`px-3.5 py-1.5 rounded-full text-xs shrink-0 whitespace-nowrap lx-pill cursor-pointer ${
                   category === tab.id ? 'is-active' : ''
                 }`}
               >
@@ -163,8 +163,8 @@ export default function CommunityPage() {
             ))}
           </div>
 
-          <div className="flex items-center gap-2 flex-wrap">
-            <div className="inline-flex p-0.5 rounded-full lx-card text-xs">
+          <div className="flex items-center gap-2 w-full sm:w-auto">
+            <div className="inline-flex p-0.5 rounded-full lx-card text-xs shrink-0">
               <button
                 type="button"
                 onClick={() => setSortBy('hot')}
@@ -180,7 +180,7 @@ export default function CommunityPage() {
                 最新
               </button>
             </div>
-            <div className="relative w-56">
+            <div className="relative flex-1 sm:flex-none sm:w-56">
               <Search className="w-3.5 h-3.5 lx-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
@@ -215,7 +215,7 @@ export default function CommunityPage() {
             </button>
           </div>
         ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-4">
             {filteredWorks.map((work) => (
               <div
                 key={work.id}
@@ -267,14 +267,14 @@ export default function CommunityPage() {
                   <span>{work.likesCount}</span>
                 </button>
 
-                <div className="absolute inset-x-3.5 bottom-3.5 flex items-center justify-between gap-2">
+                <div className="absolute inset-x-2.5 sm:inset-x-3.5 bottom-2.5 sm:bottom-3.5 flex items-center justify-between gap-2">
                   <div className="min-w-0">
                     <div className="text-white text-xs font-medium truncate">{work.title}</div>
                     {work.modelId && (
                       <div className="text-[10px] text-white/65 truncate">{work.modelId}</div>
                     )}
                   </div>
-                  <span className="px-2.5 py-1 rounded-full bg-white text-black text-[11px] font-semibold opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                  <span className="px-2.5 py-1 rounded-full bg-white text-black text-[10px] sm:text-[11px] font-semibold opacity-95 md:opacity-0 md:group-hover:opacity-100 transition-opacity shrink-0">
                     {work.allowRemix ? '做同款' : '观看'}
                   </span>
                 </div>
@@ -287,21 +287,21 @@ export default function CommunityPage() {
       {/* Preview Modal */}
       {previewWork && (
         <div
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4"
           onClick={() => setPreviewWork(null)}
         >
           <div
-            className="w-full max-w-3xl rounded-3xl lx-composer overflow-hidden grid grid-cols-1 md:grid-cols-12 text-xs"
+            className="w-full max-w-3xl max-h-[90dvh] overflow-y-auto md:overflow-hidden rounded-2xl sm:rounded-3xl lx-composer grid grid-cols-1 md:grid-cols-12 text-xs"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="md:col-span-7 bg-black flex items-center justify-center min-h-[280px] max-h-[75vh]">
+            <div className="md:col-span-7 bg-black flex items-center justify-center min-h-[200px] sm:min-h-[280px] max-h-[45dvh] md:max-h-[75vh]">
               {previewWork.mediaType === 'video' ? (
-                <video src={previewWork.mediaUrl} controls autoPlay className="w-full h-full max-h-[75vh] object-contain" />
+                <video src={previewWork.mediaUrl} controls autoPlay className="w-full h-full max-h-[45dvh] md:max-h-[75vh] object-contain" />
               ) : (
-                <img src={previewWork.mediaUrl} alt={previewWork.title} className="w-full h-full max-h-[75vh] object-contain" />
+                <img src={previewWork.mediaUrl} alt={previewWork.title} className="w-full h-full max-h-[45dvh] md:max-h-[75vh] object-contain" />
               )}
             </div>
-            <div className="md:col-span-5 p-5 flex flex-col gap-3.5">
+            <div className="md:col-span-5 p-4 sm:p-5 flex flex-col gap-3.5">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <h2 className="text-base font-semibold truncate">{previewWork.title}</h2>
@@ -358,7 +358,7 @@ export default function CommunityPage() {
       )}
 
       {toast && (
-        <div role="status" className="fixed bottom-6 right-6 z-50 px-4 py-2 rounded-full bg-indigo-600 text-white text-xs font-medium shadow-lg">
+        <div role="status" className="fixed bottom-[calc(74px+env(safe-area-inset-bottom))] md:bottom-6 inset-x-4 md:inset-x-auto md:right-6 z-50 px-4 py-2 rounded-full bg-indigo-600 text-white text-xs font-medium shadow-lg text-center">
           {toast}
         </div>
       )}

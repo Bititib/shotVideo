@@ -37,13 +37,13 @@ export default function OrgDashboard() {
   if (!orgInfo) return <div className="flex items-center justify-center h-full text-zinc-500">您不属于任何组织</div>;
 
   return (
-    <div className="p-8 max-w-6xl mx-auto">
-      <div className="flex items-center justify-between mb-8">
-        <div>
-          <h1 className="text-2xl font-bold text-white">📊 {orgInfo.name}</h1>
-          <p className="text-xs text-zinc-500 mt-1">团队概览 · {orgInfo.slug}</p>
+    <div className="p-4 sm:p-8 max-w-6xl mx-auto">
+      <div className="flex items-center justify-between gap-2 mb-6 sm:mb-8">
+        <div className="min-w-0">
+          <h1 className="text-xl sm:text-2xl font-bold text-white truncate">📊 {orgInfo.name}</h1>
+          <p className="text-xs text-zinc-500 mt-1 truncate">团队概览 · {orgInfo.slug}</p>
         </div>
-        <span className="px-3 py-1 bg-teal-500/10 text-teal-400 text-xs rounded-lg font-medium">{orgInfo.tierName}</span>
+        <span className="px-3 py-1 bg-teal-500/10 text-teal-400 text-xs rounded-lg font-medium shrink-0">{orgInfo.tierName}</span>
       </div>
 
       {/* Stats Cards */}
