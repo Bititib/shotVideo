@@ -121,25 +121,26 @@ function ChatWorkspace() {
     void chatApi.models(controller.signal).then(list => {
       if (controller.signal.aborted) return;
       setModels(list);
-      setModel(current => {
-        const nextId = list.some(item => item.id === current) ? current : list[0]?.id || '';
-        const nextInfo = list.find(item => item.id === nextId);
-        const allowed = nextInfo?.reasoningEfforts || [];
-        setReasoningEffort(prev => {
-          if (!allowed.length) return '';
-          if (current === nextId && prev && allowed.includes(prev)) return prev;
-          return nextInfo?.defaultReasoningEffort && allowed.includes(nextInfo.defaultReasoningEffort)
-            ? nextInfo.defaultReasoningEffort
-            : '';
-        });
-        return nextId;
-      });
+      setModel(current => list.some(item => item.id === current) ? current : list[0]?.id || '');
     }).catch(report);
     void chatApi.conversations(controller.signal).then(list => {
       if (!controller.signal.aborted) setHistory(list);
     }).catch(report);
     return () => controller.abort();
   }, [reload]);
+
+  useEffect(() => {
+    if (!models) return;
+    const info = models.find(item => item.id === model);
+    const allowed = info?.reasoningEfforts || [];
+    setReasoningEffort(prev => {
+      if (!allowed.length) return '';
+      if (prev && allowed.includes(prev)) return prev;
+      return info?.defaultReasoningEffort && allowed.includes(info.defaultReasoningEffort)
+        ? info.defaultReasoningEffort
+        : '';
+    });
+  }, [model, models]);
 
   useEffect(() => {
     if (!activeId || sending) return;

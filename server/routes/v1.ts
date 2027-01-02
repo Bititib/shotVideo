@@ -960,7 +960,11 @@ export async function handleChatCompletion(req: Request, res: Response, website?
   }
 
   const activeChatChannels = website?.imageCount
-    ? ChannelService.getActiveChannels().filter(channelSupportsChatImages)
+    ? ChannelService.getActiveChannels().filter(candidate =>
+        channelSupportsChatImages(candidate)
+        && (!isArunosChannel(candidate)
+          || resolveArunosModelConfig(candidate.id, model, candidate.modelMapping?.[model] || model).imageInput),
+      )
     : undefined;
   const channel = ChannelService.findChannelForModel(model, activeChatChannels);
   const candidateUpstreamModel = channel ? (channel.modelMapping[model] || model) : model;
@@ -1324,6 +1328,7 @@ export async function handleResponses(req: Request, res: Response) {
   if (paramError) return invalid(400, paramError);
 
   const outputLimit = Number(otherParams.max_output_tokens ?? 4096);
+  otherParams.max_output_tokens = outputLimit;
   const serialized = JSON.stringify({ input, ...otherParams });
   const mediaCount = (serialized.match(/"(?:input_image|image_url|input_audio|input_file)"/g) || []).length;
   const quote = PricingService.createQuoteResolver(true, userId);
