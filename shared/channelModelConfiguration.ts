@@ -38,6 +38,7 @@ export const APIPATH_MANUAL_ROUTE_PREFIX = 'admin-channel-model-apipath-manual-'
 
 export type ChannelModelDraft = {
   funai?: import('./funAi.js').FunAiConfiguration;
+  arunos?: import('./arunos.js').ArunosModelConfig;
   originalModelId?: string;
   apipathManual?: boolean;
   snumom?: { billingType: 'per_call' | 'per_second'; referenceVideoBilling: boolean };
@@ -52,6 +53,7 @@ export type ChannelModelDraft = {
 
 export type ChannelModelConfiguration = {
   funai?: ChannelModelDraft['funai'];
+  arunos?: import('./arunos.js').ArunosModelConfig;
   apipathManual?: boolean;
   snumom?: ChannelModelDraft['snumom'];
   modelId: string;
@@ -97,5 +99,5 @@ export type Image2proUpstreamPricing = {
   checkedAt: string;
   source: string;
 };
-export type ChannelModelCatalogEntry = { muye?: import('./muye.js').MuyeProfile; id: string; unavailableReason?: string; apipathKeyKinds?: string[]; kind?: MediaKind | 'text'; imageOptions?: Image2proImageOptions; upstreamPricing?: Image2proUpstreamPricing; imageEvidence?: { checkedAt: string; notes: string[] }; limits?: ModelInputLimits };
+export type ChannelModelCatalogEntry = { muye?: import('./muye.js').MuyeProfile; arunos?: import('./arunos.js').ArunosModelConfig; id: string; unavailableReason?: string; apipathKeyKinds?: string[]; kind?: MediaKind | 'text'; imageOptions?: Image2proImageOptions; upstreamPricing?: Image2proUpstreamPricing; imageEvidence?: { checkedAt: string; notes: string[] }; limits?: ModelInputLimits };
 export type ChannelModelRequestPreview = { method: string; path: string; headers?: Record<string,string>; body: Record<string, unknown> };

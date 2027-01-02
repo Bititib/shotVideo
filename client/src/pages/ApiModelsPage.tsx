@@ -19,7 +19,7 @@ interface KeyOption { id: number; name: string; tokenKeyMasked: string; status: 
 const labels: Record<DeveloperModelKind, string> = { text: '文本', image: '图片', video: '视频', tts: '语音', music: '音乐', other: '其他' };
 const healthLabels = { healthy: '近期正常', degraded: '近期有波动', unavailable: '近期异常', unknown: '样本不足' };
 const endpointLabels: Record<DeveloperEndpoint, string> = {
-  '/v1/chat/completions': '对话补全', '/v1/images/generations': '图片生成', '/v1/images/edits': '图片编辑', '/v1/videos': '视频生成', '/v1/music': '音乐生成',
+  '/v1/chat/completions': '对话补全', '/v1/responses': '原生 Responses', '/v1/images/generations': '图片生成', '/v1/images/edits': '图片编辑', '/v1/videos': '视频生成', '/v1/music': '音乐生成',
 };
 
 function ModelDetails({ model, onClose, onCopy, notice, onLogin }: { model: DeveloperModel; onClose: () => void; onCopy: (value: string) => void; notice: string; onLogin?: () => void }) {

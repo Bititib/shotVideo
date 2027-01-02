@@ -293,6 +293,64 @@ print(response.choices[0].message.content)`,
 }`
     },
     {
+      id: 'responses',
+      title: '原生 Responses 接口 (Responses API)',
+      method: 'POST',
+      path: '/v1/responses',
+      description: '提供 OpenAI Responses 原生协议转发（如 gpt-6.3-astra 等支持 Responses 的文本/视觉模型）。支持 JSON 与 SSE 流式响应，推理强度通过 reasoning.effort 传递；省略 reasoning 时由上游默认处理。',
+      parameters: [
+        { name: 'model', type: 'string', required: true, description: '从 GET /v1/models 获取且支持 /v1/responses 的模型 ID（例如 gpt-6.3-astra）' },
+        { name: 'input', type: 'string | array', required: true, description: '输入文本字符串或结构化消息数组（支持多轮与视觉输入）' },
+        { name: 'reasoning', type: 'object', required: false, description: '推理配置，例如 {"effort":"low"}；gpt-6.3-astra 支持 low / medium / high / xhigh / max，省略则使用上游默认强度' },
+        { name: 'max_output_tokens', type: 'integer', required: false, description: '最大输出 Token 数（gpt-6.3-astra 最高支持 128000）' },
+        { name: 'stream', type: 'boolean', required: false, defaultVal: 'false', description: '是否启用 SSE 流式推送（response.output_text.delta / response.completed 等事件）' },
+        { name: 'store', type: 'boolean', required: false, description: '是否由上游持久化本次响应记录（建议传 false）' }
+      ],
+      curlExample: `curl -X POST "${getBaseUrl()}/responses" \\
+  -H "Authorization: Bearer sk-你的令牌Key" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "model": "gpt-6.3-astra",
+    "input": "用一句话解释相对论",
+    "reasoning": {"effort": "low"},
+    "max_output_tokens": 1024,
+    "store": false
+  }'`,
+      pythonExample: `from openai import OpenAI
+
+client = OpenAI(
+    api_key="sk-你的令牌Key",
+    base_url="${getBaseUrl()}"
+)
+
+response = client.responses.create(
+    model="gpt-6.3-astra",
+    input="用一句话解释相对论",
+    reasoning={"effort": "low"},
+    max_output_tokens=1024,
+    store=False
+)
+print(response.output_text)`,
+      responseExample: `{
+  "id": "resp_xxxxx",
+  "object": "response",
+  "status": "completed",
+  "model": "gpt-6.3-astra",
+  "output": [
+    {
+      "type": "message",
+      "role": "assistant",
+      "content": [{"type": "output_text", "text": "相对论揭示了时空会随物质与能量分布而弯曲。"}]
+    }
+  ],
+  "usage": {
+    "input_tokens": 15,
+    "output_tokens": 42,
+    "total_tokens": 57
+  }
+}`
+    },
+    {
       id: 'image-gen',
       title: '文生图 (Text to Image)',
       method: 'POST',

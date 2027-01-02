@@ -33,6 +33,7 @@ vi.mock('../server/services/comicDramaAnalysisQueueService.js', () => ({ ComicDr
 import { sqlite } from '../server/db/index.js';
 import apiRouter from '../server/routes/v1.js';
 import websiteChatRouter from '../server/routes/websiteChat.js';
+import { saveArunosModelConfig } from '../server/services/arunosModelConfigService.js';
 import { ARUNOS_GPT63_ASTRA_MODEL_ID } from '../shared/arunos.js';
 
 function createMockResponse() {
@@ -48,6 +49,20 @@ function createMockResponse() {
 
 async function invokeApiChat(body: any) {
   const layer = apiRouter.stack.find((item: any) => item.route?.path === '/chat/completions' && item.route.methods.post);
+  const req: any = {
+    body,
+    protocol: 'http',
+    get: () => 'localhost',
+    headers: { authorization: 'Bearer test-token-key' },
+    socket: { remoteAddress: '127.0.0.1' },
+  };
+  const res = createMockResponse();
+  await layer.route.stack.at(-1).handle(req, res, (err: any) => { if (err) throw err; });
+  return res;
+}
+
+async function invokeApiResponses(body: any) {
+  const layer = apiRouter.stack.find((item: any) => item.route?.path === '/responses' && item.route.methods.post);
   const req: any = {
     body,
     protocol: 'http',
@@ -100,6 +115,7 @@ beforeEach(() => {
     DELETE FROM channels;
     DELETE FROM model_pricing;
     DELETE FROM api_logs;
+    DELETE FROM settings;
     DROP TABLE IF EXISTS billing_reservations;
     DELETE FROM website_chat_turns;
     DELETE FROM website_chat_conversations;
@@ -309,18 +325,45 @@ describe('Arunos gpt-6.3-astra real /v1/chat/completions and website chat routes
     expect(reservations().at(-1).state).toBe('review');
   });
 
-  it('exposes gpt-6.3-astra with imageInput: true in website chat and settles image chat turns cleanly', async () => {
+  it('exposes gpt-6.3-astra with imageInput and reasoningEfforts in website chat, forwards reasoningEffort, and validates invalid values before charging', async () => {
+    saveArunosModelConfig(1, ARUNOS_GPT63_ASTRA_MODEL_ID, {
+      maxOutputTokens: 128000,
+      imageInput: true,
+      reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      defaultReasoningEffort: 'low',
+    });
     const modelsRes = await invokeWebsiteModels();
     expect(modelsRes.code).toBe(200);
     expect(modelsRes.body).toEqual(expect.arrayContaining([
-      { id: ARUNOS_GPT63_ASTRA_MODEL_ID, name: ARUNOS_GPT63_ASTRA_MODEL_ID, imageInput: true },
+      {
+        id: ARUNOS_GPT63_ASTRA_MODEL_ID,
+        name: ARUNOS_GPT63_ASTRA_MODEL_ID,
+        imageInput: true,
+        reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+        defaultReasoningEffort: 'low',
+      },
     ]));
+
+    // Rejects unsupported reasoningEffort on Arunos and on non-Arunos before charging
+    const rejectedFetch = vi.fn();
+    vi.stubGlobal('fetch', rejectedFetch);
+    const badAstra = await invokeWebsiteTurn(randomUUID(), {
+      requestId: randomUUID(), model: ARUNOS_GPT63_ASTRA_MODEL_ID, question: 'hi', create: true, reasoningEffort: 'none',
+    });
+    expect(badAstra.code).toBe(400);
+    const badLegacy = await invokeWebsiteTurn(randomUUID(), {
+      requestId: randomUUID(), model: 'legacy-openai-chat', question: 'hi', create: true, reasoningEffort: 'low',
+    });
+    expect(badLegacy.code).toBe(400);
+    expect(rejectedFetch).not.toHaveBeenCalled();
+    expect(reservations()).toHaveLength(0);
 
     const png = await sharp({ create: { width: 2, height: 2, channels: 3, background: '#336699' } }).png().toBuffer();
     const fetchMock = vi.fn(async (url: any, init?: any) => {
       expect(url).toBe('https://a.arunos.com/v1/chat/completions');
       const payload = JSON.parse(String(init?.body));
       expect(payload.model).toBe(ARUNOS_GPT63_ASTRA_MODEL_ID);
+      expect(payload.reasoning_effort).toBe('xhigh');
       expect(payload.messages[0].content[1]).toEqual({
         type: 'image_url',
         image_url: { url: 'data:image/png;base64,' + png.toString('base64') },
@@ -339,7 +382,7 @@ describe('Arunos gpt-6.3-astra real /v1/chat/completions and website chat routes
     const reqId = randomUUID();
     const turnRes = await invokeWebsiteTurn(
       convId,
-      { requestId: reqId, model: ARUNOS_GPT63_ASTRA_MODEL_ID, question: '图里是什么？', create: 'true' },
+      { requestId: reqId, model: ARUNOS_GPT63_ASTRA_MODEL_ID, question: '图里是什么？', create: 'true', reasoningEffort: 'xhigh' },
       [{ originalname: 'blue.png', buffer: png, mimetype: 'image/png', size: png.length } as Express.Multer.File],
     );
     const joined = turnRes.chunks.join('');
@@ -349,5 +392,111 @@ describe('Arunos gpt-6.3-astra real /v1/chat/completions and website chat routes
     expect(reservations()).toHaveLength(1);
     expect(reservations()[0]).toMatchObject({ state: 'settled', actual: 0.03 });
     expect(userBalance()).toBeCloseTo(99.97, 6);
+  });
+
+  it('handles POST /v1/responses non-streaming and SSE streaming with usage settlement, explicit rejection refund, and review on uncertain outcomes', async () => {
+    // 1. Non-streaming /v1/responses settles input_tokens + output_tokens once
+    const nonStreamFetch = vi.fn(async (url: any, init?: any) => {
+      expect(url).toBe('https://a.arunos.com/v1/responses');
+      expect(init?.redirect).toBe('error');
+      expect(init?.headers?.Authorization).toBe('Bearer sk-cb-secret-key');
+      const sent = JSON.parse(String(init?.body));
+      expect(sent).toEqual({
+        model: ARUNOS_GPT63_ASTRA_MODEL_ID,
+        input: '你好',
+        reasoning: { effort: 'low' },
+        max_output_tokens: 128000,
+        store: false,
+      });
+      return Response.json({
+        id: 'resp_arunos_1',
+        object: 'response',
+        status: 'completed',
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '你好！' }] }],
+        usage: { input_tokens: 10_000, output_tokens: 20_000, total_tokens: 30_000 },
+      });
+    });
+    vi.stubGlobal('fetch', nonStreamFetch);
+    const okNonStream = await invokeApiResponses({
+      model: ARUNOS_GPT63_ASTRA_MODEL_ID,
+      input: '你好',
+      reasoning: { effort: 'low' },
+      max_output_tokens: 128000,
+      store: false,
+    });
+    expect(okNonStream.code).toBe(200);
+    expect(okNonStream.body.id).toBe('resp_arunos_1');
+    // Cost = 10,000/1e6 * 2.0 + 20,000/1e6 * 10.0 = 0.02 + 0.2 = 0.22
+    expect(reservations().at(-1)).toMatchObject({ state: 'settled', actual: 0.22 });
+    expect(tokenBalance()).toBeCloseTo(99.78, 6);
+
+    // 2. Streaming /v1/responses settles on response.completed usage
+    const respSse = [
+      'event: response.output_text.delta\ndata: ' + JSON.stringify({ type: 'response.output_text.delta', delta: '流式回答' }),
+      'event: response.completed\ndata: ' + JSON.stringify({
+        type: 'response.completed',
+        response: { id: 'resp_2', status: 'completed', usage: { input_tokens: 500, output_tokens: 1_000, total_tokens: 1_500 } },
+      }),
+      '',
+    ].join('\n\n');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(respSse, { headers: { 'content-type': 'text/event-stream' } })));
+    const okStream = await invokeApiResponses({ model: ARUNOS_GPT63_ASTRA_MODEL_ID, input: 'hi', stream: true });
+    expect(okStream.chunks.join('')).toContain('流式回答');
+    expect(reservations().at(-1)).toMatchObject({ state: 'settled', actual: 0.011 });
+
+    // 3. Incomplete Responses stream (no response.completed) -> review
+    const cutSse = 'event: response.output_text.delta\ndata: ' + JSON.stringify({ type: 'response.output_text.delta', delta: '断了' }) + '\n\n';
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(cutSse, { headers: { 'content-type': 'text/event-stream' } })));
+    const cutRes = await invokeApiResponses({ model: ARUNOS_GPT63_ASTRA_MODEL_ID, input: 'hi', stream: true });
+    expect(cutRes.chunks.join('')).toContain('原请求待核对');
+    expect(reservations().at(-1).state).toBe('review');
+
+    // 4. Local validation before charging (invalid reasoning.effort, non-Arunos channel)
+    const beforeCount = reservations().length;
+    const beforeBal = tokenBalance();
+    const zeroFetch = vi.fn();
+    vi.stubGlobal('fetch', zeroFetch);
+    expect((await invokeApiResponses({ model: ARUNOS_GPT63_ASTRA_MODEL_ID, input: 'hi', reasoning: { effort: 'none' } })).code).toBe(400);
+    expect((await invokeApiResponses({ model: 'legacy-openai-chat', input: 'hi' })).code).toBe(400);
+    expect(zeroFetch).not.toHaveBeenCalled();
+    expect(reservations()).toHaveLength(beforeCount);
+    expect(tokenBalance()).toBeCloseTo(beforeBal, 6);
+
+    // 5. Explicit Arunos 402 & structured 502 -> refunded once; HTML 502 & disconnect -> review without retry
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(
+      { error: { message: '余额不足 sk-cb-secret-key', type: 'insufficient_balance', code: null } },
+      { status: 402 },
+    )));
+    const rej402 = await invokeApiResponses({ model: ARUNOS_GPT63_ASTRA_MODEL_ID, input: 'hi' });
+    expect(rej402.code).toBe(402);
+    expect(rej402.body.error.message).not.toContain('sk-cb-secret-key');
+    expect(reservations().at(-1).state).toBe('refunded');
+    expect(tokenBalance()).toBeCloseTo(beforeBal, 6);
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('<html>502</html>', { status: 502, headers: { 'content-type': 'text/html' } })));
+    await invokeApiResponses({ model: ARUNOS_GPT63_ASTRA_MODEL_ID, input: 'hi' });
+    expect(reservations().at(-1).state).toBe('review');
+
+    const failFetch = vi.fn(async () => { throw new Error('ECONNRESET sk-cb-secret-key'); });
+    vi.stubGlobal('fetch', failFetch);
+    const errRes = await invokeApiResponses({ model: ARUNOS_GPT63_ASTRA_MODEL_ID, input: 'hi' });
+    expect(errRes.code).toBe(502);
+    expect(errRes.body.error.message).not.toContain('sk-cb-secret-key');
+    expect(failFetch).toHaveBeenCalledOnce();
+    expect(reservations().at(-1).state).toBe('review');
+
+    // 6. Honors custom admin-configured maxOutputTokens & reasoningEfforts on both /v1/responses and /v1/chat/completions
+    saveArunosModelConfig(1, ARUNOS_GPT63_ASTRA_MODEL_ID, {
+      maxOutputTokens: 2048,
+      imageInput: false,
+      reasoningEfforts: ['low', 'medium'],
+      defaultReasoningEffort: 'low',
+    });
+    const noFetch = vi.fn();
+    vi.stubGlobal('fetch', noFetch);
+    expect((await invokeApiResponses({ model: ARUNOS_GPT63_ASTRA_MODEL_ID, input: 'hi', max_output_tokens: 4096 })).code).toBe(400);
+    expect((await invokeApiResponses({ model: ARUNOS_GPT63_ASTRA_MODEL_ID, input: 'hi', reasoning: { effort: 'max' } })).code).toBe(400);
+    expect((await invokeApiChat({ model: ARUNOS_GPT63_ASTRA_MODEL_ID, messages: [{ role: 'user', content: 'hi' }], reasoning_effort: 'max' })).code).toBe(400);
+    expect(noFetch).not.toHaveBeenCalled();
   });
 });

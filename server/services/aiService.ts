@@ -10,6 +10,7 @@ import { loadTtsVoiceCatalog } from './ttsCatalogService.js';
 import { ClonedVoiceService } from './clonedVoiceService.js';
 import { ChannelService } from './channelService.js';
 import { arunosApiKey, arunosBase, classifyArunosChatError, isArunosChannel } from './arunosAdapter.js';
+import { resolveArunosModelConfig } from './arunosModelConfigService.js';
 import { resolveGeminiEndpoints, type GeminiChannelLike, type GeminiEndpoint } from './geminiEndpoint.js';
 import { getRotatableGeminiKeysForChannel, markGeminiKeyRateLimited } from './geminiKeyPool.js';
 import { generalPrompt, generalSchema } from '../prompts/general.js';
@@ -290,32 +291,44 @@ export class AIService {
   private static resolveOpenAiMultimodalChannel(
     modelId: string,
     kind: 'image' | 'video',
-  ): { baseUrl: string; apiKey: string; upstreamModel: string; channelType: string } | null {
+  ): { baseUrl: string; apiKey: string; upstreamModel: string; channelType: string; reasoningEffort?: string } | null {
     const matched = ChannelService.findChannelsForModel(modelId)
       .filter(ch => (ch.type === 'openai' || isArunosChannel(ch)) && Boolean(ch.apiKey?.trim()) && Boolean(ch.baseUrl?.trim()));
     if (!matched.length) return null;
     const ch = matched.find(candidate => candidate.type === 'openai') || matched[0];
-    if (isArunosChannel(ch) && kind === 'video') {
-      throw Object.assign(
-        new Error(`模型「${modelId}」所属渠道暂未提供整段视频直传分析接口，请切换到支持视频分析的模型`),
-        { status: 400 },
-      );
-    }
     const mapping: Record<string, string> = (() => {
       if (ch.modelMapping && typeof ch.modelMapping === 'object') return ch.modelMapping as Record<string, string>;
       try { return JSON.parse((ch as any).modelMapping || '{}'); } catch { return {}; }
     })();
+    const upstreamModel = mapping[modelId] || modelId;
+    let reasoningEffort: string | undefined;
+    if (isArunosChannel(ch)) {
+      if (kind === 'video') {
+        throw Object.assign(
+          new Error(`模型「${modelId}」所属渠道暂未提供整段视频直传分析接口，请切换到支持视频分析的模型`),
+          { status: 400 },
+        );
+      }
+      const cfg = resolveArunosModelConfig(ch.id, modelId, upstreamModel);
+      if (!cfg.imageInput) {
+        throw Object.assign(
+          new Error(`模型「${modelId}」当前未启用看图能力，可在后台渠道「模型与参数」中开启后重试`),
+          { status: 400 },
+        );
+      }
+      if (cfg.defaultReasoningEffort) reasoningEffort = cfg.defaultReasoningEffort;
+    }
     const baseUrl = isArunosChannel(ch)
       ? arunosBase(ch.baseUrl)
       : ch.baseUrl.replace(/\/+$/, '').replace(/\/v1$/i, '');
     const apiKey = isArunosChannel(ch) ? arunosApiKey(ch.apiKey) : ch.apiKey;
-    return { baseUrl, apiKey, upstreamModel: mapping[modelId] || modelId, channelType: ch.type };
+    return { baseUrl, apiKey, upstreamModel, channelType: ch.type, ...(reasoningEffort ? { reasoningEffort } : {}) };
   }
 
   private static async analyzeViaOpenAiMultimodal(
     file: Express.Multer.File,
     prompt: string,
-    target: { baseUrl: string; apiKey: string; upstreamModel: string; channelType?: string },
+    target: { baseUrl: string; apiKey: string; upstreamModel: string; channelType?: string; reasoningEffort?: string },
     kind: 'image' | 'video',
   ) {
     try {
@@ -328,6 +341,7 @@ export class AIService {
           : { type: 'image_url', image_url: { url: dataUrl } };
         return {
           model: target.upstreamModel,
+          ...(target.reasoningEffort ? { reasoning_effort: target.reasoningEffort } : {}),
           messages: [{
             role: 'user',
             content: [

@@ -1,10 +1,10 @@
 import {
   ARUNOS_BASE_URL,
   ARUNOS_CHANNEL_TYPE,
-  arunosAllowedReasoningEfforts,
+  arunosDefaultModelConfig,
   arunosDisplayName,
-  arunosMaxOutputTokens,
   isArunosGpt63AstraModel,
+  type ArunosModelConfig,
 } from '../../shared/arunos.js';
 import { diagnosticJson, transportDiagnostic, upstreamDiagnostic } from './upstreamDiagnostic.js';
 
@@ -47,6 +47,10 @@ export function arunosChatUrl(baseUrl?: string): string {
   return `${arunosBase(baseUrl)}/v1/chat/completions`;
 }
 
+export function arunosResponsesUrl(baseUrl?: string): string {
+  return `${arunosBase(baseUrl)}/v1/responses`;
+}
+
 export class ArunosError extends Error {
   constructor(
     message: string,
@@ -71,12 +75,35 @@ export interface ArunosChatErrorClassification {
   };
 }
 
+function validateReasoningEffortValue(
+  effort: unknown,
+  upstreamModel: string,
+  allowed: readonly string[],
+  fieldName: 'reasoning_effort' | 'reasoning.effort',
+): string | undefined {
+  if (!allowed.length) {
+    return `Arunos ${upstreamModel} 当前未启用 ${fieldName} 参数`;
+  }
+  if (typeof effort !== 'string' || !allowed.includes(effort)) {
+    const noNoneHint = (isArunosGpt63AstraModel(upstreamModel) || /^gpt-6(?:\.|$|-)/i.test(upstreamModel)) && !allowed.includes('none')
+      ? '（GPT-6 系列不支持 none；不传则由上游默认处理）'
+      : '';
+    return `Arunos ${upstreamModel} 的 ${fieldName} 仅支持 ${allowed.join(' / ')}${noNoneHint}`;
+  }
+  return undefined;
+}
+
 /**
  * Validate Arunos Chat Completions parameters locally before deducting balance
  * or sending a request upstream.
  * Protocol reference: https://a.arunos.com/#/docs, /docs/astra, /docs/gpt.
  */
-export function arunosChatParameterError(body: Record<string, any>, upstreamModel: string): string | undefined {
+export function arunosChatParameterError(
+  body: Record<string, any>,
+  upstreamModel: string,
+  config?: ArunosModelConfig,
+): string | undefined {
+  const effective = config ?? arunosDefaultModelConfig(upstreamModel);
   if (!Array.isArray(body.messages) || !body.messages.length) {
     return 'Arunos messages 必须为非空消息数组';
   }
@@ -87,21 +114,15 @@ export function arunosChatParameterError(body: Record<string, any>, upstreamMode
     return 'Arunos max_tokens 与 max_completion_tokens 不能同时传入';
   }
   const rawLimit = body.max_completion_tokens ?? body.max_tokens;
-  const maxOutput = arunosMaxOutputTokens(upstreamModel);
   if (rawLimit !== undefined) {
     const limit = Number(rawLimit);
-    if (!Number.isInteger(limit) || limit < 1 || limit > maxOutput) {
-      return `Arunos ${upstreamModel} 最大输出长度须为 1 至 ${maxOutput} 的整数`;
+    if (!Number.isInteger(limit) || limit < 1 || limit > effective.maxOutputTokens) {
+      return `Arunos ${upstreamModel} 最大输出长度须为 1 至 ${effective.maxOutputTokens} 的整数`;
     }
   }
   if (body.reasoning_effort !== undefined) {
-    const allowed = arunosAllowedReasoningEfforts(upstreamModel);
-    if (typeof body.reasoning_effort !== 'string' || !allowed.includes(body.reasoning_effort)) {
-      const noNoneHint = isArunosGpt63AstraModel(upstreamModel) || /^gpt-6(?:\.|$|-)/i.test(upstreamModel)
-        ? '（GPT-6 系列不支持 none；不传则由上游默认处理）'
-        : '';
-      return `Arunos ${upstreamModel} 的 reasoning_effort 仅支持 ${allowed.join(' / ')}${noNoneHint}`;
-    }
+    const err = validateReasoningEffortValue(body.reasoning_effort, upstreamModel, effective.reasoningEfforts, 'reasoning_effort');
+    if (err) return err;
   }
   for (const [field, min, max] of [
     ['temperature', 0, 2],
@@ -126,6 +147,72 @@ export function arunosChatParameterError(body: Record<string, any>, upstreamMode
 }
 
 /**
+ * Validate Arunos Responses API (`POST /v1/responses`) parameters locally
+ * before deducting balance or sending a request upstream.
+ */
+export function arunosResponsesParameterError(
+  body: Record<string, any>,
+  upstreamModel: string,
+  config?: ArunosModelConfig,
+): string | undefined {
+  const effective = config ?? arunosDefaultModelConfig(upstreamModel);
+  const validInput = (typeof body.input === 'string' && body.input.trim().length > 0)
+    || (Array.isArray(body.input) && body.input.length > 0);
+  if (!validInput) {
+    return 'Arunos Responses API 的 input 必须为非空字符串或消息数组';
+  }
+  if (body.stream !== undefined && typeof body.stream !== 'boolean') {
+    return 'Arunos stream 必须为布尔值';
+  }
+  if (body.store !== undefined && typeof body.store !== 'boolean') {
+    return 'Arunos store 必须为布尔值';
+  }
+  if (body.max_output_tokens !== undefined) {
+    const limit = Number(body.max_output_tokens);
+    if (!Number.isInteger(limit) || limit < 1 || limit > effective.maxOutputTokens) {
+      return `Arunos ${upstreamModel} 的 max_output_tokens 须为 1 至 ${effective.maxOutputTokens} 的整数`;
+    }
+  }
+  if (body.reasoning !== undefined) {
+    if (!body.reasoning || typeof body.reasoning !== 'object' || Array.isArray(body.reasoning)) {
+      return 'Arunos reasoning 必须为对象（例如 {"effort":"low"}）';
+    }
+    if (body.reasoning.effort !== undefined) {
+      const err = validateReasoningEffortValue(body.reasoning.effort, upstreamModel, effective.reasoningEfforts, 'reasoning.effort');
+      if (err) return err;
+    }
+  }
+  for (const [field, min, max] of [
+    ['temperature', 0, 2],
+    ['top_p', 0, 1],
+  ] as const) {
+    if (body[field] !== undefined && (typeof body[field] !== 'number' || !Number.isFinite(body[field]) || body[field] < min || body[field] > max)) {
+      return `Arunos ${field} 必须为 ${min} 至 ${max} 的数字`;
+    }
+  }
+  return undefined;
+}
+
+/** Extract non-negative integer usage tokens from OpenAI Responses API JSON or SSE events. */
+export function extractArunosResponsesUsage(raw: any): {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+} | null {
+  const usage = raw?.usage ?? raw?.response?.usage;
+  if (!usage || typeof usage !== 'object') return null;
+  const input = usage.input_tokens ?? usage.prompt_tokens;
+  const output = usage.output_tokens ?? usage.completion_tokens;
+  if (!Number.isSafeInteger(input) || input < 0 || !Number.isSafeInteger(output) || output < 0) {
+    return null;
+  }
+  const total = Number.isSafeInteger(usage.total_tokens) && usage.total_tokens >= 0
+    ? usage.total_tokens
+    : input + output;
+  return { promptTokens: input, completionTokens: output, totalTokens: total };
+}
+
+/**
  * Independent Arunos error classification for non-200 HTTP responses.
  * Arunos documents OpenAI-style `{"error":{"message":"...","type":"...","code":null}}`
  * with statuses 400/401/402/403/404/429/502 and explicitly guarantees:
@@ -137,6 +224,7 @@ export function classifyArunosChatError(
   bodyText: string,
   headers: Headers | undefined,
   apiKey: string,
+  stage = '文本提交',
 ): ArunosChatErrorClassification {
   let raw: any;
   try {
@@ -152,7 +240,12 @@ export function classifyArunosChatError(
   const errMessage = typeof errObj?.message === 'string' ? errObj.message.trim() : '';
   const errType = typeof errObj?.type === 'string' ? errObj.type.trim() : '';
   const errCode = errObj?.code !== undefined && errObj?.code !== null ? String(errObj.code).trim() : null;
-  const hasUsageOrChoices = Boolean(raw?.usage || (Array.isArray(raw?.choices) && raw.choices.length));
+  const hasUsageOrChoices = Boolean(
+    raw?.usage
+    || raw?.response?.usage
+    || (Array.isArray(raw?.choices) && raw.choices.length)
+    || (Array.isArray(raw?.output) && raw.output.length),
+  );
 
   const explicit4xx = [400, 401, 402, 403, 404, 422, 429].includes(status) && Boolean(errMessage);
   const explicitArunos502 = status === 502 && Boolean(errMessage) && Boolean(errType);
@@ -160,7 +253,7 @@ export function classifyArunosChatError(
 
   const diagnostic = upstreamDiagnostic(
     'Arunos',
-    '文本提交',
+    stage,
     raw ?? { message: bodyText ? '非 JSON 响应' : '上游返回空响应' },
     arunosApiKey(apiKey),
     status,
@@ -220,9 +313,9 @@ export async function arunosCatalog(channel: ChannelLike): Promise<ArunosCatalog
   const response = await arunosGet(channel, 'v1/models', '读取模型目录', Math.min(channel.timeout || 25_000, 30_000));
   if (!response.ok) {
     const bodyText = await response.text().catch(() => '');
-    const classified = classifyArunosChatError(response.status, bodyText, response.headers, key);
+    const classified = classifyArunosChatError(response.status, bodyText, response.headers, key, '读取模型目录');
     throw new ArunosError(
-      classified.diagnostic.replace(' 文本提交]', ' 读取模型目录]'),
+      classified.diagnostic,
       response.status,
       classified.rejected,
       !classified.rejected,

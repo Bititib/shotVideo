@@ -3,7 +3,15 @@ import { channelVideoProtocols, type ChannelModelCatalogEntry, type ChannelModel
   type ChannelModelDraft, type ChannelModelRequestPreview } from '../../../shared/channelModelConfiguration';
 import type { V6kRequestSample } from '../../../shared/v6kModelConfiguration';
 import { funAiModelKind, funAiModelLimits, isFunAiGeminiImage } from '../../../shared/funAi';
-import { arunosDisplayName } from '../../../shared/arunos';
+import {
+  ARUNOS_GENERAL_REASONING_EFFORTS,
+  ARUNOS_MAX_CONFIGURABLE_OUTPUT_TOKENS,
+  ARUNOS_REASONING_EFFORT_LABELS,
+  arunosDefaultModelConfig,
+  arunosDisplayName,
+  type ArunosModelConfig,
+  type ArunosReasoningEffort,
+} from '../../../shared/arunos';
 import { defaultRoutingLimits, type DurationRule, type MediaKind } from '../../../shared/modelRouting';
 import { adminApi } from '../api/admin';
 import AdminDrawer from './AdminDrawer';
@@ -55,13 +63,14 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
 
   const select = useCallback((next: ChannelModelConfiguration | 'new' | null, channel?: ChannelModelConfigurations | null) => {
     const value: ChannelModelDraft | null = next === 'new' ? { ...blank(),
-      ...(channel?.arunos ? { kind: 'text' as const } : {}),
+      ...(channel?.arunos ? { kind: 'text' as const, arunos: arunosDefaultModelConfig('') } : {}),
       ...(channel?.apipath ? { apipathManual: true } : {}),
       ...(channel?.funai ? { funai: { protocol: 'videos' as const } } : {}),
     } : next?.editable && (next.limits || next.capabilities.includes('text'))
       ? { modelId: next.modelId, displayName: next.displayName, upstreamModel: next.upstreamModel,
         ...(next.apipathManual ? { apipathManual: true } : {}),
         ...(next.funai ? { funai: next.funai } : {}),
+        ...(next.arunos ? { arunos: next.arunos } : {}),
         kind: next.capabilities.includes('text') ? 'text' as const : next.capabilities.includes('video') ? 'video' as const : 'image' as const, limits: next.limits ?? defaultRoutingLimits(),
         specificationEnabled: next.specificationEnabled, routeEnabled: next.routeEnabled, snumom: next.snumom }
       : null;
@@ -206,6 +215,17 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
   const setLimits = (changes: Partial<ChannelModelDraft['limits']>) => {
     setDraft(value => value && { ...value, limits: { ...value.limits, ...changes } });
   };
+  const setArunosConfig = (changes: Partial<ArunosModelConfig>) => {
+    setDraft(value => {
+      if (!value) return value;
+      const base = value.arunos ?? arunosDefaultModelConfig(value.upstreamModel);
+      const next: ArunosModelConfig = { ...base, ...changes };
+      if (next.defaultReasoningEffort && !next.reasoningEfforts.includes(next.defaultReasoningEffort)) {
+        next.defaultReasoningEffort = '';
+      }
+      return { ...value, arunos: next };
+    });
+  };
   const limits = draft?.limits ?? selected?.limits;
   const duration = limits?.duration;
   // A missing protocol must not silently turn a typed snumom channel into a
@@ -331,7 +351,7 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
                         : /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,119}$/.test(entry.id) ? entry.id : '',
                       displayName: draft.displayName && draft.displayName !== draft.upstreamModel ? draft.displayName : entry.id,
                     } : {};
-                    setDraft({ ...draft, ...identity, upstreamModel: entry.id, limits, ...(huss ? {kind:entry.kind!,...(!selected ? {modelId:entry.id === 'Midjourney V8.2' ? entry.id : draft.modelId,displayName:draft.displayName || entry.id} : {})} : apipath ? {kind:entry.kind!} : arunos ? {kind:'text' as const,...(!selected ? {modelId:draft.modelId || entry.id,displayName:draft.displayName || arunosDisplayName(entry.id)} : {})} : image2pro || muye || pokoo || maxforai || xdeal ? {kind:entry.kind!,...(!selected ? {modelId:draft.modelId || entry.id,displayName:draft.displayName || entry.id} : {})} : yinhe ? (!selected ? {modelId:draft.modelId || entry.id,displayName:draft.displayName || entry.id} : {}) : snumom ? {modelId:entry.id,displayName:entry.id,kind:entry.kind ?? 'video',snumom:entry.kind==='image' ? undefined : draft.snumom} : {}) });
+                    setDraft({ ...draft, ...identity, upstreamModel: entry.id, limits, ...(huss ? {kind:entry.kind!,...(!selected ? {modelId:entry.id === 'Midjourney V8.2' ? entry.id : draft.modelId,displayName:draft.displayName || entry.id} : {})} : apipath ? {kind:entry.kind!} : arunos ? {kind:'text' as const, arunos: entry.arunos ?? arunosDefaultModelConfig(entry.id), ...(!selected ? {modelId:draft.modelId || entry.id,displayName:draft.displayName || arunosDisplayName(entry.id)} : {})} : image2pro || muye || pokoo || maxforai || xdeal ? {kind:entry.kind!,...(!selected ? {modelId:draft.modelId || entry.id,displayName:draft.displayName || entry.id} : {})} : yinhe ? (!selected ? {modelId:draft.modelId || entry.id,displayName:draft.displayName || entry.id} : {}) : snumom ? {modelId:entry.id,displayName:entry.id,kind:entry.kind ?? 'video',snumom:entry.kind==='image' ? undefined : draft.snumom} : {}) });
                     if (image2pro && selected) setNotice(entry.kind !== (selected.capabilities.includes('text') ? 'text' : selected.capabilities.includes('video') ? 'video' : 'image') ? '跨类型保存后模型将停用；原售价保留，请核对计费方式后再启用。历史任务继续查询原任务。' : '已带入上游参数。本站 ID 和名称可编辑，售价保留；历史任务继续查询原任务。');
                     setResolutions(limits.resolutions.join(','));
                     setRatios(limits.ratios.join(','));
@@ -371,7 +391,49 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
               </div>
               {muye && <p className="v6k-field-help">牧野使用 OpenAI 兼容接口。新模型默认停用，请先核对画幅、时长、参考素材上限和本站售价。部分型号会额外收取参考视频时长费用。</p>}
               {image2pro && <p className="v6k-field-help">本站 ID、显示名称和上游均可编辑；模型类型由所选授权上游决定。跨类型保存后会停用，请核对本站计费后重新启用。</p>}
-              {arunos && <p className="v6k-field-help">Arunos 使用 OpenAI 兼容 POST /v1/chat/completions（支持流式 SSE、看图、工具调用与 reasoning_effort；gpt-6.3-astra 最大输出 128,000 Tokens，推理强度可选 low/medium/high/xhigh/max）。新模型默认停用，请先在定价管理中设置本站百万 Token 售价后再启用。</p>}
+              {arunos && <p className="v6k-field-help">Arunos 同时支持 POST /v1/chat/completions（传 reasoning_effort）与 POST /v1/responses（传 reasoning.effort）。可按型号配置最大输出、看图权限、允许的推理强度及站内默认强度；新模型默认停用，请先设置本站百万 Token 售价后再启用。</p>}
+              {arunos && (() => {
+                const cfg = draft.arunos ?? arunosDefaultModelConfig(draft.upstreamModel);
+                return <section className="v6k-section" aria-label="Arunos 文本与推理参数">
+                  <div className="v6k-section-heading">
+                    <h4>Arunos 文本与推理参数</h4>
+                    <p>对外 API 未传推理强度时保持省略（遵循上游默认及 persistent reasoning）；站内对话与技能默认使用下方所选档位。</p>
+                  </div>
+                  <div className="v6k-spec-grid">
+                    <label>最大输出 Tokens
+                      <input className={field} type="number" min={1} max={ARUNOS_MAX_CONFIGURABLE_OUTPUT_TOKENS} step={1} required
+                        value={cfg.maxOutputTokens}
+                        onChange={event => setArunosConfig({ maxOutputTokens: Math.max(1, Number.parseInt(event.target.value, 10) || 1) })} />
+                    </label>
+                    <label>站内默认推理强度
+                      <select className={field} value={cfg.defaultReasoningEffort || ''} disabled={!cfg.reasoningEfforts.length}
+                        onChange={event => setArunosConfig({ defaultReasoningEffort: event.target.value as ArunosReasoningEffort | '' })}>
+                        <option value="">跟随上游默认（不传该字段）</option>
+                        {cfg.reasoningEfforts.map(effort => <option key={effort} value={effort}>{ARUNOS_REASONING_EFFORT_LABELS[effort]}</option>)}
+                      </select>
+                    </label>
+                    <label className="self-end">
+                      <input type="checkbox" checked={cfg.imageInput}
+                        onChange={event => setArunosConfig({ imageInput: event.target.checked })} /> 支持网站对话看图（image_url）
+                    </label>
+                  </div>
+                  <fieldset className="v6k-model-switches">
+                    <legend>允许的推理强度（reasoning_effort / reasoning.effort）</legend>
+                    {ARUNOS_GENERAL_REASONING_EFFORTS.map(effort => (
+                      <label key={effort}>
+                        <input type="checkbox" checked={cfg.reasoningEfforts.includes(effort)}
+                          onChange={event => {
+                            const nextEfforts = event.target.checked
+                              ? ARUNOS_GENERAL_REASONING_EFFORTS.filter(item => item === effort || cfg.reasoningEfforts.includes(item))
+                              : cfg.reasoningEfforts.filter(item => item !== effort);
+                            setArunosConfig({ reasoningEfforts: nextEfforts });
+                          }} />
+                        {ARUNOS_REASONING_EFFORT_LABELS[effort]}
+                      </label>
+                    ))}
+                  </fieldset>
+                </section>;
+              })()}
               {draft.kind === 'text' && <p className="v6k-field-help">支持 Chat Completions 多轮消息、流式、输出长度和采样参数；新模型默认停用，配置售价后在模型管理中启用。</p>}
               <div>
                 {!manual && <button type="button" className={button} disabled={busy} onClick={() => void loadCatalog()}>{wanfeng ? '读取晚风公开型号' : '读取已授权的上游型号'}</button>}
@@ -505,7 +567,13 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
               <div><dt>参考素材上限</dt><dd>{limits.maxImages} 图 · {limits.maxVideos} 视频 · {limits.maxAudios} 音频</dd></div>
               {(limits.firstFrame || limits.lastFrame) && <div><dt>独立首尾帧</dt><dd>{[limits.firstFrame && '首帧', limits.lastFrame && '尾帧'].filter(Boolean).join('、')}</dd></div>}
             </>}
-            {!limits && <div><dt>规格参数</dt><dd>当前型号没有单独登记的规格</dd></div>}
+            {!limits && selected.arunos && <>
+              <div><dt>最大输出 Tokens</dt><dd>{selected.arunos.maxOutputTokens.toLocaleString('en-US')}</dd></div>
+              <div><dt>网站对话看图</dt><dd>{selected.arunos.imageInput ? '支持' : '不支持'}</dd></div>
+              <div><dt>允许推理强度</dt><dd>{selected.arunos.reasoningEfforts.length ? selected.arunos.reasoningEfforts.join(' / ') : '未启用'}</dd></div>
+              <div><dt>站内默认强度</dt><dd>{selected.arunos.defaultReasoningEffort || '跟随上游默认'}</dd></div>
+            </>}
+            {!limits && !selected.arunos && <div><dt>规格参数</dt><dd>当前型号没有单独登记的规格</dd></div>}
           </dl> : null}
           {draft && tab === '请求体样例' && <section className="v6k-section">
             <div className="v6k-section-heading"><h4>预览实际请求字段</h4><p>预览使用示例素材链接，无需提交生成任务。</p></div>

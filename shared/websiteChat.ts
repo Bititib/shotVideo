@@ -2,6 +2,8 @@ export interface ChatModel {
   id: string;
   name: string;
   imageInput?: boolean;
+  reasoningEfforts?: string[];
+  defaultReasoningEffort?: string;
 }
 
 export const chatAttachmentLimit = 50;

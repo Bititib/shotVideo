@@ -5,6 +5,7 @@ import { withGeminiKeyFailover } from './aiService.js';
 import { textSubmissionError } from './reconstructionTextResponse.js';
 import { runWithTextModelBilling } from './reconstructionBilling.js';
 import { buildOpenAiChatUrl, callOpenAiCompatibleAnalysis, findActiveTextChannelsForModel } from './reconstructionTextAnalysisService.js';
+import { resolveArunosModelConfig } from './arunosModelConfigService.js';
 
 const BATCH_TIMEOUT_MS = 240_000;
 
@@ -20,9 +21,12 @@ export async function requestPrecisionAnalysis(
   return runWithTextModelBilling<string>(state.userId, modelId, '自动拉片 · '+request.phase, 20000, 4000, async submitted => {
     const markSending = () => { mark(); submitted(); };
     if (channel.type !== 'gemini') {
+      const arunosCfg = channel.type === 'arunos' ? resolveArunosModelConfig(channel.id, modelId, upstreamModel) : undefined;
       const response = await callOpenAiCompatibleAnalysis({
         url: buildOpenAiChatUrl(channel.baseUrl, channel.type), apiKey: channel.apiKey, upstreamModel,
         protocol: channel.type === 'arunos' ? 'Arunos' : 'OpenAI-compatible',
+        ...(arunosCfg?.defaultReasoningEffort ? { reasoningEffort: arunosCfg.defaultReasoningEffort } : {}),
+        ...(arunosCfg ? { maxTokens: Math.min(32768, arunosCfg.maxOutputTokens) } : {}),
         contentParts: [{type:'text',text:request.prompt}, ...images.map(url=>({type:'image_url',image_url:{url}}))],
         videoPath: channel.type === 'arunos' ? undefined : request.video, markSending, timeoutMs: BATCH_TIMEOUT_MS,
       });

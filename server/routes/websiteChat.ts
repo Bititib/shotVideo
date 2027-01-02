@@ -8,7 +8,7 @@ import { chatAttachmentLimit, chatVideoMaxBytes, type ChatEvent } from '../../sh
 import { ChannelService } from '../services/channelService.js';
 import { channelSupportsChatImages, prepareChatAttachment } from '../services/websiteChatAttachments.js';
 import { isArunosChannel } from '../services/arunosAdapter.js';
-import { arunosSupportsImageInput } from '../../shared/arunos.js';
+import { resolveArunosModelConfig } from '../services/arunosModelConfigService.js';
 import { getExpertChatSkill } from '../../shared/studioSkills.js';
 
 const router = Router();
@@ -23,23 +23,44 @@ const upload = multer({ limits: { fileSize: chatVideoMaxBytes, files: chatAttach
   .array('attachments', chatAttachmentLimit);
 
 function chatModels(userId: number) {
-  const channels = ChannelService.getActiveChannels().filter(channelSupportsChatImages);
+  const activeChannels = ChannelService.getActiveChannels();
+  const imageChannels = activeChannels.filter(channelSupportsChatImages);
   return getAccessibleModels({ userId, allowedModels: [] }).flatMap(model => {
     let capabilities: string[];
     try { capabilities = JSON.parse(model.capabilities); } catch { return []; }
     if (!Array.isArray(capabilities) || !capabilities.includes('text')) return [];
-    const matchingImageChannels = ChannelService.findChannelsForModel(model.modelId, channels);
+    const matchingImageChannels = ChannelService.findChannelsForModel(model.modelId, imageChannels);
     const imageInput = matchingImageChannels.length > 0 && (
       capabilities.includes('image')
-      || matchingImageChannels.some(channel => isArunosChannel(channel) && arunosSupportsImageInput(channel.modelMapping?.[model.modelId] || model.modelId))
+      || matchingImageChannels.some(channel => isArunosChannel(channel)
+        && resolveArunosModelConfig(channel.id, model.modelId, channel.modelMapping?.[model.modelId] || model.modelId).imageInput)
     );
-    return [{ id: callableModelId(model), internalId: model.modelId, ...(imageInput && { imageInput }) }];
+    const primaryChannel = ChannelService.findChannelsForModel(model.modelId, activeChannels)[0];
+    const arunosCfg = primaryChannel && isArunosChannel(primaryChannel)
+      ? resolveArunosModelConfig(primaryChannel.id, model.modelId, primaryChannel.modelMapping?.[model.modelId] || model.modelId)
+      : undefined;
+    const reasoningEfforts = arunosCfg?.reasoningEfforts.length ? arunosCfg.reasoningEfforts : undefined;
+    const defaultReasoningEffort = arunosCfg?.defaultReasoningEffort || undefined;
+    return [{
+      id: callableModelId(model),
+      internalId: model.modelId,
+      ...(imageInput && { imageInput }),
+      ...(reasoningEfforts && { reasoningEfforts }),
+      ...(defaultReasoningEffort && { defaultReasoningEffort }),
+    }];
   });
 }
 
 router.get('/models', (req: AuthRequest, res, next) => {
-  try { res.json(chatModels(req.userId!).map(({ id, imageInput }) => ({ id, name: id, ...(imageInput && { imageInput }) }))); }
-  catch (error) { next(error); }
+  try {
+    res.json(chatModels(req.userId!).map(({ id, imageInput, reasoningEfforts, defaultReasoningEffort }) => ({
+      id,
+      name: id,
+      ...(imageInput && { imageInput }),
+      ...(reasoningEfforts && { reasoningEfforts }),
+      ...(defaultReasoningEffort && { defaultReasoningEffort }),
+    })));
+  } catch (error) { next(error); }
 });
 
 router.get('/conversations', (req: AuthRequest, res, next) => {
@@ -66,7 +87,7 @@ router.post('/conversations/:id/turns', (req, res, next) => {
   });
 }, async (req: AuthRequest, res, next) => {
   const { id } = req.params;
-  const { requestId, model, question, skillId } = req.body ?? {};
+  const { requestId, model, question, skillId, reasoningEffort: rawReasoningEffort } = req.body ?? {};
   const activeSkill = typeof skillId === 'string' && skillId.trim() ? getExpertChatSkill(skillId.trim()) : undefined;
   const create = req.is('multipart/form-data') ? req.body.create === 'true' ? true : req.body.create === 'false' ? false : undefined : req.body?.create;
   const files = (req.files || []) as Express.Multer.File[];
@@ -75,12 +96,27 @@ router.post('/conversations/:id/turns', (req, res, next) => {
     res.status(400).json({ error: '请选择模型，并输入消息或添加附件' });
     return;
   }
+  if (rawReasoningEffort !== undefined && rawReasoningEffort !== null && typeof rawReasoningEffort !== 'string') {
+    res.status(400).json({ error: '推理强度参数格式无效' });
+    return;
+  }
+  const reasoningEffort = typeof rawReasoningEffort === 'string' ? rawReasoningEffort.trim() : '';
 
   try {
     const selected = chatModels(req.userId!).find(item => item.id === model);
     if (!selected) {
       res.status(403).json({ error: '此模型目前无法用于对话，请重新选择' });
       return;
+    }
+    if (reasoningEffort) {
+      if (!selected.reasoningEfforts?.length) {
+        res.status(400).json({ error: '当前所选模型不支持设置推理强度' });
+        return;
+      }
+      if (!selected.reasoningEfforts.includes(reasoningEffort as any)) {
+        res.status(400).json({ error: `当前模型推理强度仅支持 ${selected.reasoningEfforts.join(' / ')}` });
+        return;
+      }
     }
     const attachments = [];
     for (const file of files) attachments.push(await prepareChatAttachment(file));
@@ -105,7 +141,12 @@ router.post('/conversations/:id/turns', (req, res, next) => {
       const outboundMessages = activeSkill
         ? [{ role: 'system', content: activeSkill.systemPrompt }, ...claim.messages]
         : claim.messages;
-      req.body = { model: selected.internalId, messages: outboundMessages, stream: true };
+      req.body = {
+        model: selected.internalId,
+        messages: outboundMessages,
+        stream: true,
+        ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
+      };
       await handleChatCompletion(req, res, {
         userId: req.userId!, deadline: claim.deadline, imageCount: claim.imageCount,
         reserve: (cost, modelId, snapshot) => reserveChatTurn.immediate(req.userId!, id, requestId, cost, modelId, snapshot),

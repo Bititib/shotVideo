@@ -30,8 +30,13 @@ import {
   arunosCatalog,
   arunosChatParameterError,
   arunosChatUrl,
+  arunosResponsesParameterError,
+  arunosResponsesUrl,
   classifyArunosChatError,
+  extractArunosResponsesUsage,
 } from '../server/services/arunosAdapter.js';
+import { getArunosModelConfig, saveArunosModelConfig } from '../server/services/arunosModelConfigService.js';
+import { modelExample } from '../client/src/utils/apiModelExamples.js';
 import { syncArunosModels } from '../server/services/arunosCatalogService.js';
 import { ChannelService } from '../server/services/channelService.js';
 import {
@@ -168,6 +173,7 @@ describe('Arunos gpt-6.3-astra channel integration', () => {
     expect(arunosBase('https://a.arunos.com/docs/astra')).toBe('https://a.arunos.com');
     expect(arunosBase('https://a.arunos.com/v1/chat/completions')).toBe('https://a.arunos.com');
     expect(arunosChatUrl('https://a.arunos.com/v1')).toBe('https://a.arunos.com/v1/chat/completions');
+    expect(arunosResponsesUrl('https://a.arunos.com/v1')).toBe('https://a.arunos.com/v1/responses');
     expect(buildOpenAiChatUrl('https://a.arunos.com/v1', 'arunos')).toBe('https://a.arunos.com/v1/chat/completions');
     expect(arunosApiKey('  Bearer sk-cb-secret123  ')).toBe('sk-cb-secret123');
     expect(() => arunosBase('https://user:pass@a.arunos.com')).toThrow('账号密码');
@@ -184,6 +190,20 @@ describe('Arunos gpt-6.3-astra channel integration', () => {
     expect(arunosChatParameterError({ ...base, max_tokens: 100, max_completion_tokens: 100 }, ARUNOS_GPT63_ASTRA_MODEL_ID)).toContain('不能同时传入');
     expect(arunosChatParameterError({ ...base, stream: 'true' }, ARUNOS_GPT63_ASTRA_MODEL_ID)).toContain('布尔值');
     expect(arunosChatParameterError({ messages: [] }, ARUNOS_GPT63_ASTRA_MODEL_ID)).toContain('非空消息数组');
+
+    // Responses API local validation & usage extraction
+    expect(arunosResponsesParameterError({ input: '你好', reasoning: { effort: 'xhigh' }, max_output_tokens: 128000, store: false }, ARUNOS_GPT63_ASTRA_MODEL_ID)).toBeUndefined();
+    expect(arunosResponsesParameterError({ input: [{ role: 'user', content: 'hi' }] }, ARUNOS_GPT63_ASTRA_MODEL_ID)).toBeUndefined();
+    expect(arunosResponsesParameterError({ input: '' }, ARUNOS_GPT63_ASTRA_MODEL_ID)).toContain('input');
+    expect(arunosResponsesParameterError({ input: 'hi', reasoning: { effort: 'none' } }, ARUNOS_GPT63_ASTRA_MODEL_ID)).toContain('不支持 none');
+    expect(arunosResponsesParameterError({ input: 'hi', max_output_tokens: 128001 }, ARUNOS_GPT63_ASTRA_MODEL_ID)).toContain('128000');
+    expect(extractArunosResponsesUsage({ usage: { input_tokens: 120, output_tokens: 80, total_tokens: 200 } })).toEqual({
+      promptTokens: 120, completionTokens: 80, totalTokens: 200,
+    });
+    expect(extractArunosResponsesUsage({ response: { usage: { input_tokens: 10, output_tokens: 5 } } })).toEqual({
+      promptTokens: 10, completionTokens: 5, totalTokens: 15,
+    });
+    expect(extractArunosResponsesUsage({ usage: { input_tokens: -1, output_tokens: 5 } })).toBeNull();
   });
 
   it('creates/tests/syncs Arunos channel, imports gpt-6.3-astra disabled by default, protects naming conflicts, and preserves manual models', async () => {
@@ -321,8 +341,67 @@ describe('Arunos gpt-6.3-astra channel integration', () => {
     expect(channelSupportsChatImages(savedChannel)).toBe(true);
     const devItem = getPublicDeveloperModels().items.find(item => item.id === ARUNOS_GPT63_ASTRA_MODEL_ID)!;
     expect(devItem.kinds).toEqual(['text']);
-    expect(devItem.endpoints).toEqual(['/v1/chat/completions']);
+    expect(devItem.endpoints).toEqual(['/v1/chat/completions', '/v1/responses']);
+    expect(modelExample(devItem, '/v1/responses', 'https://site.test', 'curl')).toContain('https://site.test/v1/responses');
+    expect(modelExample(devItem, '/v1/responses', 'https://site.test', 'python')).toContain('"reasoning"');
     expect(UNMONITORABLE_CHANNEL_REASONS.arunos).toContain('gpt-6.3-astra');
+
+    // Persists custom per-model Arunos config (maxOutputTokens, imageInput, reasoningEfforts, defaultReasoningEffort)
+    const latestCfg = listChannelModelConfigurations(channelId);
+    const updatedDeepseek = await saveChannelModelConfiguration(channelId, {
+      modelId: 'deepseek-v4.1-flash',
+      displayName: 'DeepSeek V4.1 Flash',
+      upstreamModel: 'deepseek-v4.1-flash',
+      kind: 'text',
+      arunos: {
+        maxOutputTokens: 200000,
+        imageInput: true,
+        reasoningEfforts: ['low', 'medium'],
+        defaultReasoningEffort: 'low',
+      },
+      limits: { resolutions: [], ratios: [], qualities: [], duration: { mode: 'fixed', min: 1, max: 1, step: 1, values: [] }, minImages: 0, maxImages: 0, maxVideos: 0, maxAudios: 0, firstFrame: false, lastFrame: false, maxOutputs: 1 },
+    }, latestCfg.version);
+    expect(updatedDeepseek.models.find(m => m.modelId === 'deepseek-v4.1-flash')?.arunos).toEqual({
+      maxOutputTokens: 200000,
+      imageInput: true,
+      reasoningEfforts: ['low', 'medium'],
+      defaultReasoningEffort: 'low',
+    });
+    expect(getArunosModelConfig(channelId, 'deepseek-v4.1-flash')?.maxOutputTokens).toBe(200000);
+
+    // Rejects invalid defaultReasoningEffort not in reasoningEfforts
+    await expect(saveChannelModelConfiguration(channelId, {
+      modelId: 'deepseek-v4.1-flash',
+      displayName: 'DeepSeek V4.1 Flash',
+      upstreamModel: 'deepseek-v4.1-flash',
+      kind: 'text',
+      arunos: {
+        maxOutputTokens: 65536,
+        imageInput: false,
+        reasoningEfforts: ['low'],
+        defaultReasoningEffort: 'high',
+      },
+      limits: { resolutions: [], ratios: [], qualities: [], duration: { mode: 'fixed', min: 1, max: 1, step: 1, values: [] }, minImages: 0, maxImages: 0, maxVideos: 0, maxAudios: 0, firstFrame: false, lastFrame: false, maxOutputs: 1 },
+    }, updatedDeepseek.version)).rejects.toThrow('允许推理强度');
+
+    // Internal studio skill applies configured defaultReasoningEffort
+    saveArunosModelConfig(channelId, ARUNOS_GPT63_ASTRA_MODEL_ID, {
+      maxOutputTokens: 128000,
+      imageInput: true,
+      reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      defaultReasoningEffort: 'medium',
+    });
+    const skillFetch = vi.fn(async (_url: any, init?: any) => {
+      expect(JSON.parse(String(init?.body)).reasoning_effort).toBe('medium');
+      return jsonRes({ choices: [{ message: { content: 'ok' } }], usage: { prompt_tokens: 5, completion_tokens: 5 } });
+    });
+    await runTextCompletion({
+      modelId: ARUNOS_GPT63_ASTRA_MODEL_ID,
+      systemPrompt: 'sys',
+      userPrompt: 'hi',
+      fetchFn: skillFetch as unknown as typeof fetch,
+    });
+    expect(skillFetch).toHaveBeenCalledOnce();
   });
 
   it('does not overwrite an existing product owned by another provider during Arunos sync', async () => {

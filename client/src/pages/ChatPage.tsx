@@ -15,6 +15,15 @@ const describeAttachment = (file: File): ChatAttachment => ({
   kind: chatImageExtension.test(file.name) ? 'image' : chatVideoExtension.test(file.name) ? 'video' : 'document',
 });
 const hasDraggedFiles = (event: DragEvent) => event.dataTransfer.types.includes('Files');
+const reasoningEffortLabels: Record<string, string> = {
+  none: '关闭',
+  minimal: '极低',
+  low: '低',
+  medium: '中',
+  high: '高',
+  xhigh: '超高',
+  max: '极限',
+};
 
 function ReplyText({ answer, animate, running, onReveal }: {
   answer: string;
@@ -78,6 +87,7 @@ function ChatWorkspace() {
   const [history, setHistory] = useState<ChatConversation[]>([]);
   const [view, setView] = useState<{ id: string; turns: ChatTurn[] }>();
   const [model, setModel] = useState('');
+  const [reasoningEffort, setReasoningEffort] = useState('');
   const [skillId, setSkillId] = useState('');
   const activeSkill = useMemo(() => (skillId ? getExpertChatSkill(skillId) : undefined), [skillId]);
   const [input, setInput] = useState('');
@@ -101,7 +111,9 @@ function ChatWorkspace() {
   const attachmentPickerDisabled = importing || sending || deleting || files.length >= chatAttachmentLimit;
   const hasImages = files.some(file => chatImageExtension.test(file.name) || chatVideoExtension.test(file.name)) || turns.some(turn =>
     turn.status === 'complete' && turn.attachments?.some(item => item.kind === 'image' || item.kind === 'video'));
-  const modelCannotSeeImages = hasImages && !models?.find(item => item.id === model)?.imageInput;
+  const selectedModel = models?.find(item => item.id === model);
+  const reasoningOptions = selectedModel?.reasoningEfforts || [];
+  const modelCannotSeeImages = hasImages && !selectedModel?.imageInput;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -109,7 +121,19 @@ function ChatWorkspace() {
     void chatApi.models(controller.signal).then(list => {
       if (controller.signal.aborted) return;
       setModels(list);
-      setModel(current => list.some(item => item.id === current) ? current : list[0]?.id || '');
+      setModel(current => {
+        const nextId = list.some(item => item.id === current) ? current : list[0]?.id || '';
+        const nextInfo = list.find(item => item.id === nextId);
+        const allowed = nextInfo?.reasoningEfforts || [];
+        setReasoningEffort(prev => {
+          if (!allowed.length) return '';
+          if (current === nextId && prev && allowed.includes(prev)) return prev;
+          return nextInfo?.defaultReasoningEffort && allowed.includes(nextInfo.defaultReasoningEffort)
+            ? nextInfo.defaultReasoningEffort
+            : '';
+        });
+        return nextId;
+      });
     }).catch(report);
     void chatApi.conversations(controller.signal).then(list => {
       if (!controller.signal.aborted) setHistory(list);
@@ -194,7 +218,12 @@ function ChatWorkspace() {
     const update = (change: (turn: ChatTurn) => ChatTurn) => setView(current => current?.id === id
       ? { id, turns: current.turns.map(turn => turn.id === requestId ? change(turn) : turn) } : current);
     try {
-      const turn = await streamChatTurn(id, { requestId, model, question, create: !activeId, files, ...(skillId ? { skillId } : {}) },
+      const effectiveReasoning = reasoningEffort && reasoningOptions.includes(reasoningEffort) ? reasoningEffort : undefined;
+      const turn = await streamChatTurn(id, {
+        requestId, model, question, create: !activeId, files,
+        ...(skillId ? { skillId } : {}),
+        ...(effectiveReasoning ? { reasoningEffort: effectiveReasoning } : {}),
+      },
         delta => update(current => ({ ...current, answer: current.answer + delta })), controller.signal);
       update(() => turn);
     } catch (failure) {
@@ -414,8 +443,37 @@ function ChatWorkspace() {
                 event.preventDefault();
                 event.currentTarget.form?.requestSubmit();
               }} />
+            {reasoningOptions.length > 0 && (
+              <div className="chat-composer-model chat-composer-reasoning">
+                <select
+                  aria-label="推理强度"
+                  title="推理强度（思考内容按输出 Token 计费，选择默认则由上游处理）"
+                  value={reasoningEffort}
+                  disabled={sending || deleting}
+                  onChange={event => setReasoningEffort(event.target.value)}
+                >
+                  <option value="">推理: 默认</option>
+                  {reasoningOptions.map(effort => (
+                    <option key={effort} value={effort}>
+                      推理: {reasoningEffortLabels[effort] || effort}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown aria-hidden="true" className="size-3.5" />
+              </div>
+            )}
             <div className="chat-composer-model">
-              <select aria-label="对话模型" value={model} disabled={!models?.length || sending || deleting} onChange={event => setModel(event.target.value)}>
+              <select aria-label="对话模型" value={model} disabled={!models?.length || sending || deleting} onChange={event => {
+                const nextId = event.target.value;
+                setModel(nextId);
+                const nextInfo = models?.find(item => item.id === nextId);
+                const nextAllowed = nextInfo?.reasoningEfforts || [];
+                setReasoningEffort(
+                  nextInfo?.defaultReasoningEffort && nextAllowed.includes(nextInfo.defaultReasoningEffort)
+                    ? nextInfo.defaultReasoningEffort
+                    : '',
+                );
+              }}>
                 {!models?.length && <option value="">{models ? '暂无可用模型' : '加载模型…'}</option>}
                 {models?.map(item => <option key={item.id} value={item.id} disabled={hasImages && !item.imageInput}>{item.name}{item.imageInput && hasImages ? ' · 看图' : ''}</option>)}
               </select>

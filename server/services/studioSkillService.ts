@@ -1,5 +1,6 @@
 import { textSubmissionError } from './reconstructionTextResponse.js';
 import { arunosApiKey, arunosChatUrl } from './arunosAdapter.js';
+import { resolveArunosModelConfig } from './arunosModelConfigService.js';
 import {
   sanitizeVideoPromptWords,
   type VideoPromptOptimizeMode,
@@ -80,6 +81,10 @@ export async function runTextCompletion(options: {
   const chatUrl = buildOpenAiChatUrl(channel.baseUrl, channel.type);
   const isArunos = channel.type === 'arunos';
   const effectiveApiKey = isArunos ? arunosApiKey(channel.apiKey) : channel.apiKey;
+  const arunosCfg = isArunos ? resolveArunosModelConfig(channel.id, options.modelId, upstreamModel) : undefined;
+  const maxTokens = arunosCfg
+    ? Math.min(options.maxTokens ?? 8192, arunosCfg.maxOutputTokens)
+    : (options.maxTokens ?? 8192);
   options.markSending?.();
   const resp = await fetchFn(chatUrl, {
     method: 'POST',
@@ -95,7 +100,8 @@ export async function runTextCompletion(options: {
         { role: 'user', content: options.userPrompt },
       ],
       temperature: options.temperature ?? 0.4,
-      max_tokens: options.maxTokens ?? 8192,
+      max_tokens: maxTokens,
+      ...(arunosCfg?.defaultReasoningEffort ? { reasoning_effort: arunosCfg.defaultReasoningEffort } : {}),
       stream: false,
     }),
     signal: AbortSignal.timeout(OPTIMIZE_TIMEOUT_MS),

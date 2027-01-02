@@ -28,8 +28,9 @@ import { MAXFORAI_MODEL_ROUTE_PREFIX, maxforaiDefaultLimits } from '../../shared
 import { buildMaxforaiImagePayload, buildMaxforaiVideoPayload, maxforaiCatalog } from './maxforaiAdapter.js';
 import { XDEAL_MODEL_ROUTE_PREFIX, xdealKnownModelLimits } from '../../shared/xdeal.js';
 import { buildXdealImagePayload, buildXdealVideoPayload, xdealCatalog } from './xdealAdapter.js';
-import { ARUNOS_GPT63_ASTRA_REFERENCE_PRICING, isArunosGpt63AstraModel } from '../../shared/arunos.js';
+import { ARUNOS_GPT63_ASTRA_REFERENCE_PRICING, arunosDefaultModelConfig, isArunosGpt63AstraModel, validateArunosModelConfig } from '../../shared/arunos.js';
 import { arunosCatalog } from './arunosAdapter.js';
+import { deleteArunosModelConfig, resolveArunosModelConfig, saveArunosModelConfig } from './arunosModelConfigService.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { APIPATH_MANUAL_ROUTE_PREFIX, channelVideoProtocols, CHANNEL_MODEL_ROUTE_PREFIX, HM_STUDIO_MODEL_ROUTE_PREFIX, STANDARD_CHANNEL_IMAGE_RATIOS, STANDARD_CHANNEL_VIDEO_RATIOS,
@@ -125,6 +126,7 @@ function readConfiguration(channel: Channel) {
       ...(routes[0]?.id.startsWith(APIPATH_MANUAL_ROUTE_PREFIX) ? { apipathManual: true } : {}),
       ...(routes[0]?.snumom ? { snumom: routes[0].snumom } : {}),
       ...(routes[0]?.funai ? { funai: routes[0].funai } : {}),
+      ...(channel.type === 'arunos' ? { arunos: resolveArunosModelConfig(channel.id, modelId, Object.hasOwn(mapping, modelId) ? mapping[modelId] : modelId) } : {}),
     };
   });
   const version = createHash('sha256').update(JSON.stringify([
@@ -169,6 +171,7 @@ export function removeChannelModelConfiguration(channelId: number, modelId: stri
       throw fail('仅支持操作本渠道关联的自定义模型', 409);
     }
     if (action === 'delete') {
+      if (getChannel(channelId).type === 'arunos') deleteArunosModelConfig(channelId, modelId);
       AdminService.deleteModel(model.id);
     } else {
       const spec = current.specs.find(s => s.modelId === modelId);
@@ -180,6 +183,7 @@ export function removeChannelModelConfiguration(channelId: number, modelId: stri
       if (!panelOwnership(getChannel(channelId), current.specs)) setChannelDetached(channelId,modelId,true);
       const linked = removeBindings(modelId, channelId);
       const routed = detachModelRoutes(modelId, channelId);
+      if (getChannel(channelId).type === 'arunos') deleteArunosModelConfig(channelId, modelId);
       if (!linked && !routed) db.update(models).set({isActive:0}).where(eq(models.id, model.id)).run();
       markManualModel(modelId, model.id);
     }
@@ -243,6 +247,7 @@ async function fetchCatalog(channel: Channel): Promise<ChannelModelCatalogEntry[
       return rows.map(row => ({
         id: row.id,
         kind: 'text' as const,
+        arunos: arunosDefaultModelConfig(row.id, { maxOutputTokens: row.maxOutputTokens }),
         ...(isArunosGpt63AstraModel(row.id) ? {
           upstreamPricing: {
             textToImage: null,
@@ -347,6 +352,13 @@ function validateDraft(draft: ChannelModelDraft, protocol?: ChannelVideoProtocol
   }
   if (arunos && (!draft.modelId.trim() || draft.modelId !== draft.modelId.trim() || draft.modelId.length > 160 || /[\x00-\x1f\x7f*]/.test(draft.modelId) || Object.hasOwn(Object.prototype, draft.modelId))) {
     throw fail('请填写有效的本站模型 ID');
+  }
+  if (arunos && draft.arunos !== undefined) {
+    try {
+      draft.arunos = validateArunosModelConfig(draft.arunos);
+    } catch (error: any) {
+      throw fail(error.message);
+    }
   }
   if (isRetiredVideoModel(draft.modelId) || isRetiredVideoModel(draft.upstreamModel)) {
     if (!reconnect || protocol !== 'snumom' || draft.modelId !== draft.upstreamModel) throw fail(RETIRED_VIDEO_MODEL_MESSAGE, 409);
@@ -665,6 +677,13 @@ export async function saveChannelModelConfiguration(channelId: number, draft: Ch
       modelMapping: JSON.stringify({ ...current.mapping, [draft.modelId]: draft.upstreamModel }),
       updatedAt: new Date().toISOString(),
     }).where(eq(channels.id, channelId)).run();
+    if (channel.type === 'arunos') {
+      saveArunosModelConfig(
+        channelId,
+        draft.modelId,
+        draft.arunos ?? (catalogEntry as ChannelModelCatalogEntry).arunos ?? arunosDefaultModelConfig(draft.upstreamModel),
+      );
+    }
     if (channel.type === 'apipath') bindApipathCatalogEntry(channelId, draft.modelId, catalogEntry as ApipathCatalogEntry);
     return readConfiguration(getChannel(channelId)).result;
   }).immediate();
@@ -782,14 +801,18 @@ export async function previewAuthorizedChannelModelRequest(channelId: number, dr
     };
   }
   if (channel.type === 'arunos') {
-    validateDraft(draft, undefined, false, false, false, false, false, false, false, false, false, true);
+    const cloned = structuredClone(draft);
+    validateDraft(cloned, undefined, false, false, false, false, false, false, false, false, false, true);
+    const cfg = cloned.arunos ?? resolveArunosModelConfig(channel.id, cloned.modelId, cloned.upstreamModel);
+    const sampleEffort = cfg.defaultReasoningEffort || (cfg.reasoningEfforts.includes('low') ? 'low' : cfg.reasoningEfforts[0]);
     return {
       method: 'POST',
       path: '/v1/chat/completions',
       body: {
-        model: draft.upstreamModel,
+        model: cloned.upstreamModel,
         messages: [{ role: 'user', content: '请求体预览示例' }],
-        ...(isArunosGpt63AstraModel(draft.upstreamModel) ? { reasoning_effort: 'low', max_completion_tokens: 128 } : {}),
+        ...(sampleEffort ? { reasoning_effort: sampleEffort } : {}),
+        max_completion_tokens: Math.min(128, cfg.maxOutputTokens),
       },
     };
   }

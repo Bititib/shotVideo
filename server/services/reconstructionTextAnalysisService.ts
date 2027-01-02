@@ -3,6 +3,7 @@ import { VIDEO_TRANSFER_TIMEOUT_MS } from '../../shared/videoUpload.js';
 import { upstreamDiagnostic } from './upstreamDiagnostic.js';
 import { textSubmissionError } from './reconstructionTextResponse.js';
 import { arunosApiKey, arunosChatUrl } from './arunosAdapter.js';
+import { resolveArunosModelConfig } from './arunosModelConfigService.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -388,6 +389,8 @@ export async function callOpenAiCompatibleAnalysis(options: {
   videoPath?: string;
   timeoutMs?: number;
   protocol?: 'OpenAI-compatible' | 'Arunos';
+  reasoningEffort?: string;
+  maxTokens?: number;
   markSending?: () => void;
   fetchFn?: typeof fetch;
 }): Promise<{ text: string; usage?: TextUsageMetrics }> {
@@ -401,7 +404,8 @@ export async function callOpenAiCompatibleAnalysis(options: {
       { type: 'video_url', video_url: { url: 'data:video/mp4;base64,' + base64 } },
     ] : options.contentParts }],
     temperature: 0.2,
-    max_tokens: 32768,
+    max_tokens: options.maxTokens ?? 32768,
+    ...(options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
     stream: false,
   });
   const video = options.videoPath ? await videoJsonStream(options.videoPath, payload) : null;
@@ -551,6 +555,7 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
   // Path B: OpenAI-compatible multimodal channel (tries direct video_url — with automatic lightweight 480p proxy for large videos — falls back to timestamped keyframes only if upstream rejects; Arunos uses documented image_url keyframes directly)
   const chatUrl = buildOpenAiChatUrl(channel.baseUrl, channel.type);
   const analysisProtocol = channel.type === 'arunos' ? 'Arunos' as const : 'OpenAI-compatible' as const;
+  const arunosCfg = channel.type === 'arunos' ? resolveArunosModelConfig(channel.id, modelId, upstreamModel) : undefined;
   const stat = await fs.stat(sourcePath);
   let rawText = '';
   let usage: TextUsageMetrics | undefined;
@@ -636,6 +641,8 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
       apiKey: channel.apiKey,
       upstreamModel,
       protocol: analysisProtocol,
+      ...(arunosCfg?.defaultReasoningEffort ? { reasoningEffort: arunosCfg.defaultReasoningEffort } : {}),
+      ...(arunosCfg ? { maxTokens: Math.min(32768, arunosCfg.maxOutputTokens) } : {}),
       contentParts: [
         { type: 'text', text: promptText },
         { type: 'image_url', image_url: { url: dataUrl } },
@@ -947,12 +954,15 @@ export async function requestStoryJSON(options:{
     usage = res.usage;
   } else {
     const chatUrl = buildOpenAiChatUrl(channel.baseUrl, channel.type);
+    const arunosCfg = channel.type === 'arunos' ? resolveArunosModelConfig(channel.id, modelId, upstreamModel) : undefined;
     options.markSending?.();
     const res = await callOpenAiCompatibleAnalysis({
       url: chatUrl,
       apiKey: channel.apiKey,
       upstreamModel,
       protocol: channel.type === 'arunos' ? 'Arunos' : 'OpenAI-compatible',
+      ...(arunosCfg?.defaultReasoningEffort ? { reasoningEffort: arunosCfg.defaultReasoningEffort } : {}),
+      ...(arunosCfg ? { maxTokens: Math.min(32768, arunosCfg.maxOutputTokens) } : {}),
       contentParts: [{ type: 'text', text: promptText }],
       fetchFn,
     });

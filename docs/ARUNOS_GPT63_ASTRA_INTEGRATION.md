@@ -20,20 +20,23 @@
 - **已接入端点**：
   - `GET /v1/models`：测试连接与同步授权核对、模型与参数授权目录读取。
   - `GET /v1/balance`：免费只读余额查询，测试连接时展示人民币余额与可用额度。
-  - `POST /v1/chat/completions`：支持同步 JSON 与流式 SSE（流式自动附带 `stream_options.include_usage = true`）、多轮消息、`image_url`、`tools`/`tool_choice`、`reasoning_effort`、最大输出至 `128,000`。
+  - `POST /v1/chat/completions`：支持同步 JSON 与流式 SSE（流式自动附带 `stream_options.include_usage = true`）、多轮消息、`image_url`、`tools`/`tool_choice`、`reasoning_effort`、按后台配置放开最大输出（`gpt-6.3-astra` 默认 `128,000`）。
+  - `POST /v1/responses`：开放原生 OpenAI Responses API 转发，支持 JSON 与 SSE（`response.output_text.delta` / `response.completed` 等事件）、`reasoning.effort`、`max_output_tokens`、`store` 及 `input_tokens`/`output_tokens` 精准结算。
 
 ## 实际调用链与渠道专属判定
 
 1. **后台渠道管理**：`ChannelsPage.tsx` → `ChannelService.createChannel/updateChannel`（强制 `maxRetries = 0`、规范化 URL 与 Key）→ `ChannelService.testChannel`（并发调用 `GET /v1/models` + `GET /v1/balance`，报告 `gpt-6.3-astra` 是否已授权与人民币余额）→ `syncArunosModels`（默认同步 `gpt-6.3-astra`，新模型 `isActive = 0`，不覆盖重名异渠道产品或管理员售价/开关，保留手动添加的其他 Arunos 文本模型）。
-2. **后台模型与参数**：`ChannelModelConfigurationPanel.tsx` → `channelModelConfigurationService.ts`（仅允许 `text` 型号，读取授权目录并展示 `gpt-6.3-astra` 官方参考价说明，支持请求体样例预览）。
-3. **对外 API & 网站对话**：`server/routes/v1.ts` (`handleChatCompletion`) & `server/routes/websiteChat.ts`：
-   - 预扣前执行 `arunosChatParameterError` 本地校验（不扣费、不发送）。
+2. **后台模型与参数**：`ChannelModelConfigurationPanel.tsx` → `channelModelConfigurationService.ts` + `arunosModelConfigService.ts`（仅允许 `text` 型号，读取授权目录并展示 `gpt-6.3-astra` 官方参考价说明；支持逐模型自定义**最大输出 Tokens**、**是否支持网站对话看图**、**允许的推理强度列表**及**站内默认推理强度**，并支持请求体样例预览）。
+3. **对外 API & 网站对话**：`server/routes/v1.ts` (`handleChatCompletion`、`handleResponses`)、`server/routes/websiteChat.ts`、`client/src/pages/ChatPage.tsx`：
+   - 网站对话页在选中支持推理强度的 Arunos 模型时显示「推理强度」选择器（默认读取后台配置的站内默认强度，不传则交由上游默认），提交前严格校验并透传 `reasoning_effort`。
+   - 预扣前执行 `arunosChatParameterError` / `arunosResponsesParameterError` 本地校验（遵循后台自定义的最大输出与推理强度范围；不扣费、不发送）。
+   - 开发者模型目录（`developerModelService.ts`）、复制示例（`apiModelExamples.ts`）与接口文档页（`DocsPage.tsx`、`ApiModelsPage.tsx`）同步暴露 `/v1/responses`。
    - Arunos 独立错误判定（`classifyArunosChatError`）：
      - 文档明确的不扣费拒绝：HTTP `400/401/402/403/404/422/429`（含 `error.message`）及 Arunos OpenAI 风格结构化 JSON `502`（含 `error.message` 与 `error.type`，依据文档“只有 HTTP 200 扣费；4xx/5xx 不扣费”）→ 幂等退款（`reservation.cancel()`），不误入待核实，保留脱敏后的状态码/原因/请求编号。
-     - 非 JSON 网关 `502`/HTML、未列明 `5xx`、断线超时、流式返回 JSON、SSE 缺 `[DONE]`/非法 JSON/`data.error`/缺用量、非流式 HTTP 200 缺 `choices`/`usage` 或含 `error` → 保留 `reservation.review()`，绝不盲目重试或自动退款。
+     - 非 JSON 网关 `502`/HTML、未列明 `5xx`、断线超时、流式返回 JSON、SSE 缺 `[DONE]`/`response.completed`、非法 JSON、`data.error`/`response.failed`、缺用量、非流式 HTTP 200 缺 `choices`/`output`/`usage` 或含 `error` → 保留 `reservation.review()`，绝不盲目重试或自动退款。
 4. **站内文本分析与技能链**：
-   - `server/services/aiService.ts`：`analyzeImage` 支持经 `arunos` `/v1/chat/completions` 看图分析；整段视频上传分析明确提示切换支持视频直传的模型，不误走 Gemini。
-   - `server/services/studioSkillService.ts`、`server/services/reconstructionTextAnalysisService.ts`、`server/services/precisionAnalysis.ts`、`server/services/reconstructionTextResponse.ts`：统一规范化 Arunos URL，使用独立 `'Arunos'` 协议错误分类，一键复刻拆解对 Arunos 直接走已核实的 `image_url` 关键帧拼图路径。
+   - `server/services/aiService.ts`：`analyzeImage` 遵循后台 `imageInput` 与 `defaultReasoningEffort` 配置经 `arunos` `/v1/chat/completions` 看图分析；整段视频上传分析明确提示切换支持视频直传的模型，不误走 Gemini。
+   - `server/services/studioSkillService.ts`、`server/services/reconstructionTextAnalysisService.ts`、`server/services/precisionAnalysis.ts`、`server/services/reconstructionTextResponse.ts`：统一规范化 Arunos URL，遵循后台配置的 `defaultReasoningEffort` 与 `maxOutputTokens`，使用独立 `'Arunos'` 协议错误分类，一键复刻拆解对 Arunos 直接走已核实的 `image_url` 关键帧拼图路径。
    - `server/services/priceMonitorService.ts`：标注 `arunos` 未开放实时单价接口的原因说明。
 
 ## 管理员上线配置步骤
@@ -46,8 +49,8 @@
 ## 验证记录
 
 - **新增回归测试**（全量通过）：
-  - `tests/arunosIntegration.test.ts`（6/6 通过）：URL/Key 规范化、本地参数校验、`ChannelService` 建/测/同步、重名异渠道保护、后台模型配置与预览、非文本草稿拒绝、`PricingService` 文本分类、开发者目录仅暴露 `/v1/chat/completions`、不泄露到生图目录、`studioSkillService` / `reconstructionTextAnalysisService` / `AIService.analyzeImage` 路由及跨渠道错误隔离。
-  - `tests/arunosChatRoutes.test.ts`（11/11 通过）：真实 `/v1/chat/completions` 与 `/api/chat` 路由 + 独立 SQLite 账本，覆盖非流式（含 `reasoning_effort`、128,000 输出、工具调用、`image_url`、`cached_tokens`）精准结算、流式 SSE `[DONE]`/缺用量/错误块/HTTP 200 JSON 降级、本地校验零扣费、文档明确拒绝（`400/401/402/403/404/429` 及结构化 Arunos JSON `502`）一次性幂等退款、非 JSON HTML `502`/未列 `500`/断线进入 `review` 不重发、网站对话看图实测与密钥脱敏。
+  - `tests/arunosIntegration.test.ts`（6/6 通过）：URL/Key 规范化、Chat 与 Responses 本地参数校验、`ChannelService` 建/测/同步、重名异渠道保护、后台自定义 Arunos 参数（最大输出/看图/推理强度/站内默认强度）持久化与校验、非文本草稿拒绝、`PricingService` 文本分类、开发者目录暴露 `/v1/chat/completions` 与 `/v1/responses` 及示例生成、不泄露到生图目录、`studioSkillService` / `reconstructionTextAnalysisService` / `AIService.analyzeImage` 路由及跨渠道错误隔离。
+  - `tests/arunosChatRoutes.test.ts`（12/12 通过）：真实 `/v1/chat/completions`、`/v1/responses` 与 `/api/chat` 路由 + 独立 SQLite 账本，覆盖非流式与流式 SSE 精准结算、网站对话推理强度下拉元数据与参数校验/透传、后台自定义输出上限与推理强度生效、本地校验零扣费、文档明确拒绝（`400/401/402/403/404/429` 及结构化 Arunos JSON `502`）一次性幂等退款、非 JSON HTML `502`/未列 `500`/断线/不完整流进入 `review` 不重发及密钥脱敏。
 - **相关既有回归测试**（全部通过，无新增回归）：
   - `image2proChatRoutes`、`websiteChat`、`channelModelConfiguration`、`maxforaiIntegration`、`developerModels`、`priceMonitorService`、`channelNameRedaction`、`publicApiErrorPrivacy`、`generationErrorPrivacy`、`channelProtocolAvailability`、`channelModelRegistration`、`channelCatalogPreservation`、`channelBaseUrlPersistence`、`publicApiErrorPrivacyIntegration`、`reconstructionStoryChannel`、`reconstructionTextAnalysis`、`studioSkills`、`skillPromptEnhancement`、`billingReservation`（共 21 个测试文件、248 项测试通过）。
 - **类型检查与构建（核实既有环境/基线问题）**：

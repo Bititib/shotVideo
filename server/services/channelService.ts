@@ -28,6 +28,7 @@ import { pokooBase, pokooCatalog } from './pokooAdapter.js';
 import { maxforaiBalance, maxforaiBase, maxforaiCatalog } from './maxforaiAdapter.js';
 import { xdealBase, xdealCatalog } from './xdealAdapter.js';
 import { arunosApiKey, arunosBalance, arunosBase, arunosCatalog } from './arunosAdapter.js';
+import { deleteArunosModelConfig } from './arunosModelConfigService.js';
 import { ARUNOS_GPT63_ASTRA_MODEL_ID } from '../../shared/arunos.js';
 import { isAsyncVideoChannel, asyncVideoBaseUrl, fetchAsyncVideoModels, AsyncVideoCatalogError } from './asyncVideoAdapter.js';
 import { syncV6kVideoModels } from './v6kCatalogService.js';
@@ -683,6 +684,7 @@ export class ChannelService {
   }
 
   static deleteChannel(id: number) {
+    deleteArunosModelConfig(id);
     db.delete(apipathChannelKeys).where(eq(apipathChannelKeys.channelId, id)).run();
     db.delete(channelApiKeys).where(eq(channelApiKeys.channelId, id)).run();
     db.delete(channels).where(eq(channels.id, id)).run();

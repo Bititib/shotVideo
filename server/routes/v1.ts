@@ -9,8 +9,17 @@ import { musicBinding, musicPrices } from '../services/musicModelRegistry.js';
 import { videoApiProgress } from '../services/videoApiProgress.js';
 import { sendVideoFile } from '../services/videoRangeDelivery.js';
 import { isImage2proChannel, image2proBase } from '../services/image2proAdapter.js';
-import { arunosApiKey, arunosChatParameterError, arunosChatUrl, classifyArunosChatError, isArunosChannel } from '../services/arunosAdapter.js';
-import { arunosMaxOutputTokens } from '../../shared/arunos.js';
+import {
+  arunosApiKey,
+  arunosChatParameterError,
+  arunosChatUrl,
+  arunosResponsesParameterError,
+  arunosResponsesUrl,
+  classifyArunosChatError,
+  extractArunosResponsesUsage,
+  isArunosChannel,
+} from '../services/arunosAdapter.js';
+import { resolveArunosModelConfig } from '../services/arunosModelConfigService.js';
 import { createMusicTask, getMusicTask, getMusicTaskByRequest, listMusicTasks, musicFile, processMusicTask, type MusicOwner } from '../services/musicGenerationService.js';
 import { prepareMediaSubmission } from '../../shared/mediaReferences.js';
 import { publicApiModelId } from '../services/publicApiModelId.js';
@@ -955,15 +964,16 @@ export async function handleChatCompletion(req: Request, res: Response, website?
     : undefined;
   const channel = ChannelService.findChannelForModel(model, activeChatChannels);
   const candidateUpstreamModel = channel ? (channel.modelMapping[model] || model) : model;
-  const maxOutputTokens = channel && isArunosChannel(channel)
-    ? arunosMaxOutputTokens(candidateUpstreamModel)
-    : 65536;
+  const arunosCfg = channel && isArunosChannel(channel)
+    ? resolveArunosModelConfig(channel.id, model, candidateUpstreamModel)
+    : undefined;
+  const maxOutputTokens = arunosCfg ? arunosCfg.maxOutputTokens : 65536;
   const outputLimit = Number(otherParams.max_completion_tokens ?? otherParams.max_tokens ?? 4096);
   const choices = Number(otherParams.n ?? 1);
   if (!Number.isInteger(outputLimit) || outputLimit < 1 || outputLimit > maxOutputTokens || !Number.isInteger(choices) || choices < 1 || choices > 4)
     return invalid(400, `max_tokens must be 1..${maxOutputTokens} and n must be 1..4`);
   if (channel && isArunosChannel(channel)) {
-    const arunosParamError = arunosChatParameterError(req.body, candidateUpstreamModel);
+    const arunosParamError = arunosChatParameterError(req.body, candidateUpstreamModel, arunosCfg);
     if (arunosParamError) return invalid(400, arunosParamError);
   }
   if (otherParams.max_completion_tokens !== undefined) { otherParams.max_completion_tokens = outputLimit; delete otherParams.max_tokens; }
@@ -1276,6 +1286,260 @@ export async function handleChatCompletion(req: Request, res: Response, website?
 }
 
 router.post('/chat/completions', (req, res) => handleChatCompletion(req, res));
+
+/** POST /v1/responses — OpenAI 原生 Responses API 转发（当前支持 Arunos 渠道） */
+export async function handleResponses(req: Request, res: Response) {
+  const startTime = Date.now();
+  const clientIp = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.socket.remoteAddress || '';
+
+  const tokenKey = extractToken(req);
+  const auth = tokenKey ? TokenService.validateToken(tokenKey) : null;
+  if (!auth?.valid || !auth.token) {
+    return res.status(401).json({ error: { message: auth?.error || 'Missing API key', type: 'invalid_request_error' } });
+  }
+  const token = auth.token;
+  const userId = token.userId ?? null;
+  const tokenId = token.id ?? null;
+  if (!normalizeApiModel(req, res)) return;
+
+  const invalid = (status: number, message: string, type = 'invalid_request_error') =>
+    res.status(status).json({ error: { message, type } });
+
+  const { model, input, stream = false, ...otherParams } = req.body ?? {};
+  if (!model || typeof model !== 'string') return invalid(400, 'model is required');
+  if (getModelSpecification(model)?.routes.some(route => route.id.startsWith(CHANNEL_MODEL_ROUTE_PREFIX))) {
+    return invalid(400, '模型类型与 Responses 接口不匹配');
+  }
+  if (userModelDenied(userId, model) || (token.allowedModels.length && !token.allowedModels.includes(model))) {
+    return invalid(403, 'Token has no access to model ' + model, 'permission_error');
+  }
+
+  const channel = ChannelService.findChannelForModel(model);
+  if (channel && !isArunosChannel(channel)) {
+    return invalid(400, '当前模型所属渠道尚未接入 /v1/responses 协议，请改用 /v1/chat/completions');
+  }
+  const upstreamModel = channel ? (channel.modelMapping[model] || model) : model;
+  const arunosCfg = channel ? resolveArunosModelConfig(channel.id, model, upstreamModel) : undefined;
+  const paramError = arunosResponsesParameterError(req.body ?? {}, upstreamModel, arunosCfg);
+  if (paramError) return invalid(400, paramError);
+
+  const outputLimit = Number(otherParams.max_output_tokens ?? 4096);
+  const serialized = JSON.stringify({ input, ...otherParams });
+  const mediaCount = (serialized.match(/"(?:input_image|image_url|input_audio|input_file)"/g) || []).length;
+  const quote = PricingService.createQuoteResolver(true, userId);
+  const calculateCost = (promptTokens: number, completionTokens: number) => quote(model, { promptTokens, completionTokens }).cost;
+  const reservedCost = calculateCost(Buffer.byteLength(serialized, 'utf8') + 1024 + mediaCount * 65536, outputLimit);
+
+  const { sufficient, balance: currentBalance } = checkTokenOrUserBalance(token, reservedCost);
+  if (!sufficient) {
+    return res.status(402).json({
+      error: { message: `Insufficient balance. Current: ¥${currentBalance.toFixed(2)}`, type: 'insufficient_balance_error' },
+    });
+  }
+  if (!channel) {
+    return invalid(404, 'No available channel for model ' + model, 'not_found_error');
+  }
+
+  const secretKey = arunosApiKey(channel.apiKey);
+  const upstreamUrl = arunosResponsesUrl(channel.baseUrl);
+  const upstreamBody = JSON.stringify({
+    model: upstreamModel,
+    input,
+    ...(req.body?.stream !== undefined ? { stream } : {}),
+    ...otherParams,
+  });
+
+  let reservation: ReturnType<typeof reserveApiCharge> | undefined;
+  try {
+    const pricingSnapshot = quote(model, {}).pricingSnapshot;
+    reservation = reserveApiCharge(token, reservedCost, model, pricingSnapshot, 'responses');
+    res.setHeader('X-Billing-Reservation', reservation.id);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), channel.timeout || 120000);
+
+    let upstreamRes: globalThis.Response;
+    try {
+      upstreamRes = await fetch(upstreamUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${secretKey}`,
+        },
+        body: upstreamBody,
+        signal: controller.signal,
+        redirect: 'error',
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (!upstreamRes.ok) {
+      const errBody = await upstreamRes.text();
+      const classified = classifyArunosChatError(upstreamRes.status, errBody, upstreamRes.headers, secretKey, 'Responses 提交');
+      const rejected = classified.rejected || shouldAutoRefundUnconfirmedSubmission();
+      if (!rejected) reservation.review();
+      else reservation.cancel();
+      db.insert(apiLogs).values({
+        tokenId, channelId: channel.id, model, upstreamModel,
+        durationMs: Date.now() - startTime, status: 'error', errorMessage: classified.diagnostic, clientIp,
+      }).run();
+      return res.status(upstreamRes.status).json({ error: classified.errorPayload });
+    }
+
+    if (stream && upstreamRes.headers.get('content-type')?.includes('application/json')) {
+      const body = await upstreamRes.json().catch(() => ({ message: '流式 Responses 返回无法解析的 JSON' }));
+      reservation.review();
+      const diag = upstreamDiagnostic('Arunos', 'Responses 对话响应', body, secretKey, upstreamRes.status);
+      db.insert(apiLogs).values({
+        tokenId, channelId: channel.id, model, upstreamModel,
+        durationMs: Date.now() - startTime, status: 'billing_review', errorMessage: diag, clientIp,
+      }).run();
+      return res.status(502).json({ error: { message: diag, type: 'upstream_error' } });
+    }
+
+    if (stream) {
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+
+      const reader = upstreamRes.body?.getReader();
+      if (!reader) {
+        reservation.review();
+        return res.status(502).json({ error: { message: 'No response body', type: 'server_error' } });
+      }
+
+      const decoder = new TextDecoder();
+      let totalPromptTokens = 0;
+      let totalCompletionTokens = 0;
+      let totalTokens = 0;
+      let sawUsage = false;
+      let sawTerminal = false;
+      let pending = '';
+      let streamError: string | undefined;
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          const chunk = done ? decoder.decode() : decoder.decode(value, { stream: true });
+          pending += chunk;
+          const lines = pending.split('\n');
+          pending = done ? '' : lines.pop()!;
+          for (const line of lines) {
+            let forwarded = line;
+            if (line.startsWith('data:')) {
+              const payloadText = line.slice(5).trim();
+              if (payloadText === '[DONE]') {
+                sawTerminal = true;
+              } else if (payloadText) {
+                let data: any;
+                try {
+                  data = JSON.parse(payloadText);
+                } catch {
+                  streamError = 'Arunos Responses 响应流含不完整 JSON，原请求待核对';
+                }
+                if (data) {
+                  if (data.type === 'response.completed' || data.type === 'response.incomplete') {
+                    sawTerminal = true;
+                  }
+                  if (data.type === 'error' || data.type === 'response.failed' || data.error) {
+                    streamError = upstreamDiagnostic('Arunos', 'Responses 响应流', data.response?.error ?? data.error ?? data, secretKey);
+                    forwarded = 'data: ' + JSON.stringify(
+                      publicApiDiagnostics({ error: { message: streamError } }, [...privateChannelNames(), secretKey]),
+                    );
+                  }
+                  const parsedUsage = extractArunosResponsesUsage(data);
+                  if (parsedUsage) {
+                    sawUsage = true;
+                    totalPromptTokens = parsedUsage.promptTokens;
+                    totalCompletionTokens = parsedUsage.completionTokens;
+                    totalTokens = parsedUsage.totalTokens;
+                  }
+                }
+              }
+            }
+            res.write(forwarded + '\n');
+          }
+          if (done) break;
+        }
+      } finally {
+        reader.releaseLock();
+      }
+
+      const cost = sawUsage ? calculateCost(totalPromptTokens, totalCompletionTokens) : reservedCost;
+      if (streamError || !sawTerminal || !sawUsage) {
+        reservation.review();
+        if (!streamError && !sawTerminal) {
+          res.write('data: ' + JSON.stringify({ error: { message: 'Responses 响应流未正常结束，原请求待核对，请勿重发' } }) + '\n\n');
+        }
+      } else {
+        reservation.settle(cost);
+      }
+      res.end();
+
+      db.insert(apiLogs).values({
+        tokenId, channelId: channel.id, model, upstreamModel,
+        promptTokens: totalPromptTokens, completionTokens: totalCompletionTokens, totalTokens,
+        cost, durationMs: Date.now() - startTime,
+        status: streamError ? 'error' : !sawTerminal || !sawUsage || cost > reservedCost ? 'billing_review' : 'success',
+        errorMessage: streamError, clientIp,
+      }).run();
+      return;
+    }
+
+    let responseBody: any;
+    try {
+      responseBody = await upstreamRes.json();
+    } catch (parseErr: any) {
+      reservation.review();
+      throw new Error(upstreamDiagnostic('Arunos', 'Responses 响应非 JSON', { message: parseErr?.message || '响应无法解析为 JSON' }, secretKey, upstreamRes.status));
+    }
+    if (
+      responseBody?.error
+      || responseBody?.status === 'failed'
+      || (!Array.isArray(responseBody?.output) && typeof responseBody?.output_text !== 'string')
+    ) {
+      reservation.review();
+      throw new Error(upstreamDiagnostic('Arunos', 'Responses 响应不完整', responseBody, secretKey, upstreamRes.status));
+    }
+    const durationMs = Date.now() - startTime;
+    const parsedUsage = extractArunosResponsesUsage(responseBody);
+    const promptTokens = parsedUsage?.promptTokens ?? 0;
+    const completionTokens = parsedUsage?.completionTokens ?? 0;
+    const totalTokens = parsedUsage?.totalTokens ?? 0;
+    const cost = parsedUsage ? calculateCost(promptTokens, completionTokens) : reservedCost;
+    if (parsedUsage) reservation.settle(cost);
+    else reservation.review();
+    res.setHeader('X-Billing-Status', parsedUsage && cost <= reservedCost ? 'settled' : 'review');
+
+    db.insert(apiLogs).values({
+      tokenId, channelId: channel.id, model, upstreamModel,
+      promptTokens, completionTokens, totalTokens,
+      cost, durationMs, status: parsedUsage && cost <= reservedCost ? 'success' : 'billing_review', clientIp,
+    }).run();
+
+    res.json(responseBody);
+  } catch (err: any) {
+    reservation?.review();
+    const durationMs = Date.now() - startTime;
+    const rawErrorMessage = err.name === 'AbortError' ? 'upstream timeout' : err.message;
+    const errorMessage = typeof rawErrorMessage === 'string' && rawErrorMessage.startsWith('[上游诊断 ')
+      ? rawErrorMessage
+      : upstreamDiagnostic('Arunos', 'Responses 请求', { message: rawErrorMessage }, secretKey);
+
+    db.insert(apiLogs).values({
+      tokenId, channelId: channel.id, model, upstreamModel,
+      durationMs, status: 'error', errorMessage, clientIp,
+    }).run();
+
+    if (res.headersSent) res.end();
+    else res.status(err.status || 502).json({ error: { message: errorMessage, type: 'server_error' } });
+  } finally {
+    reservation?.cancel();
+  }
+}
+
+router.post('/responses', (req, res) => handleResponses(req, res));
 
 /** Original image results remain available to their issuing token even when exhausted. */
 router.get('/images/tasks/:id', async (req: Request, res: Response) => {

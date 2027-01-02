@@ -11,7 +11,7 @@ export const chatApi = {
 
 export async function streamChatTurn(
   id: string,
-  input: { requestId: string; model: string; question: string; create: boolean; files?: File[]; skillId?: string },
+  input: { requestId: string; model: string; question: string; create: boolean; files?: File[]; skillId?: string; reasoningEffort?: string },
   onDelta: (text: string) => void,
   signal: AbortSignal,
 ): Promise<ChatTurn> {

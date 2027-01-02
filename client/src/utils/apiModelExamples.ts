@@ -16,6 +16,7 @@ export function modelExample(model: DeveloperModel, endpoint: DeveloperEndpoint,
   const limits = model.limits;
   const payload: Record<string, unknown> = { model: model.id };
   if (endpoint === '/v1/chat/completions') payload.messages = [{ role: 'user', content: '你好，请介绍一下自己。' }];
+  else if (endpoint === '/v1/responses') Object.assign(payload, { input: '你好，请介绍一下自己。', reasoning: { effort: 'low' }, max_output_tokens: 1024, store: false });
   else payload.prompt = '温暖晨光中的山谷，电影质感';
   if (endpoint === '/v1/music') Object.assign(payload,{prompt:'温暖的民谣，木吉他，舒缓的节奏',mode:'song',client_request_id:'replace-with-a-unique-request-id'});
   if (endpoint === '/v1/videos') {

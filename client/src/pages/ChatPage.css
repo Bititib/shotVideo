@@ -111,6 +111,11 @@
   color: var(--earth-ink);
 }
 
+.chat-composer-reasoning {
+  max-width: min(32%, 6.5rem);
+  color: var(--earth-muted);
+}
+
 .chat-composer-model select {
   width: 100%;
   min-height: 44px;

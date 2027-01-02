@@ -10,6 +10,7 @@ import { existingModelLimits } from './modelInputPresets.js';
 import { PricingService } from './pricingService.js';
 import { calculateVideoModelStatus } from './videoModelStatusService.js';
 import { ChannelService } from './channelService.js';
+import { isArunosChannel } from './arunosAdapter.js';
 import { hasHmStudioOverflowChannel } from './hmStudioOverflowChannelService.js';
 import { HM_STUDIO_PRIMARY_VIDEO_MODEL } from './videoFailoverService.js';
 import { publicApiModelMetadata } from './publicModelMetadataService.js';
@@ -52,7 +53,11 @@ function buildDeveloperCatalog(models: ReturnType<typeof getAccessibleModels>, u
       const limits = spec?.limits || (kinds.includes('video') ? existingModelLimits(model.modelId, 'video')
         : kinds.includes('image') ? existingModelLimits(model.modelId, 'image') : null);
       const endpoints: DeveloperEndpoint[] = [];
-      if (kinds.includes('text')) endpoints.push('/v1/chat/completions');
+      const matchedChannels = ChannelService.findChannelsForModel(model.modelId, activeChannels);
+      if (kinds.includes('text')) {
+        endpoints.push('/v1/chat/completions');
+        if (matchedChannels.some(isArunosChannel)) endpoints.push('/v1/responses');
+      }
       if (kinds.includes('image')) {
         endpoints.push('/v1/images/generations');
         if (limits && limits.maxImages > 0) endpoints.push('/v1/images/edits');
