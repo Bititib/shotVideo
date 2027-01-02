@@ -411,7 +411,7 @@ export default function PricingPage({ modelId, onEditingChange }: { modelId?: st
             },
             {
               title: '价格',
-              width: modelId ? '160px' : '210px',
+              width: modelId ? '180px' : '310px',
               sort: rule => rule.inputPrice,
               render: rule => <span className="text-xs text-[var(--lx-text)] tabular-nums block truncate" title={priceSummary(rule)}>{priceSummary(rule)}</span>,
             },

@@ -805,16 +805,16 @@ print(resp.json())`,
                           <tbody>
                             {ep.parameters.map((param, pi) => (
                               <tr key={pi} className="border-b border-zinc-900/60 hover:bg-zinc-900/10">
-                                <td className="py-2.5 font-mono text-zinc-200 font-semibold">{param.name}</td>
-                                <td className="py-2.5 font-mono text-zinc-400">{param.type}</td>
-                                <td className="py-2.5">
+                                <td className="py-2.5 pr-4 font-mono text-zinc-200 font-semibold whitespace-nowrap">{param.name}</td>
+                                <td className="py-2.5 pr-4 font-mono text-zinc-400 whitespace-nowrap">{param.type}</td>
+                                <td className="py-2.5 pr-4 whitespace-nowrap">
                                   {param.required ? (
                                     <span className="text-[10px] bg-red-500/10 border border-red-500/20 text-red-400 px-1.5 py-0.5 rounded font-medium">必填</span>
                                   ) : (
                                     <span className="text-[10px] text-zinc-500 px-1.5 py-0.5 rounded font-medium">可选</span>
                                   )}
                                 </td>
-                                <td className="py-2.5 font-mono text-zinc-500">{param.defaultVal || '—'}</td>
+                                <td className="py-2.5 pr-4 font-mono text-zinc-500 whitespace-nowrap">{param.defaultVal || '—'}</td>
                                 <td className="py-2.5 text-zinc-400 leading-relaxed">{param.description}</td>
                               </tr>
                             ))}
