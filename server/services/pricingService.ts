@@ -1,4 +1,5 @@
 import { MUSIC_OPERATIONS, SUNO_CHANNEL_TYPE, freeMusicOperation, musicPriceField, type MusicOperation } from '../../shared/sunoMusic.js';
+import { ARUNOS_CHANNEL_TYPE, ARUNOS_GENERAL_REASONING_EFFORTS, arunosAllowedReasoningEfforts } from '../../shared/arunos.js';
 import { archivedApipathModelIds } from './apipathModelArchive.js';
 import { canonicalZonghengModelId } from '../../shared/zonghengVideo.js';
 import { renamedModelIds, resolveRenamedModelId } from './renamedModelIds.js';
@@ -11,9 +12,15 @@ export const BILLING_TYPES = ['per_call', 'per_token', 'per_second', 'per_charac
 export type BillingType = typeof BILLING_TYPES[number];
 export type PricingCategory = 'text' | 'image' | 'video' | 'tts' | 'default' | 'other';
 
+export interface ReasoningTierPrice {
+  inputPrice: number;
+  outputPrice: number;
+}
+
 export interface PricingUsage {
   promptTokens?: number;
   completionTokens?: number;
+  reasoningEffort?: string;
   seconds?: number;
   characters?: number;
   count?: number;
@@ -43,6 +50,7 @@ export interface PublicModelPricing {
   unit_price: number;
   output_unit_price: number;
   resolution_prices: Record<string, number>;
+  reasoning_prices?: Record<string, { unit_price: number; output_unit_price: number }>;
   operation_prices?: Partial<Record<MusicOperation, number>>;
   matched_pattern: string;
   inherited: boolean;
@@ -55,6 +63,24 @@ function parseExtraParams(value: string | null | undefined): Record<string, any>
   } catch {
     return {};
   }
+}
+
+const VALID_REASONING_EFFORTS = new Set<string>(ARUNOS_GENERAL_REASONING_EFFORTS);
+
+function parseReasoningPrices(extra: Record<string, any>): Record<string, ReasoningTierPrice> {
+  const raw = extra?.reasoningPrices;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, ReasoningTierPrice> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    const effort = key.trim().toLowerCase();
+    if (!VALID_REASONING_EFFORTS.has(effort) || !value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const inputPrice = Number((value as any).inputPrice);
+    const outputPrice = Number((value as any).outputPrice);
+    if (Number.isFinite(inputPrice) && inputPrice >= 0 && Number.isFinite(outputPrice) && outputPrice >= 0) {
+      out[effort] = { inputPrice, outputPrice };
+    }
+  }
+  return out;
 }
 
 function roundCost(value: number): number {
@@ -99,14 +125,22 @@ export class PricingService {
     const resolutionValue = usage.resolution === undefined ? undefined
       : Object.entries(extra).find(([key]) => key.toLowerCase() === usage.resolution!.toLowerCase())?.[1];
     const resolutionRate = resolutionValue === undefined || resolutionValue === null || resolutionValue === '' ? NaN : Number(resolutionValue);
-    const rate = Number.isFinite(resolutionRate) && resolutionRate >= 0 ? resolutionRate : rule.inputPrice;
+    let rate = Number.isFinite(resolutionRate) && resolutionRate >= 0 ? resolutionRate : rule.inputPrice;
+    let outputRate = rule.outputPrice;
     let cost = 0;
 
     switch (rule.billingType as BillingType) {
-      case 'per_token':
+      case 'per_token': {
+        const effortKey = typeof usage.reasoningEffort === 'string' ? usage.reasoningEffort.trim().toLowerCase() : '';
+        const reasoningTier = effortKey ? parseReasoningPrices(extra)[effortKey] : undefined;
+        if (reasoningTier) {
+          rate = reasoningTier.inputPrice;
+          outputRate = reasoningTier.outputPrice;
+        }
         cost = ((usage.promptTokens || 0) / 1_000_000) * rate
-          + ((usage.completionTokens || 0) / 1_000_000) * rule.outputPrice;
+          + ((usage.completionTokens || 0) / 1_000_000) * outputRate;
         break;
+      }
       case 'per_second':
         cost = rate * Math.max(0, Number(usage.seconds || 0));
         break;
@@ -199,10 +233,37 @@ export class PricingService {
       .get(billingType, modelPattern, modelPattern);
     if (incompatible) throw { status: 409, message: '此模型存在不同计费单位的用户专属价格，请先恢复默认价格' };
 
-    const extraParams = data.extraParams && typeof data.extraParams === 'object' && !Array.isArray(data.extraParams)
-      ? data.extraParams
+    const rawExtraParams = data.extraParams && typeof data.extraParams === 'object' && !Array.isArray(data.extraParams)
+      ? { ...data.extraParams }
       : {};
-    return { modelPattern, billingType, inputPrice, outputPrice, extraParams };
+    if (rawExtraParams.reasoningPrices !== undefined) {
+      if (!rawExtraParams.reasoningPrices || typeof rawExtraParams.reasoningPrices !== 'object' || Array.isArray(rawExtraParams.reasoningPrices)) {
+        throw { status: 400, message: '推理等级价格配置格式无效' };
+      }
+      const normalizedReasoning: Record<string, ReasoningTierPrice> = {};
+      for (const [rawKey, rawVal] of Object.entries(rawExtraParams.reasoningPrices)) {
+        const effort = rawKey.trim().toLowerCase();
+        if (!VALID_REASONING_EFFORTS.has(effort)) {
+          throw { status: 400, message: `不支持的推理等级：${rawKey}` };
+        }
+        if (rawVal === null || rawVal === undefined) continue;
+        if (typeof rawVal !== 'object' || Array.isArray(rawVal)) {
+          throw { status: 400, message: `推理等级 ${effort} 价格格式无效` };
+        }
+        const tierIn = Number((rawVal as any).inputPrice);
+        const tierOut = Number((rawVal as any).outputPrice);
+        if (!Number.isFinite(tierIn) || tierIn < 0 || !Number.isFinite(tierOut) || tierOut < 0) {
+          throw { status: 400, message: `推理等级 ${effort} 的输入/输出价格必须为大于或等于 0 的有效数字` };
+        }
+        normalizedReasoning[effort] = { inputPrice: tierIn, outputPrice: tierOut };
+      }
+      if (Object.keys(normalizedReasoning).length > 0) {
+        rawExtraParams.reasoningPrices = normalizedReasoning;
+      } else {
+        delete rawExtraParams.reasoningPrices;
+      }
+    }
+    return { modelPattern, billingType, inputPrice, outputPrice, extraParams: rawExtraParams };
   }
 
   static musicOperationPrice(modelId:string, operation:MusicOperation, userId?:number|null, maxMode=false) {
@@ -270,10 +331,19 @@ export class PricingService {
       const music=model?.provider===SUNO_CHANNEL_TYPE;
       const resolutionPrices = music?{}:Object.fromEntries(
         Object.entries(extra)
-          .filter(([key, value]) => key !== 'category' && Number.isFinite(Number(value)) && Number(value) >= 0)
+          .filter(([key, value]) => key !== 'category' && key !== 'reasoningPrices' && Number.isFinite(Number(value)) && Number(value) >= 0)
           .map(([key, value]) => [key, Number(value)]),
       );
       const billingType = rule.billingType as BillingType;
+      const reasoningTiers = billingType === 'per_token' ? parseReasoningPrices(extra) : {};
+      const reasoningPrices = Object.keys(reasoningTiers).length > 0
+        ? Object.fromEntries(
+            Object.entries(reasoningTiers).map(([effort, tier]) => [
+              effort,
+              { unit_price: tier.inputPrice, output_unit_price: tier.outputPrice },
+            ]),
+          )
+        : undefined;
 
       return [{
         model: modelName,
@@ -285,6 +355,7 @@ export class PricingService {
         unit_price: rule.inputPrice,
         output_unit_price: rule.outputPrice,
         resolution_prices: resolutionPrices,
+        ...(reasoningPrices ? { reasoning_prices: reasoningPrices } : {}),
         ...(music?{operation_prices:this.musicPrices(modelName,userId)}:{}),
         matched_pattern: rule.modelPattern,
         inherited: rule.modelPattern !== modelName,
@@ -308,6 +379,28 @@ export class PricingService {
       if (Array.isArray(specifications)) for (const spec of specifications) {
         if (typeof spec?.modelId !== 'string' || !Array.isArray(spec?.limits?.resolutions)) continue;
         resolutionOptions.set(spec.modelId, spec.limits.resolutions.filter((value: unknown) => typeof value === 'string' && value.trim()));
+      }
+    }
+    const reasoningOptions = new Map<string, string[]>();
+    const arunosSetting = db.select({ value: settings.value }).from(settings).where(eq(settings.key, 'arunos_model_configurations_v1')).get();
+    if (arunosSetting) {
+      try {
+        const parsed = JSON.parse(arunosSetting.value);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          for (const [composite, cfg] of Object.entries(parsed)) {
+            const sep = composite.indexOf(':');
+            const modelKey = sep >= 0 ? composite.slice(sep + 1) : composite;
+            const efforts = Array.isArray((cfg as any)?.reasoningEfforts)
+              ? (cfg as any).reasoningEfforts.filter((v: unknown) => typeof v === 'string' && VALID_REASONING_EFFORTS.has(v))
+              : [];
+            if (modelKey && efforts.length) reasoningOptions.set(modelKey, efforts);
+          }
+        }
+      } catch { /* Optional editor metadata must not block management of existing prices. */ }
+    }
+    for (const model of modelRows) {
+      if (model.provider === ARUNOS_CHANNEL_TYPE && !reasoningOptions.has(model.modelId)) {
+        reasoningOptions.set(model.modelId, [...arunosAllowedReasoningEfforts(model.modelId)]);
       }
     }
     const search = String(query.search || '').trim().toLowerCase();
@@ -363,7 +456,11 @@ export class PricingService {
       .filter(rule => !query.category || query.category === 'all' || rule.category === query.category)
       .filter(rule => !query.billingType || query.billingType === 'all' || rule.billingType === query.billingType)
       .filter(rule => !search || rule.modelPattern.toLowerCase().includes(search) || rule.displayName.toLowerCase().includes(search))
-      .map(rule => ({ ...rule, resolutionOptions: resolutionOptions.get(rule.modelPattern) }));
+      .map(rule => ({
+        ...rule,
+        resolutionOptions: resolutionOptions.get(rule.modelPattern),
+        reasoningOptions: reasoningOptions.get(rule.modelPattern),
+      }));
   }
 
   static createPricingRule(data: any) {

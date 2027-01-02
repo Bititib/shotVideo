@@ -41,6 +41,7 @@ function ModelDetails({ model, onClose, onCopy, notice, onLogin }: { model: Deve
           <p>{formatModelPrice(model.pricing)}</p>
           {model.pricing?.operation_prices && <dl className="api-model-specs">{Object.entries(model.pricing.operation_prices).map(([operation,rate]) => <div key={operation}><dt>{MUSIC_OPERATION_LABELS[operation as MusicOperation]}</dt><dd>{rate===0?'免费':formatModelPrice({...model.pricing!,unit_price:rate})}</dd></div>)}</dl>}
           {model.pricing && Object.keys(model.pricing.resolution_prices).length > 0 && <dl className="api-model-specs">{Object.entries(model.pricing.resolution_prices).map(([resolution, rate]) => <div key={resolution}><dt>{resolution}</dt><dd>{formatModelPrice({ ...model.pricing!, unit_price: rate })}</dd></div>)}</dl>}
+          {model.pricing?.reasoning_prices && Object.keys(model.pricing.reasoning_prices).length > 0 && <dl className="api-model-specs">{Object.entries(model.pricing.reasoning_prices).map(([effort, tier]) => <div key={effort}><dt>推理 {effort}</dt><dd>{formatModelPrice({ ...model.pricing!, unit_price: tier.unit_price, output_unit_price: tier.output_unit_price })}</dd></div>)}</dl>}
         </>}
         </section>
         <section><h3>输入与输出规格</h3>{limits ? <dl className="api-model-specs">

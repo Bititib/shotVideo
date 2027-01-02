@@ -499,4 +499,60 @@ describe('Arunos gpt-6.3-astra real /v1/chat/completions and website chat routes
     expect((await invokeApiChat({ model: ARUNOS_GPT63_ASTRA_MODEL_ID, messages: [{ role: 'user', content: 'hi' }], reasoning_effort: 'max' })).code).toBe(400);
     expect(noFetch).not.toHaveBeenCalled();
   });
+
+  it('bills different per-token rates by reasoning_effort across /v1/chat/completions, /v1/responses, and website chat', async () => {
+    sqlite.prepare(`UPDATE model_pricing SET input_price = 2.4, output_price = 12.0, extra_params = ? WHERE model_pattern = ?`).run(
+      JSON.stringify({
+        category: 'text',
+        reasoningPrices: {
+          low: { inputPrice: 1.8, outputPrice: 9.0 },
+          max: { inputPrice: 3.6, outputPrice: 18.0 },
+        },
+      }),
+      ARUNOS_GPT63_ASTRA_MODEL_ID,
+    );
+
+    // 1. /v1/chat/completions with reasoning_effort = low -> 10k * 1.8/1e6 + 1k * 9.0/1e6 = 0.018 + 0.009 = 0.027
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      choices: [{ message: { role: 'assistant', content: 'low reply' } }],
+      usage: { prompt_tokens: 10_000, completion_tokens: 1_000 },
+    })));
+    await invokeApiChat({
+      model: ARUNOS_GPT63_ASTRA_MODEL_ID,
+      messages: [{ role: 'user', content: 'hi' }],
+      reasoning_effort: 'low',
+    });
+    expect(reservations().at(-1)).toMatchObject({ state: 'settled', actual: 0.027 });
+
+    // 2. /v1/responses with reasoning.effort = max -> 10k * 3.6/1e6 + 1k * 18.0/1e6 = 0.036 + 0.018 = 0.054
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      id: 'resp_max',
+      status: 'completed',
+      output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'max reply' }] }],
+      usage: { input_tokens: 10_000, output_tokens: 1_000 },
+    })));
+    await invokeApiResponses({
+      model: ARUNOS_GPT63_ASTRA_MODEL_ID,
+      input: 'deep think',
+      reasoning: { effort: 'max' },
+    });
+    expect(reservations().at(-1)).toMatchObject({ state: 'settled', actual: 0.054 });
+
+    // 3. Website chat with reasoningEffort = max -> 10k * 3.6/1e6 + 1k * 18.0/1e6 = 0.054
+    const sse = [
+      'data: ' + JSON.stringify({ choices: [{ delta: { content: '深度回答' } }] }),
+      'data: ' + JSON.stringify({ choices: [], usage: { prompt_tokens: 10_000, completion_tokens: 1_000 } }),
+      'data: [DONE]',
+      '',
+    ].join('\n\n');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(sse, { headers: { 'content-type': 'text/event-stream' } })));
+    await invokeWebsiteTurn(randomUUID(), {
+      requestId: randomUUID(),
+      model: ARUNOS_GPT63_ASTRA_MODEL_ID,
+      question: '深度分析',
+      create: true,
+      reasoningEffort: 'max',
+    });
+    expect(reservations().at(-1)).toMatchObject({ state: 'settled', actual: 0.054 });
+  });
 });

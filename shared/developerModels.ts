@@ -11,6 +11,7 @@ export interface DeveloperModelPricing {
   unit_price: number;
   output_unit_price: number;
   resolution_prices: Record<string, number>;
+  reasoning_prices?: Record<string, { unit_price: number; output_unit_price: number }>;
   operation_prices?: Partial<Record<MusicOperation,number>>;
 }
 export interface DeveloperModel {

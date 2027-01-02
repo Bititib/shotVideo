@@ -37,6 +37,8 @@ import {
 } from '../server/services/arunosAdapter.js';
 import { getArunosModelConfig, saveArunosModelConfig } from '../server/services/arunosModelConfigService.js';
 import { modelExample } from '../client/src/utils/apiModelExamples.js';
+import { priceSummary, scalePricing } from '../client/src/utils/adminPricing.js';
+import { pricingResolutionFields } from '../client/src/utils/pricingResolution.js';
 import { syncArunosModels } from '../server/services/arunosCatalogService.js';
 import { ChannelService } from '../server/services/channelService.js';
 import {
@@ -368,6 +370,41 @@ describe('Arunos gpt-6.3-astra channel integration', () => {
       defaultReasoningEffort: 'low',
     });
     expect(getArunosModelConfig(channelId, 'deepseek-v4.1-flash')?.maxOutputTokens).toBe(200000);
+
+    // Per-reasoning-effort pricing validation, public pricing exposure, admin helpers, and quoting
+    const astraRule = PricingService.getPricingRules({ modelId: ARUNOS_GPT63_ASTRA_MODEL_ID })[0];
+    expect(astraRule.reasoningOptions).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    expect(() => PricingService.updatePricingRule(astraRule.id!, {
+      extraParams: { category: 'text', reasoningPrices: { invalid_level: { inputPrice: 2, outputPrice: 10 } } },
+    })).toThrow();
+    PricingService.updatePricingRule(astraRule.id!, {
+      inputPrice: 2.4,
+      outputPrice: 12.0,
+      extraParams: {
+        category: 'text',
+        reasoningPrices: {
+          low: { inputPrice: 1.8, outputPrice: 9.0 },
+          max: { inputPrice: 3.6, outputPrice: 18.0 },
+        },
+      },
+    });
+    expect(PricingService.quote(ARUNOS_GPT63_ASTRA_MODEL_ID, { promptTokens: 1_000_000, completionTokens: 1_000_000 }).cost).toBe(14.4);
+    expect(PricingService.quote(ARUNOS_GPT63_ASTRA_MODEL_ID, { promptTokens: 1_000_000, completionTokens: 1_000_000, reasoningEffort: 'low' }).cost).toBe(10.8);
+    expect(PricingService.quote(ARUNOS_GPT63_ASTRA_MODEL_ID, { promptTokens: 1_000_000, completionTokens: 1_000_000, reasoningEffort: 'max' }).cost).toBe(21.6);
+    expect(PricingService.quote(ARUNOS_GPT63_ASTRA_MODEL_ID, { promptTokens: 1_000_000, completionTokens: 1_000_000, reasoningEffort: 'high' }).cost).toBe(14.4);
+
+    const publicAstraPrice = PricingService.getPublicPricingForModels([ARUNOS_GPT63_ASTRA_MODEL_ID])[0];
+    expect(publicAstraPrice.reasoning_prices).toEqual({
+      low: { unit_price: 1.8, output_unit_price: 9.0 },
+      max: { unit_price: 3.6, output_unit_price: 18.0 },
+    });
+    expect(pricingResolutionFields(ARUNOS_GPT63_ASTRA_MODEL_ID, {
+      category: 'text',
+      reasoningPrices: { low: { inputPrice: 1.8, outputPrice: 9.0 } },
+    }).otherText).toBe('');
+    const updatedRule = PricingService.getPricingRules({ modelId: ARUNOS_GPT63_ASTRA_MODEL_ID })[0];
+    expect(priceSummary(updatedRule)).toContain('含推理分档价');
+    expect(scalePricing(updatedRule, 50).extraParams.reasoningPrices.low).toEqual({ inputPrice: 2.7, outputPrice: 13.5 });
 
     // Rejects invalid defaultReasoningEffort not in reasoningEfforts
     await expect(saveChannelModelConfiguration(channelId, {

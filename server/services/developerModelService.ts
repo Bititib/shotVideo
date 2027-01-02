@@ -76,6 +76,7 @@ function buildDeveloperCatalog(models: ReturnType<typeof getAccessibleModels>, u
         // Explicit allowlist: never serialize upstream costs, routes or credentials.
         pricing: price ? { currency: price.currency, billing_type: price.billing_type, unit: price.unit,
           unit_price: price.unit_price, output_unit_price: price.output_unit_price, resolution_prices: price.resolution_prices,
+          ...(price.reasoning_prices ? { reasoning_prices: price.reasoning_prices } : {}),
           ...(price.operation_prices?{operation_prices:price.operation_prices}:{}) } : null,
         available, health: kinds.includes('video') ? calculateVideoModelStatus(recent, available) : null,
       };

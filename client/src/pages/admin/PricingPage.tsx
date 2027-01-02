@@ -8,6 +8,7 @@ import AdminBatch from '../../components/AdminBatch';
 import { useEditDraft } from '../../hooks/useEditDraft';
 import { priceSource, priceSummary } from '../../utils/adminPricing';
 import { isArchivedResolutionPrice, isResolutionPriceKey, pricingResolutionFields } from '../../utils/pricingResolution';
+import { ARUNOS_GPT63_ASTRA_REASONING_EFFORTS, ARUNOS_REASONING_EFFORT_LABELS, type ArunosReasoningEffort } from '../../../../shared/arunos';
 import {
   Asterisk,
   AudioLines,
@@ -36,6 +37,7 @@ interface PricingRule {
   outputPrice: number;
   extraParams: Record<string, any>;
   resolutionOptions?: string[];
+  reasoningOptions?: string[];
   modelActive: boolean | null;
   configured: boolean;
   inherited: boolean;
@@ -131,13 +133,32 @@ export default function PricingPage({ modelId, onEditingChange }: { modelId?: st
     ? rules.length
     : rules.filter(rule => rule.category === value).length;
 
+  const buildReasoningFields = (extraParams: Record<string, any> = {}, options?: string[]) => {
+    const stored = extraParams?.reasoningPrices && typeof extraParams.reasoningPrices === 'object' && !Array.isArray(extraParams.reasoningPrices)
+      ? extraParams.reasoningPrices as Record<string, { inputPrice?: number; outputPrice?: number }>
+      : {};
+    const keys = [...new Set([...(options?.length ? options : ARUNOS_GPT63_ASTRA_REASONING_EFFORTS), ...Object.keys(stored)])];
+    const values: Record<string, { inputPrice: string | number; outputPrice: string | number }> = {};
+    for (const key of keys) {
+      const tier = stored[key];
+      values[key] = {
+        inputPrice: tier && typeof tier.inputPrice === 'number' ? tier.inputPrice : '',
+        outputPrice: tier && typeof tier.outputPrice === 'number' ? tier.outputPrice : '',
+      };
+    }
+    return { keys, values };
+  };
+
   const openEdit = (rule: PricingRule) => {
     const resolutionFields = pricingResolutionFields(rule.modelPattern, rule.extraParams || {}, rule.resolutionOptions);
+    const reasoningFields = buildReasoningFields(rule.extraParams || {}, rule.reasoningOptions);
     setEdit({
       ...rule,
       extraText: resolutionFields.otherText,
       resolutionKeys: resolutionFields.keys,
       resolutionPrices: resolutionFields.values,
+      reasoningKeys: reasoningFields.keys,
+      reasoningPrices: reasoningFields.values,
       isNew: !rule.configured,
       lockedModel: Boolean(modelId) || rule.modelActive === true,
     });
@@ -146,6 +167,7 @@ export default function PricingPage({ modelId, onEditingChange }: { modelId?: st
   const openNew = () => {
     const rule = rules.find(item => item.modelPattern === modelId);
     if (rule) return openEdit(rule);
+    const reasoningFields = buildReasoningFields({});
     setEdit({
       modelPattern: modelId || '',
       lockedModel: Boolean(modelId),
@@ -156,6 +178,8 @@ export default function PricingPage({ modelId, onEditingChange }: { modelId?: st
       extraText: '',
       resolutionKeys: [],
       resolutionPrices: {},
+      reasoningKeys: reasoningFields.keys,
+      reasoningPrices: reasoningFields.values,
       isNew: true,
     });
   };
@@ -163,7 +187,15 @@ export default function PricingPage({ modelId, onEditingChange }: { modelId?: st
   const changeModel = (modelPattern: string) => {
     const rule = rules.find(item => item.modelPattern === modelPattern.trim());
     const fields = pricingResolutionFields(modelPattern.trim(), edit.resolutionPrices || {}, rule?.resolutionOptions);
-    setEdit({ ...edit, modelPattern, resolutionKeys: fields.keys, resolutionPrices: fields.values });
+    const reasoningFields = buildReasoningFields(edit.extraParams || {}, rule?.reasoningOptions);
+    setEdit({
+      ...edit,
+      modelPattern,
+      resolutionKeys: fields.keys,
+      resolutionPrices: fields.values,
+      reasoningKeys: reasoningFields.keys,
+      reasoningPrices: reasoningFields.values,
+    });
   };
 
   const handleSave = async () => {
@@ -199,6 +231,24 @@ export default function PricingPage({ modelId, onEditingChange }: { modelId?: st
       const value = Number(rawValue);
       if (!Number.isFinite(value) || value < 0) return setError(`${key} 单价必须是大于或等于 0 的有效数字`);
       extraParams[key] = value;
+    }
+    if (edit.billingType === 'per_token') {
+      const reasoningPrices: Record<string, { inputPrice: number; outputPrice: number }> = {};
+      for (const effort of edit.reasoningKeys || []) {
+        const tier = edit.reasoningPrices?.[effort];
+        const rawIn = String(tier?.inputPrice ?? '').trim();
+        const rawOut = String(tier?.outputPrice ?? '').trim();
+        if (!rawIn && !rawOut) continue;
+        const tierIn = rawIn === '' ? inputPrice : Number(rawIn);
+        const tierOut = rawOut === '' ? outputPrice : Number(rawOut);
+        if (!Number.isFinite(tierIn) || tierIn < 0 || !Number.isFinite(tierOut) || tierOut < 0) {
+          return setError(`推理等级 ${effort} 的输入/输出单价必须是大于或等于 0 的有效数字`);
+        }
+        reasoningPrices[effort] = { inputPrice: tierIn, outputPrice: tierOut };
+      }
+      if (Object.keys(reasoningPrices).length > 0) {
+        extraParams.reasoningPrices = reasoningPrices;
+      }
     }
 
     setSaving(true);
@@ -392,7 +442,10 @@ export default function PricingPage({ modelId, onEditingChange }: { modelId?: st
         >{visibleRules => <div className={modelId ? "pricing-card-grid grid grid-cols-1 gap-4" : "pricing-card-grid grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"}>
           {visibleRules.map(rule => {
             const Icon = categoryIcons[rule.category] || Coins;
-            const extraPrices = Object.entries(rule.extraParams || {}).filter(([key]) => key !== 'category' && !isArchivedResolutionPrice(rule.modelPattern, key));
+            const extraPrices = Object.entries(rule.extraParams || {}).filter(([key]) => key !== 'category' && key !== 'reasoningPrices' && !isArchivedResolutionPrice(rule.modelPattern, key));
+            const reasoningTierEntries = rule.billingType === 'per_token' && rule.extraParams?.reasoningPrices && typeof rule.extraParams.reasoningPrices === 'object'
+              ? Object.entries(rule.extraParams.reasoningPrices as Record<string, { inputPrice: number; outputPrice: number }>)
+              : [];
             const hasResolutionPrices = extraPrices.some(([key]) => isResolutionPriceKey(key));
             return (
               <article key={`${rule.modelPattern}-${rule.id ?? 'virtual'}`} className="pricing-rule-card rounded-2xl border p-5 flex flex-col min-h-56">
@@ -426,9 +479,14 @@ export default function PricingPage({ modelId, onEditingChange }: { modelId?: st
                       <p className="text-2xl font-bold tabular-nums text-white mt-1">¥{formatPrice(rule.inputPrice)}<span className="text-xs font-medium text-zinc-500 ml-1">{pricingUnit(rule.billingType, rule.category)}</span></p>
                     </div>
                   )}
-                  {extraPrices.length > 0 && (
+                  {(extraPrices.length > 0 || reasoningTierEntries.length > 0) && (
                     <div className="flex flex-wrap gap-1.5 mt-3">
                       {extraPrices.map(([key, value]) => <span key={key} className="pricing-extra-pill">{key} · ¥{formatPrice(Number(value))}</span>)}
+                      {reasoningTierEntries.map(([effort, tier]) => (
+                        <span key={`reasoning-${effort}`} className="pricing-extra-pill">
+                          推理 {effort} · 入 ¥{formatPrice(Number(tier.inputPrice))} / 出 ¥{formatPrice(Number(tier.outputPrice))}
+                        </span>
+                      ))}
                     </div>
                   )}
                 </div>
@@ -499,6 +557,60 @@ export default function PricingPage({ modelId, onEditingChange }: { modelId?: st
                   </div>
                 )}
               </div>
+
+              {edit.billingType === 'per_token' && (edit.reasoningKeys || []).length > 0 && (
+                <fieldset className="rounded-xl border border-white/10 bg-white/[0.02] p-4">
+                  <legend className="px-1 text-xs font-semibold text-zinc-300">推理等级分档价（可选，¥/百万 Token）</legend>
+                  <div className="space-y-2.5 mt-1">
+                    {edit.reasoningKeys.map((effort: string) => (
+                      <div key={effort} className="grid grid-cols-1 sm:grid-cols-[8.5rem_1fr_1fr] items-center gap-2">
+                        <span className="text-xs font-medium text-zinc-300">
+                          {ARUNOS_REASONING_EFFORT_LABELS[effort as ArunosReasoningEffort] || effort}
+                        </span>
+                        <div className="relative">
+                          <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[11px] text-zinc-500">入 ¥</span>
+                          <input
+                            aria-label={`推理 ${effort} 输入单价`}
+                            type="number"
+                            min="0"
+                            step="0.001"
+                            value={edit.reasoningPrices?.[effort]?.inputPrice ?? ''}
+                            onChange={event => setEdit({
+                              ...edit,
+                              reasoningPrices: {
+                                ...edit.reasoningPrices,
+                                [effort]: { ...(edit.reasoningPrices?.[effort] || {}), inputPrice: event.target.value },
+                              },
+                            })}
+                            className="w-full h-9 rounded-lg border pl-10 pr-2.5 text-xs tabular-nums focus:outline-none"
+                            placeholder="沿用基础输入价"
+                          />
+                        </div>
+                        <div className="relative">
+                          <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[11px] text-zinc-500">出 ¥</span>
+                          <input
+                            aria-label={`推理 ${effort} 输出单价`}
+                            type="number"
+                            min="0"
+                            step="0.001"
+                            value={edit.reasoningPrices?.[effort]?.outputPrice ?? ''}
+                            onChange={event => setEdit({
+                              ...edit,
+                              reasoningPrices: {
+                                ...edit.reasoningPrices,
+                                [effort]: { ...(edit.reasoningPrices?.[effort] || {}), outputPrice: event.target.value },
+                              },
+                            })}
+                            className="w-full h-9 rounded-lg border pl-10 pr-2.5 text-xs tabular-nums focus:outline-none"
+                            placeholder="沿用基础输出价"
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <p className="text-[10px] text-zinc-500 mt-2.5">留空表示该推理等级沿用上方基础输入/输出价；用户选择对应 reasoning_effort 或 reasoning.effort 时自动按档计费。</p>
+                </fieldset>
+              )}
 
               {(edit.resolutionKeys || []).length > 0 && (
                 <fieldset className="rounded-xl border border-white/10 bg-white/[0.02] p-4">

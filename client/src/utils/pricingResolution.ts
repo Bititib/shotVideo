@@ -47,7 +47,7 @@ export function pricingResolutionFields(
     return [key, typeof value === 'number' || typeof value === 'string' ? value : ''];
   }));
   const otherText = Object.entries(extraParams)
-    .filter(([key]) => key !== 'category' && !isResolutionPriceKey(key) && !keys.includes(key))
+    .filter(([key]) => key !== 'category' && key !== 'reasoningPrices' && !isResolutionPriceKey(key) && !keys.includes(key))
     .map(([key, value]) => `${key}: ${value}`)
     .join('\n');
   return { keys, values, otherText };

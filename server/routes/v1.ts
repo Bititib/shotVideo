@@ -988,8 +988,12 @@ export async function handleChatCompletion(req: Request, res: Response, website?
     ? JSON.stringify({ messages, ...otherParams }, (key, value) => key === 'url' ? undefined : value)
     : JSON.stringify({ messages, ...otherParams });
   const mediaCount = website?.imageCount ?? (serialized.match(/"(?:image_url|input_audio|video_url)"/g) || []).length;
+  const reasoningEffort = typeof otherParams.reasoning_effort === 'string' && otherParams.reasoning_effort.trim()
+    ? otherParams.reasoning_effort.trim().toLowerCase()
+    : undefined;
   const quote = PricingService.createQuoteResolver(true, userId);
-  const calculateCost = (promptTokens: number, completionTokens: number) => quote(model, {promptTokens, completionTokens}).cost;
+  const calculateCost = (promptTokens: number, completionTokens: number) =>
+    quote(model, { promptTokens, completionTokens, ...(reasoningEffort ? { reasoningEffort } : {}) }).cost;
   const reservedCost = calculateCost(Buffer.byteLength(serialized, 'utf8') + 1024 + mediaCount * 65536, outputLimit * choices);
   // Check for a useful error first; the reservation below performs the atomic deduction.
   const { sufficient, balance: currentBalance } = website ? BalanceService.checkBalance(website.userId, reservedCost) : checkTokenOrUserBalance(token, reservedCost);
@@ -1022,7 +1026,7 @@ export async function handleChatCompletion(req: Request, res: Response, website?
 
   let reservation: ReturnType<WebsiteChatReply['reserve']> | undefined;
   try {
-    const pricingSnapshot = quote(model, {}).pricingSnapshot;
+    const pricingSnapshot = quote(model, { ...(reasoningEffort ? { reasoningEffort } : {}) }).pricingSnapshot;
     reservation = website
       ? website.reserve(reservedCost, model, pricingSnapshot)
       : reserveApiCharge(token, reservedCost, model, pricingSnapshot);
@@ -1331,8 +1335,12 @@ export async function handleResponses(req: Request, res: Response) {
   otherParams.max_output_tokens = outputLimit;
   const serialized = JSON.stringify({ input, ...otherParams });
   const mediaCount = (serialized.match(/"(?:input_image|image_url|input_audio|input_file)"/g) || []).length;
+  const reasoningEffort = typeof otherParams.reasoning?.effort === 'string' && otherParams.reasoning.effort.trim()
+    ? otherParams.reasoning.effort.trim().toLowerCase()
+    : undefined;
   const quote = PricingService.createQuoteResolver(true, userId);
-  const calculateCost = (promptTokens: number, completionTokens: number) => quote(model, { promptTokens, completionTokens }).cost;
+  const calculateCost = (promptTokens: number, completionTokens: number) =>
+    quote(model, { promptTokens, completionTokens, ...(reasoningEffort ? { reasoningEffort } : {}) }).cost;
   const reservedCost = calculateCost(Buffer.byteLength(serialized, 'utf8') + 1024 + mediaCount * 65536, outputLimit);
 
   const { sufficient, balance: currentBalance } = checkTokenOrUserBalance(token, reservedCost);
@@ -1356,7 +1364,7 @@ export async function handleResponses(req: Request, res: Response) {
 
   let reservation: ReturnType<typeof reserveApiCharge> | undefined;
   try {
-    const pricingSnapshot = quote(model, {}).pricingSnapshot;
+    const pricingSnapshot = quote(model, { ...(reasoningEffort ? { reasoningEffort } : {}) }).pricingSnapshot;
     reservation = reserveApiCharge(token, reservedCost, model, pricingSnapshot, 'responses');
     res.setHeader('X-Billing-Reservation', reservation.id);
     const controller = new AbortController();
