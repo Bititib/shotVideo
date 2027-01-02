@@ -7,6 +7,8 @@ import { handleChatCompletion, type WebsiteChatReply } from './v1.js';
 import { chatAttachmentLimit, chatVideoMaxBytes, type ChatEvent } from '../../shared/websiteChat.js';
 import { ChannelService } from '../services/channelService.js';
 import { channelSupportsChatImages, prepareChatAttachment } from '../services/websiteChatAttachments.js';
+import { isArunosChannel } from '../services/arunosAdapter.js';
+import { arunosSupportsImageInput } from '../../shared/arunos.js';
 import { getExpertChatSkill } from '../../shared/studioSkills.js';
 
 const router = Router();
@@ -26,7 +28,11 @@ function chatModels(userId: number) {
     let capabilities: string[];
     try { capabilities = JSON.parse(model.capabilities); } catch { return []; }
     if (!Array.isArray(capabilities) || !capabilities.includes('text')) return [];
-    const imageInput = capabilities.includes('image') && ChannelService.findChannelsForModel(model.modelId, channels).length > 0;
+    const matchingImageChannels = ChannelService.findChannelsForModel(model.modelId, channels);
+    const imageInput = matchingImageChannels.length > 0 && (
+      capabilities.includes('image')
+      || matchingImageChannels.some(channel => isArunosChannel(channel) && arunosSupportsImageInput(channel.modelMapping?.[model.modelId] || model.modelId))
+    );
     return [{ id: callableModelId(model), internalId: model.modelId, ...(imageInput && { imageInput }) }];
   });
 }

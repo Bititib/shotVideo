@@ -22,8 +22,9 @@ export async function requestPrecisionAnalysis(
     if (channel.type !== 'gemini') {
       const response = await callOpenAiCompatibleAnalysis({
         url: buildOpenAiChatUrl(channel.baseUrl, channel.type), apiKey: channel.apiKey, upstreamModel,
+        protocol: channel.type === 'arunos' ? 'Arunos' : 'OpenAI-compatible',
         contentParts: [{type:'text',text:request.prompt}, ...images.map(url=>({type:'image_url',image_url:{url}}))],
-        videoPath: request.video, markSending, timeoutMs: BATCH_TIMEOUT_MS,
+        videoPath: channel.type === 'arunos' ? undefined : request.video, markSending, timeoutMs: BATCH_TIMEOUT_MS,
       });
       return {result:response.text,usage:response.usage};
     }

@@ -86,6 +86,7 @@ export const UNMONITORABLE_CHANNEL_REASONS: Record<string, string> = {
   pokoo: 'Pokoo 官方 API 文档暂未提供公开实时价格查询接口，仅提供 /v1/models 模型目录，需人工核对报价',
   maxforai: 'MaxForAI 公开 API 未提供统一报价接口（仅开发者中心模型广场展示价格），需人工核对报价',
   xdeal: 'Xdeal 官方 API 未提供公开实时价格查询接口（仅控制台模型页展示价格），需人工核对报价',
+  arunos: 'Arunos 公开 API 仅提供 /v1/models 与 /v1/balance 余额查询，未开放实时单价接口（文档参考价：gpt-6.3-astra 输入 ¥1.20 / 输出 ¥6.00 每百万 tokens），需人工核对报价',
 };
 
 const NEWAPI_COMPATIBLE_TYPES = new Set([

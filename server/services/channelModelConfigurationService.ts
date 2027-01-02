@@ -28,6 +28,8 @@ import { MAXFORAI_MODEL_ROUTE_PREFIX, maxforaiDefaultLimits } from '../../shared
 import { buildMaxforaiImagePayload, buildMaxforaiVideoPayload, maxforaiCatalog } from './maxforaiAdapter.js';
 import { XDEAL_MODEL_ROUTE_PREFIX, xdealKnownModelLimits } from '../../shared/xdeal.js';
 import { buildXdealImagePayload, buildXdealVideoPayload, xdealCatalog } from './xdealAdapter.js';
+import { ARUNOS_GPT63_ASTRA_REFERENCE_PRICING, isArunosGpt63AstraModel } from '../../shared/arunos.js';
+import { arunosCatalog } from './arunosAdapter.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { APIPATH_MANUAL_ROUTE_PREFIX, channelVideoProtocols, CHANNEL_MODEL_ROUTE_PREFIX, HM_STUDIO_MODEL_ROUTE_PREFIX, STANDARD_CHANNEL_IMAGE_RATIOS, STANDARD_CHANNEL_VIDEO_RATIOS,
@@ -80,7 +82,7 @@ function readConfiguration(channel: Channel) {
   const linkedSpecs = specs.filter(spec => spec.routes.some(route => route.channelId === channel.id));
   const ids = new Set([...supported, ...Object.keys(mapping), ...linkedSpecs.map(spec => spec.modelId)]);
   const protocol = getChannelVideoProtocol(channel);
-  const canAdd = Boolean(channel.type === 'funai' || channel.type === 'huss' || channel.type === 'apipath' || channel.type === 'image2pro' || channel.type === 'muye' || channel.type === 'pokoo' || channel.type === 'maxforai' || channel.type === 'xdeal' || channel.type === 'hmstudio' || protocol || allowsStandardChannelModelConfiguration(sqlite, channel));
+  const canAdd = Boolean(channel.type === 'funai' || channel.type === 'huss' || channel.type === 'apipath' || channel.type === 'image2pro' || channel.type === 'muye' || channel.type === 'pokoo' || channel.type === 'maxforai' || channel.type === 'xdeal' || channel.type === 'arunos' || channel.type === 'hmstudio' || protocol || allowsStandardChannelModelConfiguration(sqlite, channel));
   const restored = isSnumomReconnectChannel(channel) ? reconnectedSnumomModels(sqlite) : new Set<string>();
   const panel = panelOwnership(channel,specs);
   const manual = manualModels();
@@ -101,7 +103,7 @@ function readConfiguration(channel: Channel) {
     const routes = spec?.routes.filter(route => route.channelId === channel.id) ?? [];
     const capabilities: string[] = JSON.parse(model?.capabilities || '[]');
     const kind = capabilities.includes('video') ? 'video' : capabilities.some(capability => ['image', 'image_gen'].includes(capability)) ? 'image' : null;
-    const editable = Boolean((['image2pro', 'maxforai'].includes(channel.type) && model?.provider === channel.type || canAdd && !protocol && !['funai', 'huss', 'apipath', 'image2pro', 'muye', 'pokoo', 'maxforai', 'xdeal', 'hmstudio'].includes(channel.type) && model) && capabilities.includes('text') && !spec && typeof mapping[modelId] === 'string') || Boolean(canAdd && model && spec?.routes.length === 1 && (routes[0]?.id.startsWith(CHANNEL_MODEL_ROUTE_PREFIX) || channel.type === 'huss' && routes[0]?.id.startsWith('huss-' + channel.id + '-') || channel.type === 'apipath' && routes[0]?.id.startsWith('apipath-' + channel.id + '-') || channel.type === 'image2pro' && routes[0]?.id.startsWith('image2pro-' + channel.id + '-') || channel.type === 'muye' && routes[0]?.id.startsWith('muye-' + channel.id + '-') || channel.type === 'pokoo' && routes[0]?.id.startsWith('pokoo-' + channel.id + '-') || channel.type === 'maxforai' && routes[0]?.id.startsWith('maxforai-' + channel.id + '-') || channel.type === 'xdeal' && routes[0]?.id.startsWith('xdeal-' + channel.id + '-') || channel.type === 'yinhe' && routes[0]?.id.startsWith('yinhe-' + channel.id + '-'))
+    const editable = Boolean((['image2pro', 'maxforai', 'arunos'].includes(channel.type) && model?.provider === channel.type || canAdd && !protocol && !['funai', 'huss', 'apipath', 'image2pro', 'muye', 'pokoo', 'maxforai', 'xdeal', 'arunos', 'hmstudio'].includes(channel.type) && model) && capabilities.includes('text') && !spec && typeof mapping[modelId] === 'string') || Boolean(canAdd && model && spec?.routes.length === 1 && (routes[0]?.id.startsWith(CHANNEL_MODEL_ROUTE_PREFIX) || channel.type === 'huss' && routes[0]?.id.startsWith('huss-' + channel.id + '-') || channel.type === 'apipath' && routes[0]?.id.startsWith('apipath-' + channel.id + '-') || channel.type === 'image2pro' && routes[0]?.id.startsWith('image2pro-' + channel.id + '-') || channel.type === 'muye' && routes[0]?.id.startsWith('muye-' + channel.id + '-') || channel.type === 'pokoo' && routes[0]?.id.startsWith('pokoo-' + channel.id + '-') || channel.type === 'maxforai' && routes[0]?.id.startsWith('maxforai-' + channel.id + '-') || channel.type === 'xdeal' && routes[0]?.id.startsWith('xdeal-' + channel.id + '-') || channel.type === 'yinhe' && routes[0]?.id.startsWith('yinhe-' + channel.id + '-'))
       && routes[0].executionModel === modelId && allowsChannelModelConfigurationRoute(sqlite, channel, routes[0].id));
     // Before the ownership registry, text drafts had a mapping but no route.
     // Exclude catalog-generated descriptions and MaxForAI's dual-capability imports.
@@ -140,6 +142,7 @@ function readConfiguration(channel: Channel) {
   if (channel.type === 'pokoo') result.pokoo = true;
   if (channel.type === 'maxforai') result.maxforai = true;
   if (channel.type === 'xdeal') result.xdeal = true;
+  if (channel.type === 'arunos') result.arunos = true;
   if (channel.type === 'hmstudio') result.hmstudio = true;
   if (channel.type === 'funai') result.funai = true;
   if (!canAdd) result.addUnavailableReason = canSync
@@ -234,6 +237,28 @@ async function fetchCatalog(channel: Channel): Promise<ChannelModelCatalogEntry[
       throw fail((error as Error).message, 502);
     }
   }
+  if (channel.type === 'arunos') {
+    try {
+      const rows = await arunosCatalog(channel);
+      return rows.map(row => ({
+        id: row.id,
+        kind: 'text' as const,
+        ...(isArunosGpt63AstraModel(row.id) ? {
+          upstreamPricing: {
+            textToImage: null,
+            imageToImage: null,
+            textPerRequest: null,
+            note: `官方参考价（每百万 tokens）：输入 ¥${ARUNOS_GPT63_ASTRA_REFERENCE_PRICING.inputCnyPerMillion.toFixed(2)} / 缓存命中 ¥${ARUNOS_GPT63_ASTRA_REFERENCE_PRICING.cachedInputCnyPerMillion.toFixed(2)} / 输出 ¥${ARUNOS_GPT63_ASTRA_REFERENCE_PRICING.outputCnyPerMillion.toFixed(2)}（输入+输出+缓存 > 272,000 同价）；上下文 1,050,000 / 最大输出 128,000`,
+            unit: 'CNY / 百万 tokens',
+            checkedAt: ARUNOS_GPT63_ASTRA_REFERENCE_PRICING.checkedAt,
+            source: ARUNOS_GPT63_ASTRA_REFERENCE_PRICING.source,
+          },
+        } : {}),
+      }));
+    } catch (error) {
+      throw fail((error as Error).message, 502);
+    }
+  }
   const protocol = getChannelVideoProtocol(channel);
   if (channel.type === 'image2pro') return (await image2proModels(channel))
     .filter(m => m.metadata.type === 'text' || image2proMediaSupported(m))
@@ -300,22 +325,28 @@ async function fetchCatalog(channel: Channel): Promise<ChannelModelCatalogEntry[
 
 export async function listAuthorizedChannelModels(channelId: number) {
   const channel = getChannel(channelId);
-  if (!['huss','image2pro','apipath','muye','pokoo','maxforai','xdeal'].includes(channel.type) && !getChannelVideoProtocol(channel) && !allowsStandardChannelModelConfiguration(sqlite, channel)) throw fail('请使用该渠道的专用同步或配置入口', 409);
+  if (!['huss','image2pro','apipath','muye','pokoo','maxforai','xdeal','arunos'].includes(channel.type) && !getChannelVideoProtocol(channel) && !allowsStandardChannelModelConfiguration(sqlite, channel)) throw fail('请使用该渠道的专用同步或配置入口', 409);
   if (channel.type === 'apipath') return listApipathCatalog(channel);
   const catalog = await fetchCatalog(channel);
   return channel.type === 'image2pro' ? enrichImage2proCatalog(catalog) : catalog;
 }
 
-function validateDraft(draft: ChannelModelDraft, protocol?: ChannelVideoProtocol | 'funai', image2pro = false, reconnect = false, apipath = false, huss = false, pokoo = false, maxforai = false, xdeal = false, hmstudio = false, muye = false) {
-  const allowText = image2pro || maxforai || (!protocol && !apipath && !huss && !muye && !pokoo && !xdeal && !hmstudio);
-  if (!draft || typeof draft.modelId !== 'string' || (!image2pro && !apipath && !huss && !muye && !pokoo && !maxforai && !xdeal && !hmstudio && !(protocol==='snumom' && snumomImageLimits(draft.modelId)) && !modelIdPattern.test(draft.modelId))
+function validateDraft(draft: ChannelModelDraft, protocol?: ChannelVideoProtocol | 'funai', image2pro = false, reconnect = false, apipath = false, huss = false, pokoo = false, maxforai = false, xdeal = false, hmstudio = false, muye = false, arunos = false) {
+  const allowText = image2pro || maxforai || arunos || (!protocol && !apipath && !huss && !muye && !pokoo && !xdeal && !hmstudio);
+  if (arunos && draft?.kind !== 'text') {
+    throw fail('Arunos 渠道当前仅接入文本/视觉对话模型（POST /v1/chat/completions）');
+  }
+  if (!draft || typeof draft.modelId !== 'string' || (!image2pro && !apipath && !huss && !muye && !pokoo && !maxforai && !xdeal && !arunos && !hmstudio && !(protocol==='snumom' && snumomImageLimits(draft.modelId)) && !modelIdPattern.test(draft.modelId))
     || typeof draft.displayName !== 'string' || !draft.displayName.trim() || draft.displayName.length > 120
     || typeof draft.upstreamModel !== 'string' || !draft.upstreamModel.trim()
     || draft.upstreamModel !== draft.upstreamModel.trim() || draft.upstreamModel.length > 160 || draft.upstreamModel === '*'
     || /[\x00-\x1f\x7f]/.test(draft.upstreamModel)
-    || !(allowText ? ['image', 'video', 'text'] : ['image', 'video']).includes(draft.kind)
+    || !(arunos ? ['text'] : allowText ? ['image', 'video', 'text'] : ['image', 'video']).includes(draft.kind)
     || [draft.specificationEnabled, draft.routeEnabled].some(value => value !== undefined && typeof value !== 'boolean')) {
     throw fail('请填写有效的本站模型 ID、名称和上游型号');
+  }
+  if (arunos && (!draft.modelId.trim() || draft.modelId !== draft.modelId.trim() || draft.modelId.length > 160 || /[\x00-\x1f\x7f*]/.test(draft.modelId) || Object.hasOwn(Object.prototype, draft.modelId))) {
+    throw fail('请填写有效的本站模型 ID');
   }
   if (isRetiredVideoModel(draft.modelId) || isRetiredVideoModel(draft.upstreamModel)) {
     if (!reconnect || protocol !== 'snumom' || draft.modelId !== draft.upstreamModel) throw fail(RETIRED_VIDEO_MODEL_MESSAGE, 409);
@@ -515,7 +546,7 @@ export async function saveChannelModelConfiguration(channelId: number, draft: Ch
   const channel = getChannel(channelId);
   const protocol = getChannelVideoProtocol(channel);
   const reconnect = isSnumomReconnectChannel(channel) && isRetiredVideoModel(draft?.modelId);
-  validateDraft(draft, channel.type === 'funai' ? 'funai' : protocol, channel.type === 'image2pro', reconnect, channel.type === 'apipath', channel.type === 'huss', channel.type === 'pokoo', channel.type === 'maxforai', channel.type === 'xdeal', channel.type === 'hmstudio', channel.type === 'muye');
+  validateDraft(draft, channel.type === 'funai' ? 'funai' : protocol, channel.type === 'image2pro', reconnect, channel.type === 'apipath', channel.type === 'huss', channel.type === 'pokoo', channel.type === 'maxforai', channel.type === 'xdeal', channel.type === 'hmstudio', channel.type === 'muye', channel.type === 'arunos');
   const original = readConfiguration(channel);
   const originalId = channel.type === 'image2pro' ? draft.originalModelId ?? draft.modelId : draft.modelId;
   const editingFunAi = channel.type === 'funai' && draft.originalModelId === draft.modelId;
@@ -748,6 +779,18 @@ export async function previewAuthorizedChannelModelRequest(channelId: number, dr
             videos: videos ? urls(videos, 'mp4') : undefined,
             audios: audios ? urls(audios, 'mp3') : undefined,
           }),
+    };
+  }
+  if (channel.type === 'arunos') {
+    validateDraft(draft, undefined, false, false, false, false, false, false, false, false, false, true);
+    return {
+      method: 'POST',
+      path: '/v1/chat/completions',
+      body: {
+        model: draft.upstreamModel,
+        messages: [{ role: 'user', content: '请求体预览示例' }],
+        ...(isArunosGpt63AstraModel(draft.upstreamModel) ? { reasoning_effort: 'low', max_completion_tokens: 128 } : {}),
+      },
     };
   }
   if (channel.type === 'maxforai') {

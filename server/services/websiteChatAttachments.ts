@@ -5,6 +5,7 @@ import sharp from 'sharp';
 import type { ZipFile } from 'yauzl';
 import { chatAttachmentMaxBytes, chatImageExtension, chatVideoExtension, chatVideoMaxBytes, type ChatAttachment } from '../../shared/websiteChat.js';
 import { isImage2proChannel } from './image2proAdapter.js';
+import { isArunosChannel } from './arunosAdapter.js';
 
 export interface PreparedChatAttachment extends ChatAttachment {
   digest: string;
@@ -17,7 +18,7 @@ export function chatAttachmentError(message: string, status = 400) {
 
 export function channelSupportsChatImages(channel: { type?: string; baseUrl: string; apiKey?: string }) {
   if (!channel.apiKey?.trim()) return false;
-  if (isImage2proChannel(channel)) return true;
+  if (isImage2proChannel(channel) || isArunosChannel(channel)) return true;
   if (channel.type === 'openai') {
     try {
       const protocol = new URL(channel.baseUrl).protocol;

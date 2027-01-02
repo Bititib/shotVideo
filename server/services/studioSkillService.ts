@@ -1,4 +1,5 @@
 import { textSubmissionError } from './reconstructionTextResponse.js';
+import { arunosApiKey, arunosChatUrl } from './arunosAdapter.js';
 import {
   sanitizeVideoPromptWords,
   type VideoPromptOptimizeMode,
@@ -15,6 +16,7 @@ const OPTIMIZE_TIMEOUT_MS = 120_000;
 function buildOpenAiChatUrl(baseUrl: string, channelType?: string): string {
   const clean = baseUrl.replace(/\/+$/, '');
   if (/\/chat\/completions$/i.test(clean)) return clean;
+  if (channelType === 'arunos') return arunosChatUrl(baseUrl);
   if (/\/v1$/i.test(clean) || channelType === 'maxforai') return `${clean}/chat/completions`;
   return `${clean}/v1/chat/completions`;
 }
@@ -76,11 +78,14 @@ export async function runTextCompletion(options: {
   }
 
   const chatUrl = buildOpenAiChatUrl(channel.baseUrl, channel.type);
+  const isArunos = channel.type === 'arunos';
+  const effectiveApiKey = isArunos ? arunosApiKey(channel.apiKey) : channel.apiKey;
   options.markSending?.();
   const resp = await fetchFn(chatUrl, {
     method: 'POST',
+    ...(isArunos ? { redirect: 'error' as const } : {}),
     headers: {
-      Authorization: `Bearer ${channel.apiKey}`,
+      Authorization: `Bearer ${effectiveApiKey}`,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
@@ -95,7 +100,7 @@ export async function runTextCompletion(options: {
     }),
     signal: AbortSignal.timeout(OPTIMIZE_TIMEOUT_MS),
   });
-  if (!resp.ok) throw await textSubmissionError(resp, 'OpenAI-compatible', channel.apiKey);
+  if (!resp.ok) throw await textSubmissionError(resp, isArunos ? 'Arunos' : 'OpenAI-compatible', effectiveApiKey);
   const data: any = await resp.json();
   const content = data?.choices?.[0]?.message?.content;
   const text = (typeof content === 'string'

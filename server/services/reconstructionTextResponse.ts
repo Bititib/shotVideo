@@ -1,9 +1,18 @@
 import { upstreamDiagnostic } from './upstreamDiagnostic.js';
+import { classifyArunosChatError } from './arunosAdapter.js';
 
 // Only for synchronous chat/completions and Gemini generateContent. A missing
 // result or a gateway error alone says nothing about upstream acceptance.
-export async function textSubmissionError(response: Response, protocol: 'Gemini' | 'OpenAI-compatible', key: string) {
+export async function textSubmissionError(response: Response, protocol: 'Gemini' | 'OpenAI-compatible' | 'Arunos', key: string) {
   const body = await response.text().catch(() => '');
+  if (protocol === 'Arunos') {
+    const classified = classifyArunosChatError(response.status, body, response.headers, key);
+    return Object.assign(new Error(classified.diagnostic), {
+      httpStatus: response.status,
+      confirmedRejection: classified.rejected,
+      taskStatus: classified.rejected ? 'failed' : 'needs_review',
+    });
+  }
   let data: any;
   try { data = JSON.parse(body); } catch {}
   const noReceipt = !data?.id && !data?.task_id && !data?.taskId && !data?.data?.id && !data?.data?.task_id

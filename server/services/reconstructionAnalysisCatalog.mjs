@@ -27,7 +27,7 @@ export function reconstructionAnalysisCatalog(db) {
     const protocol = channel.type === 'gemini' && validUrl ? 'gemini-native' : 'unverified';
     routes.push({ channelId: channel.id, channelName: channel.name, channelType: channel.type, modelId: model.model_id,
       displayName: model.display_name, upstreamModel, protocol, selectable: protocol === 'gemini-native',
-      reason: protocol === 'gemini-native' ? 'Gemini 原生视频输入候选，尚需短视频实测' : channel.type==='image2pro'
+      reason: protocol === 'gemini-native' ? 'Gemini 原生视频输入候选，尚需短视频实测' : channel.type==='image2pro' || channel.type === 'arunos'
         ? '已接入对话/看图；上游文档尚未提供整段视频输入格式' : '已接入对话；此渠道的视频输入协议尚未核实',
       revision: digest(channel), baseUrl: channel.base_url.replace(/\/+$/, '').replace(/\/v1beta$/, ''), apiKey: channel.api_key });
   }

@@ -5,6 +5,7 @@ import { MUYE_BASE_URL } from '../../../../shared/muye';
 import { POKOO_BASE_URL } from '../../../../shared/pokoo';
 import { MAXFORAI_BASE_URL } from '../../../../shared/maxforai';
 import { XDEAL_BASE_URL } from '../../../../shared/xdeal';
+import { ARUNOS_BASE_URL, ARUNOS_GPT63_ASTRA_DISPLAY_NAME, ARUNOS_GPT63_ASTRA_MODEL_ID } from '../../../../shared/arunos';
 import { WANFENG_BASE_URL } from '../../../../shared/wanfengVideo';
 import { ZHIYING_BASE_URL, ZHIYING_CHANNEL_TYPE, ZHIYING_VIDEO_MODELS, zhiyingVideoDisplayName } from '../../../../shared/zhiyingVideo';
 import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
@@ -293,7 +294,7 @@ export default function ChannelsPage() {
     setChannelFeedback(null);
     try {
       const result = await adminApi.testChannel(id);
-      const message = result.success ? (channels.some(ch => ch.id === id && ch.type === SUNO_CHANNEL_TYPE) ? result.message : `测试成功，耗时 ${result.durationMs}ms`) : `测试失败：${result.message}`;
+      const message = result.success ? (channels.some(ch => ch.id === id && (ch.type === SUNO_CHANNEL_TYPE || ch.type === 'arunos')) ? result.message : `测试成功，耗时 ${result.durationMs}ms`) : `测试失败：${result.message}`;
       setNotice(message);
       setChannelFeedback({ channelId: id, kind: result.success ? 'success' : 'error', message });
       loadChannels();
@@ -318,7 +319,7 @@ export default function ChannelsPage() {
     try {
       const result = await adminApi.syncChannelModels(ch.id);
       const message = `同步完成：上游 ${result.count} 个模型，新增 ${result.added} 个模型配置`
-        + (result.count === 0 ? '。请检查渠道 Key 的模型授权。' : ['apipath', 'zongheng', 'zongheng-v6k', 'funai', 'mj', 'megaby', 'hmstudio', ZHIYING_CHANNEL_TYPE, SUNO_CHANNEL_TYPE].includes(ch.type) ? '。新模型默认停用，请配置价格后启用。' : '。')
+        + (result.count === 0 ? '。请检查渠道 Key 的模型授权。' : ['apipath', 'zongheng', 'zongheng-v6k', 'funai', 'mj', 'megaby', 'hmstudio', 'arunos', ZHIYING_CHANNEL_TYPE, SUNO_CHANNEL_TYPE].includes(ch.type) ? '。新模型默认停用，请配置价格后启用。' : '。')
         + (Array.isArray(result.warnings) ? result.warnings.map((warning: string) => ` ${warning}`).join('') : '');
       setNotice(message);
       setChannelFeedback({ channelId: ch.id, kind: 'success', message });
@@ -586,8 +587,8 @@ export default function ChannelsPage() {
                       apiKeys: e.target.value === 'hmstudio' && (!edit.apiKeys || edit.apiKeys.length === 0)
                         ? [newHmKey()]
                         : edit.apiKeys,
-                      maxRetries: ['muye', 'xdeal', 'maxforai', 'pokoo', 'yinhe', 'apipath', 'wanfeng', 'image2pro', 'minikey', 'suno-api', 'zongheng-v6k', 'funai', 'megaby', 'async-video', 'mj', 'huss', ZHIYING_CHANNEL_TYPE].includes(e.target.value) ? 0 : edit.maxRetries,
-                      baseUrl: e.target.value === 'muye' ? MUYE_BASE_URL : e.target.value === 'xdeal' ? XDEAL_BASE_URL : e.target.value === 'maxforai' ? MAXFORAI_BASE_URL : e.target.value === 'pokoo' ? POKOO_BASE_URL : e.target.value === 'yinhe' ? YINHE_BASE_URL : e.target.value === 'apipath' ? 'https://online.apipath.top' : e.target.value === 'wanfeng' ? WANFENG_BASE_URL : e.target.value === 'image2pro' ? 'https://api.image2pro.top/v1' : e.target.value === SUNO_CHANNEL_TYPE ? SUNO_BASE_URL : e.target.value === 'minikey' ? 'https://minikey.work' : e.target.value === ZHIYING_CHANNEL_TYPE ? ZHIYING_BASE_URL : e.target.value === 'megaby' && !edit.baseUrl ? MEGABY_BASE_URL : e.target.value === 'async-video' && !edit.baseUrl
+                      maxRetries: ['arunos', 'muye', 'xdeal', 'maxforai', 'pokoo', 'yinhe', 'apipath', 'wanfeng', 'image2pro', 'minikey', 'suno-api', 'zongheng-v6k', 'funai', 'megaby', 'async-video', 'mj', 'huss', ZHIYING_CHANNEL_TYPE].includes(e.target.value) ? 0 : edit.maxRetries,
+                      baseUrl: e.target.value === 'arunos' ? ARUNOS_BASE_URL : e.target.value === 'muye' ? MUYE_BASE_URL : e.target.value === 'xdeal' ? XDEAL_BASE_URL : e.target.value === 'maxforai' ? MAXFORAI_BASE_URL : e.target.value === 'pokoo' ? POKOO_BASE_URL : e.target.value === 'yinhe' ? YINHE_BASE_URL : e.target.value === 'apipath' ? 'https://online.apipath.top' : e.target.value === 'wanfeng' ? WANFENG_BASE_URL : e.target.value === 'image2pro' ? 'https://api.image2pro.top/v1' : e.target.value === SUNO_CHANNEL_TYPE ? SUNO_BASE_URL : e.target.value === 'minikey' ? 'https://minikey.work' : e.target.value === ZHIYING_CHANNEL_TYPE ? ZHIYING_BASE_URL : e.target.value === 'megaby' && !edit.baseUrl ? MEGABY_BASE_URL : e.target.value === 'async-video' && !edit.baseUrl
                         ? ASYNC_VIDEO_BASE_URL
                         : e.target.value === 'funai' && !edit.baseUrl
                         ? FUNAI_BASE_URL
@@ -630,6 +631,7 @@ export default function ChannelsPage() {
                       <option value="pokoo">Pokoo（视频 / 图片）</option>
                       <option value="maxforai">MaxForAI / 迈柯斯（文本 / 图片 / 视频）</option>
                       <option value="xdeal">Xdeal（视频 / 图片）</option>
+                      <option value="arunos">Arunos（GPT-6.3 Astra / 文本对话）</option>
                       <option value="wanfeng">晚风 API（视频）</option>
                       <option value="minikey">miniKey（图片和视频）</option>
                       <option value="suno-api">Suno（音乐）</option>
@@ -672,6 +674,7 @@ export default function ChannelsPage() {
                 填入 Suno API Key 后保存，会查询余额并同步该账号的 V6 系列模型。首次配置时，已有本站按次售价的模型会启用，其余模型可在关联模型与价格中设置。此操作只读取上游数据。
               </p>}
               {edit.type === 'huss' && <p className="text-xs leading-5 text-zinc-400">使用 HUSS API Key，同步该 Key 可用的已接入视频型号与 Midjourney V8.2。Midjourney 支持 1K/2K、一张普通参考图及风格参数；新模型需配置售价后启用。</p>}
+              {edit.type === 'arunos' && <p className="text-xs leading-5 text-zinc-400">填写 Arunos API Key（自动忽略误粘贴的 Bearer 前缀）。点击“测试连接”可验证 {ARUNOS_GPT63_ASTRA_MODEL_ID} 授权并查询人民币余额；点击“同步模型”将导入 {ARUNOS_GPT63_ASTRA_DISPLAY_NAME}（{ARUNOS_GPT63_ASTRA_MODEL_ID}，默认停用），请在定价管理中设置百万 Token 售价后启用。</p>}
               {edit.type === ZHIYING_CHANNEL_TYPE && <p className="text-xs leading-5 text-zinc-400">保存智赢 API Key 后可同步 {ZHIYING_VIDEO_MODELS.map(zhiyingName).join(' 和 ')}。新模型配置本站售价后可启用。</p>}
               {edit.type === 'mj' && <p className="text-xs leading-5 text-zinc-400">保存密钥后同步 MJ 图片模型，配置按次售价后启用。支持 1K、最多 6 张参考图；一次任务返回 4 张图片，仅收一次费用，结果自动保存到素材库。</p>}
               {edit.type === 'funai' && <p className="text-xs leading-5 text-zinc-400">保存渠道后，在“模型与参数”中手动添加图片或视频模型，也可以同步已接入的型号。手动添加的图片模型可设多个分辨率。新模型默认停用，请配置售价后启用。</p>}

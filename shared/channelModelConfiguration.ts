@@ -78,6 +78,7 @@ export type ChannelModelConfigurations = {
   pokoo?: boolean;
   maxforai?: boolean;
   xdeal?: boolean;
+  arunos?: boolean;
   hmstudio?: boolean;
   canSync: boolean;
   protocol?: ChannelVideoProtocol;

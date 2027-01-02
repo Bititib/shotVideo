@@ -9,6 +9,7 @@ import { env } from '../config/env.js';
 import { loadTtsVoiceCatalog } from './ttsCatalogService.js';
 import { ClonedVoiceService } from './clonedVoiceService.js';
 import { ChannelService } from './channelService.js';
+import { arunosApiKey, arunosBase, classifyArunosChatError, isArunosChannel } from './arunosAdapter.js';
 import { resolveGeminiEndpoints, type GeminiChannelLike, type GeminiEndpoint } from './geminiEndpoint.js';
 import { getRotatableGeminiKeysForChannel, markGeminiKeyRateLimited } from './geminiKeyPool.js';
 import { generalPrompt, generalSchema } from '../prompts/general.js';
@@ -285,26 +286,40 @@ export class AIService {
     });
   }
 
-  /** 当选中的模型绑定在 OpenAI 兼容渠道（如 gemini2api）且未命中原生 Gemini 渠道时，通过 /v1/chat/completions 多模态分析 */
-  private static resolveOpenAiMultimodalChannel(modelId: string): { baseUrl: string; apiKey: string; upstreamModel: string } | null {
+  /** 当选中的模型绑定在 OpenAI 兼容渠道（如 gemini2api / arunos）且未命中原生 Gemini 渠道时，通过 /v1/chat/completions 多模态分析 */
+  private static resolveOpenAiMultimodalChannel(
+    modelId: string,
+    kind: 'image' | 'video',
+  ): { baseUrl: string; apiKey: string; upstreamModel: string; channelType: string } | null {
     const matched = ChannelService.findChannelsForModel(modelId)
-      .filter(ch => ch.type === 'openai' && Boolean(ch.apiKey?.trim()) && Boolean(ch.baseUrl?.trim()));
+      .filter(ch => (ch.type === 'openai' || isArunosChannel(ch)) && Boolean(ch.apiKey?.trim()) && Boolean(ch.baseUrl?.trim()));
     if (!matched.length) return null;
-    const ch = matched[0];
+    const ch = matched.find(candidate => candidate.type === 'openai') || matched[0];
+    if (isArunosChannel(ch) && kind === 'video') {
+      throw Object.assign(
+        new Error(`模型「${modelId}」所属渠道暂未提供整段视频直传分析接口，请切换到支持视频分析的模型`),
+        { status: 400 },
+      );
+    }
     const mapping: Record<string, string> = (() => {
+      if (ch.modelMapping && typeof ch.modelMapping === 'object') return ch.modelMapping as Record<string, string>;
       try { return JSON.parse((ch as any).modelMapping || '{}'); } catch { return {}; }
     })();
-    const baseUrl = ch.baseUrl.replace(/\/+$/, '').replace(/\/v1$/i, '');
-    return { baseUrl, apiKey: ch.apiKey, upstreamModel: mapping[modelId] || modelId };
+    const baseUrl = isArunosChannel(ch)
+      ? arunosBase(ch.baseUrl)
+      : ch.baseUrl.replace(/\/+$/, '').replace(/\/v1$/i, '');
+    const apiKey = isArunosChannel(ch) ? arunosApiKey(ch.apiKey) : ch.apiKey;
+    return { baseUrl, apiKey, upstreamModel: mapping[modelId] || modelId, channelType: ch.type };
   }
 
   private static async analyzeViaOpenAiMultimodal(
     file: Express.Multer.File,
     prompt: string,
-    target: { baseUrl: string; apiKey: string; upstreamModel: string },
+    target: { baseUrl: string; apiKey: string; upstreamModel: string; channelType?: string },
     kind: 'image' | 'video',
   ) {
     try {
+      const isArunos = target.channelType === 'arunos';
       const mimeType = file.mimetype || (kind === 'video' ? 'video/mp4' : 'image/jpeg');
       const payload = (base64: string) => {
         const dataUrl = `data:${mimeType};base64,${base64}`;
@@ -326,6 +341,7 @@ export class AIService {
       const request = video?.request ?? { body: JSON.stringify(payload((await fs.promises.readFile(file.path)).toString('base64'))) };
       const res = await fetch(`${target.baseUrl}/v1/chat/completions`, {
         method: 'POST',
+        redirect: isArunos ? 'error' : 'follow',
         headers: {
           Authorization: `Bearer ${target.apiKey}`,
           ...(video ? { 'Content-Length': video.contentLength } : {}),
@@ -335,12 +351,20 @@ export class AIService {
         signal: AbortSignal.timeout(video ? VIDEO_TRANSFER_TIMEOUT_MS : 180_000),
       }).finally(() => video?.stream.destroy());
       if (!res.ok) {
+        if (isArunos) {
+          const errText = await res.text().catch(() => '');
+          const classified = classifyArunosChatError(res.status, errText, res.headers, target.apiKey);
+          throw Object.assign(new Error(classified.diagnostic), {
+            upstreamStatus: res.status,
+            ...(kind === 'image' ? { imageOutcome: classified.rejected ? 'rejected' : 'unknown' } : {}),
+          });
+        }
         throw Object.assign(new Error(await responseDiagnostic('OpenAI-compatible', '多模态分析', res, target.apiKey)), {
           upstreamStatus: res.status,
           ...(kind === 'image' ? { imageOutcome: res.status >= 400 && res.status < 500 ? 'rejected' : 'unknown' } : {}),
         });
       }
-      const data = await diagnosticJson('OpenAI-compatible', '多模态分析响应', res, target.apiKey);
+      const data = await diagnosticJson(isArunos ? 'Arunos' : 'OpenAI-compatible', '多模态分析响应', res, target.apiKey);
       const rawContent = data?.choices?.[0]?.message?.content;
       const text = typeof rawContent === 'string'
         ? rawContent
@@ -358,7 +382,7 @@ export class AIService {
   /** 通用短视频分析 */
   static async analyzeGeneral(file: Express.Multer.File, videoTitle?: string, modelConfig?: ModelConfig) {
     const modelId = modelConfig?.modelId || 'gemini-2.5-flash';
-    const openAiTarget = this.resolveOpenAiMultimodalChannel(modelId);
+    const openAiTarget = this.resolveOpenAiMultimodalChannel(modelId, 'video');
     if (openAiTarget) return this.analyzeViaOpenAiMultimodal(file, generalPrompt(videoTitle), openAiTarget, 'video');
     const uploadedFile = await this.uploadAndWait(file, modelConfig);
     try {
@@ -387,7 +411,7 @@ export class AIService {
   /** 带货视频分析 */
   static async analyzeEcommerce(file: Express.Multer.File, videoTitle?: string, modelConfig?: ModelConfig) {
     const modelId = modelConfig?.modelId || 'gemini-2.5-flash';
-    const openAiTarget = this.resolveOpenAiMultimodalChannel(modelId);
+    const openAiTarget = this.resolveOpenAiMultimodalChannel(modelId, 'video');
     if (openAiTarget) return this.analyzeViaOpenAiMultimodal(file, ecommercePrompt(videoTitle), openAiTarget, 'video');
     const uploadedFile = await this.uploadAndWait(file, modelConfig);
     try {
@@ -416,7 +440,7 @@ export class AIService {
   /** 图片逆向分析 */
   static async analyzeImage(file: Express.Multer.File, requiresText: boolean, modelConfig?: ModelConfig) {
     const modelId = modelConfig?.modelId || 'gemini-2.5-flash';
-    const openAiTarget = this.resolveOpenAiMultimodalChannel(modelId);
+    const openAiTarget = this.resolveOpenAiMultimodalChannel(modelId, 'image');
     if (openAiTarget) return this.analyzeViaOpenAiMultimodal(file, imagePrompt(requiresText), openAiTarget, 'image');
     let uploadedFile;
     try { uploadedFile = await this.uploadAndWait(file, modelConfig, 60_000); }

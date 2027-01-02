@@ -2,6 +2,7 @@ import { videoJsonStream } from './videoJsonStream.js';
 import { VIDEO_TRANSFER_TIMEOUT_MS } from '../../shared/videoUpload.js';
 import { upstreamDiagnostic } from './upstreamDiagnostic.js';
 import { textSubmissionError } from './reconstructionTextResponse.js';
+import { arunosApiKey, arunosChatUrl } from './arunosAdapter.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -365,6 +366,7 @@ async function extractStoryboardContactSheet(sourcePath: string, duration: numbe
 export function buildOpenAiChatUrl(baseUrl: string, channelType: string): string {
   const trimmed = baseUrl.replace(/\/+$/, '');
   if (/\/chat\/completions$/i.test(trimmed)) return trimmed;
+  if (channelType === 'arunos') return arunosChatUrl(baseUrl);
   if (channelType === 'image2pro') {
     const clean = trimmed.replace(/\/v1$/i, '');
     return `${clean}/v1/chat/completions`;
@@ -385,10 +387,13 @@ export async function callOpenAiCompatibleAnalysis(options: {
   contentParts: any[];
   videoPath?: string;
   timeoutMs?: number;
+  protocol?: 'OpenAI-compatible' | 'Arunos';
   markSending?: () => void;
   fetchFn?: typeof fetch;
 }): Promise<{ text: string; usage?: TextUsageMetrics }> {
   const fetchFn = options.fetchFn || fetch;
+  const protocol = options.protocol || 'OpenAI-compatible';
+  const effectiveApiKey = protocol === 'Arunos' ? arunosApiKey(options.apiKey) : options.apiKey;
   const payload = (base64?: string) => ({
     model: options.upstreamModel,
     messages: [{ role: 'user', content: base64 ? [
@@ -403,8 +408,9 @@ export async function callOpenAiCompatibleAnalysis(options: {
   options.markSending?.();
   const res = await fetchFn(options.url, {
     method: 'POST',
+    ...(protocol === 'Arunos' ? { redirect: 'error' as const } : {}),
     headers: {
-      Authorization: 'Bearer ' + options.apiKey,
+      Authorization: 'Bearer ' + effectiveApiKey,
       'Content-Type': 'application/json',
       ...(video ? { 'Content-Length': video.contentLength } : {}),
     },
@@ -412,18 +418,18 @@ export async function callOpenAiCompatibleAnalysis(options: {
     signal: AbortSignal.timeout(options.timeoutMs ?? (video ? VIDEO_TRANSFER_TIMEOUT_MS : ANALYSIS_TIMEOUT_MS)),
   }).finally(() => video?.stream.destroy());
 
-  if (!res.ok) throw await textSubmissionError(res, 'OpenAI-compatible', options.apiKey);
+  if (!res.ok) throw await textSubmissionError(res, protocol, effectiveApiKey);
 
   const rawBody = await res.text();
   let data: any;
   try {
     data = JSON.parse(rawBody);
   } catch {
-    throw new Error(upstreamDiagnostic('OpenAI-compatible', '文本响应非 JSON', rawBody, options.apiKey, res.status));
+    throw new Error(upstreamDiagnostic(protocol, '文本响应非 JSON', rawBody, effectiveApiKey, res.status));
   }
 
   if (data?.error) {
-    throw new Error(upstreamDiagnostic('OpenAI-compatible', '文本响应', data, options.apiKey, res.status));
+    throw new Error(upstreamDiagnostic(protocol, '文本响应', data, effectiveApiKey, res.status));
   }
 
   const choice = data?.choices?.[0];
@@ -542,8 +548,9 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
     };
   }
 
-  // Path B: OpenAI-compatible multimodal channel (tries direct video_url — with automatic lightweight 480p proxy for large videos — falls back to timestamped keyframes only if upstream rejects)
+  // Path B: OpenAI-compatible multimodal channel (tries direct video_url — with automatic lightweight 480p proxy for large videos — falls back to timestamped keyframes only if upstream rejects; Arunos uses documented image_url keyframes directly)
   const chatUrl = buildOpenAiChatUrl(channel.baseUrl, channel.type);
+  const analysisProtocol = channel.type === 'arunos' ? 'Arunos' as const : 'OpenAI-compatible' as const;
   const stat = await fs.stat(sourcePath);
   let rawText = '';
   let usage: TextUsageMetrics | undefined;
@@ -554,6 +561,7 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
   let proxyCleanupDir = '';
   let compressed = false;
 
+  if (channel.type !== 'arunos') {
   try {
     if (stat.size > COMPRESS_ANALYSIS_THRESHOLD_BYTES) {
       onProgress?.({
@@ -583,6 +591,7 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
       url: chatUrl,
       apiKey: channel.apiKey,
       upstreamModel,
+      protocol: analysisProtocol,
       contentParts: [
         { type: 'text', text: promptText },
       ],
@@ -601,11 +610,14 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
       await fs.rm(proxyCleanupDir, { recursive: true, force: true }).catch(() => {});
     }
   }
+  }
 
   if (!rawText) {
     onProgress?.({
       phase: 'keyframes_extract',
-      message: `2/4 上游暂未接受视频直传，正在用 FFmpeg 抽取关键帧拼图…`,
+      message: channel.type === 'arunos'
+        ? `2/4 正在用 FFmpeg 抽取关键帧拼图以便视觉分析…`
+        : `2/4 上游暂未接受视频直传，正在用 FFmpeg 抽取关键帧拼图…`,
       percent: 42,
     });
     const { dataUrl, timestamps } = await extractStoryboardContactSheet(sourcePath, duration).catch(error => {
@@ -619,9 +631,11 @@ export async function analyzeVideoWithWebsiteTextModel(options: {
     });
     const promptText = buildReconstructionAnalysisPrompt(duration, videoTitle, timestamps);
     const res = await callOpenAiCompatibleAnalysis({
+      ...(channel.type === 'arunos' ? { markSending } : {}),
       url: chatUrl,
       apiKey: channel.apiKey,
       upstreamModel,
+      protocol: analysisProtocol,
       contentParts: [
         { type: 'text', text: promptText },
         { type: 'image_url', image_url: { url: dataUrl } },
@@ -938,6 +952,7 @@ export async function requestStoryJSON(options:{
       url: chatUrl,
       apiKey: channel.apiKey,
       upstreamModel,
+      protocol: channel.type === 'arunos' ? 'Arunos' : 'OpenAI-compatible',
       contentParts: [{ type: 'text', text: promptText }],
       fetchFn,
     });

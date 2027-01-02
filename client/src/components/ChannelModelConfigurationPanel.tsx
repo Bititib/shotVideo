@@ -3,6 +3,7 @@ import { channelVideoProtocols, type ChannelModelCatalogEntry, type ChannelModel
   type ChannelModelDraft, type ChannelModelRequestPreview } from '../../../shared/channelModelConfiguration';
 import type { V6kRequestSample } from '../../../shared/v6kModelConfiguration';
 import { funAiModelKind, funAiModelLimits, isFunAiGeminiImage } from '../../../shared/funAi';
+import { arunosDisplayName } from '../../../shared/arunos';
 import { defaultRoutingLimits, type DurationRule, type MediaKind } from '../../../shared/modelRouting';
 import { adminApi } from '../api/admin';
 import AdminDrawer from './AdminDrawer';
@@ -54,6 +55,7 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
 
   const select = useCallback((next: ChannelModelConfiguration | 'new' | null, channel?: ChannelModelConfigurations | null) => {
     const value: ChannelModelDraft | null = next === 'new' ? { ...blank(),
+      ...(channel?.arunos ? { kind: 'text' as const } : {}),
       ...(channel?.apipath ? { apipathManual: true } : {}),
       ...(channel?.funai ? { funai: { protocol: 'videos' as const } } : {}),
     } : next?.editable && (next.limits || next.capabilities.includes('text'))
@@ -221,6 +223,7 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
   const pokoo = data?.pokoo === true;
   const maxforai = data?.maxforai === true;
   const xdeal = data?.xdeal === true;
+  const arunos = data?.arunos === true;
   const hmstudio = data?.hmstudio === true;
   const funai = data?.funai === true;
   const funAiModel = funai ? draft?.upstreamModel.trim() || '' : '';
@@ -231,12 +234,12 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
   const manual = (apipath && draft?.apipathManual === true) || hmstudio || funai || Boolean(protocol?.manualOnly);
   const showMediaLimits = Boolean(protocol?.multimedia && draft?.kind === 'video' || huss || image2pro
     || (muye || pokoo || maxforai || xdeal || hmstudio) && draft?.kind === 'video' || apipath && (!manual || draft?.kind === 'video'));
-  const chooseFromCatalog = huss || apipath && !manual || image2pro || muye || pokoo || maxforai || xdeal || wanfeng || yinhe || asyncVideo || data?.protocol === 'megaby' || snumom;
+  const chooseFromCatalog = huss || apipath && !manual || image2pro || muye || pokoo || maxforai || xdeal || arunos || wanfeng || yinhe || asyncVideo || data?.protocol === 'megaby' || snumom;
   const catalogEntry = catalog?.find(entry => entry.id === draft?.upstreamModel);
   const upstreamPricing = catalogEntry?.upstreamPricing;
   const upstreamLimits = wanfeng ? catalogEntry?.limits : undefined;
   const mappedElsewhere = new Set(data?.models.filter(row => row.modelId !== selected?.modelId).map(row => row.upstreamModel));
-  const availableModels = wanfeng || image2pro || apipath || huss || muye || pokoo || maxforai || xdeal || yinhe ? catalog : catalog?.filter(entry => !mappedElsewhere.has(entry.id));
+  const availableModels = wanfeng || image2pro || apipath || huss || muye || pokoo || maxforai || xdeal || arunos || yinhe ? catalog : catalog?.filter(entry => !mappedElsewhere.has(entry.id));
 
   function setFunAiKind(kind: MediaKind, usePreset = false) {
     if (!draft) return;
@@ -328,7 +331,7 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
                         : /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,119}$/.test(entry.id) ? entry.id : '',
                       displayName: draft.displayName && draft.displayName !== draft.upstreamModel ? draft.displayName : entry.id,
                     } : {};
-                    setDraft({ ...draft, ...identity, upstreamModel: entry.id, limits, ...(huss ? {kind:entry.kind!,...(!selected ? {modelId:entry.id === 'Midjourney V8.2' ? entry.id : draft.modelId,displayName:draft.displayName || entry.id} : {})} : apipath ? {kind:entry.kind!} : image2pro || muye || pokoo || maxforai || xdeal ? {kind:entry.kind!,...(!selected ? {modelId:draft.modelId || entry.id,displayName:draft.displayName || entry.id} : {})} : yinhe ? (!selected ? {modelId:draft.modelId || entry.id,displayName:draft.displayName || entry.id} : {}) : snumom ? {modelId:entry.id,displayName:entry.id,kind:entry.kind ?? 'video',snumom:entry.kind==='image' ? undefined : draft.snumom} : {}) });
+                    setDraft({ ...draft, ...identity, upstreamModel: entry.id, limits, ...(huss ? {kind:entry.kind!,...(!selected ? {modelId:entry.id === 'Midjourney V8.2' ? entry.id : draft.modelId,displayName:draft.displayName || entry.id} : {})} : apipath ? {kind:entry.kind!} : arunos ? {kind:'text' as const,...(!selected ? {modelId:draft.modelId || entry.id,displayName:draft.displayName || arunosDisplayName(entry.id)} : {})} : image2pro || muye || pokoo || maxforai || xdeal ? {kind:entry.kind!,...(!selected ? {modelId:draft.modelId || entry.id,displayName:draft.displayName || entry.id} : {})} : yinhe ? (!selected ? {modelId:draft.modelId || entry.id,displayName:draft.displayName || entry.id} : {}) : snumom ? {modelId:entry.id,displayName:entry.id,kind:entry.kind ?? 'video',snumom:entry.kind==='image' ? undefined : draft.snumom} : {}) });
                     if (image2pro && selected) setNotice(entry.kind !== (selected.capabilities.includes('text') ? 'text' : selected.capabilities.includes('video') ? 'video' : 'image') ? '跨类型保存后模型将停用；原售价保留，请核对计费方式后再启用。历史任务继续查询原任务。' : '已带入上游参数。本站 ID 和名称可编辑，售价保留；历史任务继续查询原任务。');
                     setResolutions(limits.resolutions.join(','));
                     setRatios(limits.ratios.join(','));
@@ -348,7 +351,7 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
                     if (funai) setNotice('');
                     setDraft({ ...draft, upstreamModel: event.target.value });
                   }} />}</label>
-                {huss || image2pro || muye || pokoo || maxforai || xdeal || apipath && !manual ? <label>模型类型<input className={field} readOnly value={kindLabels[draft.kind]} /></label> : protocol ? <label>接入协议<input className={field} value={snumom && draft.kind==='image' ? 'snumom 图片 JSON · 按次' : protocol.label} readOnly /></label> : <label>生成类型<select className={field} value={draft.kind} disabled={Boolean(selected)}
+                {huss || image2pro || muye || pokoo || maxforai || xdeal || arunos || apipath && !manual ? <label>模型类型<input className={field} readOnly value={kindLabels[draft.kind]} /></label> : protocol ? <label>接入协议<input className={field} value={snumom && draft.kind==='image' ? 'snumom 图片 JSON · 按次' : protocol.label} readOnly /></label> : <label>生成类型<select className={field} value={draft.kind} disabled={Boolean(selected)}
                   onChange={event => {
                     const nextKind = event.target.value as ChannelModelDraft['kind'];
                     if (funai && nextKind !== 'text') return setFunAiKind(nextKind);
@@ -368,6 +371,7 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
               </div>
               {muye && <p className="v6k-field-help">牧野使用 OpenAI 兼容接口。新模型默认停用，请先核对画幅、时长、参考素材上限和本站售价。部分型号会额外收取参考视频时长费用。</p>}
               {image2pro && <p className="v6k-field-help">本站 ID、显示名称和上游均可编辑；模型类型由所选授权上游决定。跨类型保存后会停用，请核对本站计费后重新启用。</p>}
+              {arunos && <p className="v6k-field-help">Arunos 使用 OpenAI 兼容 POST /v1/chat/completions（支持流式 SSE、看图、工具调用与 reasoning_effort；gpt-6.3-astra 最大输出 128,000 Tokens，推理强度可选 low/medium/high/xhigh/max）。新模型默认停用，请先在定价管理中设置本站百万 Token 售价后再启用。</p>}
               {draft.kind === 'text' && <p className="v6k-field-help">支持 Chat Completions 多轮消息、流式、输出长度和采样参数；新模型默认停用，配置售价后在模型管理中启用。</p>}
               <div>
                 {!manual && <button type="button" className={button} disabled={busy} onClick={() => void loadCatalog()}>{wanfeng ? '读取晚风公开型号' : '读取已授权的上游型号'}</button>}
@@ -393,7 +397,7 @@ export default function ChannelModelConfigurationPanel({ channelId, channelName,
                     ? wanfeng ? `晚风公开目录共 ${availableModels.length} 个型号。` : huss ? `已授权 ${availableModels.length} 个型号，其中 ${availableModels.filter(e=>!e.unavailableReason).length} 个具备可配置协议。` : `可选 ${availableModels.length} 个型号。请确认所选型号支持当前生成协议。` : wanfeng ? '公开目录里暂无可添加的型号。' : '授权目录里暂无可添加的型号。'}</p>
                 </>}
               </div>
-              {image2pro && upstreamPricing && <section className="v6k-section" aria-label="上游价格参考">
+              {(image2pro || arunos) && upstreamPricing && <section className="v6k-section" aria-label="上游价格参考">
                 <h4>上游价格参考（不修改本站售价）</h4>
                 <dl>
                   {draft.kind === 'image' && <><dt>文生图价格</dt><dd>{upstreamPricing.textToImage === null ? '未公布' : upstreamPricing.textToImage}</dd>
